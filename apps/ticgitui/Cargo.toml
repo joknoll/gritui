@@ -1,0 +1,20 @@
+[package]
+name = "tiui"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A TicGit task kanban"
+
+[dependencies]
+anyhow.workspace = true
+crossterm.workspace = true
+gix.workspace = true
+ratatui = { workspace = true, default-features = true }
+ticgit-lib.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ticgit-lib = { workspace = true, features = ["test-support"] }

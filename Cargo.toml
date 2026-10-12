@@ -1,0 +1,57 @@
+[workspace]
+resolver = "2"
+members = [
+  "apps/ticgitui",
+  "apps/tuigit-git",
+  "crates/tuigit-highlight",
+  "crates/asyncgit",
+  "crates/filetreelist",
+  "crates/git2-hooks",
+  "crates/git2-testing",
+  "crates/invalidstring",
+  "crates/scopetime",
+]
+default-members = [
+  "apps/ticgitui",
+  "apps/tuigit-git",
+  "crates/tuigit-highlight",
+]
+
+[workspace.package]
+version = "0.1.0"
+rust-version = "1.97.1"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+asyncgit = { path = "crates/asyncgit", default-features = false }
+clap = { version = "4", features = ["derive"] }
+color-eyre = "0.6"
+crossbeam-channel = "0.5"
+crossterm = "0.29"
+dirs = "6"
+filetreelist = { path = "crates/filetreelist" }
+git2 = "0.21"
+gix = { version = "0.81", default-features = false, features = ["sha1", "revision"] }
+notify = "8"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+regex = "1"
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+tempfile = "3"
+ticgit-lib = "0.3.1"
+toml = "1.1"
+tree-house = { version = "0.4.0", default-features = false }
+tuigit-highlight = { path = "crates/tuigit-highlight" }
+unicode-width = "0.2"
+uuid = "1"
+
+[profile.release]
+lto = true
+strip = true
+
+[profile.release.package.tiui]
+opt-level = "z"
