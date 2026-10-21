@@ -12,7 +12,9 @@ pub struct Row {
 
 impl Row {
     #[cfg(test)]
-    fn text(&self) -> String { self.cells.iter().collect() }
+    fn text(&self) -> String {
+        self.cells.iter().collect()
+    }
 }
 
 #[derive(Default)]
@@ -22,27 +24,40 @@ pub struct Graph {
 
 impl Graph {
     pub fn append<'a>(&mut self, commits: impl IntoIterator<Item = Commit<'a>>) -> Vec<Row> {
-        commits.into_iter().map(|commit| self.push(commit)).collect()
+        commits
+            .into_iter()
+            .map(|commit| self.push(commit))
+            .collect()
     }
 
     fn push(&mut self, commit: Commit<'_>) -> Row {
         let lanes = &mut self.lanes;
-        let lane = lanes.iter().position(|id| id.as_deref() == Some(commit.id)).unwrap_or_else(|| {
-            let lane = lanes.iter().position(Option::is_none).unwrap_or(lanes.len());
-            if lane == lanes.len() {
-                lanes.push(Some(commit.id.to_owned()));
-            } else {
-                lanes[lane] = Some(commit.id.to_owned());
-            }
-            lane
-        });
+        let lane = lanes
+            .iter()
+            .position(|id| id.as_deref() == Some(commit.id))
+            .unwrap_or_else(|| {
+                let lane = lanes
+                    .iter()
+                    .position(Option::is_none)
+                    .unwrap_or(lanes.len());
+                if lane == lanes.len() {
+                    lanes.push(Some(commit.id.to_owned()));
+                } else {
+                    lanes[lane] = Some(commit.id.to_owned());
+                }
+                lane
+            });
         let mut cells = vec![' '; lanes.len().saturating_mul(2).saturating_sub(1)];
         for (index, id) in lanes.iter().enumerate() {
             if id.is_some() {
                 cells[index * 2] = '│';
             }
         }
-        cells[lane * 2] = if commit.parents.len() > 1 { '◆' } else { '●' };
+        cells[lane * 2] = if commit.parents.len() > 1 {
+            '◆'
+        } else {
+            '●'
+        };
 
         match commit.parents {
             [] => lanes[lane] = None,
@@ -83,7 +98,9 @@ fn assign_parent(lanes: &mut [Option<String>], cells: &mut Vec<char>, lane: usiz
 }
 
 fn first_free_after(lanes: &[Option<String>], lane: usize) -> usize {
-    (lane + 1..lanes.len()).find(|index| lanes[*index].is_none()).unwrap_or(lanes.len())
+    (lane + 1..lanes.len())
+        .find(|index| lanes[*index].is_none())
+        .unwrap_or(lanes.len())
 }
 
 fn connect(cells: &mut Vec<char>, from: usize, to: usize) {
@@ -93,7 +110,11 @@ fn connect(cells: &mut Vec<char>, from: usize, to: usize) {
         cells.resize(end + 1, ' ');
     }
     for cell in &mut cells[start + 1..end] {
-        *cell = '─';
+        *cell = match *cell {
+            '│' | '┼' => '┼',
+            '╭' | '╮' | '┬' => '┬',
+            _ => '─',
+        };
     }
     cells[to * 2] = if to < from { '╭' } else { '╮' };
 }
@@ -109,8 +130,21 @@ mod tests {
     use super::*;
 
     fn graph(commits: &[(&str, &[&str])]) -> Vec<Row> {
-        let parents = commits.iter().map(|(_, parents)| parents.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>()).collect::<Vec<_>>();
-        Graph::default().append(commits.iter().zip(&parents).map(|((id, _), parents)| Commit { id, parents }))
+        let parents = commits
+            .iter()
+            .map(|(_, parents)| {
+                parents
+                    .iter()
+                    .map(|id| (*id).to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        Graph::default().append(
+            commits
+                .iter()
+                .zip(&parents)
+                .map(|((id, _), parents)| Commit { id, parents }),
+        )
     }
 
     #[test]
@@ -137,21 +171,30 @@ mod tests {
             assert_eq!(&rows[..boundary], first_page.as_slice());
         }
         let mut graph = Graph::default();
-        let rows = commits.into_iter().flat_map(|commit| graph.append([commit])).collect::<Vec<_>>();
+        let rows = commits
+            .into_iter()
+            .flat_map(|commit| graph.append([commit]))
+            .collect::<Vec<_>>();
         assert_eq!(rows, expected);
     }
 
     #[test]
     fn linear_history_stays_in_one_lane() {
         let rows = graph(&[("c", &["b"]), ("b", &["a"]), ("a", &[])]);
-        assert_eq!(rows.iter().map(|row| row.lane).collect::<Vec<_>>(), [0, 0, 0]);
+        assert_eq!(
+            rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
+            [0, 0, 0]
+        );
         assert!(rows.iter().all(|row| row.text().starts_with('●')));
     }
 
     #[test]
     fn branch_and_merge_use_stable_adjacent_lanes() {
         let rows = graph(&[("m", &["a", "b"]), ("a", &["r"]), ("b", &["r"]), ("r", &[])]);
-        assert_eq!(rows.iter().map(|row| row.lane).collect::<Vec<_>>(), [0, 0, 1, 0]);
+        assert_eq!(
+            rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
+            [0, 0, 1, 0]
+        );
         assert!(rows[0].text().starts_with("◆─╮"));
     }
 
@@ -159,5 +202,43 @@ mod tests {
     fn disconnected_tips_are_deterministic() {
         let rows = graph(&[("a", &[]), ("x", &[])]);
         assert_eq!(rows.iter().map(|row| row.lane).collect::<Vec<_>>(), [0, 0]);
+    }
+
+    #[test]
+    fn connections_preserve_crossed_active_lanes() {
+        let rows = graph(&[
+            ("merge", &["a", "b"]),
+            ("other", &["c"]),
+            ("a", &["c"]),
+            ("b", &["root"]),
+            ("c", &["root"]),
+            ("root", &[]),
+        ]);
+        assert_eq!(rows[2].text(), "●─┼─╮");
+        assert_eq!(rows[2].cells[2], '┼');
+        assert_eq!(rows[3].lane, 1);
+    }
+
+    #[test]
+    fn crossing_rows_keep_their_shape_across_page_boundaries() {
+        let parents = [
+            vec!["a".into(), "b".into()],
+            vec!["c".into()],
+            vec!["c".into()],
+            vec![],
+            vec![],
+        ];
+        let commits = ["merge", "other", "a", "b", "c"]
+            .iter()
+            .zip(&parents)
+            .map(|(id, parents)| Commit { id, parents })
+            .collect::<Vec<_>>();
+        let expected = Graph::default().append(commits.clone());
+        for boundary in 0..=commits.len() {
+            let mut graph = Graph::default();
+            let mut rows = graph.append(commits[..boundary].iter().cloned());
+            rows.extend(graph.append(commits[boundary..].iter().cloned()));
+            assert_eq!(rows, expected);
+        }
     }
 }

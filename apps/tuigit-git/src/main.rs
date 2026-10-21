@@ -2,8 +2,8 @@
 
 mod app;
 mod config;
-mod history_graph;
 mod files;
+mod history_graph;
 mod repository;
 mod review;
 mod runtime;
@@ -20,7 +20,7 @@ use state::UiState;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(name = "tuigit", version, about)]
 struct Args {
     /// Repository or path within a repository.
     #[arg(default_value = ".")]
@@ -33,7 +33,13 @@ fn main() -> Result<()> {
     let root = discover_worktree(&args.repository)?;
     let config = Config::load().context("loading configuration")?;
     let state = UiState::load(config.status_pane_percent).context("loading UI state")?;
-    let mut app = App::new(root, state.view, state.status_pane_percent, config.editor, config.clipboard);
+    let mut app = App::new(
+        root,
+        state.view,
+        state.status_pane_percent,
+        config.editor,
+        config.clipboard,
+    );
 
     let result = runtime::run(&mut app);
     UiState {

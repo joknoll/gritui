@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 description = "A minimal, review-oriented terminal Git client"
 
+[[bin]]
+name = "tuigit"
+path = "src/main.rs"
+
 [dependencies]
 anyhow.workspace = true
 asyncgit.workspace = true

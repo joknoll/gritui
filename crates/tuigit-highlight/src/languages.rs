@@ -71,17 +71,14 @@ pub struct Loader {
 
 impl Loader {
     pub fn discover(rt: Runtime) -> Result<Self> {
-        let base_path = rt
-            .languages_path()
-            .ok_or_else(|| eyre!("no Helix languages.toml found"))?;
+        let user_path = home_dir().map(|home| home.join(".config/helix/languages.toml"));
+        let base_path = rt.languages_path(user_path.as_deref()).ok_or_else(|| {
+            eyre!("no Helix base languages.toml found beside an installed runtime")
+        })?;
         let base = std::fs::read_to_string(&base_path)
             .wrap_err(format!("reading {}", base_path.display()))?;
-        let user_path = home_dir().map(|home| home.join(".config/helix/languages.toml"));
-        let same_as_base = user_path
-            .as_ref()
-            .is_some_and(|path| path.canonicalize().ok() == base_path.canonicalize().ok());
         let overlay = user_path
-            .filter(|path| path.is_file() && !same_as_base)
+            .filter(|path| path.is_file())
             .map(std::fs::read_to_string)
             .transpose()
             .wrap_err("reading user languages.toml")?;
@@ -463,6 +460,7 @@ file-types = [{ glob = ".git/config" }]
 name = "rust"
 grammar = "rust"
 scope = "source.rust"
+file-types = ["rs"]
 "#;
         let user = r#"
 [[language]]
@@ -484,5 +482,13 @@ grammar = "quipu"
         assert_eq!(rust["scope"].as_str(), Some("source.rust"));
 
         assert_eq!(langs[1]["name"].as_str(), Some("quipu"));
+
+        let loader = Loader::new(Runtime::new(), merged).unwrap();
+        let rust = loader.language_for_name("rust").unwrap();
+        assert_eq!(
+            loader.language_for_filename(Path::new("main.rs")),
+            Some(rust)
+        );
+        assert_eq!(loader.langs[rust.idx()].grammar, "rust-custom");
     }
 }

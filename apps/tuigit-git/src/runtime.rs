@@ -43,7 +43,10 @@ pub fn run(app: &mut App) -> Result<()> {
         dirty |= app.drain_background_events();
         dirty |= app.tick();
         if crate::terminal::EXTERNAL_EDITOR_RETURNED.swap(false, Ordering::AcqRel) {
-            let cleared = tui.terminal.clear().context("clearing terminal after external editor");
+            let cleared = tui
+                .terminal
+                .clear()
+                .context("clearing terminal after external editor");
             crate::terminal::EXTERNAL_EDITOR_ACTIVE.store(false, Ordering::Release);
             cleared?;
             dirty = true;
@@ -113,7 +116,8 @@ fn pump_input(sender: Sender<PumpEvent>, stop: &AtomicBool) {
             let _input = match crate::terminal::TERMINAL_INPUT.lock() {
                 Ok(input) => input,
                 Err(_) => {
-                    let _ = sender.try_send(PumpEvent::Failure("terminal input lock is poisoned".into()));
+                    let _ = sender
+                        .try_send(PumpEvent::Failure("terminal input lock is poisoned".into()));
                     break;
                 }
             };

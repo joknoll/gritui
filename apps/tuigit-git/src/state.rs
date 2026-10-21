@@ -41,6 +41,7 @@ impl UiState {
         let mut state: Self =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         state.status_pane_percent = state.status_pane_percent.clamp(20, 45);
+        state.view = state.view.available();
         Ok(state)
     }
 

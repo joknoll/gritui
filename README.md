@@ -1,12 +1,16 @@
 # tuigit
 
-A Linux-first Rust workspace for terminal Git workflows, a repository-local TicGit board, and Helix-based syntax highlighting. The commands remain separate:
+My git terminal UI.
 
-- [`tuigit-git`](apps/tuigit-git): Git staging, history, source browsing, and session-only review notes.
+
+---
+## The slop line
+
+- [`tuigit`](apps/tuigit-git): Git staging, history, source browsing, and session-only review notes. The Cargo package is named `tuigit-git`.
 - [`tiui`](apps/ticgitui): the standalone TicGit kanban board.
 - [`tuigit-highlight`](crates/tuigit-highlight): a highlighting library and JSON-lines service.
 
-The older application named `tuigit` and its Pi live-edit protocol are not included. This repository does not replace that command.
+The `tuigit` command replaces the older application of that name. The older application's Pi live-edit protocol is not included.
 
 ## Build and run
 
@@ -22,15 +26,24 @@ cargo run --locked -p tiui -- /path/to/repository
 
 `tiui` requires TicGit metadata initialized with `ti init` in the target repository. Its controls and ticket behavior are documented in the [board README](apps/ticgitui/README.md).
 
-The default build includes all three applications. Individual release installations are available through:
+To install or update the `tuigit` release binary, run from the workspace root:
 
 ```sh
-cargo install --locked --path apps/tuigit-git
+just install
+tuigit /path/to/repository
+```
+
+This installs to Cargo's bin directory (normally `~/.cargo/bin`, which must be on `PATH`) and replaces any existing `tuigit` binary, including one installed by the older `tuigit` package. Run `just install` again after pulling changes to update it.
+
+The default build includes all three applications. Without `just`, or to install the other applications individually:
+
+```sh
+cargo install --locked --path apps/tuigit-git --bin tuigit --force
 cargo install --locked --path apps/ticgitui
 cargo install --locked --path crates/tuigit-highlight
 ```
 
-These installations replace existing binaries with the same names. Neither building nor running through Cargo changes installed binaries.
+The `tuigit-git` package installs the `tuigit` executable. Neither building nor running through Cargo changes installed binaries.
 
 ## Workspace boundaries
 

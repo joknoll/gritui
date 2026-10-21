@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Build a Linux-first, minimal terminal Git client on selected GitUI backend code. Keep the existing read-only `tuigit` and its Pi `live-edit` protocol separate for now. The new client stages, commits, fetches, pushes, browses history and files, manages branches and worktrees, and adds plain review notes to active status diffs.
+Build a Linux-first, minimal terminal Git client on selected GitUI backend code. The `tuigit-git` package installs `tuigit`; the older review application's Pi `live-edit` protocol is not included. The client stages, commits, fetches, pushes, browses history and files, manages branches, and adds plain review notes to source and diffs. Worktree management remains planned.
 
 This document is the durable implementation record. A newly discovered material product or architecture decision requires approval before implementation continues.
 
@@ -16,7 +16,7 @@ This document is the durable implementation record. A newly discovered material 
 
 ### Foundation
 
-- Use the working package and binary name `tuigit-git`.
+- Use the package name `tuigit-git` and executable name `tuigit`. The executable replaces the older `tuigit` command without incorporating its Pi live-edit protocol; configuration and state remain under `tuigit-git`.
 - Build a new UI shell instead of retaining GitUI's tab/component architecture.
 - Reuse selected `asyncgit`, hook, repository, file-tree, and test code.
 - Target Linux first with Rust 2024 and Rust 1.97.1.
@@ -25,7 +25,8 @@ This document is the durable implementation record. A newly discovered material 
 
 ### Primary views and layout
 
-- `1`: Status, `2`: History, `3`: Files, `4`: Worktrees.
+- `1`: Status, `2`: History, `3`: Files. Hide the unfinished Worktrees destination; previously saved Worktrees selections fall back to Status.
+- Use separated, labeled tabs with an underlined active tab, contextual footer shortcuts, and scrollable `?` help. Do not display the repository path in the footer.
 - Tab and BackTab move focus inside a view.
 - Status stacks unstaged and staged lists in a left column, 30% by default; diff uses 70%.
 - The divider is adjustable from 20% to 45% and stored as UI state.
@@ -40,22 +41,22 @@ This document is the durable implementation record. A newly discovered material 
 - Keep repository files, file history, and blame.
 - Display tag decorations but defer tag mutation.
 - Omit stash and submodule UI and unreferenced backend code.
-- Detect external merge/rebase states and preserve existing continue/abort operations without adding a merge editor.
+- Planned: expose external merge/rebase state and continue/abort actions without adding a merge editor. General recovery controls are not yet implemented. Cancelling this application's revert composer requires explicit confirmation before resetting changes; active operations and stale abort requests are rejected.
 - Preserve Git configuration, proxy, credential, SSH/HTTPS, helper, and configured signing behavior.
 
 ### Review notes
 
 - Notes are plain and session-only. There are no note types or overall summary.
-- Notes apply to staged and unstaged status diffs and historical commit diffs, not blame. Historical note targets include commit identity.
+- Notes apply to staged and unstaged status diffs, historical commit diffs, and working-tree source, not blame. Historical note targets include commit identity; source targets remain distinct from diff targets.
 - Targets are file, hunk, line, or contiguous same-side line range within one hunk.
 - Deleted lines use old paths and numbers; added/context lines use new paths and numbers.
 - Binary, oversized, and unavailable content accepts file notes only.
 - Anchors retain path, side, range, excerpt, context, and snapshot identity.
 - Reconcile notes across refresh, edit, rename, stage, and unstage. Preserve unsafe matches as visibly stale.
 - Confirm before quitting, changing worktrees, or discarding a dirty draft.
-- Bindings: `n` line/range, `N` hunk, `C` file, `v` visual range, `e` edit, `dd` delete, `u`/`Ctrl-r` undo/redo, `y` preview/export, `[c`/`]c` hunk navigation, `E` external editor.
-- Export target-aware Markdown through a preview to the Wayland clipboard. Do not place notes in commit messages.
-- Keep output behind an adapter so file and Pi delivery can be added later.
+- Bindings: `n` line/range, `N` hunk, `C` file, `v` visual range, `e` edit, `dd` delete, `u`/`Ctrl-r` undo/redo, `y` copy, `[c`/`]c` hunk navigation, `[n`/`]n` note navigation, `E` external editor.
+- Inline editing uses Enter to save, Shift-Enter for newline, and Ctrl-S as an alternative save key. Support cursor editing and bracketed paste; retain invalid input and confirm discarding changed editor text. Overlapping notes use a scope-aware picker that distinguishes old and new lines.
+- Export target-aware Markdown directly to the Wayland clipboard and mark exported only after success. Do not place notes in commit messages. File and Pi delivery adapters remain future work.
 
 ### Operations and hooks
 
@@ -79,8 +80,8 @@ This document is the durable implementation record. A newly discovered material 
 ### History
 
 - Build a deterministic repository-agnostic DAG lane graph from commit parents. Do not use branching models or `gleisbau`.
-- Render compact Unicode lanes inline with subject, decorations, relative time, and author.
-- Show selected commit metadata and diff in an adjacent detail pane, with reusable fullscreen diff review.
+- Browse a subject-first commit list with bounded refs, relative age, SHA, and author when the list has enough width. At 100 columns or wider, show the list on the left (60%) and the selected commit's wrapped details and files in a right sidebar (40%); use the full-width list on narrower terminals. Size graph padding from visible rows, cap it at nine columns, and mark overflow while preserving commit markers.
+- Enter or `l` opens details: scrollable wrapped metadata/message and Files in a 40% sidebar, with a 60% diff pane. Tab cycles Files, Diff, and Commit; below 100 columns show only the focused pane. Preserve selection and scrolling when returning; keep reusable fullscreen diff review.
 - Reword selected non-merge commits through the experimental `git history reword` command when available, using dry-run safety checks and updating HEAD only.
 - Include commits reachable from local branches, remote branches, and tags.
 - Order topologically with commit time as tie-breaker.
@@ -99,7 +100,7 @@ This document is the durable implementation record. A newly discovered material 
 ### Configuration and state
 
 - Do not migrate GitUI configuration.
-- Keep TOML configuration limited to theme/syntax palette, key overrides, default status ratio, editor, and clipboard override.
+- Current TOML settings are default status ratio, editor, and clipboard override. Legacy theme/syntax-palette and Worktrunk fields remain accepted but unused. Theme customization and key overrides are not implemented.
 - Keep operation limits, refresh behavior, graph paging, and confirmations as invariants.
 - Store pane ratio, last primary view, and non-sensitive display choices under XDG state.
 - Do not persist repository selection, review notes, dialogs, or operation output.
@@ -119,7 +120,7 @@ This document is the durable implementation record. A newly discovered material 
 
 Acceptance:
 
-- The shell opens in a repository, draws once, responds to press/repeat input, switches four empty primary views, and restores the terminal on quit or error.
+- The shell opens in a repository, draws once, responds to press/repeat input, switches available primary views, and restores the terminal on quit or error.
 - Invalid repositories fail before entering the alternate screen.
 
 ### 2. Status workflow
@@ -136,7 +137,7 @@ Acceptance:
 - Stage operations preserve file, hunk, and line identity across refresh.
 - Rendering materializes work proportional to the viewport.
 
-Validation:
+Historical validation at this milestone (not a current workspace report):
 
 - `cargo check --workspace` passes for `tuigit-git` and imported crates.
 - The existing `tuigit` check and its 8 tests pass against the extracted highlighter.
@@ -158,7 +159,7 @@ Acceptance:
 - Slow hooks do not block input or redraw.
 - Tests cover output chunks, mixed streams, stdin, message mutation, success, rejection, non-UTF-8 output, and missing hooks.
 
-Validation:
+Historical validation at this milestone:
 
 - `git2-hooks` passes 32 tests, including streamed stdout and non-UTF-8 stderr while retaining existing stdin and message-mutation coverage.
 - `tuigit-git` passes 12 tests, including local bare-remote fetch/push, serialized stage mutations, streamed commit lifecycle output, stale generations, and the 1 MiB sanitized output bound.
@@ -168,7 +169,7 @@ Validation:
 - [x] Add review draft, target, anchor, undo, and redo domain state.
 - [x] Add line/range, hunk, and file editor placement.
 - [x] Complete stale-anchor reconciliation across rename and unavailable-content transitions.
-- [x] Add preview and Wayland Markdown export.
+- [x] Add Wayland Markdown export; the original preview was subsequently replaced with direct copying.
 
 Acceptance:
 
@@ -195,7 +196,7 @@ Pagination implementation:
 
 - The repository worker retains a revision walk per history session and returns 200-commit pages with opaque session/offset cursors and explicit exhaustion. It hydrates only the new page, with one commit ID of lookahead; libgit2 may inspect more ancestry when initializing topological order.
 - The UI appends entries and graph rows, retaining lane state across pages. Refresh invalidates the traversal and stale completions; selection restoration and search navigation request subsequent pages only until resolved or exhausted.
-- Added deterministic tests for ref reachability, topological ordering, page limits, exhaustion, cursor rejection, graph continuity, stale completions, selection restoration, and search paging. These tests have not yet been run.
+- Added deterministic tests for ref reachability, topological ordering, page limits, exhaustion, cursor rejection, graph continuity, stale completions, selection restoration, and search paging. They passed in the 43-test application baseline before the daily-use refinement.
 
 ### 6. Files and blame
 
@@ -211,10 +212,10 @@ Implementation:
 - `Tab` changes pane focus; `s` shows source and `b` blame. `H` replaces the tree with the selected file's commit history and shows the selected commit's diff in the right pane. `j/k`, pages, and `gg/G` browse commits; Tab or Enter focuses the diff. Esc returns from diff to history, then to the preserved file-tree selection; `H` or `s` returns directly to source. Diff requests reject obsolete revisions, commits, and paths. File history currently follows the selected path from HEAD, without rename following or incremental paging. Blame includes working-tree edits and does not accept notes.
 - Source notes use `C`, `n`, `v`, `e`, `E`, `dd`, `u`, `Ctrl-r`, and `y`. They remain distinct from diff notes. Range reconciliation requires the entire excerpt and boundary context to match uniquely.
 - Binary, non-UTF-8, oversized (over 2 MiB), missing, and symlink content is unavailable for line notes; tracked files still accept file notes.
-- Source and blame rendering projects visible rows only. The initial Files/history smoke test passed; the following annotation/tree refinements need another interactive check.
+- Source and blame rendering projects visible rows only. Regression tests cover collapsed-tree navigation, multiline annotations, stale results, and file-history note placement.
 - The tracked tree starts with every folder collapsed; `gg` and `G` jump to its first and last visible entries. Refresh preserves expansion state.
-- `N` annotates the current whole hunk from any row in Status, History, and Files history diffs. Files history hunk notes use the same commit-qualified targets as History, with `e`, `dd`, and undo support.
-- Comments now render wrapped, multiline bodies with explicit file/hunk/line-range scope. The source editor is inline rather than centered over code; annotated source ranges have a continuous yellow gutter marker. This follows tuigit's subdued note background and Lumen's inline editor/annotation placement without new dependencies.
+- `N` annotates the current whole hunk from any row in Status, History, and Files history diffs. Files history also supports file, line, and contiguous range notes using the same commit-qualified targets as History, with `e`, `dd`, and undo support.
+- Comments now render wrapped, multiline bodies with explicit file/hunk/line-range scope. The source editor is inline rather than centered over code; annotated source ranges have a continuous yellow gutter marker. Comment cards use the terminal's background, retaining distinct borders and inline placement without new dependencies.
 - `y` copies review Markdown directly, with success or failure in the footer. Only successful clipboard exports mark notes exported; the preview popup has been removed.
 
 Acceptance:
@@ -240,7 +241,11 @@ Acceptance:
 ### 8. Reduction and release hardening
 
 - [ ] Remove dead imported code, dependencies, and compatibility paths.
-- [ ] Finalize generated help, README, configuration, limits, and provenance docs.
+- [x] Add contextual footer hints and scrollable help from shared shortcut descriptions; document current configuration support and review behavior.
+- [x] Refine tabs, readable History with a right details sidebar, responsive commit details, and inline comment editing/navigation.
+- [x] Give comments distinct inline cards and linked code highlights; add Helix-style paragraph/line selection across source and diff previews.
+- [x] Set upstream when tracking a remote branch and confirm destructive revert cancellation.
+- [x] Allow browsing during commit hooks while retaining the composer for failures and guarding active repository mutations.
 - [ ] Exercise large repositories, slow hooks, missing optional runtimes, stale worker results, and interrupted terminal sessions.
 
 Acceptance:
@@ -249,6 +254,16 @@ Acceptance:
 - Deterministic tests assert bounded work rather than wall-clock latency.
 - All destructive operations have explicit confirmation.
 
+Daily-use refinement validation:
+
+- All 89 `tuigit-git` tests pass, including bounded card rendering, paragraph selection and safe key prefixes across asynchronous refresh, note editing and navigation, stale completions, remote tracking, revert cancellation, and browsing during active commit hooks and preparation failures.
+- `cargo check --workspace --all-targets --locked --offline`, the application build and format check, and `git diff --check` pass.
+- A 120-column terminal walkthrough covers History list/details, multiline paste, Shift-Enter, comment save/edit/discard, delete/undo/redo, help, and clean terminal restoration.
+- Disposable-repository terminal checks cover slow and rejected commit hooks, streamed output, retained failed commit messages, missing clipboard/editor commands, and external-editor input and terminal restoration.
+- With no Helix runtime discoverable, Rust diffs and Files/source still render as plain text and the application exits cleanly.
+- Follow-up terminal checks at 80×24 and 120×32 verify paragraph selections, complete comment cards, line/range/file targets, save/edit/discard, and Markdown export across Status and Files/source.
+- Large-repository soak tests and interrupted-session recovery remain open; the broader hardening milestone is not complete.
+
 ## Deferred work
 
 - Octopus-merge lane rendering, after the full product is built.
@@ -256,7 +271,8 @@ Acceptance:
 - Pull policy and conflict workflow initiated by this application.
 - Hard reset, force branch delete, cherry-pick, and interactive rebase.
 - Tag mutation and submodule actions.
-- Notes on historical diffs or blame.
+- Notes on blame.
+- Configurable themes/key bindings and general merge/rebase recovery controls.
 - Persisted review drafts, review summaries, and typed notes.
 - File export and Pi review delivery.
 - Operation cancellation.
@@ -270,3 +286,4 @@ Acceptance:
 - History search covers all commits reachable from local branches, remote branches, and tags, with incremental case-insensitive matching across commit identity, subject, author, and decorations.
 - Branch management lives in History and supports local/remote listing, checkout, creation at the selected commit, rename, and Git-compatible safe local deletion.
 - Commit recovery exposes soft “undo last commit”, mixed “uncommit and unstage”, selected-ancestor soft/mixed reset, and additive revert. Revert requires a clean index and worktree.
+- Daily-use refinement approved: retain focus-based Status sizing, keep Files on `3`, hide unfinished Worktrees, and keep comments inline/session-only with Enter save and Shift-Enter newline. Follow-up feedback restores the right commit-details/files sidebar while browsing History and removes comment-card background fills. Prioritize this polish and targeted hardening before worktree integration or broad backend pruning.

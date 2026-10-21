@@ -102,11 +102,26 @@ pub enum Mutation {
         id: String,
         message: String,
     },
-    CheckoutBranch { name: String },
-    CreateBranch { name: String, target: String, checkout: bool },
-    RenameBranch { reference: String, name: String },
-    DeleteBranch { reference: String },
-    Reset { target: String, soft: bool },
+    CheckoutBranch {
+        name: String,
+    },
+    CreateBranch {
+        name: String,
+        target: String,
+        checkout: bool,
+        upstream: Option<String>,
+    },
+    RenameBranch {
+        reference: String,
+        name: String,
+    },
+    DeleteBranch {
+        reference: String,
+    },
+    Reset {
+        target: String,
+        soft: bool,
+    },
     AbortRevert,
 }
 
@@ -156,26 +171,65 @@ pub struct HistoryPage {
 }
 
 pub enum Command {
-    Refresh { generation: u64 },
-    History { generation: u64, cursor: Option<HistoryCursor> },
-    HistorySearch { generation: u64, query: String },
-    Branches { generation: u64 },
-    PrepareRevert { id: String },
-    HistoryDiff { generation: u64, id: String, path: String },
-    FileHistoryDiff { generation: u64, id: String, path: String },
-    PrepareReword { id: String, message: String },
-    Diff { generation: u64, key: DiffKey },
+    Refresh {
+        generation: u64,
+    },
+    History {
+        generation: u64,
+        cursor: Option<HistoryCursor>,
+    },
+    HistorySearch {
+        generation: u64,
+        query: String,
+    },
+    Branches {
+        generation: u64,
+    },
+    PrepareRevert {
+        id: String,
+    },
+    HistoryDiff {
+        generation: u64,
+        id: String,
+        path: String,
+    },
+    FileHistoryDiff {
+        generation: u64,
+        id: String,
+        path: String,
+    },
+    PrepareReword {
+        id: String,
+        message: String,
+    },
+    Diff {
+        generation: u64,
+        key: DiffKey,
+    },
     Mutate(Mutation),
-    PrepareCommit { amend: bool },
+    PrepareCommit {
+        amend: bool,
+    },
     Operate(OperationKind),
     Stop,
 }
 
 #[derive(Clone, Debug)]
 pub enum SyntaxTarget {
-    Status { generation: u64, key: DiffKey },
-    History { generation: u64, id: String, path: String },
-    FileHistory { generation: u64, id: String, path: String },
+    Status {
+        generation: u64,
+        key: DiffKey,
+    },
+    History {
+        generation: u64,
+        id: String,
+        path: String,
+    },
+    FileHistory {
+        generation: u64,
+        id: String,
+        path: String,
+    },
 }
 
 pub enum Completion {
@@ -238,6 +292,7 @@ pub enum Completion {
         message: String,
         warning: Option<String>,
     },
+    PrepareCommitFailed(String),
     Mutation {
         result: Result<(), String>,
         reworded: Option<String>,
@@ -358,15 +413,25 @@ fn run_worker(
                     let repository = history_repository.as_ref().map_err(ToString::to_string)?;
                     if cursor.is_none() {
                         history_session = history_session.wrapping_add(1);
-                        history = Some(HistoryTraversal::new(repository, generation, history_session)
-                            .map_err(|error| error.to_string())?);
+                        history = Some(
+                            HistoryTraversal::new(repository, generation, history_session)
+                                .map_err(|error| error.to_string())?,
+                        );
                     }
                     let traversal = history.as_mut().ok_or("history cursor expired")?;
-                    traversal.page(generation, cursor).map_err(|error| error.to_string())
+                    traversal
+                        .page(generation, cursor)
+                        .map_err(|error| error.to_string())
                 })();
-                Completion::History { generation, cursor, page }
-            },
-            Command::HistorySearch { generation, query } => search_history(&repo, generation, query),
+                Completion::History {
+                    generation,
+                    cursor,
+                    page,
+                }
+            }
+            Command::HistorySearch { generation, query } => {
+                search_history(&repo, generation, query)
+            }
             Command::Branches { generation } => load_branches(&repo, generation),
             Command::PrepareRevert { id } => Completion::RevertPrepared {
                 result: prepare_revert(&repo, &id).map_err(|error| error.to_string()),
@@ -376,30 +441,82 @@ fn run_worker(
                 id,
                 message,
             },
-            Command::HistoryDiff { generation, id, path } | Command::FileHistoryDiff { generation, id, path } => {
+            Command::HistoryDiff {
+                generation,
+                id,
+                path,
+            }
+            | Command::FileHistoryDiff {
+                generation,
+                id,
+                path,
+            } => {
                 let result = git2::Oid::from_str(&id)
                     .map_err(|error| error.to_string())
-                    .and_then(|oid| sync::get_diff_commit(&repo, asyncgit::sync::CommitId::new(oid), path.clone(), None).map_err(|error| error.to_string()));
+                    .and_then(|oid| {
+                        sync::get_diff_commit(
+                            &repo,
+                            asyncgit::sync::CommitId::new(oid),
+                            path.clone(),
+                            None,
+                        )
+                        .map_err(|error| error.to_string())
+                    });
                 if let Ok(diff) = result {
                     let target = if file_history_diff {
-                        SyntaxTarget::FileHistory { generation, id: id.clone(), path: path.clone() }
+                        SyntaxTarget::FileHistory {
+                            generation,
+                            id: id.clone(),
+                            path: path.clone(),
+                        }
                     } else {
-                        SyntaxTarget::History { generation, id: id.clone(), path: path.clone() }
+                        SyntaxTarget::History {
+                            generation,
+                            id: id.clone(),
+                            path: path.clone(),
+                        }
                     };
                     let completion = if file_history_diff {
-                        Completion::FileHistoryDiff { generation, id, path: path.clone(), result: Ok(diff.clone()) }
+                        Completion::FileHistoryDiff {
+                            generation,
+                            id,
+                            path: path.clone(),
+                            result: Ok(diff.clone()),
+                        }
                     } else {
-                        Completion::HistoryDiff { generation, id, path: path.clone(), result: Ok(diff.clone()) }
+                        Completion::HistoryDiff {
+                            generation,
+                            id,
+                            path: path.clone(),
+                            result: Ok(diff.clone()),
+                        }
                     };
                     if completions.send(completion).is_err() {
                         break;
                     }
-                    submit_highlight(&highlight_jobs, &highlight_rx, HighlightJob { target, path, diff });
+                    submit_highlight(
+                        &highlight_jobs,
+                        &highlight_rx,
+                        HighlightJob { target, path, diff },
+                    );
                     continue;
                 }
                 let error = result.expect_err("successful diff handled above");
-                if file_history_diff { Completion::FileHistoryDiff { generation, id, path, result: Err(error) } }
-                else { Completion::HistoryDiff { generation, id, path, result: Err(error) } }
+                if file_history_diff {
+                    Completion::FileHistoryDiff {
+                        generation,
+                        id,
+                        path,
+                        result: Err(error),
+                    }
+                } else {
+                    Completion::HistoryDiff {
+                        generation,
+                        id,
+                        path,
+                        result: Err(error),
+                    }
+                }
             }
             Command::Diff { generation, key } => match load_diff(&repo, &key) {
                 Ok(diff) => {
@@ -414,11 +531,15 @@ fn run_worker(
                         break;
                     }
                     let path = key.path.clone();
-                    submit_highlight(&highlight_jobs, &highlight_rx, HighlightJob {
-                        target: SyntaxTarget::Status { generation, key },
-                        path,
-                        diff,
-                    });
+                    submit_highlight(
+                        &highlight_jobs,
+                        &highlight_rx,
+                        HighlightJob {
+                            target: SyntaxTarget::Status { generation, key },
+                            path,
+                            diff,
+                        },
+                    );
                     continue;
                 }
                 Err(error) => Completion::DiffUnavailable {
@@ -519,15 +640,26 @@ fn refresh(repo: &RepoPath, generation: u64) -> Completion {
 fn renamed_paths(repo: &RepoPath) -> Result<Vec<(String, String)>, git2::Error> {
     let repository = git2::Repository::discover(repo.gitpath())?;
     let index = repository.index()?;
-    let head_tree = repository.head().ok().and_then(|head| head.peel_to_tree().ok());
+    let head_tree = repository
+        .head()
+        .ok()
+        .and_then(|head| head.peel_to_tree().ok());
     let mut diffs = vec![repository.diff_tree_to_index(head_tree.as_ref(), Some(&index), None)?];
     diffs.push(repository.diff_index_to_workdir(Some(&index), None)?);
     let mut renames = Vec::new();
     for mut diff in diffs {
         diff.find_similar(None)?;
-        for delta in diff.deltas().filter(|delta| delta.status() == git2::Delta::Renamed) {
-            let (Some(old), Some(new)) = (delta.old_file().path(), delta.new_file().path()) else { continue };
-            renames.push((old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned()));
+        for delta in diff
+            .deltas()
+            .filter(|delta| delta.status() == git2::Delta::Renamed)
+        {
+            let (Some(old), Some(new)) = (delta.old_file().path(), delta.new_file().path()) else {
+                continue;
+            };
+            renames.push((
+                old.to_string_lossy().into_owned(),
+                new.to_string_lossy().into_owned(),
+            ));
         }
     }
     renames.sort();
@@ -548,7 +680,11 @@ struct HistoryTraversal<'repo> {
 }
 
 impl<'repo> HistoryTraversal<'repo> {
-    fn new(repository: &'repo git2::Repository, generation: u64, session: u64) -> Result<Self, git2::Error> {
+    fn new(
+        repository: &'repo git2::Repository,
+        generation: u64,
+        session: u64,
+    ) -> Result<Self, git2::Error> {
         let mut decorations = HashMap::<git2::Oid, Vec<String>>::new();
         let mut tips = Vec::new();
         for reference in repository.references()? {
@@ -560,7 +696,9 @@ impl<'repo> HistoryTraversal<'repo> {
             {
                 continue;
             }
-            let Ok(commit) = reference.peel_to_commit() else { continue };
+            let Ok(commit) = reference.peel_to_commit() else {
+                continue;
+            };
             let target = commit.id();
             tips.push(target);
             if let Ok(name) = reference.shorthand() {
@@ -592,7 +730,11 @@ impl<'repo> HistoryTraversal<'repo> {
         })
     }
 
-    fn page(&mut self, generation: u64, cursor: Option<HistoryCursor>) -> Result<HistoryPage, git2::Error> {
+    fn page(
+        &mut self,
+        generation: u64,
+        cursor: Option<HistoryCursor>,
+    ) -> Result<HistoryPage, git2::Error> {
         let expected = (self.offset > 0).then_some(HistoryCursor {
             session: self.session,
             offset: self.offset,
@@ -618,27 +760,45 @@ impl<'repo> HistoryTraversal<'repo> {
             let tree = commit.tree()?;
             let parent_tree = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
             let diff = repository.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
-            let files = diff.deltas().filter_map(|delta| {
-                let path = delta.new_file().path().or_else(|| delta.old_file().path())?;
-                let status = match delta.status() {
-                    git2::Delta::Added => 'A',
-                    git2::Delta::Deleted => 'D',
-                    git2::Delta::Renamed => 'R',
-                    _ => 'M',
-                };
-                Some(HistoryFile { path: path.to_string_lossy().into_owned(), status })
-            }).collect();
+            let files = diff
+                .deltas()
+                .filter_map(|delta| {
+                    let path = delta
+                        .new_file()
+                        .path()
+                        .or_else(|| delta.old_file().path())?;
+                    let status = match delta.status() {
+                        git2::Delta::Added => 'A',
+                        git2::Delta::Deleted => 'D',
+                        git2::Delta::Renamed => 'R',
+                        _ => 'M',
+                    };
+                    Some(HistoryFile {
+                        path: path.to_string_lossy().into_owned(),
+                        status,
+                    })
+                })
+                .collect();
             let author = commit.author();
             entries.push(HistoryEntry {
                 id: commit.id().to_string(),
                 parents: commit.parent_ids().map(|id| id.to_string()).collect(),
-                subject: commit.summary().ok().flatten().unwrap_or("<no subject>").to_owned(),
+                subject: commit
+                    .summary()
+                    .ok()
+                    .flatten()
+                    .unwrap_or("<no subject>")
+                    .to_owned(),
                 message: commit.message().ok().unwrap_or_default().trim().to_owned(),
                 author: author.name().unwrap_or("<unknown>").to_owned(),
                 email: author.email().unwrap_or("<unknown>").to_owned(),
                 time: commit.time().seconds(),
                 time_offset_minutes: commit.time().offset_minutes(),
-                decorations: self.decorations.get(&commit.id()).cloned().unwrap_or_default(),
+                decorations: self
+                    .decorations
+                    .get(&commit.id())
+                    .cloned()
+                    .unwrap_or_default(),
                 files,
             });
         }
@@ -665,13 +825,21 @@ fn search_history(repo: &RepoPath, generation: u64, query: String) -> Completion
         for reference in repository.references()? {
             let reference = reference?;
             let Ok(name) = reference.name() else { continue };
-            if !name.starts_with("refs/heads/") && !name.starts_with("refs/remotes/") && !name.starts_with("refs/tags/") {
+            if !name.starts_with("refs/heads/")
+                && !name.starts_with("refs/remotes/")
+                && !name.starts_with("refs/tags/")
+            {
                 continue;
             }
-            let Ok(commit) = reference.peel_to_commit() else { continue };
+            let Ok(commit) = reference.peel_to_commit() else {
+                continue;
+            };
             walk.push(commit.id())?;
             if let Ok(name) = reference.shorthand() {
-                decorations.entry(commit.id()).or_default().push(name.to_owned());
+                decorations
+                    .entry(commit.id())
+                    .or_default()
+                    .push(name.to_owned());
             }
         }
         let mut ids = Vec::new();
@@ -686,8 +854,12 @@ fn search_history(repo: &RepoPath, generation: u64, query: String) -> Completion
                 commit.summary().ok().flatten().unwrap_or_default(),
                 author.name().unwrap_or_default(),
                 author.email().unwrap_or_default(),
-                decorations.get(&id).map(|items| items.join(" ")).unwrap_or_default(),
-            ).to_lowercase();
+                decorations
+                    .get(&id)
+                    .map(|items| items.join(" "))
+                    .unwrap_or_default(),
+            )
+            .to_lowercase();
             if haystack.contains(&needle) {
                 ids.push(id.to_string());
             }
@@ -706,9 +878,15 @@ fn load_branches(repo: &RepoPath, generation: u64) -> Completion {
         let mut entries = Vec::new();
         for local in [true, false] {
             for branch in sync::get_branches_info(repo, local)? {
-                let is_head = branch.local_details().is_some_and(|details| details.is_head);
-                let upstream = branch.local_details()
-                    .and_then(|details| details.upstream.as_ref().map(|upstream| upstream.reference.clone()));
+                let is_head = branch
+                    .local_details()
+                    .is_some_and(|details| details.is_head);
+                let upstream = branch.local_details().and_then(|details| {
+                    details
+                        .upstream
+                        .as_ref()
+                        .map(|upstream| upstream.reference.clone())
+                });
                 entries.push(BranchEntry {
                     name: branch.name,
                     reference: branch.reference,
@@ -730,21 +908,32 @@ fn load_branches(repo: &RepoPath, generation: u64) -> Completion {
 
 fn prepare_revert(repo: &RepoPath, id: &str) -> asyncgit::Result<String> {
     let repository = git2::Repository::discover(repo.gitpath())?;
-    if !repository.statuses(Some(git2::StatusOptions::new().include_untracked(true)))?.is_empty() {
-        return Err(asyncgit::Error::Generic("commit revert requires a clean index and worktree".into()));
+    if !repository
+        .statuses(Some(git2::StatusOptions::new().include_untracked(true)))?
+        .is_empty()
+    {
+        return Err(asyncgit::Error::Generic(
+            "commit revert requires a clean index and worktree".into(),
+        ));
     }
     if sync::repo_state(repo)? != sync::RepoState::Clean {
-        return Err(asyncgit::Error::Generic("finish the current repository operation before reverting".into()));
+        return Err(asyncgit::Error::Generic(
+            "finish the current repository operation before reverting".into(),
+        ));
     }
     let id = git2::Oid::from_str(id)?;
     let commit = repository.find_commit(id)?;
     if commit.parent_count() > 1 {
-        return Err(asyncgit::Error::Generic("reverting merge commits requires mainline selection".into()));
+        return Err(asyncgit::Error::Generic(
+            "reverting merge commits requires mainline selection".into(),
+        ));
     }
     let subject = commit.summary().ok().flatten().unwrap_or("<no subject>");
     sync::revert_commit(repo, CommitId::new(id))?;
     if repository.index()?.has_conflicts() {
-        return Err(asyncgit::Error::Generic("revert has conflicts; resolve them, then continue or abort the revert".into()));
+        return Err(asyncgit::Error::Generic(
+            "revert has conflicts; resolve them, then continue or abort the revert".into(),
+        ));
     }
     Ok(format!("Revert \"{subject}\"\n\nThis reverts commit {id}."))
 }
@@ -813,7 +1002,12 @@ fn mutate(repo: &RepoPath, mutation: Mutation) -> asyncgit::Result<()> {
         Mutation::Commit { kind, message } => commit(repo, kind, message, None),
         Mutation::Reword { id, message } => reword(repo, &id, &message, false),
         Mutation::CheckoutBranch { name } => sync::checkout_branch(repo, &name),
-        Mutation::CreateBranch { name, target, checkout } => create_branch(repo, &name, &target, checkout),
+        Mutation::CreateBranch {
+            name,
+            target,
+            checkout,
+            upstream,
+        } => create_branch(repo, &name, &target, checkout, upstream.as_deref()),
         Mutation::RenameBranch { reference, name } => rename_branch(repo, &reference, &name),
         Mutation::DeleteBranch { reference } => delete_branch(repo, &reference),
         Mutation::Reset { target, soft } => reset(repo, &target, soft),
@@ -821,13 +1015,37 @@ fn mutate(repo: &RepoPath, mutation: Mutation) -> asyncgit::Result<()> {
     }
 }
 
-fn create_branch(repo: &RepoPath, name: &str, target: &str, checkout: bool) -> asyncgit::Result<()> {
+fn create_branch(
+    repo: &RepoPath,
+    name: &str,
+    target: &str,
+    checkout: bool,
+    upstream: Option<&str>,
+) -> asyncgit::Result<()> {
     if !sync::validate_branch_name(name)? {
         return Err(asyncgit::Error::Generic("invalid branch name".into()));
     }
     let repository = git2::Repository::discover(repo.gitpath())?;
+    let upstream = upstream
+        .map(|reference| {
+            let reference = repository.find_reference(reference)?;
+            if !reference.is_remote() {
+                return Err(asyncgit::Error::Generic(
+                    "tracking requires a remote branch".into(),
+                ));
+            }
+            reference.shorthand().map(str::to_owned).map_err(Into::into)
+        })
+        .transpose()?;
     let commit = repository.find_commit(git2::Oid::from_str(target)?)?;
-    repository.branch(name, &commit, false)?;
+    let mut branch = repository.branch(name, &commit, false)?;
+    if let Some(upstream) = &upstream {
+        branch.set_upstream(Some(upstream)).map_err(|error| {
+            asyncgit::Error::Generic(format!(
+                "branch created, but setting upstream failed: {error}"
+            ))
+        })?;
+    }
     if checkout {
         sync::checkout_branch(repo, name).map_err(|error| {
             asyncgit::Error::Generic(format!("branch created, but checkout failed: {error}"))
@@ -841,8 +1059,13 @@ fn rename_branch(repo: &RepoPath, reference: &str, name: &str) -> asyncgit::Resu
         return Err(asyncgit::Error::Generic("invalid branch name".into()));
     }
     let repository = git2::Repository::discover(repo.gitpath())?;
-    if repository.find_branch(name, git2::BranchType::Local).is_ok() {
-        return Err(asyncgit::Error::Generic("a local branch with that name already exists".into()));
+    if repository
+        .find_branch(name, git2::BranchType::Local)
+        .is_ok()
+    {
+        return Err(asyncgit::Error::Generic(
+            "a local branch with that name already exists".into(),
+        ));
     }
     sync::rename_branch(repo, reference, name)
 }
@@ -851,39 +1074,75 @@ fn delete_branch(repo: &RepoPath, reference: &str) -> asyncgit::Result<()> {
     let repository = git2::Repository::discover(repo.gitpath())?;
     let branch = git2::Branch::wrap(repository.find_reference(reference)?);
     if branch.is_head() {
-        return Err(asyncgit::Error::Generic("cannot delete the checked-out branch".into()));
+        return Err(asyncgit::Error::Generic(
+            "cannot delete the checked-out branch".into(),
+        ));
     }
     let tip = branch.get().peel_to_commit()?.id();
-    let target = branch.upstream().ok()
+    let target = branch
+        .upstream()
+        .ok()
         .and_then(|upstream| upstream.get().peel_to_commit().ok())
         .map(|commit| commit.id())
-        .or_else(|| repository.head().ok().and_then(|head| head.peel_to_commit().ok()).map(|commit| commit.id()))
-        .ok_or_else(|| asyncgit::Error::Generic("cannot determine the safe-delete merge target".into()))?;
+        .or_else(|| {
+            repository
+                .head()
+                .ok()
+                .and_then(|head| head.peel_to_commit().ok())
+                .map(|commit| commit.id())
+        })
+        .ok_or_else(|| {
+            asyncgit::Error::Generic("cannot determine the safe-delete merge target".into())
+        })?;
     if !repository.graph_descendant_of(target, tip)? && target != tip {
-        return Err(asyncgit::Error::Generic("branch is not fully merged into its upstream or HEAD".into()));
+        return Err(asyncgit::Error::Generic(
+            "branch is not fully merged into its upstream or HEAD".into(),
+        ));
     }
     sync::delete_branch(repo, reference)
 }
 
 fn reset(repo: &RepoPath, target: &str, soft: bool) -> asyncgit::Result<()> {
     if sync::repo_state(repo)? != sync::RepoState::Clean {
-        return Err(asyncgit::Error::Generic("finish the current repository operation before resetting".into()));
+        return Err(asyncgit::Error::Generic(
+            "finish the current repository operation before resetting".into(),
+        ));
     }
     let repository = git2::Repository::discover(repo.gitpath())?;
     let head = repository.head()?;
     if !head.is_branch() {
-        return Err(asyncgit::Error::Generic("reset requires an attached local branch".into()));
+        return Err(asyncgit::Error::Generic(
+            "reset requires an attached local branch".into(),
+        ));
     }
     let head_id = head.peel_to_commit()?.id();
     let target = git2::Oid::from_str(target)?;
     if target == head_id || !repository.graph_descendant_of(head_id, target)? {
-        return Err(asyncgit::Error::Generic("reset target must be an earlier commit on the current branch".into()));
+        return Err(asyncgit::Error::Generic(
+            "reset target must be an earlier commit on the current branch".into(),
+        ));
     }
-    sync::reset_repo(repo, CommitId::new(target), if soft { git2::ResetType::Soft } else { git2::ResetType::Mixed })
+    sync::reset_repo(
+        repo,
+        CommitId::new(target),
+        if soft {
+            git2::ResetType::Soft
+        } else {
+            git2::ResetType::Mixed
+        },
+    )
 }
 
 fn abort_revert(repo: &RepoPath) -> asyncgit::Result<()> {
     let repository = git2::Repository::discover(repo.gitpath())?;
+    if !matches!(
+        repository.state(),
+        git2::RepositoryState::Revert | git2::RepositoryState::RevertSequence
+    ) {
+        return Err(asyncgit::Error::Generic(
+            "there is no active revert to abort".into(),
+        ));
+    }
     let head = repository.head()?.peel_to_commit()?;
     repository.reset(head.as_object(), git2::ResetType::Hard, None)?;
     repository.cleanup_state()?;
@@ -900,8 +1159,14 @@ fn reword(repo: &RepoPath, id: &str, message: &str, dry_run: bool) -> asyncgit::
         .map_err(|error| generic(error.to_string()))?
         .as_nanos();
     let directory = std::env::temp_dir();
-    let message_path = directory.join(format!("tuigit-git-reword-{}-{nonce}.txt", std::process::id()));
-    let editor_path = directory.join(format!("tuigit-git-reword-{}-{nonce}.sh", std::process::id()));
+    let message_path = directory.join(format!(
+        "tuigit-git-reword-{}-{nonce}.txt",
+        std::process::id()
+    ));
+    let editor_path = directory.join(format!(
+        "tuigit-git-reword-{}-{nonce}.sh",
+        std::process::id()
+    ));
     let write_result = (|| {
         std::fs::OpenOptions::new()
             .write(true)
@@ -914,7 +1179,9 @@ fn reword(repo: &RepoPath, id: &str, message: &str, dry_run: bool) -> asyncgit::
             .create_new(true)
             .mode(0o700)
             .open(&editor_path)
-            .and_then(|mut file| file.write_all(b"#!/bin/sh\ncp -- \"$TUIGIT_GIT_REWORD_MESSAGE\" \"$1\"\n"))
+            .and_then(|mut file| {
+                file.write_all(b"#!/bin/sh\ncp -- \"$TUIGIT_GIT_REWORD_MESSAGE\" \"$1\"\n")
+            })
             .map_err(|error| generic(format!("writing reword editor: {error}")))?;
 
         let mut command = std::process::Command::new("git");
@@ -926,7 +1193,8 @@ fn reword(repo: &RepoPath, id: &str, message: &str, dry_run: bool) -> asyncgit::
         if dry_run {
             command.arg("--dry-run");
         }
-        let output = command.output()
+        let output = command
+            .output()
             .map_err(|error| generic(format!("starting git history reword: {error}")))?;
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -978,7 +1246,9 @@ fn prepare_commit(repo: &RepoPath, amend: bool, completions: &Sender<Completion>
             message,
             warning,
         },
-        Err(error) => Completion::Failure(format!("opening commit editor failed: {error}")),
+        Err(error) => {
+            Completion::PrepareCommitFailed(format!("opening commit editor failed: {error}"))
+        }
     }
 }
 
@@ -1235,11 +1505,28 @@ mod tests {
     }
 
     fn history_commit(repository: &Repository, time: i64, parents: &[git2::Oid]) -> git2::Oid {
-        let tree_id = repository.treebuilder(None).expect("tree builder").write().expect("empty tree");
+        let tree_id = repository
+            .treebuilder(None)
+            .expect("tree builder")
+            .write()
+            .expect("empty tree");
         let tree = repository.find_tree(tree_id).expect("tree");
-        let signature = Signature::new("Test", "test@example.com", &git2::Time::new(time, 0)).expect("signature");
-        let parents = parents.iter().map(|id| repository.find_commit(*id).expect("parent")).collect::<Vec<_>>();
-        repository.commit(None, &signature, &signature, &format!("commit {time}"), &tree, &parents.iter().collect::<Vec<_>>()).expect("commit")
+        let signature = Signature::new("Test", "test@example.com", &git2::Time::new(time, 0))
+            .expect("signature");
+        let parents = parents
+            .iter()
+            .map(|id| repository.find_commit(*id).expect("parent"))
+            .collect::<Vec<_>>();
+        repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                &format!("commit {time}"),
+                &tree,
+                &parents.iter().collect::<Vec<_>>(),
+            )
+            .expect("commit")
     }
 
     #[test]
@@ -1255,17 +1542,27 @@ mod tests {
         let merge = history_commit(&repository, 1000, &[left, right]);
         let remote = history_commit(&repository, 1001, &[right]);
         let disconnected = history_commit(&repository, 1002, &[]);
-        repository.reference("refs/heads/main", merge, true, "fixture").expect("local branch");
-        repository.reference("refs/remotes/origin/topic", remote, true, "fixture").expect("remote branch");
-        repository.reference("refs/tags/disconnected", disconnected, true, "fixture").expect("tag");
+        repository
+            .reference("refs/heads/main", merge, true, "fixture")
+            .expect("local branch");
+        repository
+            .reference("refs/remotes/origin/topic", remote, true, "fixture")
+            .expect("remote branch");
+        repository
+            .reference("refs/tags/disconnected", disconnected, true, "fixture")
+            .expect("tag");
         repository.set_head("refs/heads/main").expect("head");
 
         let mut expected = repository.revwalk().expect("walk");
-        expected.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME).expect("sorting");
+        expected
+            .set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+            .expect("sorting");
         for id in [merge, remote, disconnected] {
             expected.push(id).expect("tip");
         }
-        let expected = expected.map(|id| id.expect("walk commit").to_string()).collect::<Vec<_>>();
+        let expected = expected
+            .map(|id| id.expect("walk commit").to_string())
+            .collect::<Vec<_>>();
         let mut traversal = HistoryTraversal::new(&repository, 7, 11).expect("traversal");
         let mut cursor = None;
         let mut entries = Vec::new();
@@ -1276,18 +1573,47 @@ mod tests {
             cursor = page.next;
             entries.extend(page.entries);
             assert_eq!(traversal.offset, entries.len());
-            if cursor.is_none() { break; }
-        }
-        assert_eq!(entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>(), expected);
-        assert_eq!(entries.len(), HISTORY_PAGE_SIZE * 2 + 5);
-        assert_eq!(entries.iter().map(|entry| &entry.id).collect::<std::collections::HashSet<_>>().len(), entries.len());
-        for (index, entry) in entries.iter().enumerate() {
-            for parent in &entry.parents {
-                assert!(entries.iter().position(|entry| &entry.id == parent).expect("parent row") > index);
+            if cursor.is_none() {
+                break;
             }
         }
-        assert!(entries.iter().any(|entry| entry.decorations.contains(&"disconnected".to_owned())));
-        assert!(entries.iter().any(|entry| entry.decorations.contains(&"origin/topic".to_owned())));
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(entries.len(), HISTORY_PAGE_SIZE * 2 + 5);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| &entry.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            entries.len()
+        );
+        for (index, entry) in entries.iter().enumerate() {
+            for parent in &entry.parents {
+                assert!(
+                    entries
+                        .iter()
+                        .position(|entry| &entry.id == parent)
+                        .expect("parent row")
+                        > index
+                );
+            }
+        }
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.decorations.contains(&"disconnected".to_owned()))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.decorations.contains(&"origin/topic".to_owned()))
+        );
         assert!(traversal.page(7, cursor).is_err());
     }
 
@@ -1304,7 +1630,9 @@ mod tests {
         for time in 0..HISTORY_PAGE_SIZE as i64 {
             parents = vec![history_commit(&repository, time, &parents)];
         }
-        repository.reference("refs/heads/main", parents[0], true, "fixture").expect("branch");
+        repository
+            .reference("refs/heads/main", parents[0], true, "fixture")
+            .expect("branch");
         let mut traversal = HistoryTraversal::new(&repository, 2, 2).expect("traversal");
         let page = traversal.page(2, None).expect("exact page");
         assert_eq!(page.entries.len(), HISTORY_PAGE_SIZE);
@@ -1319,12 +1647,24 @@ mod tests {
         for time in 0..=HISTORY_PAGE_SIZE as i64 {
             parents = vec![history_commit(&repository, time, &parents)];
         }
-        repository.reference("refs/heads/main", parents[0], true, "fixture").expect("branch");
+        repository
+            .reference("refs/heads/main", parents[0], true, "fixture")
+            .expect("branch");
         let mut traversal = HistoryTraversal::new(&repository, 3, 8).expect("traversal");
         let first = traversal.page(3, None).expect("first page");
         let cursor = first.next.expect("next cursor");
         assert!(traversal.page(2, Some(cursor)).is_err());
-        assert!(traversal.page(3, Some(HistoryCursor { session: 7, ..cursor })).is_err());
+        assert!(
+            traversal
+                .page(
+                    3,
+                    Some(HistoryCursor {
+                        session: 7,
+                        ..cursor
+                    })
+                )
+                .is_err()
+        );
         assert!(traversal.page(3, None).is_err());
         assert_eq!(traversal.offset, HISTORY_PAGE_SIZE);
         let last = traversal.page(3, Some(cursor)).expect("last page");
@@ -1333,7 +1673,10 @@ mod tests {
         assert!(traversal.page(3, Some(cursor)).is_err());
         let mut refreshed = HistoryTraversal::new(&repository, 4, 9).expect("refreshed traversal");
         assert!(refreshed.page(4, Some(cursor)).is_err());
-        assert_eq!(refreshed.page(4, None).expect("new first page").entries[0].id, first.entries[0].id);
+        assert_eq!(
+            refreshed.page(4, None).expect("new first page").entries[0].id,
+            first.entries[0].id
+        );
     }
 
     #[test]
@@ -1450,6 +1793,111 @@ mod tests {
         assert_eq!(
             fs::read_to_string(fixture.workdir().join("file.txt")).expect("read reverted line"),
             "one\ntwo\nthree\n",
+        );
+    }
+
+    #[test]
+    fn creating_remote_tracking_branch_sets_upstream_and_checks_out() {
+        let fixture = Fixture::new();
+        let head = fixture
+            .repository
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        fixture
+            .repository
+            .remote("origin", "/unused-remote")
+            .unwrap();
+        fixture
+            .repository
+            .reference("refs/remotes/origin/topic", head, true, "fixture")
+            .unwrap();
+
+        mutate(
+            &fixture.path,
+            Mutation::CreateBranch {
+                name: "topic".into(),
+                target: head.to_string(),
+                checkout: true,
+                upstream: Some("refs/remotes/origin/topic".into()),
+            },
+        )
+        .expect("create tracking branch");
+
+        let branch = fixture
+            .repository
+            .find_branch("topic", git2::BranchType::Local)
+            .unwrap();
+        assert!(branch.is_head());
+        assert_eq!(
+            branch.upstream().unwrap().get().name().unwrap(),
+            "refs/remotes/origin/topic"
+        );
+        let config = fixture.repository.config().unwrap();
+        assert_eq!(config.get_string("branch.topic.remote").unwrap(), "origin");
+        assert_eq!(
+            config.get_string("branch.topic.merge").unwrap(),
+            "refs/heads/topic"
+        );
+    }
+
+    #[test]
+    fn creating_plain_branch_does_not_set_upstream() {
+        let fixture = Fixture::new();
+        let head = fixture
+            .repository
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        create_branch(&fixture.path, "plain", &head.to_string(), false, None).unwrap();
+        let branch = fixture
+            .repository
+            .find_branch("plain", git2::BranchType::Local)
+            .unwrap();
+        assert!(!branch.is_head());
+        assert!(branch.upstream().is_err());
+    }
+
+    #[test]
+    fn missing_tracking_branch_does_not_create_local_branch() {
+        let fixture = Fixture::new();
+        let head = fixture
+            .repository
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        assert!(
+            create_branch(
+                &fixture.path,
+                "missing",
+                &head.to_string(),
+                false,
+                Some("refs/remotes/origin/missing")
+            )
+            .is_err()
+        );
+        assert!(
+            fixture
+                .repository
+                .find_branch("missing", git2::BranchType::Local)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn abort_revert_rejects_clean_state_without_discarding_edits() {
+        let fixture = Fixture::new();
+        fixture.write("preserve this edit\n");
+        assert!(abort_revert(&fixture.path).is_err());
+        assert_eq!(
+            fs::read_to_string(fixture.workdir().join("file.txt")).unwrap(),
+            "preserve this edit\n"
         );
     }
 

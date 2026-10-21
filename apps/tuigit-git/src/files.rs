@@ -1,13 +1,24 @@
 //! Read-only Files adapter. The index defines membership; content comes from the worktree.
-use std::{collections::hash_map::DefaultHasher, hash::{Hash, Hasher}, io::Read, path::{Component, Path, PathBuf}, thread};
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    io::Read,
+    path::{Component, Path, PathBuf},
+    thread,
+};
 use tuigit_highlight::{StyledSpan, SyntaxHighlighter};
 
 const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode { #[default] Source, History, Blame }
+pub enum Mode {
+    #[default]
+    Source,
+    History,
+    Blame,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -42,9 +53,22 @@ pub enum Content {
 }
 
 pub enum Completion {
-    Loaded { request: Request, paths: Vec<PathBuf>, path: Option<String>, content: Content },
-    Highlighted { request: Request, path: String, snapshot: u64, syntax: Vec<Vec<StyledSpan>> },
-    Failed { request: Request, error: String },
+    Loaded {
+        request: Request,
+        paths: Vec<PathBuf>,
+        path: Option<String>,
+        content: Content,
+    },
+    Highlighted {
+        request: Request,
+        path: String,
+        snapshot: u64,
+        syntax: Vec<Vec<StyledSpan>>,
+    },
+    Failed {
+        request: Request,
+        error: String,
+    },
 }
 
 pub struct State {
@@ -59,7 +83,6 @@ pub struct State {
     pub source_focus: bool,
     pub visual: Option<usize>,
     pub pending_g: bool,
-    pub pending_delete: bool,
     pub history_selected: usize,
     pub history_diff: Option<asyncgit::FileDiff>,
     pub history_syntax: Vec<Vec<StyledSpan>>,
@@ -69,13 +92,37 @@ pub struct State {
 
 impl State {
     pub fn new(root: PathBuf) -> Self {
-        Self { history_selected: 0, history_diff: None, history_syntax: Vec::new(), history_diff_revision: 0, history_error: None, worker: Worker::start(root), tree: Default::default(), request: Request { revision: 0, path: None, mode: Mode::Source }, path: None,
-            content: Content::Unavailable("Loading tracked files".into()), syntax: Vec::new(), selected: 0, horizontal: 0, source_focus: false, visual: None, pending_g: false, pending_delete: false }
+        Self {
+            history_selected: 0,
+            history_diff: None,
+            history_syntax: Vec::new(),
+            history_diff_revision: 0,
+            history_error: None,
+            worker: Worker::start(root),
+            tree: Default::default(),
+            request: Request {
+                revision: 0,
+                path: None,
+                mode: Mode::Source,
+            },
+            path: None,
+            content: Content::Unavailable("Loading tracked files".into()),
+            syntax: Vec::new(),
+            selected: 0,
+            horizontal: 0,
+            source_focus: false,
+            visual: None,
+            pending_g: false,
+        }
     }
 
     pub fn reload(&mut self) {
         self.request.revision = self.request.revision.wrapping_add(1);
-        self.request.path = self.tree.selected_file().map(|file| file.full_path_str().to_owned()).or_else(|| self.path.clone());
+        self.request.path = self
+            .tree
+            .selected_file()
+            .map(|file| file.full_path_str().to_owned())
+            .or_else(|| self.path.clone());
         self.history_diff_revision = self.history_diff_revision.wrapping_add(1);
         self.history_diff = None;
         self.history_syntax.clear();
@@ -116,28 +163,74 @@ impl Worker {
                 match result {
                     Ok((paths, path, content)) => {
                         let highlight = match (&path, &content) {
-                            (Some(path), Content::Source(source)) => Some((path.clone(), source.snapshot, source.text.clone())),
+                            (Some(path), Content::Source(source)) => {
+                                Some((path.clone(), source.snapshot, source.text.clone()))
+                            }
                             _ => None,
                         };
-                        if output.send(Completion::Loaded { request: request.clone(), paths, path, content }).is_err() { break; }
+                        if output
+                            .send(Completion::Loaded {
+                                request: request.clone(),
+                                paths,
+                                path,
+                                content,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                         // A newer selection takes priority over parsing an obsolete file.
-                        if !requests.is_empty() { continue; }
+                        if !requests.is_empty() {
+                            continue;
+                        }
                         if let Some((path, snapshot, text)) = highlight {
-                            let syntax = if let Some((cached_path, cached_snapshot, syntax)) = &cache
-                                && cached_path == &path && *cached_snapshot == snapshot {
+                            let syntax = if let Some((cached_path, cached_snapshot, syntax)) =
+                                &cache
+                                && cached_path == &path
+                                && *cached_snapshot == snapshot
+                            {
                                 syntax.clone()
                             } else {
-                                highlighter.as_ref().and_then(|h| h.highlight_file(Path::new(&path), &text).ok().flatten()).unwrap_or_default()
+                                highlighter
+                                    .as_ref()
+                                    .and_then(|h| {
+                                        h.highlight_file(Path::new(&path), &text).ok().flatten()
+                                    })
+                                    .unwrap_or_default()
                             };
                             cache = Some((path.clone(), snapshot, syntax.clone()));
-                            if output.send(Completion::Highlighted { request, path, snapshot, syntax }).is_err() { break; }
+                            if output
+                                .send(Completion::Highlighted {
+                                    request,
+                                    path,
+                                    snapshot,
+                                    syntax,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
-                    Err(error) => if output.send(Completion::Failed { request, error: format!("{error:#}") }).is_err() { break; },
+                    Err(error) => {
+                        if output
+                            .send(Completion::Failed {
+                                request,
+                                error: format!("{error:#}"),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         });
-        Self { sender, pending, completions }
+        Self {
+            sender,
+            pending,
+            completions,
+        }
     }
 
     pub fn request(&self, request: Request) {
@@ -148,10 +241,14 @@ impl Worker {
 }
 
 fn tracked_paths(repo: &git2::Repository) -> Result<Vec<PathBuf>> {
-    let mut paths = repo.index()?.iter().map(|entry| {
-        let path = std::str::from_utf8(&entry.path).context("tracked path is not UTF-8")?;
-        Ok(PathBuf::from(path))
-    }).collect::<Result<Vec<_>>>()?;
+    let mut paths = repo
+        .index()?
+        .iter()
+        .map(|entry| {
+            let path = std::str::from_utf8(&entry.path).context("tracked path is not UTF-8")?;
+            Ok(PathBuf::from(path))
+        })
+        .collect::<Result<Vec<_>>>()?;
     paths.sort();
     paths.dedup();
     Ok(paths)
@@ -159,38 +256,64 @@ fn tracked_paths(repo: &git2::Repository) -> Result<Vec<PathBuf>> {
 
 fn read_source(root: &Path, path: &str) -> Result<Source> {
     let relative = Path::new(path);
-    if relative.components().any(|part| !matches!(part, Component::Normal(_))) { bail!("invalid tracked path"); }
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        bail!("invalid tracked path");
+    }
     // Do not follow tracked symlinks, including directory components, outside the worktree.
     let mut full = root.to_path_buf();
     for component in relative.components() {
         full.push(component);
-        if std::fs::symlink_metadata(&full)?.file_type().is_symlink() { bail!("symlink content is unavailable"); }
+        if std::fs::symlink_metadata(&full)?.file_type().is_symlink() {
+            bail!("symlink content is unavailable");
+        }
     }
     let file = std::fs::File::open(&full)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() { bail!("not a regular source file"); }
-    if metadata.len() > SOURCE_LIMIT { bail!("source exceeds 2 MiB; file notes only"); }
+    if !metadata.is_file() {
+        bail!("not a regular source file");
+    }
+    if metadata.len() > SOURCE_LIMIT {
+        bail!("source exceeds 2 MiB; file notes only");
+    }
     let mut bytes = Vec::new();
     file.take(SOURCE_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > SOURCE_LIMIT { bail!("source exceeds 2 MiB; file notes only"); }
-    if bytes.contains(&0) { bail!("binary content; file notes only"); }
+    if bytes.len() as u64 > SOURCE_LIMIT {
+        bail!("source exceeds 2 MiB; file notes only");
+    }
+    if bytes.contains(&0) {
+        bail!("binary content; file notes only");
+    }
     let text = String::from_utf8(bytes).context("non-UTF-8 content; file notes only")?;
     let mut hash = DefaultHasher::new();
     text.hash(&mut hash);
-    Ok(Source { lines: text.lines().map(str::to_owned).collect(), text, snapshot: hash.finish() })
+    Ok(Source {
+        lines: text.lines().map(str::to_owned).collect(),
+        text,
+        snapshot: hash.finish(),
+    })
 }
 
 fn load(root: &Path, request: &Request) -> Result<(Vec<PathBuf>, Option<String>, Content)> {
     let repo = git2::Repository::discover(root)?;
     let paths = tracked_paths(&repo)?;
-    let path = request.path.as_ref().filter(|path| paths.binary_search(&PathBuf::from(path)).is_ok())
-        .cloned().or_else(|| paths.first().map(|p| p.to_string_lossy().into_owned()));
-    let Some(selected) = &path else { return Ok((paths, None, Content::Unavailable("No tracked files".into()))); };
+    let path = request
+        .path
+        .as_ref()
+        .filter(|path| paths.binary_search(&PathBuf::from(path)).is_ok())
+        .cloned()
+        .or_else(|| paths.first().map(|p| p.to_string_lossy().into_owned()));
+    let Some(selected) = &path else {
+        return Ok((paths, None, Content::Unavailable("No tracked files".into())));
+    };
     let content = match request.mode {
         Mode::Source => read_source(root, selected).map(Content::Source),
         Mode::History => file_history(&repo, selected).map(Content::History),
         Mode::Blame => blame(&repo, root, selected).map(Content::Blame),
-    }.unwrap_or_else(|error| Content::Unavailable(format!("{error:#}")));
+    }
+    .unwrap_or_else(|error| Content::Unavailable(format!("{error:#}")));
     Ok((paths, path, content))
 }
 
@@ -203,7 +326,9 @@ fn file_history(repo: &git2::Repository, path: &str) -> Result<Vec<FileCommit>> 
         let commit = repo.find_commit(id?)?;
         let tree = commit.tree()?;
         let current = tree.get_path(Path::new(path)).ok().map(|e| e.id());
-        let changed = if commit.parent_count() == 0 { current.is_some() } else {
+        let changed = if commit.parent_count() == 0 {
+            current.is_some()
+        } else {
             let parent = commit.parent(0)?.tree()?;
             current != parent.get_path(Path::new(path)).ok().map(|e| e.id())
         };
@@ -223,14 +348,27 @@ fn blame(repo: &git2::Repository, root: &Path, path: &str) -> Result<Vec<BlameLi
     let base = repo.blame_file(Path::new(path), None)?;
     let buffer = source.text.clone();
     let blame = base.blame_buffer(buffer.as_bytes())?;
-    Ok(source.lines.into_iter().enumerate().map(|(index, text)| {
-        let hunk = blame.get_line(index + 1);
-        BlameLine {
-            commit: hunk.as_ref().map(|h| h.final_commit_id()).unwrap_or(git2::Oid::ZERO_SHA1),
-            author: hunk.and_then(|h| h.final_signature().map(|s| s.name().unwrap_or("?").to_owned())).unwrap_or_default(),
-            text,
-        }
-    }).collect())
+    Ok(source
+        .lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let hunk = blame.get_line(index + 1);
+            BlameLine {
+                commit: hunk
+                    .as_ref()
+                    .map(|h| h.final_commit_id())
+                    .unwrap_or(git2::Oid::ZERO_SHA1),
+                author: hunk
+                    .and_then(|h| {
+                        h.final_signature()
+                            .map(|s| s.name().unwrap_or("?").to_owned())
+                    })
+                    .unwrap_or_default(),
+                text,
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -246,11 +384,27 @@ mod tests {
         index.write().unwrap();
         std::fs::write(dir.path().join("tracked"), "edited\n").unwrap();
         std::fs::write(dir.path().join("untracked"), "ignore").unwrap();
-        let (paths, _, content) = load(dir.path(), &Request { revision: 1, path: None, mode: Mode::Source }).unwrap();
+        let (paths, _, content) = load(
+            dir.path(),
+            &Request {
+                revision: 1,
+                path: None,
+                mode: Mode::Source,
+            },
+        )
+        .unwrap();
         assert_eq!(paths, vec![PathBuf::from("tracked")]);
         assert!(matches!(content, Content::Source(source) if source.lines == ["edited"]));
         std::fs::remove_file(dir.path().join("tracked")).unwrap();
-        let (paths, _, content) = load(dir.path(), &Request { revision: 2, path: None, mode: Mode::Source }).unwrap();
+        let (paths, _, content) = load(
+            dir.path(),
+            &Request {
+                revision: 2,
+                path: None,
+                mode: Mode::Source,
+            },
+        )
+        .unwrap();
         assert_eq!(paths.len(), 1);
         assert!(matches!(content, Content::Unavailable(_)));
     }
@@ -266,14 +420,18 @@ mod tests {
         let tree_id = index.write_tree().unwrap();
         let tree = repo.find_tree(tree_id).unwrap();
         let signature = git2::Signature::now("Author", "a@example.com").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[]).unwrap();
+        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .unwrap();
         assert_eq!(file_history(&repo, "a").unwrap().len(), 1);
         assert!(!blame(&repo, dir.path(), "a").unwrap()[0].commit.is_zero());
         std::fs::write(dir.path().join("a"), "edited\n").unwrap();
         let lines = blame(&repo, dir.path(), "a").unwrap();
         assert!(lines[0].commit.is_zero());
         assert_eq!(lines[0].text, "edited");
-        assert_eq!(std::fs::read_to_string(dir.path().join("a")).unwrap(), "edited\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a")).unwrap(),
+            "edited\n"
+        );
     }
 
     #[test]
@@ -281,10 +439,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("binary"), b"a\0b").unwrap();
         assert!(read_source(dir.path(), "binary").is_err());
-        std::fs::File::create(dir.path().join("large")).unwrap().set_len(SOURCE_LIMIT + 1).unwrap();
+        std::fs::File::create(dir.path().join("large"))
+            .unwrap()
+            .set_len(SOURCE_LIMIT + 1)
+            .unwrap();
         assert!(read_source(dir.path(), "large").is_err());
         assert!(read_source(dir.path(), "../outside").is_err());
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             std::os::unix::fs::symlink("binary", dir.path().join("link")).unwrap();
             assert!(read_source(dir.path(), "link").is_err());
         }

@@ -44,7 +44,8 @@ impl Runtime {
             .find(|path| path.exists())
     }
 
-    pub fn languages_path(&self) -> Option<PathBuf> {
+    pub fn languages_path(&self, user_languages: Option<&Path>) -> Option<PathBuf> {
+        let user_languages = user_languages.and_then(|path| path.canonicalize().ok());
         self.roots
             .iter()
             .filter_map(|root| {
@@ -53,7 +54,13 @@ impl Runtime {
                     .parent()
                     .map(|parent| parent.join("languages.toml"))
             })
-            .find(|path| path.is_file())
+            // User overrides are not a standalone language registry.
+            .find(|path| {
+                path.is_file()
+                    && !user_languages
+                        .as_ref()
+                        .is_some_and(|user| path.canonicalize().ok().as_ref() == Some(user))
+            })
     }
 
     pub fn load_grammar(&self, name: &str) -> Result<Grammar> {
@@ -109,9 +116,56 @@ mod tests {
             "first"
         );
         assert_eq!(
-            runtime.languages_path().unwrap(),
+            runtime.languages_path(None).unwrap(),
             base.join("real/languages.toml")
         );
         drop(temp);
+    }
+
+    #[test]
+    fn user_overrides_do_not_shadow_the_full_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home/helix");
+        let installed = temp.path().join("installed");
+        fs::create_dir_all(home.join("runtime/queries")).unwrap();
+        fs::create_dir_all(installed.join("runtime")).unwrap();
+        let user = home.join("languages.toml");
+        let registry = installed.join("languages.toml");
+        fs::write(&user, "[[language]]\nname = \"typescript\"\n").unwrap();
+        fs::write(
+            &registry,
+            "[[language]]\nname = \"rust\"\nfile-types = [\"rs\"]\n",
+        )
+        .unwrap();
+        fs::write(home.join("runtime/queries/hit"), "user query").unwrap();
+        let runtime = Runtime {
+            roots: vec![home.join("runtime"), installed.join("runtime")],
+        };
+
+        assert_eq!(runtime.languages_path(Some(&user)), Some(registry));
+        assert_eq!(
+            runtime.find_file(Path::new("queries/hit")),
+            Some(home.join("runtime/queries/hit"))
+        );
+
+        let user_link = temp.path().join("user-languages.toml");
+        symlink(&user, &user_link).unwrap();
+        assert_eq!(
+            runtime.languages_path(Some(&user_link)),
+            runtime.languages_path(Some(&user))
+        );
+    }
+
+    #[test]
+    fn user_overrides_alone_are_not_a_base_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir(temp.path().join("runtime")).unwrap();
+        let user = temp.path().join("languages.toml");
+        fs::write(&user, "[[language]]\nname = \"typescript\"\n").unwrap();
+        let runtime = Runtime {
+            roots: vec![temp.path().join("runtime")],
+        };
+
+        assert_eq!(runtime.languages_path(Some(&user)), None);
     }
 }

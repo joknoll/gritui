@@ -92,7 +92,9 @@ impl EventSink {
                 Err(TrySendError::Full(_)) => unreachable!("failure event changed variant"),
             }
         }
-        let Some(event) = self.pending_scope.event() else { return };
+        let Some(event) = self.pending_scope.event() else {
+            return;
+        };
         match self.sender.try_send(event) {
             Ok(()) => self.pending_scope = RefreshScope::None,
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
@@ -111,7 +113,11 @@ impl RepositoryWatcher {
         let (events_tx, events) = bounded(EVENT_CAPACITY);
         let (stop, stop_rx) = bounded(1);
         let thread = thread::spawn(move || run(root, events_tx, stop_rx));
-        Self { events, stop, thread: Some(thread) }
+        Self {
+            events,
+            stop,
+            thread: Some(thread),
+        }
     }
 }
 
@@ -132,9 +138,15 @@ impl Drop for RepositoryWatcher {
 
 fn run(root: PathBuf, events: Sender<RepositoryEvent>, stop: Receiver<()>) {
     let (raw_tx, raw_rx) = unbounded();
-    let mut sink = EventSink { sender: events, pending_scope: RefreshScope::None, pending_failure: None };
+    let mut sink = EventSink {
+        sender: events,
+        pending_scope: RefreshScope::None,
+        pending_failure: None,
+    };
     let mut watcher = match RecommendedWatcher::new(
-        move |event: notify::Result<Event>| { let _ = raw_tx.send(event); },
+        move |event: notify::Result<Event>| {
+            let _ = raw_tx.send(event);
+        },
         Config::default(),
     ) {
         Ok(watcher) => watcher,
@@ -211,9 +223,15 @@ fn collect_batch(
     outcome
 }
 
-fn classify_result(result: notify::Result<Event>, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
+fn classify_result(
+    result: notify::Result<Event>,
+    git_dir: &Path,
+    common_dir: &Path,
+) -> BatchOutcome {
     match result {
-        Ok(event) if !matches!(event.kind, EventKind::Access(_)) => classify(&event, git_dir, common_dir),
+        Ok(event) if !matches!(event.kind, EventKind::Access(_)) => {
+            classify(&event, git_dir, common_dir)
+        }
         Ok(_) => BatchOutcome::default(),
         Err(error) => BatchOutcome {
             scope: RefreshScope::History,
@@ -310,12 +328,18 @@ fn metadata_watches(git_dir: &Path, common_dir: &Path) -> HashSet<WatchSpec> {
     let mut watches = HashSet::new();
     for path in [git_dir, common_dir] {
         if path.is_dir() {
-            watches.insert(WatchSpec { path: path.to_path_buf(), mode: RecursiveMode::NonRecursive });
+            watches.insert(WatchSpec {
+                path: path.to_path_buf(),
+                mode: RecursiveMode::NonRecursive,
+            });
         }
     }
     for path in [git_dir.join("refs"), common_dir.join("refs")] {
         if path.is_dir() {
-            watches.insert(WatchSpec { path, mode: RecursiveMode::Recursive });
+            watches.insert(WatchSpec {
+                path,
+                mode: RecursiveMode::Recursive,
+            });
         }
     }
     watches
@@ -364,9 +388,16 @@ fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
             outcome.rebuild = true;
             RefreshScope::Status
         } else if path.starts_with(git_dir) || path.starts_with(common_dir) {
-            let relative = path.strip_prefix(common_dir).or_else(|_| path.strip_prefix(git_dir)).ok();
+            let relative = path
+                .strip_prefix(common_dir)
+                .or_else(|_| path.strip_prefix(git_dir))
+                .ok();
             if path == &git_dir.join("HEAD")
-                || relative.is_some_and(|path| path == Path::new("HEAD") || path == Path::new("packed-refs") || path.starts_with("refs"))
+                || relative.is_some_and(|path| {
+                    path == Path::new("HEAD")
+                        || path == Path::new("packed-refs")
+                        || path.starts_with("refs")
+                })
             {
                 RefreshScope::History
             } else {
@@ -401,7 +432,10 @@ mod tests {
         let watches = metadata_watches(&git_dir, &git_dir);
 
         assert_eq!(watches.len(), 2);
-        assert!(watches.contains(&WatchSpec { path: git_dir, mode: RecursiveMode::NonRecursive }));
+        assert!(watches.contains(&WatchSpec {
+            path: git_dir,
+            mode: RecursiveMode::NonRecursive
+        }));
     }
 
     #[test]
@@ -417,8 +451,12 @@ mod tests {
         std::fs::write(root.join("scratch/deep/file"), "").expect("untracked file");
         std::fs::write(root.join("node_modules/package/file"), "").expect("ignored file");
         let mut index = repository.index().expect("index");
-        index.add_path(Path::new(".gitignore")).expect("track ignore file");
-        index.add_path(Path::new("src/lib.rs")).expect("track source file");
+        index
+            .add_path(Path::new(".gitignore"))
+            .expect("track ignore file");
+        index
+            .add_path(Path::new("src/lib.rs"))
+            .expect("track source file");
         index.write().expect("write index");
 
         let mut watches = HashSet::new();
@@ -430,6 +468,10 @@ mod tests {
                 mode: RecursiveMode::NonRecursive,
             }));
         }
-        assert!(!watches.iter().any(|watch| watch.path.starts_with(root.join("node_modules"))));
+        assert!(
+            !watches
+                .iter()
+                .any(|watch| watch.path.starts_with(root.join("node_modules")))
+        );
     }
 }
