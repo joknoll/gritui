@@ -24,6 +24,7 @@ pub fn reset_workdir(repo_path: &RepoPath, path: &str) -> Result<()> {
         .update_index(true) // windows: needs this to be true WTF?!
         .remove_untracked(true)
         .force()
+        .disable_pathspec_match(true)
         .path(path);
 
     repo.checkout_index(None, Some(&mut checkout_opts))?;
@@ -124,6 +125,30 @@ mod tests {
         debug_cmd_print(repo_path, "git status");
 
         assert_eq!(get_statuses(repo_path), (0, 1));
+    }
+
+    #[test]
+    fn discarding_a_literal_path_does_not_match_another_file() {
+        let (dir, _) = repo_init().unwrap();
+        let repo_path = RepoPath::Path(dir.path().to_path_buf());
+        for path in ["[a].txt", "a.txt"] {
+            fs::write(dir.path().join(path), "original\n").unwrap();
+            stage_add_file(&repo_path, Path::new(path)).unwrap();
+        }
+        commit::commit(&repo_path, "literal paths").unwrap();
+        for path in ["[a].txt", "a.txt"] {
+            fs::write(dir.path().join(path), "edited\n").unwrap();
+        }
+
+        reset_workdir(&repo_path, "[a].txt").unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("[a].txt")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "edited\n"
+        );
     }
 
     #[test]
