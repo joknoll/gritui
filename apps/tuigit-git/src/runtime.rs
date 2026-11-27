@@ -11,6 +11,7 @@ use crossterm::event::{self, Event, KeyEventKind};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
     io::Write,
+    num::NonZeroUsize,
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
@@ -64,8 +65,10 @@ pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
 
     while !app.quit {
         let mut dirty = runtime.receive_input(app, &pump)?;
-        dirty |= runtime.drain_background(app)?;
-        dirty |= runtime.dispatch(app, Message::Tick)?;
+        if !app.quit && matches!(runtime.clipboard_phase, ClipboardPhase::Idle) {
+            dirty |= runtime.drain_background(app)?;
+            dirty |= runtime.dispatch(app, Message::Tick)?;
+        }
         if std::mem::take(&mut runtime.editor_returned) {
             tui.terminal.clear().context(RuntimeError::Terminal(
                 "clearing terminal after external editor",
@@ -89,7 +92,19 @@ pub(crate) struct Runtime {
     editor_returned: bool,
     clipboard: Sender<ClipboardJob>,
     clipboard_replies: Receiver<ExternalReply>,
-    clipboard_pending: bool,
+    clipboard_phase: ClipboardPhase,
+}
+
+enum ClipboardPhase {
+    Idle,
+    Copying,
+    Replay(NonZeroUsize),
+}
+
+impl ClipboardPhase {
+    fn replay(count: usize) -> Self {
+        NonZeroUsize::new(count).map_or(Self::Idle, Self::Replay)
+    }
 }
 
 struct ClipboardJob {
@@ -125,30 +140,49 @@ impl Runtime {
             editor_returned: false,
             clipboard,
             clipboard_replies,
-            clipboard_pending: false,
+            clipboard_phase: ClipboardPhase::Idle,
         }
     }
 
     fn receive_input(&mut self, app: &mut App, pump: &InputPump) -> RuntimeResult<bool> {
-        // A queued quit or edit applies after export, as it did when copy blocked the loop.
-        if self.clipboard_pending {
-            return self.receive_clipboard(app, POLL_INTERVAL);
-        }
-        let first = match pump.events.recv_timeout(POLL_INTERVAL) {
-            Ok(first) => first,
-            Err(RecvTimeoutError::Timeout) => return Ok(false),
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(Report::new(RuntimeError::Disconnected));
+        let mut changed = false;
+        let queued = match self.clipboard_phase {
+            ClipboardPhase::Copying => {
+                changed = self.receive_clipboard(app, POLL_INTERVAL)?;
+                if matches!(self.clipboard_phase, ClipboardPhase::Copying) {
+                    return Ok(changed);
+                }
+                // Replay the bounded queue snapshot before a background reply can retarget a key.
+                let count = pump.events.len();
+                self.clipboard_phase = ClipboardPhase::replay(count);
+                count
+            }
+            ClipboardPhase::Replay(remaining) => remaining.get(),
+            ClipboardPhase::Idle => {
+                let first = match pump.events.recv_timeout(POLL_INTERVAL) {
+                    Ok(first) => first,
+                    Err(RecvTimeoutError::Timeout) => return Ok(false),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Err(Report::new(RuntimeError::Disconnected));
+                    }
+                };
+                changed = self.handle_pump_event(app, first)?;
+                INPUT_BATCH - 1
             }
         };
-        let mut changed = self.handle_pump_event(app, first)?;
-        for _ in 1..INPUT_BATCH {
-            if app.quit || self.clipboard_pending || self.editor_returned {
+        for _ in 0..queued {
+            if app.quit
+                || self.editor_returned
+                || matches!(self.clipboard_phase, ClipboardPhase::Copying)
+            {
                 break;
             }
             let Ok(next) = pump.events.try_recv() else {
                 break;
             };
+            if let ClipboardPhase::Replay(remaining) = self.clipboard_phase {
+                self.clipboard_phase = ClipboardPhase::replay(remaining.get() - 1);
+            }
             changed |= self.handle_pump_event(app, next)?;
         }
         Ok(changed)
@@ -161,7 +195,7 @@ impl Runtime {
     ) -> RuntimeResult<bool> {
         match self.clipboard_replies.recv_timeout(timeout) {
             Ok(reply) => {
-                self.clipboard_pending = false;
+                self.clipboard_phase = ClipboardPhase::Idle;
                 self.dispatch(app, Message::External(reply))
             }
             Err(RecvTimeoutError::Timeout) => Ok(false),
@@ -260,7 +294,7 @@ impl Runtime {
                         draft,
                     }) {
                         Ok(()) => {
-                            self.clipboard_pending = true;
+                            self.clipboard_phase = ClipboardPhase::Copying;
                             continue;
                         }
                         Err(error) => ExternalReply::ReviewCopied {
