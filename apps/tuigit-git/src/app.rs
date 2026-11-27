@@ -4,7 +4,7 @@ use asyncgit::{
 };
 use crossbeam_channel::TryRecvError;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use filetreelist::{FileTree, MoveSelection};
+use crate::file_tree::{FileTree, MoveSelection};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -2778,7 +2778,7 @@ impl App {
         let visual = tree
             .visual_selection()
             .copied()
-            .unwrap_or(filetreelist::VisualSelection { count: 0, index: 0 });
+            .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
         let start = viewport_start(visual.index, visual.count, height);
         let lines = tree
             .iterate(start, height)

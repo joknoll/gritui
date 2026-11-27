@@ -1,4 +1,4 @@
-use crate::error::Result;
+use super::error::Result;
 use std::path::{Path, PathBuf};
 
 /// holds the information shared among all `FileTreeItem` in a `FileTree`

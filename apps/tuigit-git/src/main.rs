@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod file_tree;
 mod files;
 mod history_graph;
 mod repository;

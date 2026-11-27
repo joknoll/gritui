@@ -73,7 +73,7 @@ pub enum Completion {
 
 pub struct State {
     pub worker: Worker,
-    pub tree: filetreelist::FileTree,
+    pub tree: crate::file_tree::FileTree,
     pub request: Request,
     pub path: Option<String>,
     pub content: Content,

@@ -1,4 +1,4 @@
-use crate::{error::Result, filetreeitems::FileTreeItems, FileTreeItem, TreeItemInfo};
+use super::{error::Result, filetreeitems::FileTreeItems, FileTreeItem, TreeItemInfo};
 use std::{cell::Cell, collections::BTreeSet, path::Path};
 
 ///
@@ -322,7 +322,7 @@ impl FileTree {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod test {
-	use crate::{FileTree, MoveSelection};
+	use super::{FileTree, MoveSelection};
 	use std::{collections::BTreeSet, path::Path};
 
 	#[test]

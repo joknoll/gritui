@@ -383,7 +383,7 @@ impl App {
             .history_tree
             .visual_selection()
             .copied()
-            .unwrap_or(filetreelist::VisualSelection { count: 0, index: 0 });
+            .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
         let start = viewport_start(visual.index, visual.count, height);
         let entry = self.history.get(self.history_selected);
         let lines = self

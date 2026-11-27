@@ -31,7 +31,7 @@ impl App {
                         .filter(|path| !path.as_os_str().is_empty())
                         .map(|path| path.to_string_lossy().into_owned())
                         .collect::<std::collections::BTreeSet<_>>();
-                    filetreelist::FileTree::new(&refs, &folders.iter().collect())
+                    crate::file_tree::FileTree::new(&refs, &folders.iter().collect())
                         .map(|tree| self.files.tree = tree)
                 } else {
                     self.files.tree.update(&refs)
@@ -519,7 +519,7 @@ impl App {
             .tree
             .visual_selection()
             .copied()
-            .unwrap_or(filetreelist::VisualSelection { count: 0, index: 0 });
+            .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
         let rows = self
             .files
             .tree

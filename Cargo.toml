@@ -5,7 +5,6 @@ members = [
   "apps/tuigit-git",
   "crates/tuigit-highlight",
   "crates/asyncgit",
-  "crates/filetreelist",
   "crates/git2-hooks",
   "crates/git2-testing",
   "crates/invalidstring",
@@ -31,7 +30,6 @@ color-eyre = "0.6"
 crossbeam-channel = "0.5"
 crossterm = "0.29"
 dirs = "6"
-filetreelist = { path = "crates/filetreelist" }
 git2 = "0.21"
 gix = { version = "0.81", default-features = false, features = ["sha1", "revision"] }
 notify = "8"

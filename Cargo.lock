@@ -824,13 +824,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filetreelist"
-version = "0.6.0"
-dependencies = [
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4572,13 +4565,13 @@ dependencies = [
  "crossbeam-channel",
  "crossterm",
  "dirs",
- "filetreelist",
  "git2",
  "notify",
  "ratatui",
  "serde",
  "similar",
  "tempfile",
+ "thiserror 2.0.20",
  "toml",
  "tuigit-highlight",
  "unicode-width",
