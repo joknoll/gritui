@@ -377,11 +377,9 @@ impl App {
             return true;
         }
         if key.code == KeyCode::Enter {
-            let input = self
-                .history
-                .input
-                .take()
-                .expect("history input checked above");
+            let Some(input) = self.history.input.take() else {
+                return false;
+            };
             let value = input.value.trim().to_owned();
             match input.kind {
                 HistoryInputKind::Search => self.update_history_search(value),
@@ -408,36 +406,29 @@ impl App {
             }
             return true;
         }
-        let mut changed = false;
-        if let Some(input) = &mut self.history.input {
-            match key.code {
-                KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    input.value.push(character);
-                    changed = true;
-                }
-                KeyCode::Backspace => {
-                    input.value.pop();
-                    changed = true;
-                }
-                _ => return false,
+        let Some(input) = &mut self.history.input else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                input.value.push(character);
             }
+            KeyCode::Backspace => {
+                input.value.pop();
+            }
+            _ => return false,
         }
-        if changed {
-            let input = self
-                .history
-                .input
-                .as_ref()
-                .expect("history input checked above");
-            let kind = input.kind.clone();
-            let value = input.value.clone();
-            match kind {
-                HistoryInputKind::Search => self.update_history_search(value),
-                HistoryInputKind::BranchSearch => {
-                    self.history.branch_query.clone_from(&value);
-                    self.select_branch_query(&value);
-                }
-                _ => {}
+        match &input.kind {
+            HistoryInputKind::Search => {
+                let query = input.value.clone();
+                self.update_history_search(query);
             }
+            HistoryInputKind::BranchSearch => {
+                let query = input.value.clone();
+                self.history.branch_query.clone_from(&query);
+                self.select_branch_query(&query);
+            }
+            _ => {}
         }
         true
     }

@@ -489,7 +489,7 @@ fn run_worker(
                         .context(RepositoryError::Operation("loading commit diff"))
                     })
                     .attach_with(|| format!("{id}:{path}"));
-                if let Ok(diff) = result {
+                let highlight = result.as_ref().ok().map(|diff| {
                     let target = if file_history_diff {
                         SyntaxTarget::FileHistory {
                             generation,
@@ -503,47 +503,35 @@ fn run_worker(
                             path: path.clone(),
                         }
                     };
-                    let completion = if file_history_diff {
-                        Completion::FileHistoryDiff {
-                            generation,
-                            id,
-                            path: path.clone(),
-                            result: Ok(diff.clone()),
-                        }
-                    } else {
-                        Completion::HistoryDiff {
-                            generation,
-                            id,
-                            path: path.clone(),
-                            result: Ok(diff.clone()),
-                        }
-                    };
-                    if completions.send(completion).is_err() {
-                        break;
+                    HighlightJob {
+                        target,
+                        path: path.clone(),
+                        diff: diff.clone(),
                     }
-                    submit_highlight(
-                        highlight_jobs,
-                        highlight_rx,
-                        HighlightJob { target, path, diff },
-                    );
-                    continue;
-                }
-                let error = result.expect_err("successful diff handled above");
-                if file_history_diff {
+                });
+                let reply = if file_history_diff {
                     Completion::FileHistoryDiff {
                         generation,
                         id,
                         path,
-                        result: Err(error),
+                        result,
                     }
                 } else {
                     Completion::HistoryDiff {
                         generation,
                         id,
                         path,
-                        result: Err(error),
+                        result,
                     }
+                };
+                if let Some(highlight) = highlight {
+                    if completions.send(reply).is_err() {
+                        break;
+                    }
+                    submit_highlight(highlight_jobs, highlight_rx, highlight);
+                    continue;
                 }
+                reply
             }
             Command::Diff { generation, key } => match load_diff(repo, &key) {
                 Ok(diff) => {

@@ -228,8 +228,8 @@ impl Review {
             let Some(anchor) = &mut note.anchor else {
                 continue;
             };
-            let mut matches = Vec::new();
-            if let Some((lines, _)) = source {
+            let mut matched = None;
+            if let Some((lines, snapshot)) = source {
                 let excerpt = anchor.excerpt.split('\n').collect::<Vec<_>>();
                 for (start, window) in lines.windows(excerpt.len()).enumerate() {
                     if window
@@ -244,23 +244,23 @@ impl Review {
                             .as_ref()
                             .is_none_or(|text| lines.get(start + excerpt.len()) == Some(text))
                     {
-                        matches.push(start);
-                        if matches.len() > 1 {
+                        if matched.is_some() {
+                            matched = None;
                             break;
                         }
+                        matched = Some((start, snapshot));
                     }
                 }
             }
-            let stale = matches.len() != 1;
-            if !stale {
+            if let Some((start, snapshot)) = matched {
                 let width = anchor.end - anchor.start;
-                anchor.start = u32::try_from(matches[0].saturating_add(1)).unwrap_or(u32::MAX);
+                anchor.start = u32::try_from(start.saturating_add(1)).unwrap_or(u32::MAX);
                 anchor.end = anchor.start.saturating_add(width);
-                anchor.snapshot = source.expect("matched available source").1;
+                anchor.snapshot = snapshot;
                 *range = Some((anchor.start, anchor.end));
             }
-            anchor.stale = stale;
-            note.stale = stale;
+            anchor.stale = matched.is_none();
+            note.stale = anchor.stale;
         }
     }
 

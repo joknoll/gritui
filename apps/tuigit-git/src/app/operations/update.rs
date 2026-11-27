@@ -46,7 +46,9 @@ impl App {
         if matches!(key.code, KeyCode::Char('d' | 's'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
-            let editor = self.editor.as_ref().expect("editor checked above");
+            let Some(editor) = &self.editor else {
+                return false;
+            };
             if editor.message.trim().is_empty() {
                 self.message = Some("commit message is empty".into());
             } else {
@@ -57,7 +59,9 @@ impl App {
             }
             return true;
         }
-        let editor = self.editor.as_mut().expect("editor checked above");
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
         match key.code {
             KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 editor.message.push(character);
@@ -90,10 +94,9 @@ impl App {
                     );
                     return true;
                 }
-                let confirmation = self
-                    .confirmation
-                    .take()
-                    .expect("confirmation checked above");
+                let Some(confirmation) = self.confirmation.take() else {
+                    return false;
+                };
                 match confirmation.action {
                     ConfirmAction::Mutation(mutation) => self.send_mutation(mutation),
                     ConfirmAction::AbortRevert => {
@@ -124,10 +127,9 @@ impl App {
                 true
             }
             KeyCode::Char('n') => {
-                let confirmation = self
-                    .confirmation
-                    .take()
-                    .expect("confirmation checked above");
+                let Some(confirmation) = self.confirmation.take() else {
+                    return false;
+                };
                 if let ConfirmAction::CreateBranch { name, target } = confirmation.action {
                     self.send_mutation(Mutation::CreateBranch {
                         name,

@@ -337,11 +337,11 @@ impl App {
         let width = inner.width as usize;
         if cached
             .as_ref()
-            .is_none_or(|layout| layout.id != entry.id || layout.decorations != entry.decorations)
+            .is_some_and(|layout| layout.id != entry.id || layout.decorations != entry.decorations)
         {
-            *cached = Some(CommitLayout::new(entry, width));
+            *cached = None;
         }
-        let layout = cached.as_mut().expect("selected commit cached above");
+        let layout = cached.get_or_insert_with(|| CommitLayout::new(entry, width));
         if layout.width != width {
             layout.wrap(width);
         }

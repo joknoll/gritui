@@ -223,7 +223,9 @@ impl App {
     }
 
     pub(in crate::app) fn handle_note_chooser_key(&mut self, key: KeyEvent) -> bool {
-        let chooser = self.note_chooser.as_mut().expect("chooser is open");
+        let Some(chooser) = self.note_chooser.as_mut() else {
+            return false;
+        };
         match key.code {
             KeyCode::Esc => self.note_chooser = None,
             KeyCode::Up | KeyCode::Char('k') => {
@@ -233,8 +235,12 @@ impl App {
                 chooser.selected = (chooser.selected + 1).min(chooser.ids.len().saturating_sub(1));
             }
             KeyCode::Enter => {
-                let chooser = self.note_chooser.take().expect("chooser is open");
-                return self.apply_note_action(chooser.ids[chooser.selected], chooser.action);
+                let Some(id) = chooser.ids.get(chooser.selected).copied() else {
+                    return false;
+                };
+                let action = chooser.action;
+                self.note_chooser = None;
+                return self.apply_note_action(id, action);
             }
             _ => return false,
         }
@@ -433,10 +439,9 @@ impl App {
 
 impl App {
     pub(in crate::app) fn handle_note_editor_key(&mut self, key: KeyEvent) -> bool {
-        let editor = self
-            .note_editor
-            .as_mut()
-            .expect("note editor checked above");
+        let Some(editor) = self.note_editor.as_mut() else {
+            return false;
+        };
         if editor.discard_confirmation {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => self.note_editor = None,
@@ -458,22 +463,18 @@ impl App {
         {
             return self.save_note_editor();
         }
-        self.note_editor
-            .as_mut()
-            .expect("note editor checked above")
-            .input(key)
+        editor.input(key)
     }
 
     pub(in crate::app) fn save_note_editor(&mut self) -> bool {
-        let editor = self
-            .note_editor
-            .as_mut()
-            .expect("note editor checked above");
+        let Some(mut editor) = self.note_editor.take() else {
+            return false;
+        };
         if editor.text.trim().is_empty() {
             editor.error = Some("Comment cannot be blank".into());
+            self.note_editor = Some(editor);
             return true;
         }
-        let editor = self.note_editor.take().expect("note editor checked above");
         let result = match editor.id {
             Some(id) => self.review.edit(id, editor.text),
             None => self.review.add(editor.text, editor.target, editor.anchor),
