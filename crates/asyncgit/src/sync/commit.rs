@@ -17,20 +17,30 @@ pub fn amend(repo_path: &RepoPath, id: CommitId, msg: &str) -> Result<CommitId> 
     let tree_id = index.write_tree()?;
     let tree = repo.find_tree(tree_id)?;
 
+    let committer = signature_allow_undefined_name(&repo)?;
     if config.get_bool("commit.gpgsign").unwrap_or(false) {
-        // HACK: we undo the last commit and create a new one
-        use crate::sync::utils::undo_last_commit;
-
-        let head = get_head_repo(&repo)?;
-        if head == commit.id().into() {
-            undo_last_commit(repo_path)?;
-            return self::commit(repo_path, msg);
+        let head = repo.head()?;
+        if head.target() != Some(commit.id()) {
+            return Err(Error::SignAmendNonLastCommit);
         }
 
-        return Err(Error::SignAmendNonLastCommit);
+        let name = super::utils::bytes2string(head.name_bytes())?;
+        let signer = SignBuilder::from_gitconfig(&repo, &config)?;
+        let parents = commit.parents().collect::<Vec<_>>();
+        let parents = parents.iter().collect::<Vec<_>>();
+        let new_id = create_signed_commit(
+            &repo,
+            signer.as_ref(),
+            &commit.author(),
+            &committer,
+            msg,
+            &tree,
+            &parents,
+        )?;
+        // Advance the ref only after signing, and only if its tip did not change.
+        repo.reference_matching(&name, new_id, true, commit.id(), msg)?;
+        return Ok(new_id.into());
     }
-
-    let committer = signature_allow_undefined_name(&repo)?;
 
     let new_id = commit.amend(
         Some("HEAD"),
@@ -143,6 +153,7 @@ pub fn commit_message_prettify(repo_path: &RepoPath, message: String) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use crate::error::Error;
     use crate::error::Result;
     use crate::sync::{
         commit, get_commit_details, stage_add_file,
@@ -242,6 +253,28 @@ mod tests {
 
         assert_eq!(head, new_id);
 
+        Ok(())
+    }
+
+    #[test]
+    fn failed_signed_amend_leaves_head_and_staged_changes_intact() -> Result<()> {
+        let (root, repo) = repo_init()?;
+        let repo_path = RepoPath::Path(root.path().to_path_buf());
+        let head = commit(&repo_path, "before amend")?;
+        let file = Path::new("staged");
+        std::fs::write(root.path().join(file), "staged content")?;
+        stage_add_file(&repo_path, file)?;
+
+        let mut config = repo.config()?;
+        config.set_bool("commit.gpgsign", true)?;
+        config.set_str("gpg.format", "invalid")?;
+
+        assert!(matches!(
+            amend(&repo_path, head, "amended"),
+            Err(Error::SignBuilder(_))
+        ));
+        assert_eq!(get_head(&repo_path)?, head);
+        assert_eq!(get_statuses(&repo_path), (0, 1));
         Ok(())
     }
 

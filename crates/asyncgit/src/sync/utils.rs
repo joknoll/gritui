@@ -84,16 +84,6 @@ pub fn stage_add_all(
     Ok(())
 }
 
-/// Undo last commit in repo
-pub fn undo_last_commit(repo_path: &RepoPath) -> Result<()> {
-    let repo = repo(repo_path)?;
-    let previous_commit = repo.revparse_single("HEAD~")?;
-
-    Repository::reset(&repo, &previous_commit, git2::ResetType::Soft, None)?;
-
-    Ok(())
-}
-
 /// stage a removed file
 pub fn stage_addremoved(repo_path: &RepoPath, path: &Path) -> Result<()> {
     let repo = repo(repo_path)?;
@@ -126,9 +116,8 @@ mod tests {
     use super::*;
     use crate::sync::{
         commit,
-        diff::get_diff,
         status::{get_status, StatusType},
-        tests::{debug_cmd_print, get_statuses, repo_init, repo_init_empty, write_commit_file},
+        tests::{debug_cmd_print, get_statuses, repo_init, repo_init_empty},
     };
     use std::{
         env,
@@ -232,38 +221,6 @@ mod tests {
         assert_eq!(status_count(StatusType::Stage), 2);
 
         Ok(())
-    }
-
-    #[test]
-    fn test_undo_commit_empty_repo() {
-        let (_td, repo) = repo_init().unwrap();
-        let root = repo.path().parent().unwrap();
-        let repo_path: &RepoPath = &root.as_os_str().to_str().unwrap().into();
-
-        // expect to fail
-        assert!(undo_last_commit(repo_path).is_err());
-    }
-
-    #[test]
-    fn test_undo_commit() {
-        let (_td, repo) = repo_init().unwrap();
-        let root = repo.path().parent().unwrap();
-        let repo_path: &RepoPath = &root.as_os_str().to_str().unwrap().into();
-
-        // write commit file test.txt
-        let c1 = write_commit_file(&repo, "test.txt", "content1", "c1");
-        let _c2 = write_commit_file(&repo, "test.txt", "content2", "c2");
-        assert!(undo_last_commit(repo_path).is_ok());
-
-        // Make sure that HEAD points to c1
-        assert_eq!(c1, get_head_repo(&repo).unwrap());
-
-        // Make sure that now we have 1 file staged
-        assert_eq!(get_statuses(repo_path), (0, 1));
-
-        // And that file is test.txt
-        let diff = get_diff(repo_path, "test.txt", true, None).unwrap();
-        assert_eq!(&*diff.hunks[0].lines[0].content, "@@ -1 +1 @@");
     }
 
     #[test]
