@@ -1,7 +1,7 @@
 use super::{
     App, Block, Borders, Clear, Color, Focus, Frame, HistoryFocus, HistoryInputKind, KeyCode,
     KeyEvent, Line, Modifier, Paragraph, Rect, Span, Style, UnicodeWidthChar, UnicodeWidthStr,
-    View, centered_size, selection,
+    View, centered_size, review,
 };
 
 #[derive(Clone, Copy)]
@@ -189,16 +189,16 @@ impl App {
         }
         if let Some(prefix) = self.preview_prefix {
             return match prefix {
-                selection::Prefix::Match => vec![
+                review::Prefix::Match => vec![
                     shortcut("a", "Around"),
                     shortcut("i", "Inside"),
                     shortcut("Esc", "Cancel selection command"),
                 ],
-                selection::Prefix::Around | selection::Prefix::Inside => vec![
+                review::Prefix::Around | review::Prefix::Inside => vec![
                     shortcut("p", "Paragraph"),
                     shortcut("Esc", "Cancel selection command"),
                 ],
-                selection::Prefix::Goto => vec![
+                review::Prefix::Goto => vec![
                     shortcut("g", "First line"),
                     shortcut("e", "Last line"),
                     shortcut("Esc", "Cancel"),

@@ -1,8 +1,8 @@
 use crate::{
+    app::review::Draft,
     app::{App, Effect, ExternalReply, Input, Message, RenderState, RepositoryMessage},
     files,
     repository::RepositoryWorker,
-    review::Draft,
     terminal::{self, Tui},
     watcher::RepositoryWatcher,
 };

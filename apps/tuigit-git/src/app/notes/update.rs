@@ -1,7 +1,7 @@
 use super::state::{NoteAction, NoteChooser};
 use crate::app::{
     App, DiffLineType, Focus, HistoryFocus, HunkDirection, KeyCode, KeyEvent, KeyModifiers,
-    NoteEditor, Side, Target, View, review, selection, source_line,
+    NoteEditor, Side, Target, View, review, source_line,
 };
 use crate::files::{Content, Mode};
 
@@ -514,7 +514,7 @@ impl App {
         } else {
             (self.diff_selected, self.visual_anchor)
         };
-        match selection::diff_note(diff, path, selected, visual, self.generation, hunk) {
+        match review::diff_note(diff, path, selected, visual, self.generation, hunk) {
             Ok((target, anchor)) => {
                 self.visual_anchor = None;
                 self.files.visual = None;
