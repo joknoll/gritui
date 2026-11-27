@@ -1790,7 +1790,7 @@ fn note_lines(note: &crate::review::Note, width: usize, height: usize) -> Vec<Li
 }
 
 #[cfg(test)]
-#[path = "comment_render_tests.rs"]
+#[path = "app/notes/comment_render_tests.rs"]
 mod comment_render_tests;
 
 const DIFF_ADD_BG: Color = Color::Rgb(35, 50, 40);

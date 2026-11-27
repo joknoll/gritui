@@ -5,6 +5,7 @@ mod file_tree;
 mod files;
 mod history_graph;
 mod repository;
+#[path = "app/review/state.rs"]
 mod review;
 mod runtime;
 mod state;
