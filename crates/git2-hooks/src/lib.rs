@@ -3,11 +3,9 @@
 //! we look for hooks in the following locations:
 //!  * whatever `config.hooksPath` points to
 //!  * `.git/hooks/`
-//!  * whatever list of paths provided as `other_paths` (in order)
 //!
 //! most basic hook is: [`hooks_pre_commit`]. see also other `hooks_*` functions.
 //!
-//! [`create_hook`] is useful to create git hooks from code (unittest make heavy usage of it)
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -31,7 +29,7 @@ mod hookspath;
 use std::{
 	fs::File,
 	io::{Read, Write},
-	path::{Path, PathBuf},
+	path::PathBuf,
 };
 
 pub use error::HooksError;
@@ -49,13 +47,12 @@ pub const HOOK_PRE_PUSH: &str = "pre-push";
 
 const HOOK_COMMIT_MSG_TEMP_FILE: &str = "COMMIT_EDITMSG";
 
-/// Check if a given hook is present considering config/paths and optional extra paths.
+/// Check whether the configured hook exists and is executable.
 pub fn hook_available(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	hook: &str,
 ) -> Result<bool> {
-	let hook = HookPaths::new(repo, other_paths, hook)?;
+	let hook = HookPaths::new(repo, hook)?;
 	Ok(hook.found())
 }
 
@@ -88,7 +85,7 @@ impl PrePushRef {
 		oid.map_or_else(|| "0".repeat(40), |id| id.to_string())
 	}
 
-	pub fn to_line(&self) -> String {
+	fn to_line(&self) -> String {
 		format!(
 			"{} {} {} {}",
 			self.local_ref,
@@ -130,9 +127,10 @@ pub enum HookResult {
 	Run(HookRunResponse),
 }
 
+#[cfg(test)]
 impl HookResult {
 	/// helper to check if hook ran successfully (found and exit code 0)
-	pub const fn is_successful(&self) -> bool {
+	const fn is_successful(&self) -> bool {
 		matches!(self, Self::Run(response) if response.is_successful())
 	}
 }
@@ -148,12 +146,13 @@ impl HookRunResponse {
 ///
 /// # Panics
 /// Panics if hook could not be created
-pub fn create_hook(
+#[cfg(test)]
+fn create_hook(
 	r: &Repository,
 	hook: &str,
 	hook_script: &[u8],
 ) -> PathBuf {
-	let hook = HookPaths::new(r, None, hook).unwrap();
+	let hook = HookPaths::new(r, hook).unwrap();
 
 	let path = hook.hook.clone();
 
@@ -162,7 +161,8 @@ pub fn create_hook(
 	path
 }
 
-fn create_hook_in_path(path: &Path, hook_script: &[u8]) {
+#[cfg(test)]
+fn create_hook_in_path(path: &std::path::Path, hook_script: &[u8]) {
 	File::create(path).unwrap().write_all(hook_script).unwrap();
 
 	#[cfg(unix)]
@@ -182,22 +182,21 @@ fn create_hook_in_path(path: &Path, hook_script: &[u8]) {
 /// We use the same convention as other git clients to create a temp file containing
 /// the commit message at `<.git|hooksPath>/COMMIT_EDITMSG` and pass it's relative path as the only
 /// parameter to the hook script.
-pub fn hooks_commit_msg(
+#[cfg(test)]
+fn hooks_commit_msg(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	msg: &mut String,
 ) -> Result<HookResult> {
-	hooks_commit_msg_streaming(repo, other_paths, msg, &mut |_| {})
+	hooks_commit_msg_streaming(repo, msg, &mut |_| {})
 }
 
 /// Run commit-msg while reporting output chunks.
 pub fn hooks_commit_msg_streaming(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	msg: &mut String,
 	output: &mut dyn FnMut(HookOutput),
 ) -> Result<HookResult> {
-	let hook = HookPaths::new(repo, other_paths, HOOK_COMMIT_MSG)?;
+	let hook = HookPaths::new(repo, HOOK_COMMIT_MSG)?;
 
 	if !hook.found() {
 		return Ok(HookResult::NoHookFound);
@@ -216,20 +215,19 @@ pub fn hooks_commit_msg_streaming(
 }
 
 /// this hook is documented here <https://git-scm.com/docs/githooks#_pre_commit>
-pub fn hooks_pre_commit(
+#[cfg(test)]
+fn hooks_pre_commit(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 ) -> Result<HookResult> {
-	hooks_pre_commit_streaming(repo, other_paths, &mut |_| {})
+	hooks_pre_commit_streaming(repo, &mut |_| {})
 }
 
 /// Run pre-commit while reporting output chunks.
 pub fn hooks_pre_commit_streaming(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	output: &mut dyn FnMut(HookOutput),
 ) -> Result<HookResult> {
-	let hook = HookPaths::new(repo, other_paths, HOOK_PRE_COMMIT)?;
+	let hook = HookPaths::new(repo, HOOK_PRE_COMMIT)?;
 
 	if !hook.found() {
 		return Ok(HookResult::NoHookFound);
@@ -239,20 +237,19 @@ pub fn hooks_pre_commit_streaming(
 }
 
 /// this hook is documented here <https://git-scm.com/docs/githooks#_post_commit>
-pub fn hooks_post_commit(
+#[cfg(test)]
+fn hooks_post_commit(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 ) -> Result<HookResult> {
-	hooks_post_commit_streaming(repo, other_paths, &mut |_| {})
+	hooks_post_commit_streaming(repo, &mut |_| {})
 }
 
 /// Run post-commit while reporting output chunks.
 pub fn hooks_post_commit_streaming(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	output: &mut dyn FnMut(HookOutput),
 ) -> Result<HookResult> {
-	let hook = HookPaths::new(repo, other_paths, HOOK_POST_COMMIT)?;
+	let hook = HookPaths::new(repo, HOOK_POST_COMMIT)?;
 
 	if !hook.found() {
 		return Ok(HookResult::NoHookFound);
@@ -273,26 +270,25 @@ pub fn hooks_post_commit_streaming(
 ///
 /// Note: The hook is called even when `updates` is empty (matching Git's behavior).
 /// This can occur when pushing tags that already exist on the remote.
-pub fn hooks_pre_push(
+#[cfg(test)]
+fn hooks_pre_push(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	remote: Option<&str>,
 	url: &str,
 	updates: &[PrePushRef],
 ) -> Result<HookResult> {
-	hooks_pre_push_streaming(repo, other_paths, remote, url, updates, &mut |_| {})
+	hooks_pre_push_streaming(repo, remote, url, updates, &mut |_| {})
 }
 
 /// Run pre-push while reporting output chunks.
 pub fn hooks_pre_push_streaming(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	remote: Option<&str>,
 	url: &str,
 	updates: &[PrePushRef],
 	output: &mut dyn FnMut(HookOutput),
 ) -> Result<HookResult> {
-	let hook = HookPaths::new(repo, other_paths, HOOK_PRE_PUSH)?;
+	let hook = HookPaths::new(repo, HOOK_PRE_PUSH)?;
 
 	if !hook.found() {
 		return Ok(HookResult::NoHookFound);
@@ -313,36 +309,31 @@ pub fn hooks_pre_push_streaming(
 	)
 }
 
+#[derive(Clone, Copy)]
 pub enum PrepareCommitMsgSource {
 	Message,
-	Template,
-	Merge,
-	Squash,
 	Commit(git2::Oid),
 }
 
 /// this hook is documented here <https://git-scm.com/docs/githooks#_prepare_commit_msg>
-#[allow(clippy::needless_pass_by_value)]
-pub fn hooks_prepare_commit_msg(
+#[cfg(test)]
+fn hooks_prepare_commit_msg(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	source: PrepareCommitMsgSource,
 	msg: &mut String,
 ) -> Result<HookResult> {
-	hooks_prepare_commit_msg_streaming(repo, other_paths, source, msg, &mut |_| {})
+	hooks_prepare_commit_msg_streaming(repo, source, msg, &mut |_| {})
 }
 
 /// Run prepare-commit-msg while reporting output chunks.
-#[allow(clippy::needless_pass_by_value)]
 pub fn hooks_prepare_commit_msg_streaming(
 	repo: &Repository,
-	other_paths: Option<&[&str]>,
 	source: PrepareCommitMsgSource,
 	msg: &mut String,
 	output: &mut dyn FnMut(HookOutput),
 ) -> Result<HookResult> {
 	let hook =
-		HookPaths::new(repo, other_paths, HOOK_PREPARE_COMMIT_MSG)?;
+		HookPaths::new(repo, HOOK_PREPARE_COMMIT_MSG)?;
 
 	if !hook.found() {
 		return Ok(HookResult::NoHookFound);
@@ -357,9 +348,6 @@ pub fn hooks_prepare_commit_msg_streaming(
 		temp_file_path.as_ref(),
 		match source {
 			PrepareCommitMsgSource::Message => "message",
-			PrepareCommitMsgSource::Template => "template",
-			PrepareCommitMsgSource::Merge => "merge",
-			PrepareCommitMsgSource::Squash => "squash",
 			PrepareCommitMsgSource::Commit(_) => "commit",
 		},
 	];
@@ -388,7 +376,6 @@ pub fn hooks_prepare_commit_msg_streaming(
 mod tests {
 	use super::*;
 	use git2_testing::{repo_init, repo_init_bare};
-	use pretty_assertions::assert_eq;
 	use tempfile::TempDir;
 
 	fn branch_update(
@@ -500,7 +487,7 @@ mod tests {
 		let (_td, repo) = repo_init();
 
 		let mut msg = String::from("test");
-		let res = hooks_commit_msg(&repo, None, &mut msg).unwrap();
+		let res = hooks_commit_msg(&repo, &mut msg).unwrap();
 
 		assert_eq!(res, HookResult::NoHookFound);
 
@@ -510,7 +497,7 @@ exit 0
 
 		create_hook(&repo, HOOK_POST_COMMIT, hook);
 
-		let res = hooks_post_commit(&repo, None).unwrap();
+		let res = hooks_post_commit(&repo).unwrap();
 
 		assert!(res.is_successful());
 	}
@@ -526,7 +513,7 @@ exit 0
 		create_hook(&repo, HOOK_COMMIT_MSG, hook);
 
 		let mut msg = String::from("test");
-		let res = hooks_commit_msg(&repo, None, &mut msg).unwrap();
+		let res = hooks_commit_msg(&repo, &mut msg).unwrap();
 
 		assert!(res.is_successful());
 
@@ -546,7 +533,7 @@ exit 0
 		create_hook(&repo, HOOK_COMMIT_MSG, hook);
 
 		let mut msg = String::from("test_sth");
-		let res = hooks_commit_msg(&repo, None, &mut msg).unwrap();
+		let res = hooks_commit_msg(&repo, &mut msg).unwrap();
 
 		assert!(res.is_successful());
 
@@ -562,7 +549,7 @@ exit 0
         ";
 
 		create_hook(&repo, HOOK_PRE_COMMIT, hook);
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 		assert!(res.is_successful());
 	}
 
@@ -577,7 +564,7 @@ exit 0
 		create_hook(&repo, HOOK_PRE_COMMIT, hook);
 
 		let hook =
-			HookPaths::new(&repo, None, HOOK_PRE_COMMIT).unwrap();
+			HookPaths::new(&repo, HOOK_PRE_COMMIT).unwrap();
 
 		assert!(hook.found());
 
@@ -599,63 +586,8 @@ exit 0
 	fn test_no_hook_found() {
 		let (_td, repo) = repo_init();
 
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 		assert_eq!(res, HookResult::NoHookFound);
-	}
-
-	#[test]
-	fn test_other_path() {
-		let (td, repo) = repo_init();
-
-		let hook = b"#!/bin/sh
-exit 0
-        ";
-
-		let custom_hooks_path = td.path().join(".myhooks");
-
-		std::fs::create_dir(dbg!(&custom_hooks_path)).unwrap();
-		create_hook_in_path(
-			dbg!(custom_hooks_path.join(HOOK_PRE_COMMIT).as_path()),
-			hook,
-		);
-
-		let res =
-			hooks_pre_commit(&repo, Some(&["../.myhooks"])).unwrap();
-
-		assert!(res.is_successful());
-	}
-
-	#[test]
-	fn test_other_path_precedence() {
-		let (td, repo) = repo_init();
-
-		{
-			let hook = b"#!/bin/sh
-exit 0
-        ";
-
-			create_hook(&repo, HOOK_PRE_COMMIT, hook);
-		}
-
-		{
-			let reject_hook = b"#!/bin/sh
-exit 1
-        ";
-
-			let custom_hooks_path = td.path().join(".myhooks");
-			std::fs::create_dir(dbg!(&custom_hooks_path)).unwrap();
-			create_hook_in_path(
-				dbg!(custom_hooks_path
-					.join(HOOK_PRE_COMMIT)
-					.as_path()),
-				reject_hook,
-			);
-		}
-
-		let res =
-			hooks_pre_commit(&repo, Some(&["../.myhooks"])).unwrap();
-
-		assert!(res.is_successful());
 	}
 
 	#[test]
@@ -668,7 +600,7 @@ exit 1
         ";
 
 		create_hook(&repo, HOOK_PRE_COMMIT, hook);
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 		assert!(!res.is_successful());
 	}
 
@@ -684,7 +616,7 @@ exit 1
         ";
 
 		create_hook(&repo, HOOK_PRE_COMMIT, hook);
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 
 		let HookResult::Run(response) = res else {
 			unreachable!()
@@ -720,7 +652,7 @@ exit 1
 			)
 			.unwrap();
 
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 
 		let HookResult::Run(response) = res else {
 			unreachable!()
@@ -740,7 +672,7 @@ exit 1
         ";
 
 		create_hook(&repo, HOOK_PRE_COMMIT, hook);
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 		assert!(!res.is_successful());
 	}
 
@@ -761,7 +693,7 @@ sys.exit(0)
         ";
 
 		create_hook(&repo, HOOK_PRE_COMMIT, hook);
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 		assert!(res.is_successful(), "{res:?}");
 	}
 
@@ -782,7 +714,7 @@ sys.exit(1)
         ";
 
 		create_hook(&repo, HOOK_PRE_COMMIT, hook);
-		let res = hooks_pre_commit(&repo, None).unwrap();
+		let res = hooks_pre_commit(&repo).unwrap();
 		assert!(!res.is_successful());
 	}
 
@@ -799,7 +731,7 @@ sys.exit(1)
 		create_hook(&repo, HOOK_COMMIT_MSG, hook);
 
 		let mut msg = String::from("test");
-		let res = hooks_commit_msg(&repo, None, &mut msg).unwrap();
+		let res = hooks_commit_msg(&repo, &mut msg).unwrap();
 
 		let HookResult::Run(response) = res else {
 			unreachable!()
@@ -823,7 +755,7 @@ exit 0
 		create_hook(&repo, HOOK_COMMIT_MSG, hook);
 
 		let mut msg = String::from("test");
-		let res = hooks_commit_msg(&repo, None, &mut msg).unwrap();
+		let res = hooks_commit_msg(&repo, &mut msg).unwrap();
 
 		assert!(res.is_successful());
 		assert_eq!(msg, String::from("msg\n"));
@@ -835,7 +767,7 @@ exit 0
 		let git_root = repo.path().to_path_buf();
 
 		let hook =
-			HookPaths::new(&repo, None, HOOK_POST_COMMIT).unwrap();
+			HookPaths::new(&repo, HOOK_POST_COMMIT).unwrap();
 
 		assert_eq!(hook.pwd, git_root);
 	}
@@ -846,7 +778,7 @@ exit 0
 		let git_root = repo.path().to_path_buf();
 
 		let hook =
-			HookPaths::new(&repo, None, HOOK_POST_COMMIT).unwrap();
+			HookPaths::new(&repo, HOOK_POST_COMMIT).unwrap();
 
 		assert_eq!(hook.pwd, git_root.parent().unwrap());
 	}
@@ -865,7 +797,6 @@ exit 0
 		let mut msg = String::from("test");
 		let res = hooks_prepare_commit_msg(
 			&repo,
-			None,
 			PrepareCommitMsgSource::Message,
 			&mut msg,
 		)
@@ -890,7 +821,6 @@ exit 2
 		let mut msg = String::from("test");
 		let res = hooks_prepare_commit_msg(
 			&repo,
-			None,
 			PrepareCommitMsgSource::Commit(git2::Oid::ZERO_SHA1),
 			&mut msg,
 		)
@@ -932,7 +862,6 @@ exit 0
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			Some("origin"),
 			"https://example.com/repo.git",
 			&updates,
@@ -963,7 +892,6 @@ exit 3
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			Some("origin"),
 			"https://example.com/repo.git",
 			&updates,
@@ -994,7 +922,6 @@ exit 0
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			None,
 			"https://example.com/repo.git",
 			&updates,
@@ -1036,7 +963,6 @@ exit 0
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			Some("origin"),
 			"https://example.com/repo.git",
 			&updates,
@@ -1093,7 +1019,6 @@ exit 0
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			Some("origin"),
 			"https://example.com/repo.git",
 			&updates,
@@ -1139,7 +1064,6 @@ exit 0
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			Some("origin"),
 			"https://example.com/repo.git",
 			&updates,
@@ -1177,7 +1101,6 @@ exit 0
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			Some("origin"),
 			"https://github.com/user/repo.git",
 			&updates,
@@ -1264,7 +1187,6 @@ exit 0
 
 		let res = hooks_pre_push(
 			&repo,
-			None,
 			Some("backup"),
 			"https://github.com/user/backup-repo.git",
 			&updates,
@@ -1289,7 +1211,7 @@ exit 0
 		);
 		let mut chunks = Vec::new();
 
-		let result = hooks_pre_commit_streaming(&repo, None, &mut |chunk| {
+		let result = hooks_pre_commit_streaming(&repo, &mut |chunk| {
 			chunks.push(chunk);
 		})
 		.unwrap();

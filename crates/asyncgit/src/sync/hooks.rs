@@ -180,7 +180,7 @@ pub fn hooks_commit_msg_streaming(
 ) -> Result<HookResult> {
 	let repo = repo(repo_path)?;
 	streamed_hook(git2_hooks::HOOK_COMMIT_MSG, event, |output| {
-		git2_hooks::hooks_commit_msg_streaming(&repo, None, msg, output)
+		git2_hooks::hooks_commit_msg_streaming(&repo, msg, output)
 	})
 }
 
@@ -191,7 +191,7 @@ pub fn hooks_pre_commit_streaming(
 ) -> Result<HookResult> {
 	let repo = repo(repo_path)?;
 	streamed_hook(git2_hooks::HOOK_PRE_COMMIT, event, |output| {
-		git2_hooks::hooks_pre_commit_streaming(&repo, None, output)
+		git2_hooks::hooks_pre_commit_streaming(&repo, output)
 	})
 }
 
@@ -202,7 +202,7 @@ pub fn hooks_post_commit_streaming(
 ) -> Result<HookResult> {
 	let repo = repo(repo_path)?;
 	streamed_hook(git2_hooks::HOOK_POST_COMMIT, event, |output| {
-		git2_hooks::hooks_post_commit_streaming(&repo, None, output)
+		git2_hooks::hooks_post_commit_streaming(&repo, output)
 	})
 }
 
@@ -215,7 +215,7 @@ pub fn hooks_prepare_commit_msg_streaming(
 ) -> Result<HookResult> {
 	let repo = repo(repo_path)?;
 	streamed_hook(git2_hooks::HOOK_PREPARE_COMMIT_MSG, event, |output| {
-		git2_hooks::hooks_prepare_commit_msg_streaming(&repo, None, source, msg, output)
+		git2_hooks::hooks_prepare_commit_msg_streaming(&repo, source, msg, output)
 	})
 }
 
@@ -231,7 +231,6 @@ pub fn hooks_pre_push_streaming(
 	let repo = repo(repo_path)?;
 	if !git2_hooks::hook_available(
 		&repo,
-		None,
 		git2_hooks::HOOK_PRE_PUSH,
 	)? {
 		return Ok(HookResult::Ok);
@@ -266,7 +265,6 @@ pub fn hooks_pre_push_streaming(
 	streamed_hook(git2_hooks::HOOK_PRE_PUSH, event, |output| {
 		git2_hooks::hooks_pre_push_streaming(
 			&repo,
-			None,
 			Some(remote),
 			&url,
 			&[update],
@@ -370,11 +368,7 @@ mod tests {
 	exit 1
 			";
 
-		git2_hooks::create_hook(
-			&repo,
-			git2_hooks::HOOK_POST_COMMIT,
-			hook,
-		);
+		create_hook_in_path(&repo.path().join("hooks").join(git2_hooks::HOOK_POST_COMMIT), hook);
 
 		let subfolder = root.join("foo/");
 		std::fs::create_dir_all(&subfolder).unwrap();
@@ -403,11 +397,7 @@ mod tests {
 	echo \"$(pwd)\"
 	exit 1
 		";
-		git2_hooks::create_hook(
-			&repo,
-			git2_hooks::HOOK_PRE_COMMIT,
-			hook,
-		);
+		create_hook_in_path(&repo.path().join("hooks").join(git2_hooks::HOOK_PRE_COMMIT), hook);
 		let res =
 			hooks_pre_commit_streaming(repo_path, &mut |_| {}).unwrap();
 		if let HookResult::NotOk(res) = res {
@@ -432,11 +422,7 @@ mod tests {
 	exit 1
 		";
 
-		git2_hooks::create_hook(
-			&repo,
-			git2_hooks::HOOK_COMMIT_MSG,
-			hook,
-		);
+		create_hook_in_path(&repo.path().join("hooks").join(git2_hooks::HOOK_COMMIT_MSG), hook);
 
 		let subfolder = root.join("foo/");
 		std::fs::create_dir_all(&subfolder).unwrap();
@@ -500,11 +486,7 @@ cat
 exit 1
         ";
 
-		git2_hooks::create_hook(
-			&repo,
-			git2_hooks::HOOK_PRE_PUSH,
-			hook,
-		);
+		create_hook_in_path(&repo.path().join("hooks").join(git2_hooks::HOOK_PRE_PUSH), hook);
 
 		let commit_id = repo.head().unwrap().target().unwrap();
 		let update = git2_hooks::PrePushRef::new(
@@ -517,12 +499,12 @@ exit 1
 		let expected_stdin =
 			git2_hooks::PrePushRef::to_stdin(&[update.clone()]);
 
-		let res = git2_hooks::hooks_pre_push(
+		let res = git2_hooks::hooks_pre_push_streaming(
 			&repo,
-			None,
 			Some("origin"),
 			"https://github.com/test/repo.git",
 			&[update],
+			&mut |_| {},
 		)
 		.unwrap();
 

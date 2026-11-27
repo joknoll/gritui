@@ -32,18 +32,8 @@ const DEFAULT_HOOKS_PATH: &str = "hooks";
 const ENOEXEC: i32 = 8;
 
 impl HookPaths {
-	/// `core.hooksPath` always takes precedence.
-	/// If its defined and there is no hook `hook` this is not considered
-	/// an error or a reason to search in other paths.
-	/// If the config is not set we go into search mode and
-	/// first check standard `.git/hooks` folder and any sub path provided in `other_paths`.
-	///
-	/// Note: we try to model as closely as possible what git shell is doing.
-	pub fn new(
-		repo: &Repository,
-		other_paths: Option<&[&str]>,
-		hook: &str,
-	) -> Result<Self> {
+	/// A configured hooks path replaces the default path, even when the hook is absent there.
+	pub(crate) fn new(repo: &Repository, hook: &str) -> Result<Self> {
 		let pwd = repo
 			.workdir()
 			.unwrap_or_else(|| repo.path())
@@ -66,7 +56,7 @@ impl HookPaths {
 
 		Ok(Self {
 			git: git_dir,
-			hook: Self::find_hook(repo, other_paths, hook),
+			hook: repo.path().join(DEFAULT_HOOKS_PATH).join(hook),
 			pwd,
 		})
 	}
@@ -108,35 +98,6 @@ impl HookPaths {
 
 	fn config_hook_path(repo: &Repository) -> Result<Option<String>> {
 		Ok(repo.config()?.get_string(CONFIG_HOOKS_PATH).ok())
-	}
-
-	/// check default hook path first and then followed by `other_paths`.
-	/// if no hook is found we return the default hook path
-	fn find_hook(
-		repo: &Repository,
-		other_paths: Option<&[&str]>,
-		hook: &str,
-	) -> PathBuf {
-		let mut paths = vec![DEFAULT_HOOKS_PATH.to_string()];
-		if let Some(others) = other_paths {
-			paths.extend(
-				others
-					.iter()
-					.map(|p| p.trim_end_matches('/').to_string()),
-			);
-		}
-
-		for p in paths {
-			let p = repo.path().to_path_buf().join(p).join(hook);
-			if p.exists() {
-				return p;
-			}
-		}
-
-		repo.path()
-			.to_path_buf()
-			.join(DEFAULT_HOOKS_PATH)
-			.join(hook)
 	}
 
 	/// was a hook file found and is it executable
