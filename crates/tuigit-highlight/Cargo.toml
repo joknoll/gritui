@@ -8,7 +8,8 @@ publish.workspace = true
 description = "Helix runtime syntax highlighting shared by tuigit applications"
 
 [dependencies]
-color-eyre.workspace = true
+rootcause.workspace = true
+thiserror.workspace = true
 regex.workspace = true
 ropey.workspace = true
 serde.workspace = true

@@ -1,4 +1,23 @@
-pub type Result<T> = color_eyre::Result<T>;
+use rootcause::{Report, handlers::Debug as DebugContext, prelude::ResultExt};
+use thiserror::Error;
+
+pub type Result<T> = std::result::Result<T, Report<HighlightError>>;
+
+#[derive(Debug, Error)]
+pub enum HighlightError {
+    #[error("no Helix runtime found")]
+    NoRuntime,
+    #[error("no Helix base languages.toml found beside an installed runtime")]
+    NoRegistry,
+    #[error("{0}")]
+    Registry(&'static str),
+    #[error("no compiled grammar for '{0}'")]
+    MissingGrammar(String),
+    #[error("loading grammar '{0}'")]
+    GrammarLoad(String),
+    #[error("failed to parse source")]
+    Parse,
+}
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
 pub struct StyledSpan {
@@ -20,7 +39,6 @@ pub struct SyntaxStyle {
     pub crossed_out: bool,
     pub dim: bool,
 }
-use color_eyre::eyre::eyre;
 use ropey::RopeSlice;
 use std::{path::Path, time::Duration};
 use tree_house::{
@@ -47,7 +65,7 @@ impl SyntaxHighlighter {
     pub fn discover() -> Result<Self> {
         let runtime = runtime::Runtime::new();
         if runtime.is_empty() {
-            return Err(eyre!("no Helix runtime found"));
+            return Err(Report::new(HighlightError::NoRuntime));
         }
         Ok(Self {
             loader: Loader::discover(runtime)?,
@@ -67,7 +85,9 @@ impl SyntaxHighlighter {
         let Some(lang) = lang else { return Ok(None) };
         let rope = RopeSlice::from(source);
         let syntax = Syntax::new(rope, lang, PARSE_TIMEOUT, &self.loader)
-            .map_err(|error| eyre!("failed to parse source: {error:?}"))?;
+            .map_err(Report::<_>::new_custom::<DebugContext>)
+            .context(HighlightError::Parse)
+            .attach_with(|| path.display().to_string())?;
         let mut highlighter = Highlighter::new(&syntax, rope, &self.loader, ..);
         let len = u32::try_from(source.len()).unwrap_or(u32::MAX);
         let mut stack: Vec<Highlight> = Vec::new();

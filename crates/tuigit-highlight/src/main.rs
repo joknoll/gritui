@@ -1,3 +1,7 @@
+use rootcause::{Report, prelude::ResultExt};
+use std::process::ExitCode;
+use thiserror::Error;
+
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use tuigit_highlight::{StyledSpan, SyntaxHighlighter};
@@ -18,8 +22,22 @@ struct Response {
     error: Option<String>,
 }
 
-fn main() -> io::Result<()> {
-    let highlighter = SyntaxHighlighter::discover().map_err(|error| error.to_string());
+#[derive(Debug, Error)]
+#[error("{0}")]
+struct OutputError(&'static str);
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Report<OutputError>> {
+    let highlighter = SyntaxHighlighter::discover();
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
 
@@ -32,14 +50,19 @@ fn main() -> io::Result<()> {
                 error: Some(error.to_string()),
             },
         };
-        serde_json::to_writer(&mut stdout, &response)?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
+        serde_json::to_writer(&mut stdout, &response)
+            .context(OutputError("writing highlight response"))?;
+        stdout
+            .write_all(b"\n")
+            .context(OutputError("ending highlight response"))?;
+        stdout
+            .flush()
+            .context(OutputError("flushing highlight response"))?;
     }
     Ok(())
 }
 
-fn respond(input: &str, highlighter: &Result<SyntaxHighlighter, String>) -> Response {
+fn respond(input: &str, highlighter: &tuigit_highlight::Result<SyntaxHighlighter>) -> Response {
     let request: Request = match serde_json::from_str(input) {
         Ok(request) => request,
         Err(error) => {
@@ -50,14 +73,16 @@ fn respond(input: &str, highlighter: &Result<SyntaxHighlighter, String>) -> Resp
             };
         }
     };
-    let result = highlighter
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|highlighter| {
-            highlighter
-                .highlight_file(request.path.as_ref(), &request.source)
-                .map_err(|error| error.to_string())
-        });
+    let result = match highlighter {
+        Ok(highlighter) => highlighter.highlight_file(request.path.as_ref(), &request.source),
+        Err(error) => {
+            return Response {
+                id: request.id,
+                lines: None,
+                error: Some(error.format_current_context().to_string()),
+            };
+        }
+    };
     match result {
         Ok(lines) => Response {
             id: request.id,
@@ -67,7 +92,7 @@ fn respond(input: &str, highlighter: &Result<SyntaxHighlighter, String>) -> Resp
         Err(error) => Response {
             id: request.id,
             lines: None,
-            error: Some(error),
+            error: Some(error.to_string()),
         },
     }
 }
@@ -75,10 +100,11 @@ fn respond(input: &str, highlighter: &Result<SyntaxHighlighter, String>) -> Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tuigit_highlight::HighlightError;
 
     #[test]
     fn malformed_requests_return_protocol_errors() {
-        let response = respond("not json", &Err("unavailable".into()));
+        let response = respond("not json", &Err(Report::new(HighlightError::NoRuntime)));
         assert_eq!(response.id, 0);
         assert!(response.error.unwrap().starts_with("invalid request:"));
     }
@@ -87,9 +113,9 @@ mod tests {
     fn unavailable_runtime_preserves_request_id() {
         let response = respond(
             r#"{"id":7,"path":"a.rs","source":"fn main() {}"}"#,
-            &Err("no runtime".into()),
+            &Err(Report::new(HighlightError::NoRuntime)),
         );
         assert_eq!(response.id, 7);
-        assert_eq!(response.error.as_deref(), Some("no runtime"));
+        assert_eq!(response.error.as_deref(), Some("no Helix runtime found"));
     }
 }

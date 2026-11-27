@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use crate::Result;
-use color_eyre::eyre::{WrapErr, eyre};
+use crate::{HighlightError, Result};
+use rootcause::{Report, handlers::Debug as DebugContext, prelude::ResultExt};
 use tree_house::tree_sitter::Grammar;
 
 #[cfg(target_os = "macos")]
@@ -37,7 +37,7 @@ impl Runtime {
         self.roots.is_empty()
     }
 
-    pub fn find_file(&self, relative: &Path) -> Option<PathBuf> {
+    fn find_file(&self, relative: &Path) -> Option<PathBuf> {
         self.roots
             .iter()
             .map(|root| root.join(relative))
@@ -67,11 +67,14 @@ impl Runtime {
         let mut relative = PathBuf::from("grammars").join(name);
         relative.set_extension(DYLIB_EXT);
         let path = self.find_file(&relative).ok_or_else(|| {
-            eyre!("no compiled grammar for '{name}' (looked for grammars/{name}.{DYLIB_EXT})")
+            Report::<HighlightError>::new(HighlightError::MissingGrammar(name.into()))
+                .attach(relative.display().to_string())
         })?;
-        // SAFETY: Helix grammars export the expected constructor; Grammar::new checks the ABI.
+        // SAFETY: The selected Helix runtime supplies trusted native grammar libraries with the tree-sitter constructor ABI.
         unsafe { Grammar::new(name, &path) }
-            .wrap_err(format!("loading grammar '{name}' from {}", path.display()))
+            .map_err(Report::<_>::new_custom::<DebugContext>)
+            .context_with(|| HighlightError::GrammarLoad(name.into()))
+            .attach_with(|| path.display().to_string())
     }
 
     pub fn read_query(&self, language: &str, filename: &str) -> String {

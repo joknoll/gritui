@@ -23,7 +23,6 @@ publish = false
 anyhow = "1"
 asyncgit = { path = "crates/asyncgit", default-features = false }
 clap = { version = "4", features = ["derive"] }
-color-eyre = "0.6"
 crossbeam-channel = "0.5"
 crossterm = "0.29"
 dirs = "6"

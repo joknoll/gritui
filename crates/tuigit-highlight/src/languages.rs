@@ -10,9 +10,9 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::Result;
-use color_eyre::eyre::{WrapErr, eyre};
+use crate::{HighlightError, Result};
 use regex::Regex;
+use rootcause::{Report, prelude::ResultExt};
 use ropey::RopeSlice;
 use serde::Deserialize;
 use toml::Value;
@@ -72,22 +72,28 @@ pub struct Loader {
 impl Loader {
     pub fn discover(rt: Runtime) -> Result<Self> {
         let user_path = home_dir().map(|home| home.join(".config/helix/languages.toml"));
-        let base_path = rt.languages_path(user_path.as_deref()).ok_or_else(|| {
-            eyre!("no Helix base languages.toml found beside an installed runtime")
-        })?;
+        let base_path = rt
+            .languages_path(user_path.as_deref())
+            .ok_or_else(|| Report::new(HighlightError::NoRegistry))?;
         let base = std::fs::read_to_string(&base_path)
-            .wrap_err(format!("reading {}", base_path.display()))?;
-        let overlay = user_path
-            .filter(|path| path.is_file())
-            .map(std::fs::read_to_string)
-            .transpose()
-            .wrap_err("reading user languages.toml")?;
+            .context(HighlightError::Registry("reading base languages.toml"))
+            .attach_with(|| base_path.display().to_string())?;
+        let mut overlay = None;
+        if let Some(path) = user_path.filter(|path| path.is_file()) {
+            overlay = Some(
+                std::fs::read_to_string(&path)
+                    .context(HighlightError::Registry("reading user languages.toml"))
+                    .attach_with(|| path.display().to_string())?,
+            );
+        }
         let config = merge_configs(&base, overlay.as_deref())?;
         Self::new(rt, config)
     }
 
     fn new(rt: Runtime, config: Value) -> Result<Self> {
-        let raw: RawConfig = config.try_into().wrap_err("interpreting languages.toml")?;
+        let raw: RawConfig = config
+            .try_into()
+            .context(HighlightError::Registry("interpreting languages.toml"))?;
 
         let mut langs = Vec::with_capacity(raw.language.len());
         let mut by_extension = HashMap::new();
@@ -322,11 +328,13 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 /// merged by `name` (overlay entries override/extend matching base entries and
 /// append new ones); other keys are overridden by the overlay.
 pub fn merge_configs(base: &str, overlay: Option<&str>) -> Result<Value> {
-    let base: Value = toml::from_str(base).wrap_err("parsing base languages.toml")?;
+    let base: Value =
+        toml::from_str(base).context(HighlightError::Registry("parsing base languages.toml"))?;
     match overlay {
         None => Ok(base),
         Some(overlay) => {
-            let overlay: Value = toml::from_str(overlay).wrap_err("parsing user languages.toml")?;
+            let overlay: Value = toml::from_str(overlay)
+                .context(HighlightError::Registry("parsing user languages.toml"))?;
             Ok(merge_values(base, overlay))
         }
     }

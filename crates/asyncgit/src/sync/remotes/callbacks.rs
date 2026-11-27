@@ -148,7 +148,7 @@ impl Callbacks {
         username_from_url: Option<&str>,
         allowed_types: git2::CredentialType,
     ) -> std::result::Result<Cred, GitError> {
-        log::debug!("creds: '{url}' {username_from_url:?} ({allowed_types:?})",);
+        log::debug!("creds: '{url}' {username_from_url:?} ({allowed_types:?})");
 
         // This boolean is used to avoid multiple calls to credentials callback.
         if self.first_call_to_credentials.load(Ordering::Relaxed) {
