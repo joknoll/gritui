@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod errors;
 mod file_tree;
 mod files;
 mod history_graph;

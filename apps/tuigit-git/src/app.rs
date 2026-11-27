@@ -407,7 +407,9 @@ impl App {
                     RepositoryEvent::History => {
                         self.schedule_external_refresh(RefreshScope::History);
                     }
-                    RepositoryEvent::Failure(message) => self.message = Some(message),
+                    RepositoryEvent::Failure(error) => {
+                        self.message = Some(crate::errors::concise(&error));
+                    }
                 }
                 true
             }
@@ -494,7 +496,7 @@ impl App {
                 self.history.page = PageLoad::Idle;
                 match page {
                     Ok(page) => self.append_history_page(cursor, page),
-                    Err(error) => self.message = Some(crate::repository::error_message(&error)),
+                    Err(error) => self.message = Some(crate::errors::concise(&error)),
                 }
             }
             Completion::HistorySearch {
@@ -507,7 +509,7 @@ impl App {
                     self.history.match_index = 0;
                     self.select_history_match();
                 }
-                Err(error) => self.message = Some(crate::repository::error_message(&error)),
+                Err(error) => self.message = Some(crate::errors::concise(&error)),
             },
             Completion::Branches {
                 generation,
@@ -530,7 +532,7 @@ impl App {
                         .unwrap_or(0)
                         .min(self.history.branches.len().saturating_sub(1));
                 }
-                Err(error) => self.message = Some(crate::repository::error_message(&error)),
+                Err(error) => self.message = Some(crate::errors::concise(&error)),
             },
             Completion::RevertPrepared { result } => {
                 self.busy = false;
@@ -541,7 +543,7 @@ impl App {
                             message,
                         });
                     }
-                    Err(error) => self.message = Some(crate::repository::error_message(&error)),
+                    Err(error) => self.message = Some(crate::errors::concise(&error)),
                 }
             }
             Completion::FileHistoryDiff {
@@ -606,7 +608,7 @@ impl App {
                         self.history.diff = None;
                         self.diff = None;
                         self.diff_key = None;
-                        self.message = Some(crate::repository::error_message(&error));
+                        self.message = Some(crate::errors::concise(&error));
                     }
                 }
             }
@@ -707,7 +709,7 @@ impl App {
                 self.review.mark_content_unavailable(&key.path);
                 self.diff = None;
                 self.syntax.clear();
-                self.message = Some(crate::repository::error_message(&error));
+                self.message = Some(crate::errors::concise(&error));
             }
             Completion::PreparedCommit {
                 kind,
@@ -725,7 +727,7 @@ impl App {
                 self.editor = Some(CommitEditor { kind, message });
             }
             Completion::PrepareCommitFailed(error) => {
-                let message = crate::repository::error_message(&error);
+                let message = crate::errors::concise(&error);
                 self.busy = false;
                 self.commit_editor_hidden = false;
                 if let Some(operation) = &mut self.operation
@@ -752,7 +754,7 @@ impl App {
                             action: ConfirmAction::Mutation(Mutation::Reword { id, message }),
                         });
                     }
-                    Err(error) => self.message = Some(crate::repository::error_message(&error)),
+                    Err(error) => self.message = Some(crate::errors::concise(&error)),
                 }
             }
             Completion::Mutation { result, reworded } => {
@@ -764,7 +766,7 @@ impl App {
                     self.history.restore = None;
                     self.history.reword_index = Some(self.history.selected);
                 }
-                self.message = result.err().as_ref().map(crate::repository::error_message);
+                self.message = result.err().as_ref().map(crate::errors::concise);
                 self.refresh();
                 if self.view == View::History {
                     self.request_history();
@@ -786,7 +788,7 @@ impl App {
                         if kind != OperationKind::Commit {
                             operation.drawer_open = true;
                         }
-                        self.message = Some(crate::repository::error_message(error));
+                        self.message = Some(crate::errors::concise(error));
                     }
                     if kind == OperationKind::Commit && result.is_ok() {
                         self.editor = None;
@@ -797,7 +799,7 @@ impl App {
                     Err(error) => format!(
                         "{} failed: {}\n",
                         kind.label(),
-                        crate::repository::error_message(&error)
+                        crate::errors::concise(&error)
                     ),
                 };
                 self.append_operation_output(summary.as_bytes());
@@ -809,7 +811,7 @@ impl App {
             Completion::RefreshFailed { generation, error } if generation == self.generation => {
                 self.busy = false;
                 self.status_refresh_in_flight = false;
-                self.message = Some(crate::repository::error_message(&error));
+                self.message = Some(crate::errors::concise(&error));
                 self.flush_external_refresh();
             }
             Completion::Status { .. }

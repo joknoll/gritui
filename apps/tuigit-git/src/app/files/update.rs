@@ -267,7 +267,7 @@ impl App {
                 self.files.history_diff = Some(diff);
                 self.files.history_syntax.clear();
             }
-            Err(error) => self.files.history_error = Some(crate::repository::error_message(&error)),
+            Err(error) => self.files.history_error = Some(crate::errors::concise(&error)),
         }
         true
     }

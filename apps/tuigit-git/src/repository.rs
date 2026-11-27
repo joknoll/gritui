@@ -244,14 +244,6 @@ pub(crate) enum RepositoryError {
 
 pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
 
-pub(crate) fn error_message(error: &Report<RepositoryError>) -> String {
-    let context = error.format_current_context();
-    match error.children().iter().next() {
-        Some(cause) => format!("{context}: {}", cause.format_current_context()),
-        None => context.to_string(),
-    }
-}
-
 pub enum Completion {
     Status {
         generation: u64,

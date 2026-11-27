@@ -1,21 +1,35 @@
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rootcause::{Report, prelude::ResultExt};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
+use thiserror::Error;
 
 const EVENT_CAPACITY: usize = 1;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const RECEIVE_INTERVAL: Duration = Duration::from_millis(50);
 
+#[derive(Debug, Error)]
+pub(crate) enum WatchError {
+    #[error("repository watcher unavailable")]
+    Unavailable,
+    #[error("repository watcher error")]
+    Event,
+    #[error("repository watcher rebuild failed")]
+    Rebuild,
+    #[error("repository watcher path discovery failed")]
+    Paths,
+}
+
 #[derive(Debug)]
 pub enum RepositoryEvent {
     Status,
     History,
-    Failure(String),
+    Failure(Report<WatchError>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,7 +66,7 @@ struct WatchSpec {
 struct BatchOutcome {
     scope: RefreshScope,
     rebuild: bool,
-    failure: Option<String>,
+    failure: Option<Report<WatchError>>,
 }
 
 impl BatchOutcome {
@@ -68,11 +82,11 @@ impl BatchOutcome {
 struct EventSink {
     sender: Sender<RepositoryEvent>,
     pending_scope: RefreshScope,
-    pending_failure: Option<String>,
+    pending_failure: Option<Report<WatchError>>,
 }
 
 impl EventSink {
-    fn report(&mut self, message: String) {
+    fn report(&mut self, message: Report<WatchError>) {
         self.pending_failure = Some(message);
     }
 
@@ -88,8 +102,7 @@ impl EventSink {
                     self.pending_failure = Some(message);
                     return;
                 }
-                Err(TrySendError::Disconnected(_)) => return,
-                Err(TrySendError::Full(_)) => unreachable!("failure event changed variant"),
+                Err(TrySendError::Disconnected(_) | TrySendError::Full(_)) => return,
             }
         }
         let Some(event) = self.pending_scope.event() else {
@@ -122,7 +135,7 @@ impl RepositoryWatcher {
 }
 
 impl RepositoryWatcher {
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         let _ = self.stop.try_send(());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -151,7 +164,11 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
     ) {
         Ok(watcher) => watcher,
         Err(error) => {
-            sink.report(format!("repository watcher unavailable: {error}"));
+            sink.report(
+                Report::<_>::new(error)
+                    .context(WatchError::Unavailable)
+                    .attach(root.display().to_string()),
+            );
             sink.flush();
             return;
         }
@@ -159,7 +176,11 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
     let repository = match git2::Repository::discover(root) {
         Ok(repository) => repository,
         Err(error) => {
-            sink.report(format!("repository watcher unavailable: {error}"));
+            sink.report(
+                Report::<_>::new(error)
+                    .context(WatchError::Unavailable)
+                    .attach(root.display().to_string()),
+            );
             sink.flush();
             return;
         }
@@ -189,7 +210,7 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
         };
         let outcome = collect_batch(first, &raw_rx, &git_dir, &common_dir);
         if let Some(failure) = outcome.failure {
-            sink.report(format!("repository watcher error: {failure}"));
+            sink.report(failure);
         }
         if outcome.rebuild {
             update_watches(
@@ -236,7 +257,7 @@ fn classify_result(
         Err(error) => BatchOutcome {
             scope: RefreshScope::History,
             rebuild: true,
-            failure: Some(error.to_string()),
+            failure: Some(Report::<_>::new(error).context(WatchError::Event)),
         },
     }
 }
@@ -252,7 +273,7 @@ fn update_watches(
 ) {
     let desired = desired_watches(repository, root, git_dir, common_dir, sink);
     if let Err(error) = replace_watches(watcher, installed, desired) {
-        sink.report(format!("repository watcher rebuild failed: {error}"));
+        sink.report(error);
     }
 }
 
@@ -269,7 +290,11 @@ fn desired_watches(
     }]);
     watches.extend(metadata_watches(git_dir, common_dir));
     if let Err(error) = add_worktree_watches(repository, root, &mut watches) {
-        sink.report(format!("repository watcher path discovery failed: {error}"));
+        sink.report(
+            Report::<_>::new(error)
+                .context(WatchError::Paths)
+                .attach(root.display().to_string()),
+        );
     }
     watches
 }
@@ -349,7 +374,7 @@ fn replace_watches(
     watcher: &mut RecommendedWatcher,
     installed: &mut HashSet<WatchSpec>,
     desired: HashSet<WatchSpec>,
-) -> notify::Result<()> {
+) -> Result<(), Report<WatchError>> {
     let additions = desired.difference(installed).cloned().collect::<Vec<_>>();
     let mut added: Vec<WatchSpec> = Vec::new();
     for watch in additions {
@@ -357,7 +382,9 @@ fn replace_watches(
             for watch in added {
                 let _ = watcher.unwatch(&watch.path);
             }
-            return Err(error);
+            return Err(error)
+                .context(WatchError::Rebuild)
+                .attach_with(|| watch.path.display().to_string());
         }
         added.push(watch);
     }
@@ -365,7 +392,9 @@ fn replace_watches(
     for watch in removals {
         if let Err(error) = watcher.unwatch(&watch.path) {
             installed.extend(added);
-            return Err(error);
+            return Err(error)
+                .context(WatchError::Rebuild)
+                .attach_with(|| watch.path.display().to_string());
         }
         installed.remove(&watch);
     }
