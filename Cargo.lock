@@ -989,22 +989,11 @@ name = "git2-hooks"
 version = "0.7.0"
 dependencies = [
  "git2",
- "git2-testing",
  "gix-path 0.12.6",
  "log",
  "shellexpand",
  "tempfile",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "git2-testing"
-version = "0.1.0"
-dependencies = [
- "env_logger",
- "git2",
- "log",
- "tempfile",
 ]
 
 [[package]]

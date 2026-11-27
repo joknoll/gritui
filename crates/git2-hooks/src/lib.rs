@@ -7,7 +7,6 @@
 //! most basic hook is: [`hooks_pre_commit`]. see also other `hooks_*` functions.
 //!
 
-#![forbid(unsafe_code)]
 #![deny(
 	mismatched_lifetime_syntaxes,
 	unused_imports,
@@ -25,6 +24,8 @@
 
 mod error;
 mod hookspath;
+#[cfg(test)]
+mod test_repository;
 
 use std::{
 	fs::File,
@@ -375,7 +376,7 @@ pub fn hooks_prepare_commit_msg_streaming(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use git2_testing::{repo_init, repo_init_bare};
+	use super::test_repository::{repo_init, repo_init_bare};
 	use tempfile::TempDir;
 
 	fn branch_update(

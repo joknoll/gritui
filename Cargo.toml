@@ -6,7 +6,6 @@ members = [
   "crates/tuigit-highlight",
   "crates/asyncgit",
   "crates/git2-hooks",
-  "crates/git2-testing",
 ]
 default-members = [
   "apps/ticgitui",

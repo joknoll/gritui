@@ -1,37 +1,10 @@
-#![deny(mismatched_lifetime_syntaxes)]
-
+// Adapted from GitUI. See crates/git2-testing/LICENSE.md.
 use git2::Repository;
 use tempfile::TempDir;
 
-/// initialize test repo in temp path
-pub fn repo_init_empty() -> (TempDir, Repository) {
-	init_log();
-
+pub(crate) fn repo_init() -> (TempDir, Repository) {
 	sandbox_config_files();
-
 	let td = TempDir::new().unwrap();
-	let repo = Repository::init(td.path()).unwrap();
-	{
-		let mut config = repo.config().unwrap();
-		config.set_str("user.name", "name").unwrap();
-		config.set_str("user.email", "email").unwrap();
-	}
-
-	(td, repo)
-}
-
-/// initialize test repo in temp path with given suffix and an empty first commit
-pub fn repo_init_suffix<T: AsRef<std::ffi::OsStr>>(
-	suffix: Option<T>,
-) -> (TempDir, Repository) {
-	init_log();
-
-	sandbox_config_files();
-
-	let td = match suffix {
-		Some(suffix) => TempDir::with_suffix(suffix).unwrap(),
-		None => TempDir::new().unwrap(),
-	};
 	let repo = Repository::init(td.path()).unwrap();
 	{
 		let mut config = repo.config().unwrap();
@@ -50,22 +23,9 @@ pub fn repo_init_suffix<T: AsRef<std::ffi::OsStr>>(
 	(td, repo)
 }
 
-/// initialize test repo in temp path with an empty first commit
-pub fn repo_init() -> (TempDir, Repository) {
-	repo_init_suffix::<&std::ffi::OsStr>(None)
-}
-
-// init log
-fn init_log() {
-	let _ = env_logger::builder()
-		.is_test(true)
-		.filter_level(log::LevelFilter::Trace)
-		.try_init();
-}
-
 /// Same as `repo_init`, but the repo is a bare repo (--bare)
-pub fn repo_init_bare() -> (TempDir, Repository) {
-	init_log();
+pub(crate) fn repo_init_bare() -> (TempDir, Repository) {
+	sandbox_config_files();
 
 	let tmp_repo_dir = TempDir::new().unwrap();
 	let bare_repo =
@@ -77,14 +37,13 @@ pub fn repo_init_bare() -> (TempDir, Repository) {
 /// Calling `set_search_path` with an empty directory makes sure that there
 /// is no git config interfering with our tests (for example user-local
 /// `.gitconfig`).
-#[allow(unsafe_code)]
 fn sandbox_config_files() {
 	use git2::{opts::set_search_path, ConfigLevel};
 	use std::sync::Once;
 
 	static INIT: Once = Once::new();
 
-	// Adapted from https://github.com/rust-lang/cargo/pull/9035
+	// SAFETY: All repo fixtures call this Once before creating a repository or reading global config.
 	INIT.call_once(|| unsafe {
 		let temp_dir = TempDir::new().unwrap();
 		let path = temp_dir.path();
