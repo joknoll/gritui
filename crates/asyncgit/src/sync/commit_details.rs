@@ -156,34 +156,24 @@ mod tests {
 	use super::{get_commit_details, CommitMessage};
 	use crate::{
 		error::Result,
-		sync::{
-			commit, stage_add_file, tests::repo_init_empty, RepoPath,
-		},
+		sync::{tests::repo_init_empty, RepoPath},
 	};
-	use std::{fs::File, io::Write, path::Path};
 
 	#[test]
 	fn test_msg_invalid_utf8() -> Result<()> {
-		let file_path = Path::new("foo");
-		let (_td, repo) = repo_init_empty().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
+		let (directory, repo) = repo_init_empty()?;
+		let repo_path = RepoPath::from(directory.path().to_str().unwrap());
+		let tree = repo.find_tree(repo.index()?.write_tree()?)?;
+		let signature = repo.signature()?;
+		let mut bytes = repo
+			.commit_create_buffer(&signature, &signature, "test msg", &tree, &[])?
+			.to_vec();
+		bytes.truncate(bytes.trim_ascii_end().len());
+		bytes.push(0xfe);
+		let id = repo.odb()?.write(git2::ObjectType::Commit, &bytes)?;
 
-		File::create(root.join(file_path))?.write_all(b"a")?;
-		stage_add_file(repo_path, file_path).unwrap();
-
-		let msg = invalidstring::invalid_utf8("test msg");
-		let id = commit(repo_path, msg.as_str()).unwrap();
-
-		let res = get_commit_details(repo_path, id).unwrap();
-
-		assert!(res
-			.message
-			.as_ref()
-			.unwrap()
-			.subject
-			.starts_with("test msg"));
+		let details = get_commit_details(&repo_path, id.into())?;
+		assert_eq!(details.message.unwrap().subject, "test msg\u{fffd}");
 
 		Ok(())
 	}

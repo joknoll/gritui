@@ -7,7 +7,6 @@ members = [
   "crates/asyncgit",
   "crates/git2-hooks",
   "crates/git2-testing",
-  "crates/invalidstring",
   "crates/scopetime",
 ]
 default-members = [
