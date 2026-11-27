@@ -1,6 +1,7 @@
 //! Synchronous Git operations from `GitUI`, using git2 and gix.
 
 mod error;
+mod git2_hooks;
 mod progress;
 pub mod sync;
 

@@ -61,7 +61,7 @@ pub enum Error {
     EasyCast(#[from] easy_cast::Error),
 
     #[error("git hook error: {0}")]
-    Hooks(#[from] git2_hooks::HooksError),
+    Hooks(#[from] crate::git2_hooks::HooksError),
 
     #[error("sign builder error: {0}")]
     SignBuilder(#[from] crate::sync::sign::SignBuilderError),

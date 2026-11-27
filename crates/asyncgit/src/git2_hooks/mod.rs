@@ -1,11 +1,4 @@
-//! git2-rs addon supporting git hooks
-//!
-//! we look for hooks in the following locations:
-//!  * whatever `config.hooksPath` points to
-//!  * `.git/hooks/`
-//!
-//! most basic hook is: [`hooks_pre_commit`]. see also other `hooks_*` functions.
-//!
+//! Run Git hooks from `core.hooksPath` or the repository hooks directory.
 
 mod error;
 mod hookspath;

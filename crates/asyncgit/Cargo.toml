@@ -13,7 +13,7 @@ keywords = ["git"]
 crossbeam-channel = "0.5"
 easy-cast = "0.5"
 git2 = { version = "0.21", features = ["https", "ssh"] }
-git2-hooks = { path = "../git2-hooks", version = "0.7" }
+gix-path = "0.12"
 gix = { version = "0.84.0", default-features = false, features = [
   "max-performance",
   "sha1",
@@ -21,6 +21,7 @@ gix = { version = "0.84.0", default-features = false, features = [
   "status",
 ] }
 log = "0.4"
+shellexpand = "3.1"
 tempfile = "3"
 thiserror.workspace = true
 url = "2.5"

@@ -1,4 +1,6 @@
 use super::{repository::repo, RepoPath};
+pub use crate::git2_hooks::PrepareCommitMsgSource;
+use crate::git2_hooks::{self, PrePushRef};
 use crate::{
     error::Result,
     sync::{
@@ -8,8 +10,6 @@ use crate::{
     },
 };
 use git2::{BranchType, Direction, Oid};
-use git2_hooks::PrePushRef;
-pub use git2_hooks::PrepareCommitMsgSource;
 use std::collections::HashMap;
 
 /// Stream carrying a hook output chunk.

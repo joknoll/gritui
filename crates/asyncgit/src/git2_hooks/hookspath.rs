@@ -1,6 +1,6 @@
 use git2::Repository;
 
-use crate::{error::Result, HookResult, HooksError};
+use super::{error::Result, HookResult, HookRunResponse, HooksError};
 
 use std::{
     ffi::{OsStr, OsString},
@@ -203,7 +203,7 @@ impl HookPaths {
         // Get exit code, or fail if process was killed by signal
         let code = output.status.code().ok_or(HooksError::NoExitCode)?;
 
-        Ok(HookResult::Run(crate::HookRunResponse {
+        Ok(HookResult::Run(HookRunResponse {
             hook,
             stdout,
             stderr,

@@ -179,7 +179,7 @@ pub(crate) mod tests {
     /// Calling `set_search_path` with an empty directory makes sure that there
     /// is no git config interfering with our tests (for example user-local
     /// `.gitconfig`).
-    fn sandbox_config_files() {
+    pub(crate) fn sandbox_config_files() {
         use git2::{opts::set_search_path, ConfigLevel};
         use std::sync::Once;
 

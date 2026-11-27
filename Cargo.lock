@@ -99,10 +99,11 @@ dependencies = [
  "easy-cast",
  "env_logger",
  "git2",
- "git2-hooks",
  "gix 0.84.0",
+ "gix-path 0.12.6",
  "log",
  "serial_test",
+ "shellexpand",
  "tempfile",
  "thiserror",
  "url",
@@ -784,18 +785,6 @@ dependencies = [
  "openssl-probe",
  "openssl-sys",
  "url",
-]
-
-[[package]]
-name = "git2-hooks"
-version = "0.7.0"
-dependencies = [
- "git2",
- "gix-path 0.12.6",
- "log",
- "shellexpand",
- "tempfile",
- "thiserror",
 ]
 
 [[package]]
