@@ -52,7 +52,7 @@ impl HookPaths {
 
         Ok(Self {
             git: git_dir,
-            hook: repo.path().join(DEFAULT_HOOKS_PATH).join(hook),
+            hook: repo.commondir().join(DEFAULT_HOOKS_PATH).join(hook),
             pwd,
         })
     }
@@ -368,7 +368,23 @@ impl CommandExt for Command {
 #[cfg(test)]
 mod test {
     use super::HookPaths;
+    use crate::sync::tests::repo_init;
+    use git2::Repository;
     use std::path::Path;
+
+    #[test]
+    fn linked_worktree_uses_common_hooks_but_its_own_git_dir_and_cwd() {
+        let (root, main) = repo_init().unwrap();
+        let worktree_path = root.path().join("linked");
+        main.worktree("linked", &worktree_path, None).unwrap();
+        let linked = Repository::open(&worktree_path).unwrap();
+        let paths = HookPaths::new(&linked, "pre-commit").unwrap();
+
+        assert_eq!(paths.hook, main.path().join("hooks/pre-commit"));
+        assert_eq!(paths.git, linked.path());
+        assert_ne!(paths.git, main.path());
+        assert_eq!(Some(paths.pwd.as_path()), linked.workdir());
+    }
 
     #[test]
     fn test_hookspath_relative() {
