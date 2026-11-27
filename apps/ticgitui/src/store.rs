@@ -174,14 +174,16 @@ impl Repository {
 
     fn edit(&self, id: Uuid, contents: &str) -> TicketResult<()> {
         let edited = edit_text(contents).attach_with(|| format!("ticket: {id}"))?;
-        let (title, description) = edited.split_once('\n').unwrap_or((&edited, ""));
-        let title = valid_title(title).attach_with(|| format!("ticket: {id}"))?;
+        let mut lines = edited.lines();
+        let title = valid_title(lines.next().unwrap_or_default())
+            .attach_with(|| format!("ticket: {id}"))?;
+        let description = lines.collect::<Vec<_>>().join("\n");
         self.store
             .set_title(&id, title)
             .context(TicketError::Operation("saving title"))
             .attach_with(|| format!("ticket: {id}"))?;
         self.store
-            .set_description(&id, nonempty(description))
+            .set_description(&id, nonempty(&description))
             .context(TicketError::Operation("saving description"))
             .attach_with(|| format!("ticket: {id}"))
     }
