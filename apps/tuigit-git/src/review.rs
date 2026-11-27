@@ -1,6 +1,19 @@
 use std::fmt::Write as _;
 
-use anyhow::{Result, bail};
+use rootcause::Report;
+use thiserror::Error;
+
+const UNDO_LIMIT: usize = 100;
+
+#[derive(Debug, Error)]
+pub(crate) enum ReviewError {
+    #[error("note cannot be blank")]
+    BlankNote,
+    #[error("review is empty")]
+    EmptyReview,
+}
+
+type ReviewResult<T> = Result<T, Report<ReviewError>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -77,16 +90,21 @@ impl Review {
         change(&mut self.draft);
         if self.draft != before {
             self.undo.push(before);
-            if self.undo.len() > 100 {
+            if self.undo.len() > UNDO_LIMIT {
                 self.undo.remove(0);
             }
             self.redo.clear();
         }
     }
 
-    pub fn add(&mut self, text: String, target: Target, anchor: Option<Anchor>) -> Result<()> {
+    pub fn add(
+        &mut self,
+        text: String,
+        target: Target,
+        anchor: Option<Anchor>,
+    ) -> ReviewResult<()> {
         if text.trim().is_empty() {
-            bail!("note cannot be blank");
+            return Err(Report::new(ReviewError::BlankNote));
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -102,9 +120,9 @@ impl Review {
         Ok(())
     }
 
-    pub fn edit(&mut self, id: u64, text: String) -> Result<()> {
+    pub fn edit(&mut self, id: u64, text: String) -> ReviewResult<()> {
         if text.trim().is_empty() {
-            bail!("note cannot be blank");
+            return Err(Report::new(ReviewError::BlankNote));
         }
         self.mutate(|draft| {
             if let Some(note) = draft.notes.iter_mut().find(|note| note.id == id) {
@@ -307,9 +325,9 @@ pub(crate) fn display_path(path: &str) -> String {
     }
 }
 
-pub fn markdown(draft: &Draft) -> Result<String> {
+pub fn markdown(draft: &Draft) -> ReviewResult<String> {
     if draft.notes.is_empty() {
-        bail!("review is empty");
+        return Err(Report::new(ReviewError::EmptyReview));
     }
     let mut output = String::from("## Review notes\n\n");
     for (index, note) in draft.notes.iter().enumerate() {

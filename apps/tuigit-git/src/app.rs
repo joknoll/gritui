@@ -452,7 +452,7 @@ impl App {
                 self.history_loading = false;
                 match page {
                     Ok(page) => self.append_history_page(cursor, page),
-                    Err(error) => self.message = Some(format!("loading history: {error}")),
+                    Err(error) => self.message = Some(crate::repository::error_message(&error)),
                 }
             }
             Completion::HistorySearch {
@@ -465,7 +465,7 @@ impl App {
                     self.history_match = 0;
                     self.select_history_match();
                 }
-                Err(error) => self.message = Some(error),
+                Err(error) => self.message = Some(crate::repository::error_message(&error)),
             },
             Completion::Branches {
                 generation,
@@ -486,7 +486,7 @@ impl App {
                         .unwrap_or(0)
                         .min(self.branches.len().saturating_sub(1));
                 }
-                Err(error) => self.message = Some(error),
+                Err(error) => self.message = Some(crate::repository::error_message(&error)),
             },
             Completion::Status { .. }
             | Completion::History { .. }
@@ -501,7 +501,7 @@ impl App {
                             message,
                         });
                     }
-                    Err(error) => self.message = Some(error),
+                    Err(error) => self.message = Some(crate::repository::error_message(&error)),
                 }
             }
             Completion::FileHistoryDiff {
@@ -557,7 +557,7 @@ impl App {
                             self.history_diff = None;
                             self.diff = None;
                             self.diff_key = None;
-                            self.message = Some(format!("commit diff failed: {error}"));
+                            self.message = Some(crate::repository::error_message(&error));
                         }
                     }
                 }
@@ -655,7 +655,7 @@ impl App {
                     self.review.mark_content_unavailable(&key.path);
                     self.diff = None;
                     self.syntax.clear();
-                    self.message = Some(error);
+                    self.message = Some(crate::repository::error_message(&error));
                 }
             }
             Completion::PreparedCommit {
@@ -673,7 +673,8 @@ impl App {
                 self.commit_editor_hidden = false;
                 self.editor = Some(CommitEditor { kind, message });
             }
-            Completion::PrepareCommitFailed(message) => {
+            Completion::PrepareCommitFailed(error) => {
+                let message = crate::repository::error_message(&error);
                 self.busy = false;
                 self.commit_editor_hidden = false;
                 if let Some(operation) = &mut self.operation
@@ -700,7 +701,7 @@ impl App {
                             action: ConfirmAction::Mutation(Mutation::Reword { id, message }),
                         });
                     }
-                    Err(error) => self.message = Some(error),
+                    Err(error) => self.message = Some(crate::repository::error_message(&error)),
                 }
             }
             Completion::Mutation { result, reworded } => {
@@ -712,7 +713,7 @@ impl App {
                     self.history_restore = None;
                     self.history_reword_index = Some(self.history_selected);
                 }
-                self.message = result.err();
+                self.message = result.err().as_ref().map(crate::repository::error_message);
                 self.refresh();
                 if self.view == View::History {
                     self.request_history();
@@ -734,7 +735,7 @@ impl App {
                         if kind != OperationKind::Commit {
                             operation.drawer_open = true;
                         }
-                        self.message = Some(error.clone());
+                        self.message = Some(crate::repository::error_message(error));
                     }
                     if kind == OperationKind::Commit && result.is_ok() {
                         self.editor = None;
@@ -742,7 +743,11 @@ impl App {
                 }
                 let summary = match result {
                     Ok(()) => format!("{} finished\n", kind.label()),
-                    Err(error) => format!("{} failed: {error}\n", kind.label()),
+                    Err(error) => format!(
+                        "{} failed: {}\n",
+                        kind.label(),
+                        crate::repository::error_message(&error)
+                    ),
                 };
                 self.append_operation_output(summary.as_bytes());
                 self.refresh();
@@ -750,10 +755,10 @@ impl App {
                     self.request_history();
                 }
             }
-            Completion::Failure(message) => {
+            Completion::Failure(error) => {
                 self.busy = false;
                 self.status_refresh_in_flight = false;
-                self.message = Some(message);
+                self.message = Some(crate::repository::error_message(&error));
                 self.flush_external_refresh();
             }
         }
@@ -2594,7 +2599,7 @@ impl App {
             View::History => self.draw_history(frame, body),
             View::Files => self.draw_source_view(frame, body),
             View::Worktrees => {
-                frame.render_widget(Paragraph::new(format!("{} view", self.view.title())), body)
+                frame.render_widget(Paragraph::new(format!("{} view", self.view.title())), body);
             }
         }
         self.draw_footer(frame, footer);
@@ -4289,7 +4294,9 @@ mod tests {
         assert!(app.commit_editor_hidden);
         app.complete(Completion::OperationFinished {
             kind: OperationKind::Commit,
-            result: Err("hook rejected commit".into()),
+            result: Err(rootcause::Report::new(
+                crate::repository::RepositoryError::Operation("hook rejected commit"),
+            )),
         });
         while app.status_refresh_in_flight {
             let completion = app

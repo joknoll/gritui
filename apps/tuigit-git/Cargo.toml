@@ -12,7 +12,6 @@ name = "tuigit"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
 asyncgit.workspace = true
 clap.workspace = true
 crossbeam-channel.workspace = true
@@ -21,6 +20,7 @@ dirs.workspace = true
 git2.workspace = true
 notify.workspace = true
 ratatui.workspace = true
+rootcause.workspace = true
 serde.workspace = true
 similar.workspace = true
 thiserror.workspace = true
@@ -28,7 +28,6 @@ toml.workspace = true
 tuigit-highlight.workspace = true
 unicode-width.workspace = true
 
-[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

@@ -6,6 +6,7 @@ use asyncgit::{
     },
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TrySendError, bounded};
+use rootcause::{Report, prelude::ResultExt};
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -17,6 +18,7 @@ use std::{
     thread,
     time::Duration,
 };
+use thiserror::Error;
 use tuigit_highlight::{StyledSpan, SyntaxHighlighter};
 
 const COMMAND_CAPACITY: usize = 64;
@@ -232,6 +234,24 @@ pub enum SyntaxTarget {
     },
 }
 
+#[derive(Debug, Error)]
+pub(crate) enum RepositoryError {
+    #[error("{0}")]
+    Operation(&'static str),
+    #[error("history cursor expired")]
+    ExpiredCursor,
+}
+
+pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
+
+pub(crate) fn error_message(error: &Report<RepositoryError>) -> String {
+    let context = error.format_current_context().to_string();
+    error.children().iter().next().map_or_else(
+        || context.clone(),
+        |cause| format!("{context}: {}", cause.format_current_context()),
+    )
+}
+
 pub enum Completion {
     Status {
         generation: u64,
@@ -242,36 +262,36 @@ pub enum Completion {
     History {
         generation: u64,
         cursor: Option<HistoryCursor>,
-        page: Result<HistoryPage, String>,
+        page: RepositoryResult<HistoryPage>,
     },
     HistorySearch {
         generation: u64,
         query: String,
-        ids: Result<Vec<String>, String>,
+        ids: RepositoryResult<Vec<String>>,
     },
     Branches {
         generation: u64,
-        entries: Result<Vec<BranchEntry>, String>,
+        entries: RepositoryResult<Vec<BranchEntry>>,
     },
     RevertPrepared {
-        result: Result<String, String>,
+        result: RepositoryResult<String>,
     },
     HistoryDiff {
         generation: u64,
         id: String,
         path: String,
-        result: Result<FileDiff, String>,
+        result: RepositoryResult<FileDiff>,
     },
     FileHistoryDiff {
         generation: u64,
         id: String,
         path: String,
-        result: Result<FileDiff, String>,
+        result: RepositoryResult<FileDiff>,
     },
     RewordPrepared {
         id: String,
         message: String,
-        result: Result<(), String>,
+        result: RepositoryResult<()>,
     },
     Diff {
         generation: u64,
@@ -281,7 +301,7 @@ pub enum Completion {
     DiffUnavailable {
         generation: u64,
         key: DiffKey,
-        error: String,
+        error: Report<RepositoryError>,
     },
     DiffSyntax {
         target: SyntaxTarget,
@@ -292,17 +312,17 @@ pub enum Completion {
         message: String,
         warning: Option<String>,
     },
-    PrepareCommitFailed(String),
+    PrepareCommitFailed(Report<RepositoryError>),
     Mutation {
-        result: Result<(), String>,
+        result: RepositoryResult<()>,
         reworded: Option<String>,
     },
     OperationOutput(Vec<u8>),
     OperationFinished {
         kind: OperationKind,
-        result: Result<(), String>,
+        result: RepositoryResult<()>,
     },
-    Failure(String),
+    Failure(Report<RepositoryError>),
 }
 
 struct HighlightJob {
@@ -410,18 +430,27 @@ fn run_worker(
             }
             Command::History { generation, cursor } => {
                 let page = (|| {
-                    let repository = history_repository.as_ref().map_err(ToString::to_string)?;
+                    let repository = history_repository
+                        .as_ref()
+                        .map_err(|error| {
+                            git2::Error::new(error.code(), error.class(), error.message())
+                        })
+                        .context(RepositoryError::Operation("opening history repository"))?;
                     if cursor.is_none() {
                         history_session = history_session.wrapping_add(1);
                         history = Some(
                             HistoryTraversal::new(repository, generation, history_session)
-                                .map_err(|error| error.to_string())?,
+                                .context(RepositoryError::Operation(
+                                    "starting history traversal",
+                                ))?,
                         );
                     }
-                    let traversal = history.as_mut().ok_or("history cursor expired")?;
+                    let traversal = history
+                        .as_mut()
+                        .ok_or_else(|| Report::new(RepositoryError::ExpiredCursor))?;
                     traversal
                         .page(generation, cursor)
-                        .map_err(|error| error.to_string())
+                        .context(RepositoryError::Operation("loading history page"))
                 })();
                 Completion::History {
                     generation,
@@ -432,10 +461,14 @@ fn run_worker(
             Command::HistorySearch { generation, query } => search_history(repo, generation, query),
             Command::Branches { generation } => load_branches(repo, generation),
             Command::PrepareRevert { id } => Completion::RevertPrepared {
-                result: prepare_revert(repo, &id).map_err(|error| error.to_string()),
+                result: prepare_revert(repo, &id)
+                    .context(RepositoryError::Operation("preparing revert"))
+                    .attach_with(|| id.clone()),
             },
             Command::PrepareReword { id, message } => Completion::RewordPrepared {
-                result: reword(repo, &id, &message, true).map_err(|error| error.to_string()),
+                result: reword(repo, &id, &message, true)
+                    .context(RepositoryError::Operation("checking history reword"))
+                    .attach_with(|| id.clone()),
                 id,
                 message,
             },
@@ -450,7 +483,7 @@ fn run_worker(
                 path,
             } => {
                 let result = git2::Oid::from_str(&id)
-                    .map_err(|error| error.to_string())
+                    .context(RepositoryError::Operation("reading commit id"))
                     .and_then(|oid| {
                         sync::get_diff_commit(
                             repo,
@@ -458,8 +491,9 @@ fn run_worker(
                             path.clone(),
                             None,
                         )
-                        .map_err(|error| error.to_string())
-                    });
+                        .context(RepositoryError::Operation("loading commit diff"))
+                    })
+                    .attach_with(|| format!("{id}:{path}"));
                 if let Ok(diff) = result {
                     let target = if file_history_diff {
                         SyntaxTarget::FileHistory {
@@ -548,7 +582,7 @@ fn run_worker(
             },
             Command::Mutate(Mutation::Commit { kind, message }) => {
                 let result = commit(repo, kind, message, Some(completions))
-                    .map_err(|error| error.to_string());
+                    .context(RepositoryError::Operation("committing changes"));
                 let _ = completions.send(Completion::OperationFinished {
                     kind: OperationKind::Commit,
                     result,
@@ -561,7 +595,8 @@ fn run_worker(
                     _ => None,
                 };
                 Completion::Mutation {
-                    result: mutate(repo, mutation).map_err(|error| error.to_string()),
+                    result: mutate(repo, mutation)
+                        .context(RepositoryError::Operation("changing repository")),
                     reworded,
                 }
             }
@@ -614,25 +649,22 @@ fn run_highlighter(
 }
 
 fn refresh(repo: &RepoPath, generation: u64) -> Completion {
-    let statuses = (|| {
-        let unstaged = sync::get_status(repo, StatusType::WorkingDir, None)?;
-        let staged = sync::get_status(repo, StatusType::Stage, None)?;
-        Ok::<_, asyncgit::Error>((unstaged, staged))
+    let result: RepositoryResult<Completion> = (|| {
+        let unstaged = sync::get_status(repo, StatusType::WorkingDir, None)
+            .context(RepositoryError::Operation("reading working tree status"))?;
+        let staged = sync::get_status(repo, StatusType::Stage, None)
+            .context(RepositoryError::Operation("reading index status"))?;
+        let renames = renamed_paths(repo).context(RepositoryError::Operation("reading renames"))?;
+        Ok(Completion::Status {
+            generation,
+            unstaged,
+            staged,
+            renames,
+        })
     })();
-    let (unstaged, staged) = match statuses {
-        Ok(statuses) => statuses,
-        Err(error) => return Completion::Failure(format!("refresh failed: {error}")),
-    };
-    let renames = match renamed_paths(repo) {
-        Ok(renames) => renames,
-        Err(error) => return Completion::Failure(format!("refresh failed: {error}")),
-    };
-    Completion::Status {
-        generation,
-        unstaged,
-        staged,
-        renames,
-    }
+    result
+        .attach_with(|| repo.gitpath().display().to_string())
+        .unwrap_or_else(Completion::Failure)
 }
 
 fn renamed_paths(repo: &RepoPath) -> Result<Vec<(String, String)>, git2::Error> {
@@ -867,7 +899,7 @@ fn search_history(repo: &RepoPath, generation: u64, query: String) -> Completion
     Completion::HistorySearch {
         generation,
         query,
-        ids: result.map_err(|error| format!("searching history: {error}")),
+        ids: result.context(RepositoryError::Operation("searching history")),
     }
 }
 
@@ -900,7 +932,7 @@ fn load_branches(repo: &RepoPath, generation: u64) -> Completion {
     })();
     Completion::Branches {
         generation,
-        entries: result.map_err(|error| format!("loading branches: {error}")),
+        entries: result.context(RepositoryError::Operation("loading branches")),
     }
 }
 
@@ -936,9 +968,10 @@ fn prepare_revert(repo: &RepoPath, id: &str) -> asyncgit::Result<String> {
     Ok(format!("Revert \"{subject}\"\n\nThis reverts commit {id}."))
 }
 
-fn load_diff(repo: &RepoPath, key: &DiffKey) -> Result<FileDiff, String> {
+fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<FileDiff> {
     sync::get_diff(repo, &key.path, key.staged, None)
-        .map_err(|error| format!("diff failed: {error}"))
+        .context(RepositoryError::Operation("diff failed"))
+        .attach_with(|| key.path.clone())
 }
 
 fn highlight_diff(
@@ -1239,15 +1272,13 @@ fn prepare_commit(repo: &RepoPath, amend: bool, completions: &Sender<Completion>
             };
         Ok::<_, asyncgit::Error>((kind, message, warning))
     })();
-    match result {
+    match result.context(RepositoryError::Operation("opening commit editor failed")) {
         Ok((kind, message, warning)) => Completion::PreparedCommit {
             kind,
             message,
             warning,
         },
-        Err(error) => {
-            Completion::PrepareCommitFailed(format!("opening commit editor failed: {error}"))
-        }
+        Err(error) => Completion::PrepareCommitFailed(error),
     }
 }
 
@@ -1260,7 +1291,7 @@ fn operate(repo: &RepoPath, kind: OperationKind, completions: &Sender<Completion
         OperationKind::Fetch => fetch(repo, completions),
         OperationKind::Push => push(repo, completions),
     }
-    .map_err(|error| error.to_string());
+    .context(RepositoryError::Operation(kind.label()));
     let _ = completions.send(Completion::OperationFinished { kind, result });
 }
 

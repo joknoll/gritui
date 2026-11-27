@@ -1,7 +1,7 @@
 use crate::{app::App, terminal::Tui};
-use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, bounded};
 use crossterm::event::{self, Event};
+use rootcause::{Report, prelude::ResultExt};
 use std::{
     sync::{
         Arc,
@@ -10,14 +10,29 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
+use thiserror::Error;
 
 const INPUT_CAPACITY: usize = 256;
 const INPUT_BATCH: usize = 32;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub fn run(app: &mut App) -> Result<()> {
+#[derive(Debug, Error)]
+pub(crate) enum RuntimeError {
+    #[error("{0}")]
+    Terminal(&'static str),
+    #[error("terminal input pump stopped unexpectedly")]
+    Disconnected,
+    #[error("terminal input lock is poisoned")]
+    InputLock,
+    #[error("external editor exited with {0}")]
+    EditorExit(std::process::ExitStatus),
+}
+
+pub(crate) type RuntimeResult<T> = Result<T, Report<RuntimeError>>;
+
+pub fn run(app: &mut App) -> RuntimeResult<()> {
     let pump = InputPump::start();
-    let mut tui = Tui::enter().context("initializing terminal")?;
+    let mut tui = Tui::enter().context(RuntimeError::Terminal("initializing terminal"))?;
     draw(&mut tui, app)?;
 
     while !app.quit {
@@ -37,16 +52,15 @@ pub fn run(app: &mut App) -> Result<()> {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                bail!("terminal input pump stopped unexpectedly");
+                return Err(Report::new(RuntimeError::Disconnected));
             }
         }
         dirty |= app.drain_background_events();
         dirty |= app.tick();
         if crate::terminal::EXTERNAL_EDITOR_RETURNED.swap(false, Ordering::AcqRel) {
-            let cleared = tui
-                .terminal
-                .clear()
-                .context("clearing terminal after external editor");
+            let cleared = tui.terminal.clear().context(RuntimeError::Terminal(
+                "clearing terminal after external editor",
+            ));
             crate::terminal::EXTERNAL_EDITOR_ACTIVE.store(false, Ordering::Release);
             cleared?;
             dirty = true;
@@ -58,23 +72,23 @@ pub fn run(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-fn draw(tui: &mut Tui, app: &App) -> Result<()> {
+fn draw(tui: &mut Tui, app: &App) -> RuntimeResult<()> {
     tui.terminal
         .draw(|frame| app.draw(frame))
-        .context("drawing terminal UI")?;
+        .context(RuntimeError::Terminal("drawing terminal UI"))?;
     Ok(())
 }
 
-fn handle_pump_event(app: &mut App, event: PumpEvent) -> Result<bool> {
+fn handle_pump_event(app: &mut App, event: PumpEvent) -> RuntimeResult<bool> {
     match event {
         PumpEvent::Input(event) => Ok(app.handle(event)),
-        PumpEvent::Failure(message) => bail!("terminal input failed: {message}"),
+        PumpEvent::Failure(report) => Err(report),
     }
 }
 
 enum PumpEvent {
     Input(Event),
-    Failure(String),
+    Failure(Report<RuntimeError>),
 }
 
 struct InputPump {
@@ -114,8 +128,7 @@ fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool) {
         }
         let input = {
             let Ok(_input) = crate::terminal::TERMINAL_INPUT.lock() else {
-                let _ =
-                    sender.try_send(PumpEvent::Failure("terminal input lock is poisoned".into()));
+                let _ = sender.try_send(PumpEvent::Failure(Report::new(RuntimeError::InputLock)));
                 break;
             };
             match event::poll(POLL_INTERVAL) {
@@ -132,7 +145,10 @@ fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool) {
             }
             Ok(None) => {}
             Err(error) => {
-                let _ = sender.try_send(PumpEvent::Failure(error.to_string()));
+                let _ = sender.try_send(PumpEvent::Failure(
+                    Report::<_>::new(error)
+                        .context(RuntimeError::Terminal("reading terminal input")),
+                ));
                 break;
             }
         }

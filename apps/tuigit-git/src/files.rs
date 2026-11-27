@@ -1,5 +1,12 @@
 //! Read-only Files adapter. The index defines membership; content comes from the worktree.
-use anyhow::{Context, Result, bail};
+use rootcause::{Report, prelude::ResultExt};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+#[error("{0}")]
+pub(crate) struct FilesError(&'static str);
+
+type FilesResult<T> = Result<T, Report<FilesError>>;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use std::{
     collections::hash_map::DefaultHasher,
@@ -67,7 +74,7 @@ pub enum Completion {
     },
     Failed {
         request: Request,
-        error: String,
+        error: Report<FilesError>,
     },
 }
 
@@ -213,13 +220,7 @@ impl Worker {
                         }
                     }
                     Err(error) => {
-                        if output
-                            .send(Completion::Failed {
-                                request,
-                                error: format!("{error:#}"),
-                            })
-                            .is_err()
-                        {
+                        if output.send(Completion::Failed { request, error }).is_err() {
                             break;
                         }
                     }
@@ -240,53 +241,71 @@ impl Worker {
     }
 }
 
-fn tracked_paths(repo: &git2::Repository) -> Result<Vec<PathBuf>> {
+fn tracked_paths(repo: &git2::Repository) -> FilesResult<Vec<PathBuf>> {
     let mut paths = repo
-        .index()?
+        .index()
+        .context(FilesError("reading tracked paths"))?
         .iter()
         .map(|entry| {
-            let path = std::str::from_utf8(&entry.path).context("tracked path is not UTF-8")?;
+            let path = std::str::from_utf8(&entry.path)
+                .context(FilesError("tracked path is not UTF-8"))?;
             Ok(PathBuf::from(path))
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<FilesResult<Vec<_>>>()?;
     paths.sort();
     paths.dedup();
     Ok(paths)
 }
 
-fn read_source(root: &Path, path: &str) -> Result<Source> {
+fn read_source(root: &Path, path: &str) -> FilesResult<Source> {
     let relative = Path::new(path);
     if relative
         .components()
         .any(|part| !matches!(part, Component::Normal(_)))
     {
-        bail!("invalid tracked path");
+        return Err(Report::new(FilesError("invalid tracked path")));
     }
     // Do not follow tracked symlinks, including directory components, outside the worktree.
     let mut full = root.to_path_buf();
     for component in relative.components() {
         full.push(component);
-        if std::fs::symlink_metadata(&full)?.file_type().is_symlink() {
-            bail!("symlink content is unavailable");
+        if std::fs::symlink_metadata(&full)
+            .context(FilesError("reading source metadata"))
+            .attach_with(|| full.display().to_string())?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(Report::new(FilesError("symlink content is unavailable")));
         }
     }
-    let file = std::fs::File::open(&full)?;
-    let metadata = file.metadata()?;
+    let file = std::fs::File::open(&full)
+        .context(FilesError("opening source file"))
+        .attach_with(|| full.display().to_string())?;
+    let metadata = file
+        .metadata()
+        .context(FilesError("reading opened source metadata"))?;
     if !metadata.is_file() {
-        bail!("not a regular source file");
+        return Err(Report::new(FilesError("not a regular source file")));
     }
     if metadata.len() > SOURCE_LIMIT {
-        bail!("source exceeds 2 MiB; file notes only");
+        return Err(Report::new(FilesError(
+            "source exceeds 2 MiB; file notes only",
+        )));
     }
     let mut bytes = Vec::new();
-    file.take(SOURCE_LIMIT + 1).read_to_end(&mut bytes)?;
+    file.take(SOURCE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .context(FilesError("reading source file"))?;
     if bytes.len() as u64 > SOURCE_LIMIT {
-        bail!("source exceeds 2 MiB; file notes only");
+        return Err(Report::new(FilesError(
+            "source exceeds 2 MiB; file notes only",
+        )));
     }
     if bytes.contains(&0) {
-        bail!("binary content; file notes only");
+        return Err(Report::new(FilesError("binary content; file notes only")));
     }
-    let text = String::from_utf8(bytes).context("non-UTF-8 content; file notes only")?;
+    let text =
+        String::from_utf8(bytes).context(FilesError("non-UTF-8 content; file notes only"))?;
     let mut hash = DefaultHasher::new();
     text.hash(&mut hash);
     Ok(Source {
@@ -296,8 +315,10 @@ fn read_source(root: &Path, path: &str) -> Result<Source> {
     })
 }
 
-fn load(root: &Path, request: &Request) -> Result<(Vec<PathBuf>, Option<String>, Content)> {
-    let repo = git2::Repository::discover(root)?;
+fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<String>, Content)> {
+    let repo = git2::Repository::discover(root)
+        .context(FilesError("discovering Git repository"))
+        .attach_with(|| root.display().to_string())?;
     let paths = tracked_paths(&repo)?;
     let path = request
         .path
@@ -313,23 +334,35 @@ fn load(root: &Path, request: &Request) -> Result<(Vec<PathBuf>, Option<String>,
         Mode::History => file_history(&repo, selected).map(Content::History),
         Mode::Blame => blame(&repo, root, selected).map(Content::Blame),
     }
-    .unwrap_or_else(|error| Content::Unavailable(format!("{error:#}")));
+    .attach_with(|| selected.clone())
+    .unwrap_or_else(|error| Content::Unavailable(error.to_string()));
     Ok((paths, path, content))
 }
 
-fn file_history(repo: &git2::Repository, path: &str) -> Result<Vec<FileCommit>> {
-    let mut walk = repo.revwalk()?;
-    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
-    walk.push_head()?;
+fn file_history(repo: &git2::Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
+    let mut walk = repo
+        .revwalk()
+        .context(FilesError("starting file history traversal"))?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+        .context(FilesError("setting file history sort order"))?;
+    walk.push_head()
+        .context(FilesError("finding history HEAD"))?;
     let mut rows = Vec::new();
     for id in walk {
-        let commit = repo.find_commit(id?)?;
-        let tree = commit.tree()?;
+        let commit = repo
+            .find_commit(id.context(FilesError("traversing history"))?)
+            .context(FilesError("looking up file history commit"))?;
+        let tree = commit
+            .tree()
+            .context(FilesError("reading file history tree"))?;
         let current = tree.get_path(Path::new(path)).ok().map(|e| e.id());
         let changed = if commit.parent_count() == 0 {
             current.is_some()
         } else {
-            let parent = commit.parent(0)?.tree()?;
+            let parent = commit
+                .parent(0)
+                .and_then(|commit| commit.tree())
+                .context(FilesError("reading parent tree"))?;
             current != parent.get_path(Path::new(path)).ok().map(|e| e.id())
         };
         if changed {
@@ -343,11 +376,14 @@ fn file_history(repo: &git2::Repository, path: &str) -> Result<Vec<FileCommit>> 
     Ok(rows)
 }
 
-fn blame(repo: &git2::Repository, root: &Path, path: &str) -> Result<Vec<BlameLine>> {
+fn blame(repo: &git2::Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLine>> {
     let source = read_source(root, path)?;
-    let base = repo.blame_file(Path::new(path), None)?;
-    let buffer = source.text.clone();
-    let blame = base.blame_buffer(buffer.as_bytes())?;
+    let base = repo
+        .blame_file(Path::new(path), None)
+        .context(FilesError("reading file blame"))?;
+    let blame = base
+        .blame_buffer(source.text.as_bytes())
+        .context(FilesError("blaming worktree contents"))?;
     Ok(source
         .lines
         .into_iter()

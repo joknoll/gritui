@@ -20,7 +20,6 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-anyhow = "1"
 asyncgit = { path = "crates/asyncgit", default-features = false }
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"

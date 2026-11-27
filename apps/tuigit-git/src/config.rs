@@ -1,6 +1,13 @@
-use anyhow::{Context, Result};
+use rootcause::{Report, prelude::ResultExt};
 use serde::Deserialize;
 use std::{fs, path::PathBuf};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+#[error("{0}")]
+pub(crate) struct SettingsError(pub(crate) &'static str);
+
+pub(crate) type SettingsResult<T> = Result<T, Report<SettingsError>>;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -29,7 +36,7 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load() -> Result<Self> {
+    pub fn load() -> SettingsResult<Self> {
         let Some(path) = config_path() else {
             return Ok(Self::default());
         };
@@ -38,10 +45,15 @@ impl Config {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());
             }
-            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+            Err(error) => {
+                return Err(error)
+                    .context(SettingsError("reading configuration"))
+                    .attach_with(|| path.display().to_string());
+            }
         };
-        let mut config: Self =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut config: Self = toml::from_str(&text)
+            .context(SettingsError("parsing configuration"))
+            .attach_with(|| path.display().to_string())?;
         config.status_pane_percent = config.status_pane_percent.clamp(20, 45);
         Ok(config)
     }

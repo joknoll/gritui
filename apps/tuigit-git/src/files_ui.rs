@@ -104,7 +104,7 @@ impl App {
                 true
             }
             FilesCompletion::Failed { request, error } if request == self.files.request => {
-                self.files.content = Content::Unavailable(error);
+                self.files.content = Content::Unavailable(error.to_string());
                 true
             }
             _ => false,
@@ -261,7 +261,7 @@ impl App {
         revision: u64,
         id: &str,
         path: &str,
-        result: Result<FileDiff, String>,
+        result: crate::repository::RepositoryResult<FileDiff>,
     ) {
         if self.files.request.mode != Mode::History
             || revision != self.files.history_diff_revision
@@ -283,7 +283,7 @@ impl App {
                 self.files.history_diff = Some(diff);
                 self.files.history_syntax.clear();
             }
-            Err(error) => self.files.history_error = Some(error),
+            Err(error) => self.files.history_error = Some(crate::repository::error_message(&error)),
         }
     }
 
@@ -1021,17 +1021,35 @@ mod tests {
             revision.wrapping_sub(1),
             &"b".repeat(40),
             "a",
-            Err("obsolete".into()),
+            Err(rootcause::Report::new(
+                crate::repository::RepositoryError::Operation("obsolete"),
+            )),
         );
-        app.complete_file_history_diff(revision, &"a".repeat(40), "a", Err("wrong commit".into()));
+        app.complete_file_history_diff(
+            revision,
+            &"a".repeat(40),
+            "a",
+            Err(rootcause::Report::new(
+                crate::repository::RepositoryError::Operation("wrong commit"),
+            )),
+        );
         app.complete_file_history_diff(
             revision,
             &"b".repeat(40),
             "other",
-            Err("wrong path".into()),
+            Err(rootcause::Report::new(
+                crate::repository::RepositoryError::Operation("wrong path"),
+            )),
         );
         assert!(app.files.history_error.is_none());
-        app.complete_file_history_diff(revision, &"b".repeat(40), "a", Err("current error".into()));
+        app.complete_file_history_diff(
+            revision,
+            &"b".repeat(40),
+            "a",
+            Err(rootcause::Report::new(
+                crate::repository::RepositoryError::Operation("current error"),
+            )),
+        );
         assert_eq!(app.files.history_error.as_deref(), Some("current error"));
         let backend = ratatui::backend::TestBackend::new(100, 20);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();

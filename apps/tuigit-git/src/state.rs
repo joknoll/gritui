@@ -1,4 +1,6 @@
-use anyhow::{Context, Result};
+use rootcause::prelude::ResultExt;
+
+use crate::config::{SettingsError, SettingsResult};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -21,7 +23,7 @@ impl Default for UiState {
 }
 
 impl UiState {
-    pub fn load(default_ratio: u16) -> Result<Self> {
+    pub fn load(default_ratio: u16) -> SettingsResult<Self> {
         let Some(path) = state_path() else {
             return Ok(Self {
                 status_pane_percent: default_ratio,
@@ -36,24 +38,33 @@ impl UiState {
                     ..Self::default()
                 });
             }
-            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+            Err(error) => {
+                return Err(error)
+                    .context(SettingsError("reading UI state"))
+                    .attach_with(|| path.display().to_string());
+            }
         };
-        let mut state: Self =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut state: Self = toml::from_str(&text)
+            .context(SettingsError("parsing UI state"))
+            .attach_with(|| path.display().to_string())?;
         state.status_pane_percent = state.status_pane_percent.clamp(20, 45);
         state.view = state.view.available();
         Ok(state)
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&self) -> SettingsResult<()> {
         let Some(path) = state_path() else {
             return Ok(());
         };
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .context(SettingsError("creating state directory"))
+                .attach_with(|| parent.display().to_string())?;
         }
-        let text = toml::to_string(self).context("serializing UI state")?;
-        fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+        let text = toml::to_string(self).context(SettingsError("serializing UI state"))?;
+        fs::write(&path, text)
+            .context(SettingsError("writing UI state"))
+            .attach_with(|| path.display().to_string())
     }
 }
 

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::runtime::{RuntimeError, RuntimeResult};
 use crossterm::{
     event::{
         DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
@@ -8,9 +8,9 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
+use rootcause::{Report, prelude::ResultExt};
 use std::{
     fs,
-    fs::OpenOptions,
     io::{self, Stdout, Write},
     path::Path,
     process::Command,
@@ -18,7 +18,6 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) static EXTERNAL_EDITOR_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -40,8 +39,13 @@ pub struct Tui {
 }
 
 impl Tui {
-    pub fn enter() -> Result<Self> {
-        enable_raw_mode().context("enabling terminal raw mode")?;
+    pub fn enter() -> RuntimeResult<Self> {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore();
+            previous(info);
+        }));
+        enable_raw_mode().context(RuntimeError::Terminal("enabling terminal raw mode"))?;
         let mut stdout = io::stdout();
         if let Err(error) = execute!(
             stdout,
@@ -56,7 +60,7 @@ impl Tui {
                 PopKeyboardEnhancementFlags,
                 LeaveAlternateScreen
             );
-            return Err(error).context("entering alternate screen");
+            return Err(error).context(RuntimeError::Terminal("entering alternate screen"));
         }
         match Terminal::new(CrosstermBackend::new(stdout)) {
             Ok(terminal) => Ok(Self { terminal }),
@@ -68,19 +72,19 @@ impl Tui {
                     PopKeyboardEnhancementFlags,
                     LeaveAlternateScreen
                 );
-                Err(error).context("creating terminal backend")
+                Err(error).context(RuntimeError::Terminal("creating terminal backend"))
             }
         }
     }
 }
 
-pub fn edit_file(command: &str, path: &Path) -> Result<()> {
+pub fn edit_file(command: &str, path: &Path) -> RuntimeResult<()> {
     EXTERNAL_EDITOR_ACTIVE.store(true, Ordering::Release);
     let _active = ExternalEditorInput;
     let _input = TERMINAL_INPUT
         .lock()
-        .map_err(|_| anyhow::anyhow!("terminal input lock is poisoned"))?;
-    disable_raw_mode().context("suspending terminal raw mode")?;
+        .map_err(|_| Report::new(RuntimeError::InputLock))?;
+    disable_raw_mode().context(RuntimeError::Terminal("suspending terminal raw mode"))?;
     if let Err(error) = execute!(
         io::stdout(),
         DisableBracketedPaste,
@@ -94,7 +98,7 @@ pub fn edit_file(command: &str, path: &Path) -> Result<()> {
             EnableBracketedPaste,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
         );
-        return Err(error).context("suspending terminal screen");
+        return Err(error).context(RuntimeError::Terminal("suspending terminal screen"));
     }
     let status = Command::new("sh")
         .arg("-c")
@@ -109,41 +113,51 @@ pub fn edit_file(command: &str, path: &Path) -> Result<()> {
         EnableBracketedPaste,
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     );
-    raw_mode.context("restoring terminal raw mode after editor")?;
-    screen.context("restoring terminal screen after editor")?;
-    let status = status.context("starting external editor")?;
+    raw_mode.context(RuntimeError::Terminal(
+        "restoring terminal raw mode after editor",
+    ))?;
+    screen.context(RuntimeError::Terminal(
+        "restoring terminal screen after editor",
+    ))?;
+    let status = status.context(RuntimeError::Terminal("starting external editor"))?;
     if !status.success() {
-        anyhow::bail!("external editor exited with {status}");
+        return Err(
+            Report::<RuntimeError>::new(RuntimeError::EditorExit(status))
+                .attach(path.display().to_string()),
+        );
     }
     Ok(())
 }
 
-pub fn edit_text(command: &str, text: &str) -> Result<String> {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let path =
-        std::env::temp_dir().join(format!("tuigit-git-note-{}-{nonce}.md", std::process::id()));
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .with_context(|| format!("writing {}", path.display()))?;
-    let result = edit_file(command, &path).and_then(|()| {
-        fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
-    });
-    let _ = fs::remove_file(path);
-    result
+pub fn edit_text(command: &str, text: &str) -> RuntimeResult<String> {
+    let mut file = tempfile::Builder::new()
+        .prefix("tuigit-git-note-")
+        .suffix(".md")
+        .tempfile()
+        .context(RuntimeError::Terminal("creating note editor file"))?;
+    file.write_all(text.as_bytes())
+        .context(RuntimeError::Terminal("writing note editor file"))
+        .attach_with(|| file.path().display().to_string())?;
+    let path = file.into_temp_path();
+    edit_file(command, &path)?;
+    fs::read_to_string(&path)
+        .context(RuntimeError::Terminal("reading note editor file"))
+        .attach_with(|| path.display().to_string())
 }
 
 impl Drop for Tui {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
-        let _ = execute!(
-            self.terminal.backend_mut(),
-            DisableBracketedPaste,
-            PopKeyboardEnhancementFlags,
-            LeaveAlternateScreen,
-        );
-        let _ = self.terminal.show_cursor();
+        restore();
     }
+}
+
+fn restore() {
+    let _ = disable_raw_mode();
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        PopKeyboardEnhancementFlags,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
 }

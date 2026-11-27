@@ -668,7 +668,9 @@ mod tests {
         assert_eq!(app.editor.as_ref().unwrap().message, "keep this message");
         app.complete(Completion::OperationFinished {
             kind: OperationKind::Commit,
-            result: Err("hook rejected commit".into()),
+            result: Err(rootcause::Report::new(
+                crate::repository::RepositoryError::Operation("hook rejected commit"),
+            )),
         });
         assert!(!app.commit_editor_hidden);
         assert_eq!(app.editor.as_ref().unwrap().message, "keep this message");
@@ -699,7 +701,9 @@ mod tests {
         });
         assert!(app.prepare_commit(true));
         app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
-        app.complete(Completion::Failure("background refresh failed".into()));
+        app.complete(Completion::Failure(rootcause::Report::new(
+            crate::repository::RepositoryError::Operation("background refresh failed"),
+        )));
         assert!(app.operation.as_ref().unwrap().active);
         while app.operation.as_ref().unwrap().active {
             let completion = app
@@ -759,7 +763,9 @@ mod tests {
         app.history_actions = Some((vec![HistoryAction::Revert], 0));
         app.complete(Completion::OperationFinished {
             kind: OperationKind::Commit,
-            result: Err("hook rejected commit".into()),
+            result: Err(rootcause::Report::new(
+                crate::repository::RepositoryError::Operation("hook rejected commit"),
+            )),
         });
         while app.busy {
             let completion = app

@@ -68,12 +68,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3899,7 +3893,6 @@ checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
 name = "tuigit-git"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "asyncgit",
  "clap",
  "crossbeam-channel",
@@ -3908,6 +3901,7 @@ dependencies = [
  "git2",
  "notify",
  "ratatui",
+ "rootcause",
  "serde",
  "similar",
  "tempfile",
