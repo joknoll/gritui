@@ -92,7 +92,14 @@ fn respond(input: &str, highlighter: &tuigit_highlight::Result<SyntaxHighlighter
         Err(error) => Response {
             id: request.id,
             lines: None,
-            error: Some(error.to_string()),
+            error: Some(match error.children().iter().next() {
+                Some(cause) => format!(
+                    "{}: {:?}",
+                    error.format_current_context(),
+                    cause.format_current_context()
+                ),
+                None => error.format_current_context().to_string(),
+            }),
         },
     }
 }

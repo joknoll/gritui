@@ -9,6 +9,8 @@ pub enum HighlightError {
     NoRuntime,
     #[error("no Helix base languages.toml found beside an installed runtime")]
     NoRegistry,
+    #[error("reading {0}")]
+    ReadRegistry(std::path::PathBuf),
     #[error("{0}")]
     Registry(&'static str),
     #[error("no compiled grammar for '{0}'")]

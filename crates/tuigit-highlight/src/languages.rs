@@ -76,8 +76,7 @@ impl Loader {
             .languages_path(user_path.as_deref())
             .ok_or_else(|| Report::new(HighlightError::NoRegistry))?;
         let base = std::fs::read_to_string(&base_path)
-            .context(HighlightError::Registry("reading base languages.toml"))
-            .attach_with(|| base_path.display().to_string())?;
+            .context_with(|| HighlightError::ReadRegistry(base_path.clone()))?;
         let mut overlay = None;
         if let Some(path) = user_path.filter(|path| path.is_file()) {
             overlay = Some(
