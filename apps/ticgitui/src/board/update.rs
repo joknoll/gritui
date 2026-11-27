@@ -34,7 +34,7 @@ pub(crate) fn update(board: &mut Board, screen: &mut Screen, message: Message) -
                 return Change::Unchanged;
             }
             board.row = row;
-            ensure_selection(board);
+            reconcile_selection(board, None);
         }
         Message::Column(direction) => {
             let Lane::Column(column) = board.lane() else {
@@ -42,7 +42,7 @@ pub(crate) fn update(board: &mut Board, screen: &mut Screen, message: Message) -
             };
             board.column = adjacent(column, direction);
             board.row = 0;
-            ensure_selection(board);
+            reconcile_selection(board, None);
         }
         Message::MoveTicket(direction) => {
             let Some(id) = board.selected else {
@@ -71,7 +71,7 @@ pub(crate) fn update(board: &mut Board, screen: &mut Screen, message: Message) -
         Message::ToggleBacklog => {
             board.backlog = !board.backlog;
             board.row = 0;
-            ensure_selection(board);
+            reconcile_selection(board, None);
         }
         Message::OpenFilter => *screen = Screen::Filter(board.filter.clone()),
         Message::ApplyFilter => {
@@ -81,7 +81,7 @@ pub(crate) fn update(board: &mut Board, screen: &mut Screen, message: Message) -
             input.trim().clone_into(&mut board.filter);
             board.column = Column::Todo;
             board.row = 0;
-            ensure_selection(board);
+            reconcile_selection(board, None);
             *screen = Screen::Board;
         }
         Message::OpenHelp => *screen = Screen::Help,
@@ -99,7 +99,7 @@ pub(crate) fn replace_tickets(board: &mut Board, mut tickets: Vec<Ticket>) {
         (column, ticket.priority, ticket.created_at)
     });
     board.tickets = tickets;
-    ensure_selection(board);
+    reconcile_selection(board, board.selected);
 }
 
 pub(crate) fn select(board: &mut Board, lane: Lane, id: Uuid) {
@@ -107,17 +107,18 @@ pub(crate) fn select(board: &mut Board, lane: Lane, id: Uuid) {
         board.column = column;
     }
     board.backlog = lane == Lane::Backlog;
-    let row = board.visible(lane).position(|ticket| ticket.id == id);
-    board.row = row.unwrap_or(0);
-    board.selected = Some(id);
+    board.row = 0;
+    reconcile_selection(board, Some(id));
 }
 
-fn ensure_selection(board: &mut Board) {
+fn reconcile_selection(board: &mut Board, preferred: Option<Uuid>) {
     let ids: Vec<_> = board
         .visible(board.lane())
         .map(|ticket| ticket.id)
         .collect();
-    board.row = board.row.min(ids.len().saturating_sub(1));
+    board.row = preferred
+        .and_then(|id| ids.iter().position(|&visible| visible == id))
+        .unwrap_or_else(|| board.row.min(ids.len().saturating_sub(1)));
     board.selected = ids.get(board.row).copied();
 }
 

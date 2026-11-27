@@ -71,6 +71,44 @@ fn failed_create_preserves_the_draft_for_resubmission() {
 }
 
 #[test]
+fn refresh_keeps_the_selected_ticket_when_priorities_reorder() {
+    let mut state = new_state();
+    let selected = fixture(TicketState::Assigned);
+    let id = selected.id;
+    let mut other = fixture(TicketState::Assigned);
+    other.id = Uuid::from_u128(2);
+    other.priority = Some(1);
+    board::replace_tickets(&mut state.board, vec![selected.clone(), other.clone()]);
+    assert_eq!(state.board.selected, Some(id));
+
+    let mut reprioritized = selected;
+    reprioritized.priority = Some(2);
+    board::replace_tickets(&mut state.board, vec![reprioritized, other]);
+
+    assert_eq!(state.board.selected, Some(id));
+    assert_eq!(state.board.row, 1);
+}
+
+#[test]
+fn filtered_out_create_does_not_leave_a_hidden_selection() {
+    let mut state = new_state();
+    state.board.filter = "something else".into();
+    let ticket = fixture(TicketState::New);
+    let id = ticket.id;
+    let created = Message::Completed(Ok(Snapshot {
+        tickets: Ok(vec![ticket]),
+        followup: Followup::Created {
+            id,
+            mode: ticket::CreateMode::Create,
+        },
+    }));
+    update(&mut state, created);
+
+    assert_eq!(state.board.selected, None);
+    assert!(matches!(state.screen, Screen::Board));
+}
+
+#[test]
 fn draw_backlog_lines_and_report_the_rendered_hit() {
     let mut state = new_state();
     let ticket = fixture(TicketState::New);
