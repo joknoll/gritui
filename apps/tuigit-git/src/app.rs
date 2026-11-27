@@ -32,16 +32,16 @@ use crate::{
     watcher::{RefreshScope, RepositoryEvent},
 };
 
-#[path = "files_ui.rs"]
+#[path = "app/files/ui.rs"]
 mod files_ui;
-#[path = "history_ui.rs"]
+#[path = "app/history/ui.rs"]
 mod history_ui;
-#[path = "note_ui.rs"]
+#[path = "app/notes/ui.rs"]
 mod note_ui;
 use note_ui::{DiffProjection, NoteAction, NoteChooser};
-#[path = "chrome.rs"]
+#[path = "app/chrome.rs"]
 mod chrome;
-#[path = "selection.rs"]
+#[path = "app/review/selection.rs"]
 mod selection;
 
 const OPERATION_OUTPUT_LIMIT: usize = 1024 * 1024;
