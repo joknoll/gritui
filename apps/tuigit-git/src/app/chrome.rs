@@ -714,9 +714,12 @@ mod tests {
         });
         assert!(app.prepare_commit(true));
         app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
-        app.complete(Completion::Failure(rootcause::Report::new(
-            crate::repository::RepositoryError::Operation("background refresh failed"),
-        )));
+        app.complete(Completion::RefreshFailed {
+            generation: app.generation,
+            error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
+                "background refresh failed",
+            )),
+        });
         assert!(app.operation.as_ref().unwrap().active);
         while app.operation.as_ref().unwrap().active {
             let completion = app

@@ -246,21 +246,21 @@ impl App {
         id: &str,
         path: &str,
         result: crate::repository::RepositoryResult<FileDiff>,
-    ) {
+    ) -> bool {
         if self.files.request.mode != Mode::History
             || revision != self.files.history_diff_revision
             || self.files.path.as_deref() != Some(path)
         {
-            return;
+            return false;
         }
         let Content::History(entries) = &self.files.content else {
-            return;
+            return false;
         };
         if entries
             .get(self.files.history_selected)
             .is_none_or(|entry| entry.id != id)
         {
-            return;
+            return false;
         }
         match result {
             Ok(diff) => {
@@ -269,6 +269,7 @@ impl App {
             }
             Err(error) => self.files.history_error = Some(crate::repository::error_message(&error)),
         }
+        true
     }
 
     fn handle_file_history_key(&mut self, key: KeyEvent) -> bool {

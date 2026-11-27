@@ -245,11 +245,11 @@ pub(crate) enum RepositoryError {
 pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
 
 pub(crate) fn error_message(error: &Report<RepositoryError>) -> String {
-    let context = error.format_current_context().to_string();
-    error.children().iter().next().map_or_else(
-        || context.clone(),
-        |cause| format!("{context}: {}", cause.format_current_context()),
-    )
+    let context = error.format_current_context();
+    match error.children().iter().next() {
+        Some(cause) => format!("{context}: {}", cause.format_current_context()),
+        None => context.to_string(),
+    }
 }
 
 pub enum Completion {
@@ -322,7 +322,10 @@ pub enum Completion {
         kind: OperationKind,
         result: RepositoryResult<()>,
     },
-    Failure(Report<RepositoryError>),
+    RefreshFailed {
+        generation: u64,
+        error: Report<RepositoryError>,
+    },
 }
 
 struct HighlightJob {
@@ -664,7 +667,7 @@ fn refresh(repo: &RepoPath, generation: u64) -> Completion {
     })();
     result
         .attach_with(|| repo.gitpath().display().to_string())
-        .unwrap_or_else(Completion::Failure)
+        .unwrap_or_else(|error| Completion::RefreshFailed { generation, error })
 }
 
 fn renamed_paths(repo: &RepoPath) -> Result<Vec<(String, String)>, git2::Error> {

@@ -400,10 +400,7 @@ impl App {
                 Input::Paste(text) => self.handle_paste(&text),
                 Input::Resize => true,
             },
-            Message::Repository(RepositoryMessage::Completed(reply)) => {
-                self.complete(reply);
-                true
-            }
+            Message::Repository(RepositoryMessage::Completed(reply)) => self.complete(reply),
             Message::Repository(RepositoryMessage::Changed(event)) => {
                 match event {
                     RepositoryEvent::Status => self.schedule_external_refresh(RefreshScope::Status),
@@ -444,7 +441,7 @@ impl App {
         self.effects.push(Effect::Files(self.files.reload()));
     }
 
-    fn complete(&mut self, completion: Completion) {
+    fn complete(&mut self, completion: Completion) -> bool {
         match completion {
             Completion::Status {
                 generation,
@@ -535,10 +532,6 @@ impl App {
                 }
                 Err(error) => self.message = Some(crate::repository::error_message(&error)),
             },
-            Completion::Status { .. }
-            | Completion::History { .. }
-            | Completion::HistorySearch { .. }
-            | Completion::Branches { .. } => {}
             Completion::RevertPrepared { result } => {
                 self.busy = false;
                 match result {
@@ -557,7 +550,7 @@ impl App {
                 path,
                 result,
             } => {
-                self.complete_file_history_diff(generation, &id, &path, result);
+                return self.complete_file_history_diff(generation, &id, &path, result);
             }
             Completion::HistoryDiff {
                 generation,
@@ -565,12 +558,17 @@ impl App {
                 path,
                 result,
             } => {
-                let requested = self.history.diff_request.as_ref()
-                    == Some(&(generation, id.clone(), path.clone()));
+                let requested =
+                    self.history
+                        .diff_request
+                        .as_ref()
+                        .is_some_and(|(current, commit, file)| {
+                            *current == generation && *commit == id && *file == path
+                        });
                 if requested {
                     self.history.diff_request = None;
                 }
-                if requested
+                if !(requested
                     && self.view == View::History
                     && generation == self.generation
                     && self
@@ -582,32 +580,33 @@ impl App {
                         .history
                         .tree
                         .selected_file()
-                        .is_some_and(|file| file.full_path_str() == path)
+                        .is_some_and(|file| file.full_path_str() == path))
                 {
-                    match result {
-                        Ok(diff) => {
-                            self.emphasis = prepare_emphasis(&diff);
-                            self.diff_max_width = diff
-                                .hunks
-                                .iter()
-                                .flat_map(|hunk| &hunk.lines)
-                                .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
-                                .max()
-                                .unwrap_or(0);
-                            self.diff = Some(diff);
-                            self.syntax.clear();
-                            self.diff_key = Some(DiffKey {
-                                path: format!("{id}:{path}"),
-                                staged: false,
-                            });
-                            self.history.diff = Some((id, path));
-                        }
-                        Err(error) => {
-                            self.history.diff = None;
-                            self.diff = None;
-                            self.diff_key = None;
-                            self.message = Some(crate::repository::error_message(&error));
-                        }
+                    return false;
+                }
+                match result {
+                    Ok(diff) => {
+                        self.emphasis = prepare_emphasis(&diff);
+                        self.diff_max_width = diff
+                            .hunks
+                            .iter()
+                            .flat_map(|hunk| &hunk.lines)
+                            .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
+                            .max()
+                            .unwrap_or(0);
+                        self.diff = Some(diff);
+                        self.syntax.clear();
+                        self.diff_key = Some(DiffKey {
+                            path: format!("{id}:{path}"),
+                            staged: false,
+                        });
+                        self.history.diff = Some((id, path));
+                    }
+                    Err(error) => {
+                        self.history.diff = None;
+                        self.diff = None;
+                        self.diff_key = None;
+                        self.message = Some(crate::repository::error_message(&error));
                     }
                 }
             }
@@ -616,45 +615,46 @@ impl App {
                 key,
                 diff,
             } => {
-                if self.view == View::Status
-                    && generation == self.generation
-                    && self.selected_key().as_ref() == Some(&key)
+                if self.view != View::Status
+                    || generation != self.generation
+                    || self.selected_key().as_ref() != Some(&key)
                 {
-                    self.history.diff = None;
-                    self.diff_key = Some(key.clone());
-                    self.emphasis = prepare_emphasis(&diff);
-                    self.diff_max_width = diff
-                        .hunks
-                        .iter()
-                        .flat_map(|hunk| &hunk.lines)
-                        .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
-                        .max()
-                        .unwrap_or(0);
-                    self.diff = Some(diff);
-                    self.syntax.clear();
-                    self.diff_selected = 0;
-                    self.diff_horizontal = 0;
-                    self.visual_anchor = None;
-                    let anchors = self
-                        .diff
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|diff| diff.hunks.iter())
-                        .flat_map(|hunk| hunk.lines.iter())
-                        .filter_map(|line| {
-                            let (side, number) = if line.line_type == DiffLineType::Delete {
-                                (Side::Old, line.position.old_lineno)
-                            } else {
-                                (Side::New, line.position.new_lineno)
-                            };
-                            number.map(|number| (side, number, line.content.to_string()))
-                        })
-                        .collect::<Vec<_>>();
-                    if anchors.is_empty() {
-                        self.review.mark_content_unavailable(&key.path);
-                    } else {
-                        self.review.reconcile(&key.path, generation, &anchors);
-                    }
+                    return false;
+                }
+                self.history.diff = None;
+                self.diff_key = Some(key.clone());
+                self.emphasis = prepare_emphasis(&diff);
+                self.diff_max_width = diff
+                    .hunks
+                    .iter()
+                    .flat_map(|hunk| &hunk.lines)
+                    .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
+                    .max()
+                    .unwrap_or(0);
+                self.diff = Some(diff);
+                self.syntax.clear();
+                self.diff_selected = 0;
+                self.diff_horizontal = 0;
+                self.visual_anchor = None;
+                let anchors = self
+                    .diff
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|diff| diff.hunks.iter())
+                    .flat_map(|hunk| hunk.lines.iter())
+                    .filter_map(|line| {
+                        let (side, number) = if line.line_type == DiffLineType::Delete {
+                            (Side::Old, line.position.old_lineno)
+                        } else {
+                            (Side::New, line.position.new_lineno)
+                        };
+                        number.map(|number| (side, number, line.content.to_string()))
+                    })
+                    .collect::<Vec<_>>();
+                if anchors.is_empty() {
+                    self.review.mark_content_unavailable(&key.path);
+                } else {
+                    self.review.reconcile(&key.path, generation, &anchors);
                 }
             }
             Completion::DiffSyntax { target, syntax } => match target {
@@ -691,22 +691,23 @@ impl App {
                 {
                     self.files.history_syntax = syntax;
                 }
-                _ => {}
+                _ => return false,
             },
             Completion::DiffUnavailable {
                 generation,
                 key,
                 error,
             } => {
-                if self.view == View::Status
-                    && generation == self.generation
-                    && self.selected_key().as_ref() == Some(&key)
+                if self.view != View::Status
+                    || generation != self.generation
+                    || self.selected_key().as_ref() != Some(&key)
                 {
-                    self.review.mark_content_unavailable(&key.path);
-                    self.diff = None;
-                    self.syntax.clear();
-                    self.message = Some(crate::repository::error_message(&error));
+                    return false;
                 }
+                self.review.mark_content_unavailable(&key.path);
+                self.diff = None;
+                self.syntax.clear();
+                self.message = Some(crate::repository::error_message(&error));
             }
             Completion::PreparedCommit {
                 kind,
@@ -805,13 +806,19 @@ impl App {
                     self.request_history();
                 }
             }
-            Completion::Failure(error) => {
+            Completion::RefreshFailed { generation, error } if generation == self.generation => {
                 self.busy = false;
                 self.status_refresh_in_flight = false;
                 self.message = Some(crate::repository::error_message(&error));
                 self.flush_external_refresh();
             }
+            Completion::Status { .. }
+            | Completion::History { .. }
+            | Completion::HistorySearch { .. }
+            | Completion::Branches { .. }
+            | Completion::RefreshFailed { .. } => return false,
         }
+        true
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> bool {
@@ -2209,6 +2216,38 @@ mod tests {
         let idle = state.update(Message::Tick, now, 1, metrics);
         assert!(!idle.changed);
         assert!(idle.effects.is_empty());
+    }
+
+    #[test]
+    fn obsolete_status_failure_does_not_retire_the_current_refresh() {
+        let now = Instant::now();
+        let metrics = RenderMetrics::default();
+        let mut state = App::new(
+            PathBuf::from("not-opened"),
+            View::Status,
+            30,
+            None,
+            None,
+            now,
+        );
+        state.update(Message::Start, now, 1, metrics);
+        let message = |generation| {
+            Message::Repository(RepositoryMessage::Completed(Completion::RefreshFailed {
+                generation,
+                error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
+                    "fixture error",
+                )),
+            }))
+        };
+        let obsolete = state.update(message(0), now, 1, metrics);
+        assert!(!obsolete.changed);
+        assert!(obsolete.effects.is_empty());
+        assert!(state.status_refresh_in_flight);
+        assert!(state.message.is_none());
+        let current = state.update(message(1), now, 1, metrics);
+        assert!(current.changed);
+        assert!(!state.status_refresh_in_flight);
+        assert_eq!(state.message.as_deref(), Some("fixture error"));
     }
 
     #[test]
