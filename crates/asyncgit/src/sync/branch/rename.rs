@@ -4,7 +4,6 @@ use crate::{
 	error::Result,
 	sync::{repository::repo, RepoPath},
 };
-use scopetime::scope_time;
 
 /// Rename the branch reference
 pub fn rename_branch(
@@ -12,7 +11,6 @@ pub fn rename_branch(
 	branch_ref: &str,
 	new_name: &str,
 ) -> Result<()> {
-	scope_time!("rename_branch");
 
 	let repo = repo(repo_path)?;
 	let branch_as_ref = repo.find_reference(branch_ref)?;

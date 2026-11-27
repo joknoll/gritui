@@ -8,7 +8,6 @@ use crate::{
 	sync::config::untracked_files_config_repo,
 };
 use git2::{IndexAddOption, Repository};
-use scopetime::scope_time;
 use std::{fs::File, io::Write, path::Path};
 
 ///
@@ -50,7 +49,6 @@ fn get_head_refname(repo: &Repository) -> Result<String> {
 
 ///
 pub fn get_head_repo(repo: &Repository) -> Result<CommitId> {
-	scope_time!("get_head_repo");
 
 	let head = repo.head()?.target();
 
@@ -62,7 +60,6 @@ pub fn stage_add_file(
 	repo_path: &RepoPath,
 	path: &Path,
 ) -> Result<()> {
-	scope_time!("stage_add_file");
 
 	let repo = repo(repo_path)?;
 
@@ -80,7 +77,6 @@ pub fn stage_add_all(
 	pattern: &str,
 	stage_untracked: Option<ShowUntrackedFilesConfig>,
 ) -> Result<()> {
-	scope_time!("stage_add_all");
 
 	let repo = repo(repo_path)?;
 
@@ -127,7 +123,6 @@ pub fn stage_addremoved(
 	repo_path: &RepoPath,
 	path: &Path,
 ) -> Result<()> {
-	scope_time!("stage_addremoved");
 
 	let repo = repo(repo_path)?;
 

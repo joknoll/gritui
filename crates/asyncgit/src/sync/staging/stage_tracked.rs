@@ -7,7 +7,6 @@ use crate::{
 	},
 };
 use easy_cast::Conv;
-use scopetime::scope_time;
 use std::path::Path;
 
 ///
@@ -17,7 +16,6 @@ pub fn stage_lines(
 	is_stage: bool,
 	lines: &[DiffLinePosition],
 ) -> Result<()> {
-	scope_time!("stage_lines");
 
 	if lines.is_empty() {
 		return Ok(());

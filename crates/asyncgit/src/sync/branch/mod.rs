@@ -13,7 +13,6 @@ use crate::{
 	},
 };
 use git2::{Branch, BranchType, Repository};
-use scopetime::scope_time;
 
 ///
 #[derive(Clone, Debug)]
@@ -65,7 +64,6 @@ impl BranchInfo {
 
 ///
 pub fn validate_branch_name(name: &str) -> Result<bool> {
-	scope_time!("validate_branch_name");
 
 	let valid = Branch::name_is_valid(name)?;
 
@@ -78,7 +76,6 @@ pub fn get_branches_info(
 	repo_path: &RepoPath,
 	local: bool,
 ) -> Result<Vec<BranchInfo>> {
-	scope_time!("get_branches_info");
 
 	let repo = repo(repo_path)?;
 
@@ -137,7 +134,6 @@ pub(crate) fn branch_set_upstream_after_push(
 	repo: &Repository,
 	branch_name: &str,
 ) -> Result<()> {
-	scope_time!("branch_set_upstream");
 
 	let mut branch =
 		repo.find_branch(branch_name, BranchType::Local)?;
@@ -195,7 +191,6 @@ pub fn checkout_branch(
 	repo_path: &RepoPath,
 	branch_name: &str,
 ) -> Result<()> {
-	scope_time!("checkout_branch");
 
 	let repo = repo(repo_path)?;
 
@@ -227,7 +222,6 @@ pub fn delete_branch(
 	repo_path: &RepoPath,
 	branch_ref: &str,
 ) -> Result<()> {
-	scope_time!("delete_branch");
 
 	let repo = repo(repo_path)?;
 	let branch_as_ref = repo.find_reference(branch_ref)?;
@@ -245,7 +239,6 @@ pub(super) fn create_branch(
 	repo_path: &RepoPath,
 	name: &str,
 ) -> Result<String> {
-	scope_time!("create_branch");
 
 	let repo = repo(repo_path)?;
 

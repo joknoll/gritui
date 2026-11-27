@@ -8,7 +8,6 @@ use crate::{
 	sync::repository::repo,
 };
 use git2::{ApplyLocation, ApplyOptions, Diff};
-use scopetime::scope_time;
 
 ///
 pub fn stage_hunk(
@@ -17,7 +16,6 @@ pub fn stage_hunk(
 	hunk_hash: u64,
 	options: Option<DiffOptions>,
 ) -> Result<()> {
-	scope_time!("stage_hunk");
 
 	let repo = repo(repo_path)?;
 
@@ -43,7 +41,6 @@ pub fn reset_hunk(
 	hunk_hash: u64,
 	options: Option<DiffOptions>,
 ) -> Result<()> {
-	scope_time!("reset_hunk");
 
 	let repo = repo(repo_path)?;
 
@@ -102,7 +99,6 @@ pub fn unstage_hunk(
 	hunk_hash: u64,
 	options: Option<DiffOptions>,
 ) -> Result<bool> {
-	scope_time!("revert_hunk");
 
 	let repo = repo(repo_path)?;
 

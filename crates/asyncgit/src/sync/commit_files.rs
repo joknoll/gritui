@@ -13,7 +13,6 @@ pub(crate) fn get_commit_diff<'a>(
 	options: Option<DiffOptions>,
 	stashes: Option<&HashSet<CommitId>>,
 ) -> Result<Diff<'a>> {
-	// scope_time!("get_commit_diff");
 
 	let commit = repo.find_commit(id.into())?;
 	let commit_tree = commit.tree()?;

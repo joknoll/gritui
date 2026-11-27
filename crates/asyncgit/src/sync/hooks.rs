@@ -13,7 +13,6 @@ use crate::{
 use git2::{BranchType, Direction, Oid};
 use git2_hooks::PrePushRef;
 pub use git2_hooks::PrepareCommitMsgSource;
-use scopetime::scope_time;
 use std::collections::HashMap;
 
 /// Stream carrying a hook output chunk.
@@ -228,7 +227,6 @@ pub fn hooks_pre_push_streaming(
 	basic_credential: Option<crate::sync::cred::BasicAuthCredential>,
 	event: &mut dyn FnMut(HookEvent),
 ) -> Result<HookResult> {
-	scope_time!("hooks_pre_push");
 
 	let repo = repo(repo_path)?;
 	if !git2_hooks::hook_available(

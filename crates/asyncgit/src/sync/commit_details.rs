@@ -1,7 +1,6 @@
 use super::{CommitId, RepoPath};
 use crate::{error::Result, sync::repository::repo};
 use git2::Signature;
-use scopetime::scope_time;
 
 ///
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
@@ -119,7 +118,6 @@ pub fn get_commit_details(
 	repo_path: &RepoPath,
 	id: CommitId,
 ) -> Result<CommitDetails> {
-	scope_time!("get_commit_details");
 
 	let repo = repo(repo_path)?;
 	let mailmap = repo.mailmap()?;

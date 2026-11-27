@@ -1,6 +1,5 @@
 use crate::error::Result;
 use git2::Repository;
-use scopetime::scope_time;
 
 // see https://git-scm.com/docs/git-config#Documentation/git-config.txt-statusshowUntrackedFiles
 /// represents the `status.showUntrackedFiles` git config state
@@ -91,7 +90,6 @@ fn get_config_string_repo(
 	repo: &Repository,
 	key: &str,
 ) -> Result<Option<String>> {
-	scope_time!("get_config_string_repo");
 
 	let cfg = repo.config()?;
 

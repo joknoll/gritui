@@ -7,7 +7,6 @@ use crate::{
 		utils::repo_write_file, RepoPath,
 	},
 };
-use scopetime::scope_time;
 
 /// discards specific lines in an unstaged hunk of a diff
 pub fn discard_lines(
@@ -15,7 +14,6 @@ pub fn discard_lines(
 	file_path: &str,
 	lines: &[DiffLinePosition],
 ) -> Result<()> {
-	scope_time!("discard_lines");
 
 	if lines.is_empty() {
 		return Ok(());

@@ -58,8 +58,3 @@ fn hash<T: Hash + ?Sized>(v: &T) -> u64 {
 	v.hash(&mut hasher);
 	hasher.finish()
 }
-
-/// No-op retained for callers built without libgit2 tracing.
-pub const fn register_tracing_logging() -> bool {
-	true
-}

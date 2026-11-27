@@ -22,7 +22,6 @@ gix = { version = "0.84.0", default-features = false, features = [
   "status",
 ] }
 log = "0.4"
-scopetime = { path = "../scopetime", version = "0.1" }
 tempfile = "3"
 thiserror = "2.0"
 url = "2.5"

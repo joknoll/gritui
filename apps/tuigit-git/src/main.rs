@@ -29,7 +29,6 @@ struct Args {
 }
 
 fn main() -> Result<()> {
-    asyncgit::register_tracing_logging();
     let args = Args::parse();
     let root = discover_worktree(&args.repository)?;
     let config = Config::load().context("loading configuration")?;

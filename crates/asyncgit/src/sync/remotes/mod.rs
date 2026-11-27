@@ -14,7 +14,6 @@ use crate::{
 };
 use crossbeam_channel::Sender;
 use git2::{FetchOptions, ProxyOptions, Repository};
-use scopetime::scope_time;
 use utils::bytes2string;
 
 pub(super) use callbacks::Callbacks;
@@ -36,7 +35,6 @@ pub(super) fn proxy_auto<'a>() -> ProxyOptions<'a> {
 pub(super) fn get_remotes(
 	repo_path: &RepoPath,
 ) -> Result<Vec<String>> {
-	scope_time!("get_remotes");
 
 	let repo = repo(repo_path)?;
 	let remotes = repo.remotes()?;
@@ -87,7 +85,6 @@ pub fn get_default_remote_for_fetch(
 pub(crate) fn get_default_remote_for_fetch_in_repo(
 	repo: &Repository,
 ) -> Result<String> {
-	scope_time!("get_default_remote_for_fetch_in_repo");
 
 	let config = repo.config()?;
 
@@ -137,7 +134,6 @@ pub fn get_default_remote_for_push(
 pub(crate) fn get_default_remote_for_push_in_repo(
 	repo: &Repository,
 ) -> Result<String> {
-	scope_time!("get_default_remote_for_push_in_repo");
 
 	let config = repo.config()?;
 
@@ -170,7 +166,6 @@ pub(crate) fn get_default_remote_for_push_in_repo(
 fn get_default_remote_in_repo(
 	repo: &Repository,
 ) -> Result<String> {
-	scope_time!("get_default_remote_in_repo");
 
 	let remotes = repo.remotes()?;
 
@@ -235,7 +230,6 @@ pub fn fetch_all(
 	basic_credential: &Option<BasicAuthCredential>,
 	progress_sender: &Option<Sender<ProgressPercent>>,
 ) -> Result<()> {
-	scope_time!("fetch_all");
 
 	let repo = repo(repo_path)?;
 	let remotes = repo

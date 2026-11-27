@@ -1,11 +1,9 @@
 use super::{utils::get_head_repo, CommitId, RepoPath};
 use crate::{error::Result, sync::repository::repo};
 use git2::{build::CheckoutBuilder, ObjectType, ResetType};
-use scopetime::scope_time;
 
 ///
 pub fn reset_stage(repo_path: &RepoPath, path: &str) -> Result<()> {
-	scope_time!("reset_stage");
 
 	let repo = repo(repo_path)?;
 
@@ -23,7 +21,6 @@ pub fn reset_stage(repo_path: &RepoPath, path: &str) -> Result<()> {
 
 ///
 pub fn reset_workdir(repo_path: &RepoPath, path: &str) -> Result<()> {
-	scope_time!("reset_workdir");
 
 	let repo = repo(repo_path)?;
 
@@ -44,7 +41,6 @@ pub fn reset_repo(
 	commit: CommitId,
 	kind: ResetType,
 ) -> Result<()> {
-	scope_time!("reset_repo");
 
 	let repo = repo(repo_path)?;
 

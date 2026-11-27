@@ -15,7 +15,6 @@ use easy_cast::Conv;
 use git2::{
 	Delta, Diff, DiffDelta, DiffFormat, DiffHunk, Patch, Repository,
 };
-use scopetime::scope_time;
 use std::{cell::RefCell, fs, path::Path, rc::Rc};
 
 /// type of diff of a single line
@@ -152,7 +151,6 @@ pub(crate) fn get_diff_raw<'a>(
 	reverse: bool,
 	options: Option<DiffOptions>,
 ) -> Result<Diff<'a>> {
-	// scope_time!("get_diff_raw");
 
 	let mut opt = git2::DiffOptions::new();
 	if let Some(options) = options {
@@ -197,7 +195,6 @@ pub fn get_diff(
 	stage: bool,
 	options: Option<DiffOptions>,
 ) -> Result<FileDiff> {
-	scope_time!("get_diff");
 
 	let repo = repo(repo_path)?;
 	let work_dir = work_dir(&repo)?;
@@ -214,7 +211,6 @@ pub fn get_diff_commit(
 	p: String,
 	options: Option<DiffOptions>,
 ) -> Result<FileDiff> {
-	scope_time!("get_diff_commit");
 
 	let repo = repo(repo_path)?;
 	let work_dir = work_dir(&repo)?;

@@ -1,7 +1,6 @@
 use super::RepoPath;
 use crate::{error::Result, sync::repository::repo};
 use git2::RepositoryState;
-use scopetime::scope_time;
 
 ///
 #[derive(Debug, PartialEq, Eq)]
@@ -35,7 +34,6 @@ impl From<RepositoryState> for RepoState {
 
 ///
 pub fn repo_state(repo_path: &RepoPath) -> Result<RepoState> {
-	scope_time!("repo_state");
 
 	let repo = repo(repo_path)?;
 

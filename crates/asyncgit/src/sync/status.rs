@@ -7,7 +7,6 @@ use crate::{
 		repository::gix_repo,
 	},
 };
-use scopetime::scope_time;
 use std::path::Path;
 
 use super::{RepoPath, ShowUntrackedFilesConfig};
@@ -98,7 +97,6 @@ pub fn get_status(
 	status_type: StatusType,
 	show_untracked: Option<ShowUntrackedFilesConfig>,
 ) -> Result<Vec<StatusItem>> {
-	scope_time!("get_status");
 
 	let repo: gix::Repository = gix_repo(repo_path)?;
 

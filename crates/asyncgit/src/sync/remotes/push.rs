@@ -16,7 +16,6 @@ use crate::{
 };
 use crossbeam_channel::Sender;
 use git2::{PackBuilderStage, PushOptions};
-use scopetime::scope_time;
 use std::fmt::Write as _;
 
 ///
@@ -104,7 +103,6 @@ pub fn push_raw(
 	basic_credential: Option<BasicAuthCredential>,
 	progress_sender: Option<Sender<ProgressNotification>>,
 ) -> Result<()> {
-	scope_time!("push");
 
 	let repo = repo(repo_path)?;
 	let mut remote = repo.find_remote(remote)?;

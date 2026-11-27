@@ -6,7 +6,6 @@ use crate::{
 	sync::{repository::repo, utils::get_head_repo},
 };
 use git2::{message_prettify, ErrorCode, Repository, Signature};
-use scopetime::scope_time;
 
 ///
 pub fn amend(
@@ -14,7 +13,6 @@ pub fn amend(
 	id: CommitId,
 	msg: &str,
 ) -> Result<CommitId> {
-	scope_time!("amend");
 
 	let repo = repo(repo_path)?;
 	let config = repo.config()?;
@@ -80,7 +78,6 @@ pub(crate) fn signature_allow_undefined_name(
 
 /// Create a commit without running hooks. Hook runners are separate.
 pub fn commit(repo_path: &RepoPath, msg: &str) -> Result<CommitId> {
-	scope_time!("commit");
 
 	let repo = repo(repo_path)?;
 	let config = repo.config()?;
