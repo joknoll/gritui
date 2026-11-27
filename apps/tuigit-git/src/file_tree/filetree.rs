@@ -1,5 +1,5 @@
 use super::{FileTreeItem, TreeItemInfo, error::Result, filetreeitems::FileTreeItems};
-use std::{cell::Cell, collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 #[derive(Copy, Clone, Debug)]
 pub enum MoveSelection {
@@ -32,7 +32,7 @@ pub struct FileTree {
     selection: Option<usize>,
     // caches the absolute selection translated to visual index
     visual_selection: Option<VisualSelection>,
-    pub window_height: Cell<Option<usize>>,
+    pub window_height: Option<usize>,
 }
 
 impl FileTree {
@@ -41,7 +41,7 @@ impl FileTree {
             items: FileTreeItems::new(list, collapsed)?,
             selection: if list.is_empty() { None } else { Some(0) },
             visual_selection: None,
-            window_height: None.into(),
+            window_height: None,
         };
         new_self.visual_selection = new_self.calc_visual_selection();
 
@@ -113,7 +113,7 @@ impl FileTree {
     }
 
     fn selection_page_updown(&self, current_index: usize, direction: Direction) -> Option<usize> {
-        let page_size = self.window_height.get().unwrap_or(0);
+        let page_size = self.window_height.unwrap_or(0);
 
         if direction == Direction::Up {
             self.get_new_selection((0..=current_index).rev(), page_size)
@@ -458,7 +458,7 @@ mod test {
 
         let mut tree = FileTree::new(&items, &BTreeSet::new()).unwrap();
 
-        tree.window_height.set(Some(3));
+        tree.window_height = Some(3);
 
         tree.selection = Some(0);
         assert!(tree.move_selection(MoveSelection::PageDown));

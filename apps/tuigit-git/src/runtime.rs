@@ -1,19 +1,30 @@
-use crate::{app::App, terminal::Tui};
+use crate::{
+    app::{App, Effect, ExternalReply, Input, Message, RenderState, RepositoryMessage},
+    files,
+    repository::RepositoryWorker,
+    review::Draft,
+    terminal::{self, Tui},
+    watcher::RepositoryWatcher,
+};
 use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, bounded};
-use crossterm::event::{self, Event};
+use crossterm::event::{self, Event, KeyEventKind};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
 
 const INPUT_CAPACITY: usize = 256;
 const INPUT_BATCH: usize = 32;
+const COMPLETION_BATCH: usize = 32;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Error)]
@@ -26,25 +37,37 @@ pub(crate) enum RuntimeError {
     InputLock,
     #[error("external editor exited with {0}")]
     EditorExit(std::process::ExitStatus),
+    #[error("working-tree file is unavailable: {0}")]
+    WorktreeUnavailable(String),
+    #[error("repository worker disconnected")]
+    RepositoryDisconnected,
+    #[error("clipboard command exited with {0}")]
+    ClipboardExit(std::process::ExitStatus),
+    #[error("clipboard export failed")]
+    ClipboardFailed,
+    #[error("clipboard queue is unavailable")]
+    ClipboardUnavailable,
 }
 
 pub(crate) type RuntimeResult<T> = Result<T, Report<RuntimeError>>;
 
-pub fn run(app: &mut App) -> RuntimeResult<()> {
+pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
+    let mut runtime = Runtime::start(root);
+    runtime.dispatch(app, Message::Start)?;
     let pump = InputPump::start();
     let mut tui = Tui::enter().context(RuntimeError::Terminal("initializing terminal"))?;
-    draw(&mut tui, app)?;
+    runtime.draw(&mut tui, app)?;
 
     while !app.quit {
         let mut dirty = false;
         match pump.events.recv_timeout(POLL_INTERVAL) {
             Ok(first) => {
-                dirty |= handle_pump_event(app, first)?;
+                dirty |= runtime.handle_pump_event(app, first)?;
                 for _ in 1..INPUT_BATCH {
                     let Ok(next) = pump.events.try_recv() else {
                         break;
                     };
-                    dirty |= handle_pump_event(app, next)?;
+                    dirty |= runtime.handle_pump_event(app, next)?;
                     if app.quit {
                         break;
                     }
@@ -55,8 +78,8 @@ pub fn run(app: &mut App) -> RuntimeResult<()> {
                 return Err(Report::new(RuntimeError::Disconnected));
             }
         }
-        dirty |= app.drain_background_events();
-        dirty |= app.tick();
+        dirty |= runtime.drain_background(app)?;
+        dirty |= runtime.dispatch(app, Message::Tick)?;
         if crate::terminal::EXTERNAL_EDITOR_RETURNED.swap(false, Ordering::AcqRel) {
             let cleared = tui.terminal.clear().context(RuntimeError::Terminal(
                 "clearing terminal after external editor",
@@ -66,24 +89,228 @@ pub fn run(app: &mut App) -> RuntimeResult<()> {
             dirty = true;
         }
         if dirty && !app.quit {
-            draw(&mut tui, app)?;
+            runtime.draw(&mut tui, app)?;
         }
     }
     Ok(())
 }
 
-fn draw(tui: &mut Tui, app: &App) -> RuntimeResult<()> {
-    tui.terminal
-        .draw(|frame| app.draw(frame))
-        .context(RuntimeError::Terminal("drawing terminal UI"))?;
-    Ok(())
+pub(crate) struct Runtime {
+    pub(crate) repository: RepositoryWorker,
+    files: files::Worker,
+    watcher: RepositoryWatcher,
+    render: RenderState,
+    clipboard: Sender<ClipboardJob>,
+    pub(crate) clipboard_replies: Receiver<ExternalReply>,
 }
 
-fn handle_pump_event(app: &mut App, event: PumpEvent) -> RuntimeResult<bool> {
-    match event {
-        PumpEvent::Input(event) => Ok(app.handle(event)),
-        PumpEvent::Failure(report) => Err(report),
+struct ClipboardJob {
+    command: String,
+    text: String,
+    draft: Draft,
+}
+
+impl Runtime {
+    pub(crate) fn start(root: PathBuf) -> Self {
+        let (clipboard, jobs) = bounded::<ClipboardJob>(INPUT_CAPACITY);
+        let (replies, clipboard_replies) = crossbeam_channel::unbounded();
+        thread::spawn(move || {
+            while let Ok(job) = jobs.recv() {
+                let result = copy_review(&job.command, &job.text);
+                if replies
+                    .send(ExternalReply::ReviewCopied {
+                        draft: job.draft,
+                        result,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            repository: RepositoryWorker::start(root.clone()),
+            files: files::Worker::start(root.clone()),
+            watcher: RepositoryWatcher::start(root),
+            render: RenderState::default(),
+            clipboard,
+            clipboard_replies,
+        }
     }
+
+    fn handle_pump_event(&mut self, app: &mut App, event: PumpEvent) -> RuntimeResult<bool> {
+        match event {
+            PumpEvent::Input(event) => {
+                input_message(event).map_or(Ok(false), |message| self.dispatch(app, message))
+            }
+            PumpEvent::Failure(report) => Err(report),
+        }
+    }
+
+    fn draw(&mut self, tui: &mut Tui, app: &App) -> RuntimeResult<()> {
+        self.render.unix_seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|time| time.as_secs())
+            .unwrap_or_default();
+        tui.terminal
+            .draw(|frame| app.draw(frame, &mut self.render))
+            .context(RuntimeError::Terminal("drawing terminal UI"))?;
+        Ok(())
+    }
+
+    pub(crate) fn dispatch(&mut self, app: &mut App, message: Message) -> RuntimeResult<bool> {
+        let update = app.update(
+            message,
+            Instant::now(),
+            self.available_repository_slots(),
+            self.render.metrics,
+        );
+        Ok(self.run_effects(app, update.effects)? || update.changed)
+    }
+
+    pub(crate) fn available_repository_slots(&self) -> usize {
+        let commands = &self.repository.commands;
+        // Only the runtime sends commands; the worker can only increase this budget during update.
+        commands
+            .capacity()
+            .unwrap_or_default()
+            .saturating_sub(commands.len())
+    }
+
+    pub(crate) fn run_effects(
+        &mut self,
+        app: &mut App,
+        effects: Vec<Effect>,
+    ) -> RuntimeResult<bool> {
+        let mut changed = false;
+        for effect in effects {
+            let reply = match effect {
+                Effect::Repository(command) => {
+                    self.repository
+                        .commands
+                        .try_send(command)
+                        .map_err(|_| Report::new(RuntimeError::RepositoryDisconnected))?;
+                    continue;
+                }
+                Effect::Files(request) => {
+                    self.files.request(request);
+                    continue;
+                }
+                Effect::EditText {
+                    command,
+                    text,
+                    target,
+                } => ExternalReply::Edited {
+                    target,
+                    result: terminal::edit_text(&command, &text),
+                },
+                Effect::EditWorktree {
+                    path,
+                    relative,
+                    line,
+                } => ExternalReply::WorktreeEdited(edit_worktree(path, relative, line)),
+                Effect::CopyReview {
+                    command,
+                    text,
+                    draft,
+                } => {
+                    match self.clipboard.try_send(ClipboardJob {
+                        command,
+                        text,
+                        draft,
+                    }) {
+                        Ok(()) => continue,
+                        Err(error) => ExternalReply::ReviewCopied {
+                            draft: error.into_inner().draft,
+                            result: Err(Report::new(RuntimeError::ClipboardUnavailable)),
+                        },
+                    }
+                }
+            };
+            changed |= self.dispatch(app, Message::External(reply))?;
+        }
+        Ok(changed)
+    }
+
+    fn drain_background(&mut self, app: &mut App) -> RuntimeResult<bool> {
+        let mut changed = false;
+        for _ in 0..COMPLETION_BATCH {
+            let Ok(reply) = self.repository.completions.try_recv() else {
+                break;
+            };
+            changed |= self.dispatch(
+                app,
+                Message::Repository(RepositoryMessage::Completed(reply)),
+            )?;
+        }
+        for _ in 0..COMPLETION_BATCH {
+            let Ok(event) = self.watcher.events.try_recv() else {
+                break;
+            };
+            changed |=
+                self.dispatch(app, Message::Repository(RepositoryMessage::Changed(event)))?;
+        }
+        for _ in 0..COMPLETION_BATCH {
+            let Ok(reply) = self.files.completions.try_recv() else {
+                break;
+            };
+            changed |= self.dispatch(app, Message::Files(reply))?;
+        }
+        for _ in 0..COMPLETION_BATCH {
+            let Ok(reply) = self.clipboard_replies.try_recv() else {
+                break;
+            };
+            changed |= self.dispatch(app, Message::External(reply))?;
+        }
+        Ok(changed)
+    }
+}
+
+pub(crate) fn input_message(event: Event) -> Option<Message> {
+    let input = match event {
+        Event::Key(key) if key.kind != KeyEventKind::Release => Input::Key(key),
+        Event::Paste(text) => Input::Paste(text),
+        Event::Resize(_, _) => Input::Resize,
+        _ => return None,
+    };
+    Some(Message::Input(input))
+}
+
+fn edit_worktree(path: PathBuf, relative: String, line: Option<u32>) -> RuntimeResult<()> {
+    if !path.is_file() {
+        return Err(Report::new(RuntimeError::WorktreeUnavailable(relative)));
+    }
+    let mut target = path.into_os_string();
+    if let Some(line) = line {
+        target.push(format!(":{line}"));
+    }
+    terminal::edit_file("hx", Path::new(&target))
+}
+
+fn copy_review(command: &str, text: &str) -> RuntimeResult<()> {
+    let mut child = Command::new(command)
+        .args(["--type", "text/markdown"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .context(RuntimeError::ClipboardFailed)
+        .attach_with(|| format!("starting {command}"))?;
+    let written = child
+        .stdin
+        .take()
+        .expect("child stdin was configured as piped")
+        .write_all(text.as_bytes());
+    let status = child.wait();
+    written
+        .context(RuntimeError::ClipboardFailed)
+        .attach("writing markdown")?;
+    let status = status
+        .context(RuntimeError::ClipboardFailed)
+        .attach("waiting for clipboard command")?;
+    if !status.success() {
+        return Err(Report::new(RuntimeError::ClipboardExit(status)));
+    }
+    Ok(())
 }
 
 enum PumpEvent {

@@ -1,25 +1,14 @@
 use super::source_line;
 use super::{
-    Anchor, App, Block, Borders, COMPLETION_BATCH, Color, Command, Constraint, DiffProjection,
-    FileDiff, Frame, KeyCode, KeyEvent, Layout, Line, MoveSelection, NoteEditor, Paragraph, Path,
-    PathBuf, Rect, Side, Span, Style, StyledSpan, Target, UnicodeWidthChar, chrome,
-    note_editor_cursor_row, note_editor_lines, note_lines, note_ui, syntax_style, viewport_start,
+    Anchor, App, Block, Borders, Color, Command, Constraint, DiffProjection, FileDiff, Frame,
+    KeyCode, KeyEvent, Layout, Line, MoveSelection, NoteEditor, Paragraph, Path, PathBuf, Rect,
+    Side, Span, Style, StyledSpan, Target, UnicodeWidthChar, chrome, note_editor_cursor_row,
+    note_editor_lines, note_lines, note_ui, syntax_style, viewport_start,
 };
 use crate::files::{Completion as FilesCompletion, Content, Mode};
 
 impl App {
-    pub(super) fn drain_files(&mut self) -> bool {
-        let mut dirty = false;
-        for _ in 0..COMPLETION_BATCH {
-            let Ok(completion) = self.files.worker.completions.try_recv() else {
-                break;
-            };
-            dirty |= self.complete_files(completion);
-        }
-        dirty
-    }
-
-    fn complete_files(&mut self, completion: FilesCompletion) -> bool {
+    pub(super) fn complete_files(&mut self, completion: FilesCompletion) -> bool {
         match completion {
             FilesCompletion::Loaded {
                 request,
@@ -122,7 +111,7 @@ impl App {
                 self.files.source_focus = false;
                 self.files.visual = None;
             }
-            KeyCode::Char('R') => self.files.reload(),
+            KeyCode::Char('R') => self.reload_files(),
             KeyCode::Char('H' | 'b' | 's') => {
                 if key.code == KeyCode::Char('H') {
                     if self.files.tree.selected_file().is_none() {
@@ -137,7 +126,7 @@ impl App {
                     _ => Mode::Source,
                 };
                 self.files.selected = 0;
-                self.files.reload();
+                self.reload_files();
             }
             KeyCode::Char('C') => return self.open_source_note(true),
             KeyCode::Char('n') => return self.open_source_note(false),
@@ -181,7 +170,7 @@ impl App {
                     self.files.selected = 0;
                     self.files.horizontal = 0;
                     if selected.is_some() {
-                        self.files.reload();
+                        self.reload_files();
                     } else {
                         self.files.request.revision = self.files.request.revision.wrapping_add(1);
                         self.files.path = None;
@@ -243,9 +232,7 @@ impl App {
             return;
         };
         if self
-            .worker
-            .commands
-            .try_send(Command::FileHistoryDiff {
+            .queue_repository(Command::FileHistoryDiff {
                 generation: self.files.history_diff_revision,
                 id: entry.id.clone(),
                 path,
@@ -318,7 +305,7 @@ impl App {
                 };
                 self.files.source_focus = false;
                 self.files.selected = 0;
-                self.files.reload();
+                self.reload_files();
                 return true;
             }
             KeyCode::Tab | KeyCode::BackTab => {
@@ -330,7 +317,7 @@ impl App {
                 return true;
             }
             KeyCode::Char('R') => {
-                self.files.reload();
+                self.reload_files();
                 return true;
             }
             KeyCode::Char('h') | KeyCode::Left if self.files.source_focus => {
@@ -508,7 +495,12 @@ impl App {
         true
     }
 
-    pub(super) fn draw_source_view(&self, frame: &mut Frame, area: Rect) {
+    pub(super) fn draw_source_view(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        render: &mut super::RenderState,
+    ) {
         let [tree_area, source_area] = Layout::horizontal([
             Constraint::Percentage(self.status_pane_percent),
             Constraint::Min(1),
@@ -519,7 +511,7 @@ impl App {
             return;
         }
         let height = tree_area.height.saturating_sub(2) as usize;
-        self.files.tree.window_height.set(Some(height));
+        render.metrics.files_tree_height = Some(height);
         let visual = self
             .files
             .tree
@@ -773,6 +765,7 @@ fn source_spans<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::TestApp;
     use super::super::{DiffKey, DiffLineType, KeyModifiers, View, review};
     use super::*;
     use crate::files::{Request, Source};
@@ -781,7 +774,7 @@ mod tests {
     fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
-        let mut app = App::new(dir.path().to_owned(), View::Files, 30, None, None);
+        let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
         let request = app.files.request.clone();
         app.complete_files(FilesCompletion::Loaded {
             request,
@@ -817,7 +810,7 @@ mod tests {
     fn hunk_notes_work_from_body_lines_in_every_diff_view() {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
-        let mut app = App::new(dir.path().to_owned(), View::Status, 30, None, None);
+        let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
         let diff = FileDiff {
             hunks: vec![asyncgit::sync::diff::Hunk {
                 header_hash: 42,
@@ -873,7 +866,13 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
         terminal
-            .draw(|frame| app.draw_source_view(frame, frame.area()))
+            .draw(|frame| {
+                app.draw_source_view(
+                    frame,
+                    frame.area(),
+                    &mut super::super::RenderState::default(),
+                );
+            })
             .unwrap();
         let text = terminal
             .backend()
@@ -894,7 +893,7 @@ mod tests {
         let command = dir.path().join("clipboard");
         std::fs::write(&command, "#!/bin/sh\ncat > \"$0.output\"\n").unwrap();
         std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut app = App::new(
+        let mut app = TestApp::new(
             dir.path().to_owned(),
             View::Files,
             30,
@@ -905,6 +904,7 @@ mod tests {
             .add("feedback".into(), Target::File { path: "a".into() }, None)
             .unwrap();
         app.handle_files_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        app.complete_clipboard();
         assert!(!app.review.dirty());
         assert_eq!(
             std::fs::read_to_string(command.with_extension("output")).unwrap(),
@@ -923,7 +923,7 @@ mod tests {
     fn source_range_notes_mark_every_line_and_render_multiline_text() {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
-        let mut app = App::new(dir.path().to_owned(), View::Files, 30, None, None);
+        let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
         app.files.path = Some("a".into());
         app.files.content = Content::Source(Source {
             lines: vec!["one".into(), "two".into(), "three".into()],
@@ -943,7 +943,13 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
         terminal
-            .draw(|frame| app.draw_source_view(frame, frame.area()))
+            .draw(|frame| {
+                app.draw_source_view(
+                    frame,
+                    frame.area(),
+                    &mut super::super::RenderState::default(),
+                );
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(37, 1)].symbol(), "│");
@@ -962,7 +968,7 @@ mod tests {
     fn stale_source_and_highlight_cannot_replace_selection() {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
-        let mut app = App::new(dir.path().to_owned(), View::Status, 30, None, None);
+        let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
         app.files.request = Request {
             revision: 2,
             path: Some("new".into()),
@@ -996,7 +1002,7 @@ mod tests {
     fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
-        let mut app = App::new(dir.path().to_owned(), View::Files, 30, None, None);
+        let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
         app.files.request.mode = Mode::History;
         app.files.path = Some("a".into());
         app.files.tree.update(&[Path::new("a")]).unwrap();
@@ -1053,7 +1059,9 @@ mod tests {
         assert_eq!(app.files.history_error.as_deref(), Some("current error"));
         let backend = ratatui::backend::TestBackend::new(100, 20);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal
+            .draw(|frame| app.draw(frame, &mut super::super::RenderState::default()))
+            .unwrap();
         let buffer = terminal.backend().buffer();
         let text = buffer
             .content

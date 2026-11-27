@@ -3,8 +3,9 @@ use asyncgit::{
     FileDiff, StatusItem, StatusItemType,
     sync::diff::{DiffLinePosition, DiffLineType},
 };
-use crossbeam_channel::TryRecvError;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+#[cfg(test)]
+use crossterm::event::{Event, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -25,10 +26,10 @@ use crate::{
     history_graph::{self, Row as HistoryGraphRow},
     repository::{
         BranchEntry, Command, CommitKind, Completion, DiffKey, HistoryCursor, HistoryEntry,
-        HistoryPage, Mutation, OperationKind, RepositoryWorker, SyntaxTarget,
+        HistoryPage, Mutation, OperationKind, SyntaxTarget,
     },
     review::{self, Anchor, Review, Side, Target},
-    watcher::{RefreshScope, RepositoryEvent, RepositoryWatcher},
+    watcher::{RefreshScope, RepositoryEvent},
 };
 
 #[path = "files_ui.rs"]
@@ -43,7 +44,6 @@ mod chrome;
 #[path = "selection.rs"]
 mod selection;
 
-const COMPLETION_BATCH: usize = 32;
 const OPERATION_OUTPUT_LIMIT: usize = 1024 * 1024;
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -170,6 +170,103 @@ enum HistoryAction {
     MixedReset,
 }
 
+pub(crate) enum Message {
+    Start,
+    Input(Input),
+    Repository(RepositoryMessage),
+    Files(crate::files::Completion),
+    External(ExternalReply),
+    Tick,
+}
+
+pub(crate) enum Input {
+    Key(KeyEvent),
+    Paste(String),
+    Resize,
+}
+
+pub(crate) enum RepositoryMessage {
+    Completed(Completion),
+    Changed(RepositoryEvent),
+}
+
+pub(crate) enum Effect {
+    Repository(Command),
+    Files(crate::files::Request),
+    EditText {
+        command: String,
+        text: String,
+        target: EditTarget,
+    },
+    EditWorktree {
+        path: PathBuf,
+        relative: String,
+        line: Option<u32>,
+    },
+    CopyReview {
+        command: String,
+        text: String,
+        draft: review::Draft,
+    },
+}
+
+pub(crate) enum EditTarget {
+    Note,
+    Commit {
+        id: String,
+        previous_message: String,
+    },
+}
+
+pub(crate) enum ExternalReply {
+    Edited {
+        target: EditTarget,
+        result: crate::runtime::RuntimeResult<String>,
+    },
+    WorktreeEdited(crate::runtime::RuntimeResult<()>),
+    ReviewCopied {
+        draft: review::Draft,
+        result: crate::runtime::RuntimeResult<()>,
+    },
+}
+
+pub(crate) struct Update {
+    pub(crate) changed: bool,
+    pub(crate) effects: Vec<Effect>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RenderMetrics {
+    history_commit_viewport: (usize, usize),
+    help_max_scroll: u16,
+    help_page_height: u16,
+    history_tree_height: Option<usize>,
+    files_tree_height: Option<usize>,
+    unstaged_height: Option<usize>,
+    staged_height: Option<usize>,
+}
+
+impl Default for RenderMetrics {
+    fn default() -> Self {
+        Self {
+            history_commit_viewport: (0, 0),
+            help_max_scroll: 0,
+            help_page_height: 1,
+            history_tree_height: None,
+            files_tree_height: None,
+            unstaged_height: None,
+            staged_height: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RenderState {
+    pub(crate) metrics: RenderMetrics,
+    history_commit_layout: Option<history_ui::CommitLayout>,
+    pub(crate) unix_seconds: u64,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Independent selectors and modal switches do not encode one lifecycle"
@@ -181,9 +278,10 @@ pub struct App {
     pub view: View,
     pub status_pane_percent: u16,
     pub quit: bool,
-    worker: RepositoryWorker,
+    effects: Vec<Effect>,
+    repository_slots: usize,
+    now: Instant,
     files: crate::files::State,
-    watcher: RepositoryWatcher,
     generation: u64,
     last_fallback_refresh: Instant,
     pending_refresh: RefreshScope,
@@ -209,8 +307,7 @@ pub struct App {
     history_diff_request: Option<(u64, String, String)>,
     history_detail_id: Option<String>,
     history_commit_scroll: usize,
-    history_commit_viewport: std::cell::Cell<(usize, usize)>,
-    history_commit_layout: std::cell::RefCell<Option<history_ui::CommitLayout>>,
+    metrics: RenderMetrics,
     history_branches: bool,
     branches: Vec<BranchEntry>,
     branch_selected: usize,
@@ -233,8 +330,6 @@ pub struct App {
     message: Option<String>,
     help_open: bool,
     help_scroll: u16,
-    help_max_scroll: std::cell::Cell<u16>,
-    help_page_height: std::cell::Cell<u16>,
     editor: Option<CommitEditor>,
     commit_editor_hidden: bool,
     confirmation: Option<Confirmation>,
@@ -259,22 +354,22 @@ impl App {
         status_pane_percent: u16,
         editor: Option<String>,
         clipboard: Option<String>,
+        now: Instant,
     ) -> Self {
         let view = view.available();
-        let worker = RepositoryWorker::start(root.clone());
-        let watcher = RepositoryWatcher::start(root.clone());
-        let mut app = Self {
-            files: crate::files::State::new(root.clone()),
+        Self {
+            files: crate::files::State::new(),
             root,
             clipboard: clipboard.unwrap_or_else(|| "wl-copy".into()),
             external_editor: editor,
             view,
             status_pane_percent: status_pane_percent.clamp(20, 45),
             quit: false,
-            worker,
-            watcher,
+            effects: Vec::new(),
+            repository_slots: 0,
+            now,
             generation: 0,
-            last_fallback_refresh: Instant::now(),
+            last_fallback_refresh: now,
             pending_refresh: RefreshScope::None,
             status_refresh_in_flight: false,
             unstaged: Vec::new(),
@@ -298,8 +393,7 @@ impl App {
             history_diff_request: None,
             history_detail_id: None,
             history_commit_scroll: 0,
-            history_commit_viewport: std::cell::Cell::new((0, 0)),
-            history_commit_layout: std::cell::RefCell::new(None),
+            metrics: RenderMetrics::default(),
             history_branches: false,
             branches: Vec::new(),
             branch_selected: 0,
@@ -322,8 +416,6 @@ impl App {
             message: None,
             help_open: false,
             help_scroll: 0,
-            help_max_scroll: std::cell::Cell::new(0),
-            help_page_height: std::cell::Cell::new(1),
             editor: None,
             commit_editor_hidden: false,
             confirmation: None,
@@ -339,65 +431,82 @@ impl App {
             diff_fullscreen: false,
             discard_confirmation: false,
             pending_g: false,
+        }
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        message: Message,
+        now: Instant,
+        repository_slots: usize,
+        metrics: RenderMetrics,
+    ) -> Update {
+        self.now = now;
+        self.metrics = metrics;
+        self.history_tree.window_height = metrics.history_tree_height;
+        self.files.tree.window_height = metrics.files_tree_height;
+        self.unstaged_tree.window_height = metrics.unstaged_height;
+        self.staged_tree.window_height = metrics.staged_height;
+        self.repository_slots = repository_slots;
+        let changed = match message {
+            Message::Start => {
+                self.refresh();
+                if self.view == View::History {
+                    self.request_history();
+                    self.request_branches();
+                }
+                true
+            }
+            Message::Input(input) => match input {
+                Input::Key(key) => {
+                    let dismissed = self.message.take().is_some();
+                    self.handle_key(key) || dismissed
+                }
+                Input::Paste(text) => self.handle_paste(&text),
+                Input::Resize => true,
+            },
+            Message::Repository(RepositoryMessage::Completed(reply)) => {
+                self.complete(reply);
+                true
+            }
+            Message::Repository(RepositoryMessage::Changed(event)) => {
+                match event {
+                    RepositoryEvent::Status => self.schedule_external_refresh(RefreshScope::Status),
+                    RepositoryEvent::History => {
+                        self.schedule_external_refresh(RefreshScope::History);
+                    }
+                    RepositoryEvent::Failure(message) => self.message = Some(message),
+                }
+                true
+            }
+            Message::Files(reply) => self.complete_files(reply),
+            Message::External(reply) => {
+                self.complete_external(reply);
+                true
+            }
+            Message::Tick => self.tick(),
         };
-        app.refresh();
-        if view == View::History {
-            app.request_history();
-            app.request_branches();
-        }
-        app
-    }
-
-    pub fn handle(&mut self, event: Event) -> bool {
-        match event {
-            Event::Key(key) if key.kind != KeyEventKind::Release => {
-                let dismissed_message = self.message.take().is_some();
-                self.handle_key(key) || dismissed_message
-            }
-            Event::Paste(text) => self.handle_paste(&text),
-            Event::Resize(_, _) => true,
-            _ => false,
+        Update {
+            changed,
+            effects: self.take_effects(),
         }
     }
 
-    pub fn drain_completions(&mut self) -> bool {
-        let mut dirty = false;
-        for _ in 0..COMPLETION_BATCH {
-            match self.worker.completions.try_recv() {
-                Ok(completion) => {
-                    self.complete(completion);
-                    dirty = true;
-                }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
-        }
-        dirty
+    fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
     }
 
-    pub fn drain_watcher_events(&mut self) -> bool {
-        let mut dirty = false;
-        for _ in 0..COMPLETION_BATCH {
-            match self.watcher.events.try_recv() {
-                Ok(RepositoryEvent::Status) => {
-                    self.schedule_external_refresh(RefreshScope::Status);
-                    dirty = true;
-                }
-                Ok(RepositoryEvent::History) => {
-                    self.schedule_external_refresh(RefreshScope::History);
-                    dirty = true;
-                }
-                Ok(RepositoryEvent::Failure(message)) => {
-                    self.message = Some(message);
-                    dirty = true;
-                }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+    fn queue_repository(&mut self, command: Command) -> Result<(), ()> {
+        if self.repository_slots == 0 {
+            return Err(());
         }
-        dirty
+        self.repository_slots -= 1;
+        self.effects.push(Effect::Repository(command));
+        Ok(())
     }
 
-    pub fn drain_background_events(&mut self) -> bool {
-        self.drain_completions() | self.drain_watcher_events() | self.drain_files()
+    fn reload_files(&mut self) {
+        self.effects.push(Effect::Files(self.files.reload()));
     }
 
     fn complete(&mut self, completion: Completion) {
@@ -865,7 +974,7 @@ impl App {
                 self.pending_note_navigation = None;
                 self.preview_prefix = None;
                 match view {
-                    View::Files => self.files.reload(),
+                    View::Files => self.reload_files(),
                     View::Status => self.request_selected_diff(),
                     View::History => {
                         self.request_history_diff();
@@ -1360,9 +1469,7 @@ impl App {
             self.history_matches.clear();
             self.history_match = 0;
         } else if self
-            .worker
-            .commands
-            .try_send(Command::HistorySearch {
+            .queue_repository(Command::HistorySearch {
                 generation: self.generation,
                 query,
             })
@@ -1522,9 +1629,7 @@ impl App {
 
     fn request_branches(&mut self) {
         if self
-            .worker
-            .commands
-            .try_send(Command::Branches {
+            .queue_repository(Command::Branches {
                 generation: self.generation,
             })
             .is_err()
@@ -1545,32 +1650,85 @@ impl App {
             self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
             return true;
         };
-        let id = entry.id.clone();
-        let message = match crate::terminal::edit_text(&command, &entry.message) {
-            Ok(message) => message,
-            Err(error) => {
-                self.message = Some(format!("external editor failed: {error:#}"));
-                return true;
-            }
-        };
-        if message.trim().is_empty() {
-            self.message = Some("commit message is empty".into());
-            return true;
-        }
-        if message.trim_end() == entry.message.trim_end() {
-            return true;
-        }
-        self.busy = true;
-        if self
-            .worker
-            .commands
-            .try_send(Command::PrepareReword { id, message })
-            .is_err()
-        {
-            self.busy = false;
-            self.message = Some("repository operation queue is full".into());
-        }
+        self.effects.push(Effect::EditText {
+            command,
+            text: entry.message.clone(),
+            target: EditTarget::Commit {
+                id: entry.id.clone(),
+                previous_message: entry.message.clone(),
+            },
+        });
         true
+    }
+
+    fn complete_external(&mut self, reply: ExternalReply) {
+        match reply {
+            ExternalReply::Edited {
+                target: EditTarget::Note,
+                result,
+            } => {
+                if let Some(editor) = &mut self.note_editor {
+                    match result {
+                        Ok(text) => {
+                            editor.cursor = text.len();
+                            editor.text = text;
+                            editor.error = None;
+                        }
+                        Err(error) => {
+                            editor.error = Some(format!("External editor failed: {error:#}"));
+                        }
+                    }
+                }
+            }
+            ExternalReply::Edited {
+                target:
+                    EditTarget::Commit {
+                        id,
+                        previous_message,
+                    },
+                result,
+            } => match result {
+                Ok(message) if message.trim().is_empty() => {
+                    self.message = Some("commit message is empty".into());
+                }
+                Ok(message) if message.trim_end() != previous_message.trim_end() => {
+                    self.busy = true;
+                    if self
+                        .queue_repository(Command::PrepareReword { id, message })
+                        .is_err()
+                    {
+                        self.busy = false;
+                        self.message = Some("repository operation queue is full".into());
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => self.message = Some(format!("external editor failed: {error:#}")),
+            },
+            ExternalReply::WorktreeEdited(result) => {
+                if let Err(error) = result {
+                    let missing = matches!(
+                        error.current_context(),
+                        crate::runtime::RuntimeError::WorktreeUnavailable(_)
+                    );
+                    self.message = Some(if missing {
+                        error.format_current_context().to_string()
+                    } else {
+                        format!("Helix failed: {error:#}")
+                    });
+                    if missing {
+                        return;
+                    }
+                }
+                self.schedule_external_refresh(RefreshScope::Status);
+            }
+            ExternalReply::ReviewCopied { draft, result } => match result {
+                Ok(()) => {
+                    self.review.mark_exported(draft);
+                    self.message = Some("Review copied".into());
+                }
+                Err(error) => self.message = Some(error.to_string()),
+            },
+        }
     }
 
     fn move_history_file(&mut self, direction: MoveSelection) -> bool {
@@ -1607,9 +1765,7 @@ impl App {
         }
         self.clear_history_diff();
         if self
-            .worker
-            .commands
-            .try_send(Command::HistoryDiff {
+            .queue_repository(Command::HistoryDiff {
                 generation: self.generation,
                 id,
                 path,
@@ -1716,9 +1872,7 @@ impl App {
             return;
         }
         if self
-            .worker
-            .commands
-            .try_send(Command::History {
+            .queue_repository(Command::History {
                 generation: self.generation,
                 cursor: self.history_cursor,
             })
@@ -1859,28 +2013,11 @@ impl App {
                 return true;
             }
         };
-        let result = std::process::Command::new(&self.clipboard)
-            .args(["--type", "text/markdown"])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                let written = child
-                    .stdin
-                    .take()
-                    .expect("piped stdin")
-                    .write_all(text.as_bytes());
-                let status = child.wait();
-                written.and(status)
-            });
-        match result {
-            Ok(status) if status.success() => {
-                self.review.mark_exported();
-                self.message = Some("Review copied".into());
-            }
-            Ok(status) => self.message = Some(format!("clipboard command exited with {status}")),
-            Err(error) => self.message = Some(format!("clipboard export failed: {error}")),
-        }
+        self.effects.push(Effect::CopyReview {
+            command: self.clipboard.clone(),
+            text,
+            draft: self.review.draft.clone(),
+        });
         true
     }
 
@@ -1918,9 +2055,7 @@ impl App {
                     ConfirmAction::PrepareRevert(id) => {
                         self.busy = true;
                         if self
-                            .worker
-                            .commands
-                            .try_send(Command::PrepareRevert { id })
+                            .queue_repository(Command::PrepareRevert { id })
                             .is_err()
                         {
                             self.busy = false;
@@ -1962,7 +2097,7 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        self.last_fallback_refresh = Instant::now();
+        self.last_fallback_refresh = self.now;
         self.diff = None;
         self.diff_key = None;
         self.request_status_refresh();
@@ -1970,14 +2105,12 @@ impl App {
 
     fn request_status_refresh(&mut self) -> bool {
         if self.view == View::Files {
-            self.files.reload();
+            self.reload_files();
         }
         self.generation = self.generation.wrapping_add(1);
         self.history_loading = false;
         if self
-            .worker
-            .commands
-            .try_send(Command::Refresh {
+            .queue_repository(Command::Refresh {
                 generation: self.generation,
             })
             .is_ok()
@@ -2029,9 +2162,7 @@ impl App {
             self.active_note = None;
         }
         if self
-            .worker
-            .commands
-            .try_send(Command::Diff {
+            .queue_repository(Command::Diff {
                 generation: self.generation,
                 key,
             })
@@ -2059,25 +2190,17 @@ impl App {
         } else {
             &key.path
         };
-        let path = self.root.join(worktree_path);
-        if !path.is_file() {
-            self.message = Some(format!("working-tree file is unavailable: {worktree_path}"));
-            return true;
-        }
         let line = if self.view == View::History || self.focus == Focus::Diff {
             self.selected_line_with_hunk()
                 .and_then(|(line, _)| line.position.new_lineno)
         } else {
             None
         };
-        let mut target = path.into_os_string();
-        if let Some(line) = line {
-            target.push(format!(":{line}"));
-        }
-        if let Err(error) = crate::terminal::edit_file("hx", Path::new(&target)) {
-            self.message = Some(format!("Helix failed: {error:#}"));
-        }
-        self.schedule_external_refresh(RefreshScope::Status);
+        self.effects.push(Effect::EditWorktree {
+            path: self.root.join(worktree_path),
+            relative: worktree_path.to_owned(),
+            line,
+        });
         true
     }
 
@@ -2435,7 +2558,7 @@ impl App {
         self.busy = true;
         self.operation = Some(OperationState {
             kind: OperationKind::Commit,
-            started: Instant::now(),
+            started: self.now,
             output: Vec::new(),
             drawer_open: false,
             scroll: 0,
@@ -2443,9 +2566,7 @@ impl App {
             ansi_escape: false,
         });
         if self
-            .worker
-            .commands
-            .try_send(Command::PrepareCommit { amend })
+            .queue_repository(Command::PrepareCommit { amend })
             .is_err()
         {
             self.busy = false;
@@ -2471,12 +2592,12 @@ impl App {
         if matches!(&mutation, Mutation::Commit { .. }) {
             if let Some(operation) = &mut self.operation {
                 operation.kind = OperationKind::Commit;
-                operation.started = Instant::now();
+                operation.started = self.now;
                 operation.active = true;
             } else {
                 self.operation = Some(OperationState {
                     kind: OperationKind::Commit,
-                    started: Instant::now(),
+                    started: self.now,
                     output: Vec::new(),
                     drawer_open: false,
                     scroll: 0,
@@ -2485,12 +2606,7 @@ impl App {
                 });
             }
         }
-        if self
-            .worker
-            .commands
-            .try_send(Command::Mutate(mutation))
-            .is_err()
-        {
+        if self.queue_repository(Command::Mutate(mutation)).is_err() {
             self.busy = false;
             if let Some(operation) = &mut self.operation
                 && operation.kind == OperationKind::Commit
@@ -2514,19 +2630,14 @@ impl App {
         self.message = None;
         self.operation = Some(OperationState {
             kind,
-            started: Instant::now(),
+            started: self.now,
             output: Vec::new(),
             drawer_open: false,
             scroll: 0,
             active: true,
             ansi_escape: false,
         });
-        if self
-            .worker
-            .commands
-            .try_send(Command::Operate(kind))
-            .is_err()
-        {
+        if self.queue_repository(Command::Operate(kind)).is_err() {
             self.busy = false;
             self.operation = None;
             self.message = Some("repository operation queue is full".into());
@@ -2574,9 +2685,10 @@ impl App {
             .operation
             .as_ref()
             .is_some_and(|operation| operation.active);
-        let fallback_due = self.last_fallback_refresh.elapsed() >= FALLBACK_REFRESH_INTERVAL;
+        let fallback_due =
+            self.now.duration_since(self.last_fallback_refresh) >= FALLBACK_REFRESH_INTERVAL;
         if fallback_due {
-            self.last_fallback_refresh = Instant::now();
+            self.last_fallback_refresh = self.now;
             self.schedule_external_refresh(RefreshScope::History);
         }
         operation_active || fallback_due
@@ -2586,7 +2698,7 @@ impl App {
         self.diff.as_ref().map_or(0, |diff| diff.lines)
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
+    pub fn draw(&self, frame: &mut Frame, render: &mut RenderState) {
         let [tabs, body, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(1),
@@ -2595,9 +2707,9 @@ impl App {
         .areas(frame.area());
         self.draw_tabs(frame, tabs);
         match self.view {
-            View::Status => self.draw_status(frame, body),
-            View::History => self.draw_history(frame, body),
-            View::Files => self.draw_source_view(frame, body),
+            View::Status => self.draw_status(frame, body, render),
+            View::History => self.draw_history(frame, body, render),
+            View::Files => self.draw_source_view(frame, body, render),
             View::Worktrees => {
                 frame.render_widget(Paragraph::new(format!("{} view", self.view.title())), body);
             }
@@ -2605,7 +2717,7 @@ impl App {
         self.draw_footer(frame, footer);
         self.draw_operation_drawer(frame);
         if self.help_open {
-            self.draw_help(frame);
+            self.draw_help(frame, render);
         }
         if let Some(editor) = &self.editor
             && !self.commit_editor_hidden
@@ -2733,7 +2845,7 @@ impl App {
         );
     }
 
-    fn draw_status(&self, frame: &mut Frame, area: Rect) {
+    fn draw_status(&self, frame: &mut Frame, area: Rect, render: &mut RenderState) {
         if self.diff_fullscreen {
             self.draw_diff(frame, area);
             return;
@@ -2755,6 +2867,8 @@ impl App {
             Constraint::Percentage(staged_height),
         ])
         .areas(files);
+        render.metrics.unstaged_height = Some(usize::from(unstaged.height.saturating_sub(2)));
+        render.metrics.staged_height = Some(usize::from(staged.height.saturating_sub(2)));
         self.draw_files(
             frame,
             unstaged,
@@ -2785,7 +2899,6 @@ impl App {
     ) {
         let height = area.height.saturating_sub(2) as usize;
         let width = area.width.saturating_sub(2) as usize;
-        tree.window_height.set(Some(height));
         let visual = tree
             .visual_selection()
             .copied()
@@ -3027,7 +3140,12 @@ impl App {
         );
         let indicator = if operation.active {
             const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
-            SPINNER[(operation.started.elapsed().as_millis() / 80) as usize % SPINNER.len()]
+            SPINNER[(self
+                .now
+                .saturating_duration_since(operation.started)
+                .as_millis()
+                / 80) as usize
+                % SPINNER.len()]
         } else {
             '×'
         };
@@ -3877,17 +3995,154 @@ fn format_commit_date(seconds: i64, offset_minutes: i32) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-impl Drop for App {
-    fn drop(&mut self) {
-        self.watcher.stop();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{Runtime, input_message};
+    use std::ops::{Deref, DerefMut};
 
-    pub(super) fn history_app(count: usize) -> (tempfile::TempDir, App) {
+    pub(super) struct TestApp {
+        state: App,
+        pub(in crate::app) runtime: Runtime,
+    }
+
+    impl TestApp {
+        pub(super) fn new(
+            root: PathBuf,
+            view: View,
+            ratio: u16,
+            editor: Option<String>,
+            clipboard: Option<String>,
+        ) -> Self {
+            let mut app = Self {
+                state: App::new(root.clone(), view, ratio, editor, clipboard, Instant::now()),
+                runtime: Runtime::start(root),
+            };
+            app.dispatch(Message::Start);
+            app
+        }
+
+        fn dispatch(&mut self, message: Message) -> bool {
+            self.runtime.dispatch(&mut self.state, message).unwrap()
+        }
+
+        pub(super) fn handle(&mut self, event: Event) -> bool {
+            input_message(event).is_some_and(|message| self.dispatch(message))
+        }
+
+        pub(super) fn complete(&mut self, completion: Completion) {
+            self.dispatch(Message::Repository(RepositoryMessage::Completed(
+                completion,
+            )));
+        }
+
+        pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
+            let changed = self.state.handle_key(key);
+            self.flush();
+            changed
+        }
+
+        fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
+            let changed = self.state.handle_history_diff_key(key);
+            self.flush();
+            changed
+        }
+
+        fn request_history(&mut self) {
+            self.state.request_history();
+            self.flush();
+        }
+
+        pub(super) fn copy_review(&mut self) {
+            self.state.copy_review();
+            self.flush();
+            self.complete_clipboard();
+        }
+
+        pub(super) fn complete_clipboard(&mut self) {
+            self.flush();
+            let reply = self
+                .runtime
+                .clipboard_replies
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+            self.dispatch(Message::External(reply));
+        }
+
+        fn flush(&mut self) {
+            let effects = self.state.take_effects();
+            self.runtime.run_effects(&mut self.state, effects).unwrap();
+            self.state.repository_slots = self.runtime.available_repository_slots();
+        }
+    }
+
+    impl Deref for TestApp {
+        type Target = App;
+        fn deref(&self) -> &App {
+            &self.state
+        }
+    }
+
+    impl DerefMut for TestApp {
+        fn deref_mut(&mut self) -> &mut App {
+            &mut self.state
+        }
+    }
+
+    #[test]
+    fn refresh_emits_effects_without_opening_the_repository() {
+        let now = Instant::now();
+        let metrics = RenderMetrics::default();
+        let mut state = App::new(
+            PathBuf::from("not-opened"),
+            View::Files,
+            30,
+            None,
+            None,
+            now,
+        );
+        let startup = state.update(Message::Start, now, 1, metrics);
+        assert!(startup.changed);
+        assert!(
+            matches!(startup.effects.as_slice(), [Effect::Files(request), Effect::Repository(Command::Refresh { generation: 1 })] if request.revision == 1)
+        );
+        assert!(state.status_refresh_in_flight);
+        let idle = state.update(Message::Tick, now, 1, metrics);
+        assert!(!idle.changed);
+        assert!(idle.effects.is_empty());
+    }
+
+    #[test]
+    fn empty_status_renders_without_workers() {
+        let app = App::new(
+            PathBuf::from("not-opened"),
+            View::Status,
+            30,
+            None,
+            None,
+            Instant::now(),
+        );
+        let mut rendered = RenderState::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| app.draw(frame, &mut rendered))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(text.contains("Status [1]"));
+        assert!(text.contains("Unstaged · 0"));
+        assert!(text.contains("Staged · 0"));
+        assert!(rendered.metrics.staged_height.is_some());
+        assert!(app.staged_tree.window_height.is_none());
+    }
+
+    pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
         let temp = tempfile::tempdir().expect("temporary repository");
         let repository = git2::Repository::init(temp.path()).expect("repository");
         let tree_id = repository
@@ -3923,15 +4178,16 @@ mod tests {
                 .expect("branch");
             repository.set_head("refs/heads/main").expect("head");
         }
-        let mut app = App::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+        let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         app.request_history();
         (temp, app)
     }
 
-    fn complete_history_page(app: &mut App) {
+    fn complete_history_page(app: &mut TestApp) {
         loop {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .expect("history completion");
@@ -4026,6 +4282,7 @@ mod tests {
         app.history_query = "commit 0".into();
         app.history_matches = vec![target.clone()];
         app.select_history_match();
+        app.flush();
         assert!(app.history_loading);
         complete_history_page(&mut app);
         assert_eq!(app.history[app.history_selected].id, target);
@@ -4080,7 +4337,7 @@ mod tests {
     #[test]
     fn release_events_do_not_change_view() {
         let root = std::env::current_dir().expect("cwd");
-        let mut app = App::new(root, View::Status, 30, None, None);
+        let mut app = TestApp::new(root, View::Status, 30, None, None);
         let event = Event::Key(KeyEvent::new_with_kind(
             KeyCode::Char('2'),
             KeyModifiers::NONE,
@@ -4094,15 +4351,17 @@ mod tests {
     fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         let temp = tempfile::tempdir().expect("temporary repository");
         git2::Repository::init(temp.path()).expect("initialize repository");
-        let mut app = App::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+        let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         app.generation = 5;
         app.unstaged = vec![status("alpha"), status("beta")];
         let paths = app
+            .state
             .unstaged
             .iter()
             .map(|item| Path::new(&item.path))
             .collect::<Vec<_>>();
-        app.unstaged_tree
+        app.state
+            .unstaged_tree
             .update(&paths)
             .expect("build initial tree");
         app.unstaged_tree.select_file(Path::new("beta"));
@@ -4114,7 +4373,8 @@ mod tests {
             renames: Vec::new(),
         });
         assert_eq!(
-            app.unstaged_tree
+            app.state
+                .unstaged_tree
                 .selected_file()
                 .expect("selected file")
                 .full_path_str(),
@@ -4128,7 +4388,8 @@ mod tests {
             renames: Vec::new(),
         });
         assert_eq!(
-            app.unstaged_tree
+            app.state
+                .unstaged_tree
                 .selected_file()
                 .expect("selected file")
                 .full_path_str(),
@@ -4140,7 +4401,7 @@ mod tests {
     fn operation_output_is_sanitized_and_bounded() {
         let temp = tempfile::tempdir().expect("temporary repository");
         git2::Repository::init(temp.path()).expect("initialize repository");
-        let mut app = App::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+        let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         app.operation = Some(OperationState {
             kind: OperationKind::Fetch,
             started: Instant::now(),
@@ -4164,7 +4425,7 @@ mod tests {
         );
     }
 
-    fn revert_editor_app() -> (tempfile::TempDir, App) {
+    fn revert_editor_app() -> (tempfile::TempDir, TestApp) {
         let temp = tempfile::tempdir().expect("temporary repository");
         let repository = git2::Repository::init(temp.path()).expect("repository");
         let signature = git2::Signature::now("Test", "test@example.com").unwrap();
@@ -4192,10 +4453,11 @@ mod tests {
         }
         let head = repository.head().unwrap().peel_to_commit().unwrap();
         repository.revert(&head, None).expect("prepare revert");
-        let mut app = App::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+        let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         loop {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .expect("initial status");
@@ -4250,7 +4512,8 @@ mod tests {
         assert!(app.busy);
         loop {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .expect("abort completion");
@@ -4300,7 +4563,8 @@ mod tests {
         });
         while app.status_refresh_in_flight {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();

@@ -147,8 +147,8 @@ impl Review {
             self.draft = draft;
         }
     }
-    pub fn mark_exported(&mut self) {
-        self.exported = self.draft.clone();
+    pub fn mark_exported(&mut self, draft: Draft) {
+        self.exported = draft;
     }
 
     pub fn mark_commit_stale(&mut self, commit: &str) {

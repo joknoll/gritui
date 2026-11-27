@@ -60,14 +60,15 @@ fn run() -> Result<(), Report<AppError>> {
     let config = Config::load().context(AppError::Config)?;
     let state = UiState::load(config.status_pane_percent).context(AppError::LoadState)?;
     let mut app = App::new(
-        root,
+        root.clone(),
         state.view,
         state.status_pane_percent,
         config.editor,
         config.clipboard,
+        std::time::Instant::now(),
     );
 
-    let result = runtime::run(&mut app).context(AppError::Run);
+    let result = runtime::run(&mut app, root).context(AppError::Run);
     let saved = UiState {
         status_pane_percent: app.status_pane_percent,
         view: app.view,

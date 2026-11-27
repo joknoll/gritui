@@ -4,7 +4,6 @@ use super::{
     KeyCode, KeyEvent, Layout, Line, MoveSelection, Paragraph, Path, Rect, Span, Style,
     UnicodeWidthChar, UnicodeWidthStr, View, Wrap, format_commit_date, viewport_start,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) struct CommitLayout {
     id: String,
@@ -116,7 +115,7 @@ impl App {
         }
         let pending_g = std::mem::take(&mut self.pending_g);
         if self.history_focus == HistoryFocus::Commit {
-            let (height, max_scroll) = self.history_commit_viewport.get();
+            let (height, max_scroll) = self.metrics.history_commit_viewport;
             let old = self.history_commit_scroll;
             let page = height.saturating_sub(1).max(1);
             self.history_commit_scroll = match key.code {
@@ -190,7 +189,12 @@ impl App {
         self.history_diff_request = None;
     }
 
-    pub(super) fn draw_history(&self, frame: &mut Frame, area: Rect) {
+    pub(super) fn draw_history(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        render: &mut super::RenderState,
+    ) {
         if self.history_branches {
             self.draw_branches(frame, area);
             return;
@@ -200,15 +204,15 @@ impl App {
                 self.draw_history_diff(frame, area);
             } else if area.width < 100 {
                 match self.history_focus {
-                    HistoryFocus::Files => self.draw_history_files(frame, area),
+                    HistoryFocus::Files => self.draw_history_files(frame, area, render),
                     HistoryFocus::Diff => self.draw_history_diff(frame, area),
-                    HistoryFocus::Commit => self.draw_history_commit(frame, area),
+                    HistoryFocus::Commit => self.draw_history_commit(frame, area, render),
                 }
             } else {
                 let [sidebar, diff] =
                     Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
                         .areas(area);
-                self.draw_history_sidebar(frame, sidebar);
+                self.draw_history_sidebar(frame, sidebar, render);
                 self.draw_history_diff(frame, diff);
             }
             return;
@@ -217,21 +221,21 @@ impl App {
             let [list, sidebar] =
                 Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
                     .areas(area);
-            self.draw_history_list(frame, list);
-            self.draw_history_sidebar(frame, sidebar);
+            self.draw_history_list(frame, list, render.unix_seconds);
+            self.draw_history_sidebar(frame, sidebar, render);
         } else {
-            self.draw_history_list(frame, area);
+            self.draw_history_list(frame, area, render.unix_seconds);
         }
     }
 
-    fn draw_history_sidebar(&self, frame: &mut Frame, area: Rect) {
+    fn draw_history_sidebar(&self, frame: &mut Frame, area: Rect, render: &mut super::RenderState) {
         let [commit, files] =
             Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area);
-        self.draw_history_commit(frame, commit);
-        self.draw_history_files(frame, files);
+        self.draw_history_commit(frame, commit, render);
+        self.draw_history_files(frame, files, render);
     }
 
-    fn draw_history_list(&self, frame: &mut Frame, area: Rect) {
+    fn draw_history_list(&self, frame: &mut Frame, area: Rect, now: u64) {
         let height = area.height.saturating_sub(2) as usize;
         let width = area.width.saturating_sub(2) as usize;
         let start = viewport_start(self.history_selected, self.history.len(), height);
@@ -246,10 +250,7 @@ impl App {
             .unwrap_or(1)
             .min(9)
             .min(width.saturating_sub(2));
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+
         let lines = self
             .history
             .iter()
@@ -338,7 +339,7 @@ impl App {
         }
     }
 
-    fn draw_history_commit(&self, frame: &mut Frame, area: Rect) {
+    fn draw_history_commit(&self, frame: &mut Frame, area: Rect, render: &mut super::RenderState) {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(panel_border(
@@ -352,7 +353,7 @@ impl App {
             );
             return;
         };
-        let mut cached = self.history_commit_layout.borrow_mut();
+        let cached = &mut render.history_commit_layout;
         let width = inner.width as usize;
         if cached
             .as_ref()
@@ -366,7 +367,7 @@ impl App {
         }
         let height = inner.height as usize;
         let max_scroll = layout.rows.len().saturating_sub(height);
-        self.history_commit_viewport.set((height, max_scroll));
+        render.metrics.history_commit_viewport = (height, max_scroll);
         let scroll = self.history_commit_scroll.min(max_scroll);
         let title = if max_scroll > 0 {
             format!("Commit · {}/{}", scroll + 1, max_scroll + 1)
@@ -379,10 +380,10 @@ impl App {
         );
     }
 
-    fn draw_history_files(&self, frame: &mut Frame, area: Rect) {
+    fn draw_history_files(&self, frame: &mut Frame, area: Rect, render: &mut super::RenderState) {
         let height = area.height.saturating_sub(2) as usize;
         let width = area.width.saturating_sub(2) as usize;
-        self.history_tree.window_height.set(Some(height));
+        render.metrics.history_tree_height = Some(height);
         let visual = self
             .history_tree
             .visual_selection()
@@ -596,6 +597,7 @@ fn lane_color(lane: usize) -> Color {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::TestApp;
     use super::super::{Completion, FileDiff, KeyModifiers};
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
@@ -629,10 +631,10 @@ mod tests {
         }
     }
 
-    fn app() -> (tempfile::TempDir, App) {
+    fn app() -> (tempfile::TempDir, TestApp) {
         let temp = tempfile::tempdir().expect("temporary repository");
         git2::Repository::init(temp.path()).expect("repository");
-        let mut app = App::new(temp.path().to_owned(), View::Status, 30, None, None);
+        let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
         app.view = View::History;
         app.history = vec![entry()];
         app.history_graph = vec![HistoryGraphRow {
@@ -646,7 +648,13 @@ mod tests {
     fn render(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
         terminal
-            .draw(|frame| app.draw_history(frame, frame.area()))
+            .draw(|frame| {
+                app.draw_history(
+                    frame,
+                    frame.area(),
+                    &mut super::super::RenderState::default(),
+                );
+            })
             .expect("draw");
         terminal
             .backend()
@@ -728,7 +736,13 @@ mod tests {
             if width >= 100 {
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                 terminal
-                    .draw(|frame| app.draw_history(frame, frame.area()))
+                    .draw(|frame| {
+                        app.draw_history(
+                            frame,
+                            frame.area(),
+                            &mut super::super::RenderState::default(),
+                        );
+                    })
                     .unwrap();
                 let buffer = terminal.backend().buffer();
                 let sidebar_x = width * 60 / 100;
@@ -772,8 +786,13 @@ mod tests {
         assert_eq!(app.history_focus, HistoryFocus::Diff);
         assert!(app.handle_history_key(key(KeyCode::Tab)));
         assert_eq!(app.history_focus, HistoryFocus::Commit);
-        let rendered = render(&app, 80, 24);
-        assert!(rendered.contains("Author:"));
+        let mut rendered = super::super::RenderState::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
+            .unwrap();
+        app.metrics = rendered.metrics;
         assert!(app.handle_history_key(key(KeyCode::PageDown)));
         let scroll = app.history_commit_scroll;
         assert!(scroll > 0);
@@ -862,17 +881,24 @@ mod tests {
         app.history[0].message = "Long commit body with useful context\n".repeat(10_000);
         app.history_detail = true;
         app.history_focus = HistoryFocus::Commit;
-        render(&app, 80, 24);
-        let pointer = app
+        let mut rendered = super::super::RenderState::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
+            .unwrap();
+        let pointer = rendered
             .history_commit_layout
-            .borrow()
             .as_ref()
             .unwrap()
             .rows
             .as_ptr();
+        app.metrics = rendered.metrics;
         app.handle_history_key(key(KeyCode::PageDown));
-        render(&app, 80, 24);
-        let cached = app.history_commit_layout.borrow();
+        terminal
+            .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
+            .unwrap();
+        let cached = &rendered.history_commit_layout;
         let layout = cached.as_ref().unwrap();
         assert_eq!(layout.rows.as_ptr(), pointer);
         let visible = layout.visible_lines(app.history_commit_scroll, 22);

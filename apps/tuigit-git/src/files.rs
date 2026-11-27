@@ -79,7 +79,6 @@ pub enum Completion {
 }
 
 pub struct State {
-    pub worker: Worker,
     pub tree: crate::file_tree::FileTree,
     pub request: Request,
     pub path: Option<String>,
@@ -98,14 +97,13 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new() -> Self {
         Self {
             history_selected: 0,
             history_diff: None,
             history_syntax: Vec::new(),
             history_diff_revision: 0,
             history_error: None,
-            worker: Worker::start(root),
             tree: crate::file_tree::FileTree::default(),
             request: Request {
                 revision: 0,
@@ -123,7 +121,7 @@ impl State {
         }
     }
 
-    pub fn reload(&mut self) {
+    pub fn reload(&mut self) -> Request {
         self.request.revision = self.request.revision.wrapping_add(1);
         self.request.path = self
             .tree
@@ -138,7 +136,7 @@ impl State {
         self.content = Content::Unavailable("Loading".into());
         self.syntax.clear();
         self.visual = None;
-        self.worker.request(self.request.clone());
+        self.request.clone()
     }
 
     pub fn len(&self) -> usize {

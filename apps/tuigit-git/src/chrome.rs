@@ -410,9 +410,16 @@ impl App {
             let spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
             indicators.push(format!(
                 "{} {} {}s",
-                spinner[(operation.started.elapsed().as_millis() / 100) as usize % spinner.len()],
+                spinner[(self
+                    .now
+                    .saturating_duration_since(operation.started)
+                    .as_millis()
+                    / 100) as usize
+                    % spinner.len()],
                 operation.kind.label(),
-                operation.started.elapsed().as_secs()
+                self.now
+                    .saturating_duration_since(operation.started)
+                    .as_secs()
             ));
         }
         if !self.review.draft.notes.is_empty() || self.review.dirty() {
@@ -469,14 +476,14 @@ impl App {
     }
 
     pub(super) fn handle_help_key(&mut self, key: KeyEvent) -> bool {
-        self.help_scroll = self.help_scroll.min(self.help_max_scroll.get());
+        self.help_scroll = self.help_scroll.min(self.metrics.help_max_scroll);
         match key.code {
             KeyCode::Esc | KeyCode::Char('?' | 'q') => self.help_open = false,
             KeyCode::Down | KeyCode::Char('j') => {
                 self.help_scroll = self
                     .help_scroll
                     .saturating_add(1)
-                    .min(self.help_max_scroll.get());
+                    .min(self.metrics.help_max_scroll);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.help_scroll = self.help_scroll.saturating_sub(1);
@@ -484,20 +491,22 @@ impl App {
             KeyCode::PageDown => {
                 self.help_scroll = self
                     .help_scroll
-                    .saturating_add(self.help_page_height.get())
-                    .min(self.help_max_scroll.get());
+                    .saturating_add(self.metrics.help_page_height)
+                    .min(self.metrics.help_max_scroll);
             }
             KeyCode::PageUp => {
-                self.help_scroll = self.help_scroll.saturating_sub(self.help_page_height.get());
+                self.help_scroll = self
+                    .help_scroll
+                    .saturating_sub(self.metrics.help_page_height);
             }
             KeyCode::Home | KeyCode::Char('g') => self.help_scroll = 0,
-            KeyCode::End | KeyCode::Char('G') => self.help_scroll = self.help_max_scroll.get(),
+            KeyCode::End | KeyCode::Char('G') => self.help_scroll = self.metrics.help_max_scroll,
             _ => return false,
         }
         true
     }
 
-    pub(super) fn draw_help(&self, frame: &mut Frame) {
+    pub(super) fn draw_help(&self, frame: &mut Frame, render: &mut super::RenderState) {
         let area = centered_size(
             frame.area(),
             76,
@@ -546,8 +555,8 @@ impl App {
         );
         let maximum =
             u16::try_from(rows.len().saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX);
-        self.help_max_scroll.set(maximum);
-        self.help_page_height.set(inner.height.max(1));
+        render.metrics.help_max_scroll = maximum;
+        render.metrics.help_page_height = inner.height.max(1);
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);
         frame.render_widget(
@@ -559,6 +568,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::TestApp;
     use super::super::{
         CommitEditor, CommitKind, Completion, ConfirmAction, Confirmation, DiffKey, Duration,
         Event, FileDiff, HistoryAction, Instant, KeyModifiers, OperationKind, OperationState, Path,
@@ -571,7 +581,9 @@ mod tests {
         let (_temp, app) = super::super::tests::history_app(0);
         for (width, height) in [(80, 24), (120, 32), (160, 48), (5, 3), (1, 1)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|frame| app.draw(frame)).unwrap();
+            terminal
+                .draw(|frame| app.draw(frame, &mut super::super::RenderState::default()))
+                .unwrap();
             let buffer = terminal.backend().buffer();
             let text: String = buffer
                 .content
@@ -591,7 +603,7 @@ mod tests {
     fn help_is_modal_and_legacy_view_falls_back_to_status() {
         let (temp, mut app) = super::super::tests::history_app(0);
         assert_eq!(
-            App::new(temp.path().to_owned(), View::Worktrees, 30, None, None).view,
+            TestApp::new(temp.path().to_owned(), View::Worktrees, 30, None, None).view,
             View::Status
         );
         app.handle(Event::Key(KeyEvent::new(
@@ -689,7 +701,8 @@ mod tests {
         let (_temp, mut app) = super::super::tests::history_app(0);
         while app.busy {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();
@@ -707,7 +720,8 @@ mod tests {
         assert!(app.operation.as_ref().unwrap().active);
         while app.operation.as_ref().unwrap().active {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();
@@ -769,7 +783,8 @@ mod tests {
         });
         while app.busy {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();
@@ -784,7 +799,7 @@ mod tests {
         let (_temp, mut app) = super::super::tests::history_app(0);
         app.help_open = true;
         app.help_scroll = 50;
-        app.help_max_scroll.set(5);
+        app.metrics.help_max_scroll = 5;
         app.handle_help_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         assert_eq!(app.help_scroll, 4);
         app.help_open = false;
@@ -840,10 +855,11 @@ mod tests {
             .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
             .unwrap();
         std::fs::write(&file, "after\n").unwrap();
-        let mut app = App::new(temp.path().to_owned(), View::Status, 30, None, None);
+        let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
         while app.diff.is_none() {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();
@@ -857,7 +873,8 @@ mod tests {
         ))));
         loop {
             let completion = app
-                .worker
+                .runtime
+                .repository
                 .completions
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();

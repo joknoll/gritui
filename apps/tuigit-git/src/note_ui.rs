@@ -347,17 +347,14 @@ impl App {
             self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
             return;
         };
-        let Some(editor) = &mut self.note_editor else {
+        let Some(editor) = &self.note_editor else {
             return;
         };
-        match crate::terminal::edit_text(&command, &editor.text) {
-            Ok(text) => {
-                editor.cursor = text.len();
-                editor.text = text;
-                editor.error = None;
-            }
-            Err(error) => editor.error = Some(format!("External editor failed: {error:#}")),
-        }
+        self.effects.push(super::Effect::EditText {
+            command,
+            text: editor.text.clone(),
+            target: super::EditTarget::Note,
+        });
     }
 
     pub(super) fn handle_note_chooser_key(&mut self, key: KeyEvent) -> bool {
@@ -911,6 +908,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::TestApp;
     use super::super::{DiffKey, DiffLinePosition, Event, note_editor_projection};
     use super::*;
 
@@ -918,10 +916,10 @@ mod tests {
         NoteEditor::new(None, Target::File { path: "a".into() }, None, text.into())
     }
 
-    fn app() -> (tempfile::TempDir, App) {
+    fn app() -> (tempfile::TempDir, TestApp) {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
-        let mut app = App::new(dir.path().to_owned(), View::Status, 30, None, None);
+        let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
         app.focus = Focus::Diff;
         app.diff_key = Some(DiffKey {
             path: "a".into(),

@@ -467,14 +467,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Completion, DiffKey, DiffLinePosition, Event, Path};
+    use super::super::{Completion, DiffKey, DiffLinePosition, Event, Path, tests::TestApp};
     use super::*;
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
-    fn press(app: &mut App, text: &str) {
+    fn press(app: &mut TestApp, text: &str) {
         for ch in text.chars() {
             app.handle(key(KeyCode::Char(ch)));
         }
@@ -508,7 +508,7 @@ mod tests {
         }
     }
 
-    fn app() -> (tempfile::TempDir, App) {
+    fn app() -> (tempfile::TempDir, TestApp) {
         let (dir, mut app) = super::super::tests::history_app(0);
         app.focus = Focus::Diff;
         app.diff_key = Some(DiffKey {
@@ -737,7 +737,7 @@ mod tests {
     fn asynchronous_refresh_cannot_turn_pending_selection_keys_into_repository_actions() {
         let (_dir, mut app) = app();
         app.unstaged_tree.update(&[Path::new("notes.md")]).unwrap();
-        let refresh = |app: &mut App| {
+        let refresh = |app: &mut TestApp| {
             app.complete(Completion::Diff {
                 generation: app.generation,
                 key: app.diff_key.clone().unwrap(),
