@@ -24,12 +24,12 @@ Existing config keys, view names, ticket metadata, Git metadata and the highligh
 
 | Workspace member | Baseline Rust lines | Final Rust lines |
 | --- | ---: | ---: |
-| `tiui` | 923 | 1,744 |
-| `tuigit-git` | 13,537 | 16,154 |
-| `tuigit-highlight` | 1,080 | 1,141 |
-| `asyncgit` | 17,282 | 8,597 |
+| `tiui` | 923 | 1,783 |
+| `tuigit-git` | 13,537 | 16,151 |
+| `tuigit-highlight` | 1,080 | 1,149 |
+| `asyncgit` | 17,282 | 8,628 |
 | Other five inherited crates | 3,964 | 0 |
-| **Total** | **36,786** | **27,636** |
+| **Total** | **36,786** | **27,711** |
 
 Counts include tests and use committed sources on both sides, excluding the SSH patch. Workspace members fell from 9 to 4. Direct normal dependency declarations fell from 58 to 42 and dev declarations from 11 to 3. The normal Cargo graph fell from 335 to 303 distinct package/version pairs including workspace members; lockfile entries fell from 477 to 386. The bigger application totals account for relocated file-tree code and for explicit effects, runtime adapters, and test fixtures.
 
@@ -53,7 +53,7 @@ Remaining production `expect`s cover a child configured with piped stdin and the
 
 ## Verification
 
-The baseline built. It failed formatting and Clippy (including 68 test `unwrap_used` errors in the old file-tree crate), and its X.509 test could not run without `gpgsm`. The final four Cargo checks passed. The final test run covered 273 unit tests and one doctest, including the pre-existing local SSH test. `gpgsm` and `openssl` were supplied from extracted Fedora packages, not installed system-wide. One intermediate run hit a `/tmp` quota error; retries used a disposable `TMPDIR` under `/var/tmp`.
+The baseline built. It failed formatting and Clippy (including 68 test `unwrap_used` errors in the old file-tree crate), and its X.509 test could not run without `gpgsm`. The final four Cargo checks passed. The final test run covered 276 unit tests and one doctest, including the pre-existing local SSH test. `gpgsm` and `openssl` were supplied from extracted Fedora packages, not installed system-wide. One intermediate run hit a `/tmp` quota error; retries used a disposable `TMPDIR` under `/var/tmp`.
 
 ```sh
 bash docs/quality-pass/walkthrough.sh path/to/baseline-bin /tmp/baseline-screens all
@@ -63,7 +63,11 @@ diff -ru /tmp/baseline-screens /tmp/current-screens
 
 The replay matched all 36 normalized screens, with only fixture paths and ticket IDs normalized. It checks ticket navigation, comments, the configured editor, filtering, backlog, creation, movement, archive, validation, and help. The Git fixture covers staged/unstaged status, diff, history, branch and commit action menus, files, source, blame, file history, help, inline and external note editing, clipboard contents, commit cancel/reopen, and a real commit verified with `git log`. The replay's PTY shim translates `hc`'s synthetic shifted-character sequences into legacy character bytes for both Git binaries; production bindings were not changed. It waits for stable frames rather than saving partially drawn screens.
 
-Both clients restored `stty` flags after a normal quit in `hc`. Malformed Git config produced one fatal report, included the path and parser error, and exited unsuccessfully without entering a TUI. Panic restoration is wired through the panic hooks and checked by source review, not by injecting a panic into a running shipped app. The highlight CLI matched the baseline for actual Rust spans, an unsupported path, and malformed JSON on a throwaway repo with Helix 25.07.1 grammars. The missing-runtime response retained the request ID. A fresh independent full-diff reviewer was requested but could not start because the session's subagent slots were full; there is no independent sign-off.
+Both clients restored `stty` flags after a normal quit in `hc`. Malformed Git config produced one fatal report, included the path and parser error, and exited unsuccessfully without entering a TUI. Panic restoration is wired through the panic hooks and checked by source review, not by injecting a panic into a running shipped app. The highlight CLI matched the baseline for actual Rust spans, an unsupported path, malformed JSON, and a missing-grammar parse error in isolated fixtures using the Helix 25.07.1 registry and grammar. The missing-runtime response retained the request ID.
+
+The baseline audits found three backend defects that were fixed separately. In fresh repositories, `hc` confirmed that discarding `[a].txt` left `a.txt` untouched, that a default pre-commit hook ran from a linked worktree and rejected the commit, and that a failed signed amend left HEAD and the staged change intact. A successful SSH amend with a disposable key replaced HEAD, preserved the author and parent, and wrote an SSH-signature header. The release-event test now exercises the input mapper directly without opening any repository. A ticket-board replay confirmed that refresh keeps the same selected UUID when priorities reorder and that a successfully created ticket hidden by the current filter cannot be opened or changed from the board.
+
+A fresh independent reviewer was started after the baseline audits settled. The audit findings above are not a sign-off on the completed diff.
 
 ## Decisions and follow-ups
 
@@ -71,6 +75,7 @@ Both clients restored `stty` flags after a normal quit in `hc`. Malformed Git co
 - Keep the ticket board's single worker rather than adding a scheduler. It preserves write order and distinguishes a failed mutation from a reload that failed after the write committed. Use the same distinction when extending Git operations.
 - Keep Git modal key interpretation near feature state rather than duplicating every key in a new intent type. The event classifier and reducer are centralized, with nested input, repository, files and external replies. The common reducer still coordinates some cross-feature transitions.
 - Avoid merging the two gix dependency families in this pass. TicGit's gix type comes from `ticgit-lib`'s version, while the inherited Git status adapter uses a newer release. Do not change that dependency contract just to reduce the lock count.
+- Baseline behavior issues outside these fixes include partial ticket creation with an invalid configured assignee, Git key bindings that accept unrelated modifiers, and stale note anchors. These need separate behavior changes, not incidental cleanup.
 - The walkthrough is not exhaustive. The suite covers fetch/push against a local bare remote, hooks, history traversal, conflict-sensitive operations and signing. Real remote credentials, real clipboard services, hardware signing, and manual panic injection were not exercised.
 
 Local evidence, originally in `/tmp/tuigit-quality.cRWPMcE9`, includes the baseline executables, baseline and final screens, check logs, dependency lists, and the original SSH patch backup.
