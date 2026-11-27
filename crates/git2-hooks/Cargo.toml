@@ -23,3 +23,6 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[lib]
+path = "../asyncgit/src/git2_hooks/mod.rs"
