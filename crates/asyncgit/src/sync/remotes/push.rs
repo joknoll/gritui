@@ -45,12 +45,6 @@ pub enum ProgressNotification {
     Done,
 }
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum PushType {
-    #[default]
-    Branch,
-}
-
 /// Push a branch while optionally reporting progress.
 #[cfg(test)]
 pub fn push_branch(
@@ -66,7 +60,6 @@ pub fn push_branch(
         repo_path,
         remote,
         branch,
-        PushType::Branch,
         force,
         delete,
         basic_credential,
@@ -74,14 +67,11 @@ pub fn push_branch(
     )
 }
 
-//TODO: cleanup
 /// Push a branch refspec while optionally reporting progress.
-#[allow(clippy::too_many_arguments)]
 pub fn push_raw(
     repo_path: &RepoPath,
     remote: &str,
     branch: &str,
-    _ref_type: PushType,
     force: bool,
     delete: bool,
     basic_credential: Option<BasicAuthCredential>,

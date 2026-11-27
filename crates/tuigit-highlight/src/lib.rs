@@ -53,7 +53,7 @@ mod theme;
 use languages::Loader;
 use theme::Theme;
 
-// tradeoff: adjust this timeout if unusually large or complex grammars need a higher ceiling.
+// TRADEOFF: Bound parser time even when a grammar is unusually slow on a file.
 const PARSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct SyntaxHighlighter {

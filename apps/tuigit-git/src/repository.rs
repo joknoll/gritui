@@ -1288,7 +1288,7 @@ fn fetch(repo: &RepoPath, completions: &Sender<Completion>) -> asyncgit::Result<
 }
 
 fn push(repo: &RepoPath, completions: &Sender<Completion>) -> asyncgit::Result<()> {
-    use asyncgit::sync::remotes::push::{ProgressNotification, PushType, push_raw};
+    use asyncgit::sync::remotes::push::{ProgressNotification, push_raw};
 
     let head = sync::get_head_tuple(repo)?;
     let branch = head.name.strip_prefix("refs/heads/").unwrap_or(&head.name);
@@ -1330,7 +1330,6 @@ fn push(repo: &RepoPath, completions: &Sender<Completion>) -> asyncgit::Result<(
         repo,
         &remote,
         branch,
-        PushType::Branch,
         false,
         false,
         credential,
