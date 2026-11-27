@@ -1432,16 +1432,13 @@ mod tests {
     }
 
     #[test]
-    fn release_events_do_not_change_view() {
-        let root = std::env::current_dir().expect("cwd");
-        let mut app = TestApp::new(root, View::Status, 30, None, None);
+    fn release_events_do_not_dispatch_messages() {
         let event = Event::Key(KeyEvent::new_with_kind(
             KeyCode::Char('2'),
             KeyModifiers::NONE,
             KeyEventKind::Release,
         ));
-        assert!(!app.handle(event));
-        assert_eq!(app.view, View::Status);
+        assert!(input_message(event).is_none());
     }
 
     #[test]
