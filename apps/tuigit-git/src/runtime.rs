@@ -47,6 +47,8 @@ pub(crate) enum RuntimeError {
     ClipboardFailed,
     #[error("clipboard queue is unavailable")]
     ClipboardUnavailable,
+    #[error("clipboard worker stopped during export")]
+    ClipboardDisconnected,
 }
 
 pub(crate) type RuntimeResult<T> = Result<T, Report<RuntimeError>>;
@@ -59,25 +61,7 @@ pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     runtime.draw(&mut tui, app)?;
 
     while !app.quit {
-        let mut dirty = false;
-        match pump.events.recv_timeout(POLL_INTERVAL) {
-            Ok(first) => {
-                dirty |= runtime.handle_pump_event(app, first)?;
-                for _ in 1..INPUT_BATCH {
-                    let Ok(next) = pump.events.try_recv() else {
-                        break;
-                    };
-                    dirty |= runtime.handle_pump_event(app, next)?;
-                    if app.quit {
-                        break;
-                    }
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(Report::new(RuntimeError::Disconnected));
-            }
-        }
+        let mut dirty = runtime.receive_input(app, &pump)?;
         dirty |= runtime.drain_background(app)?;
         dirty |= runtime.dispatch(app, Message::Tick)?;
         if crate::terminal::EXTERNAL_EDITOR_RETURNED.swap(false, Ordering::AcqRel) {
@@ -101,7 +85,8 @@ pub(crate) struct Runtime {
     watcher: RepositoryWatcher,
     render: RenderState,
     clipboard: Sender<ClipboardJob>,
-    pub(crate) clipboard_replies: Receiver<ExternalReply>,
+    clipboard_replies: Receiver<ExternalReply>,
+    clipboard_pending: bool,
 }
 
 struct ClipboardJob {
@@ -112,7 +97,7 @@ struct ClipboardJob {
 
 impl Runtime {
     pub(crate) fn start(root: PathBuf) -> Self {
-        let (clipboard, jobs) = bounded::<ClipboardJob>(INPUT_CAPACITY);
+        let (clipboard, jobs) = bounded::<ClipboardJob>(1);
         let (replies, clipboard_replies) = crossbeam_channel::unbounded();
         thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
@@ -135,6 +120,49 @@ impl Runtime {
             render: RenderState::default(),
             clipboard,
             clipboard_replies,
+            clipboard_pending: false,
+        }
+    }
+
+    fn receive_input(&mut self, app: &mut App, pump: &InputPump) -> RuntimeResult<bool> {
+        // A queued quit or edit applies after export, as it did when copy blocked the loop.
+        if self.clipboard_pending {
+            return self.receive_clipboard(app, POLL_INTERVAL);
+        }
+        let first = match pump.events.recv_timeout(POLL_INTERVAL) {
+            Ok(first) => first,
+            Err(RecvTimeoutError::Timeout) => return Ok(false),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Report::new(RuntimeError::Disconnected));
+            }
+        };
+        let mut changed = self.handle_pump_event(app, first)?;
+        for _ in 1..INPUT_BATCH {
+            if app.quit || self.clipboard_pending {
+                break;
+            }
+            let Ok(next) = pump.events.try_recv() else {
+                break;
+            };
+            changed |= self.handle_pump_event(app, next)?;
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn receive_clipboard(
+        &mut self,
+        app: &mut App,
+        timeout: Duration,
+    ) -> RuntimeResult<bool> {
+        match self.clipboard_replies.recv_timeout(timeout) {
+            Ok(reply) => {
+                self.clipboard_pending = false;
+                self.dispatch(app, Message::External(reply))
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(false),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(Report::new(RuntimeError::ClipboardDisconnected))
+            }
         }
     }
 
@@ -220,7 +248,10 @@ impl Runtime {
                         text,
                         draft,
                     }) {
-                        Ok(()) => continue,
+                        Ok(()) => {
+                            self.clipboard_pending = true;
+                            continue;
+                        }
                         Err(error) => ExternalReply::ReviewCopied {
                             draft: error.into_inner().draft,
                             result: Err(Report::new(RuntimeError::ClipboardUnavailable)),
@@ -256,12 +287,6 @@ impl Runtime {
                 break;
             };
             changed |= self.dispatch(app, Message::Files(reply))?;
-        }
-        for _ in 0..COMPLETION_BATCH {
-            let Ok(reply) = self.clipboard_replies.try_recv() else {
-                break;
-            };
-            changed |= self.dispatch(app, Message::External(reply))?;
         }
         Ok(changed)
     }

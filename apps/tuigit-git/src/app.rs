@@ -2167,12 +2167,11 @@ mod tests {
 
         pub(super) fn complete_clipboard(&mut self) {
             self.flush();
-            let reply = self
-                .runtime
-                .clipboard_replies
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap();
-            self.dispatch(Message::External(reply));
+            assert!(
+                self.runtime
+                    .receive_clipboard(&mut self.state, Duration::from_secs(2))
+                    .unwrap()
+            );
         }
 
         fn flush(&mut self) {
