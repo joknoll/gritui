@@ -14,23 +14,7 @@ use std::{
     io::{self, Stdout, Write},
     path::Path,
     process::Command,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
 };
-
-pub(crate) static EXTERNAL_EDITOR_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub(crate) static EXTERNAL_EDITOR_RETURNED: AtomicBool = AtomicBool::new(false);
-pub(crate) static TERMINAL_INPUT: Mutex<()> = Mutex::new(());
-
-struct ExternalEditorInput;
-
-impl Drop for ExternalEditorInput {
-    fn drop(&mut self) {
-        EXTERNAL_EDITOR_RETURNED.store(true, Ordering::Release);
-    }
-}
 
 pub type TuiTerminal = Terminal<CrosstermBackend<Stdout>>;
 
@@ -79,11 +63,6 @@ impl Tui {
 }
 
 pub fn edit_file(command: &str, path: &Path) -> RuntimeResult<()> {
-    EXTERNAL_EDITOR_ACTIVE.store(true, Ordering::Release);
-    let _active = ExternalEditorInput;
-    let _input = TERMINAL_INPUT
-        .lock()
-        .map_err(|_| Report::new(RuntimeError::InputLock))?;
     disable_raw_mode().context(RuntimeError::Terminal("suspending terminal raw mode"))?;
     if let Err(error) = execute!(
         io::stdout(),
@@ -91,13 +70,7 @@ pub fn edit_file(command: &str, path: &Path) -> RuntimeResult<()> {
         PopKeyboardEnhancementFlags,
         LeaveAlternateScreen
     ) {
-        let _ = enable_raw_mode();
-        let _ = execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableBracketedPaste,
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        );
+        resume_after_editor()?;
         return Err(error).context(RuntimeError::Terminal("suspending terminal screen"));
     }
     let status = Command::new("sh")
@@ -106,20 +79,10 @@ pub fn edit_file(command: &str, path: &Path) -> RuntimeResult<()> {
         .arg("tuigit-git-editor")
         .arg(path)
         .status();
-    let raw_mode = enable_raw_mode();
-    let screen = execute!(
-        io::stdout(),
-        EnterAlternateScreen,
-        EnableBracketedPaste,
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-    );
-    raw_mode.context(RuntimeError::Terminal(
-        "restoring terminal raw mode after editor",
-    ))?;
-    screen.context(RuntimeError::Terminal(
-        "restoring terminal screen after editor",
-    ))?;
-    let status = status.context(RuntimeError::Terminal("starting external editor"))?;
+    resume_after_editor()?;
+    let status = status
+        .context(RuntimeError::Terminal("starting external editor"))
+        .attach_with(|| path.display().to_string())?;
     if !status.success() {
         return Err(
             Report::<RuntimeError>::new(RuntimeError::EditorExit(status))
@@ -127,6 +90,18 @@ pub fn edit_file(command: &str, path: &Path) -> RuntimeResult<()> {
         );
     }
     Ok(())
+}
+
+fn resume_after_editor() -> RuntimeResult<()> {
+    let raw = enable_raw_mode();
+    let screen = execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+    raw.context(RuntimeError::RestoreTerminal("raw mode"))?;
+    screen.context(RuntimeError::RestoreTerminal("alternate screen"))
 }
 
 pub fn edit_text(command: &str, text: &str) -> RuntimeResult<String> {

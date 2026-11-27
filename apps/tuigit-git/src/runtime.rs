@@ -11,10 +11,10 @@ use crossterm::event::{self, Event, KeyEventKind};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -37,6 +37,8 @@ pub(crate) enum RuntimeError {
     InputLock,
     #[error("external editor exited with {0}")]
     EditorExit(std::process::ExitStatus),
+    #[error("restoring {0} after external editor")]
+    RestoreTerminal(&'static str),
     #[error("working-tree file is unavailable: {0}")]
     WorktreeUnavailable(String),
     #[error("repository worker disconnected")]
@@ -56,7 +58,7 @@ pub(crate) type RuntimeResult<T> = Result<T, Report<RuntimeError>>;
 pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     let mut runtime = Runtime::start(root);
     runtime.dispatch(app, Message::Start)?;
-    let pump = InputPump::start();
+    let pump = InputPump::start(Arc::clone(&runtime.input));
     let mut tui = Tui::enter().context(RuntimeError::Terminal("initializing terminal"))?;
     runtime.draw(&mut tui, app)?;
 
@@ -64,12 +66,11 @@ pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
         let mut dirty = runtime.receive_input(app, &pump)?;
         dirty |= runtime.drain_background(app)?;
         dirty |= runtime.dispatch(app, Message::Tick)?;
-        if crate::terminal::EXTERNAL_EDITOR_RETURNED.swap(false, Ordering::AcqRel) {
-            let cleared = tui.terminal.clear().context(RuntimeError::Terminal(
+        if std::mem::take(&mut runtime.editor_returned) {
+            tui.terminal.clear().context(RuntimeError::Terminal(
                 "clearing terminal after external editor",
-            ));
-            crate::terminal::EXTERNAL_EDITOR_ACTIVE.store(false, Ordering::Release);
-            cleared?;
+            ))?;
+            runtime.input.paused.store(false, Ordering::Release);
             dirty = true;
         }
         if dirty && !app.quit {
@@ -84,6 +85,8 @@ pub(crate) struct Runtime {
     files: files::Worker,
     watcher: RepositoryWatcher,
     render: RenderState,
+    input: Arc<InputGate>,
+    editor_returned: bool,
     clipboard: Sender<ClipboardJob>,
     clipboard_replies: Receiver<ExternalReply>,
     clipboard_pending: bool,
@@ -118,6 +121,8 @@ impl Runtime {
             files: files::Worker::start(root.clone()),
             watcher: RepositoryWatcher::start(root),
             render: RenderState::default(),
+            input: Arc::new(InputGate::default()),
+            editor_returned: false,
             clipboard,
             clipboard_replies,
             clipboard_pending: false,
@@ -138,7 +143,7 @@ impl Runtime {
         };
         let mut changed = self.handle_pump_event(app, first)?;
         for _ in 1..INPUT_BATCH {
-            if app.quit || self.clipboard_pending {
+            if app.quit || self.clipboard_pending || self.editor_returned {
                 break;
             }
             let Ok(next) = pump.events.try_recv() else {
@@ -231,13 +236,19 @@ impl Runtime {
                     target,
                 } => ExternalReply::Edited {
                     target,
-                    result: terminal::edit_text(&command, &text),
+                    result: self.with_editor(|| terminal::edit_text(&command, &text))?,
                 },
                 Effect::EditWorktree {
                     path,
                     relative,
                     line,
-                } => ExternalReply::WorktreeEdited(edit_worktree(path, relative, line)),
+                } => {
+                    let result = match worktree_target(path, relative, line) {
+                        Ok(target) => self.with_editor(|| terminal::edit_file("hx", &target))?,
+                        Err(error) => Err(error),
+                    };
+                    ExternalReply::WorktreeEdited(result)
+                }
                 Effect::CopyReview {
                     command,
                     text,
@@ -262,6 +273,25 @@ impl Runtime {
             changed |= self.dispatch(app, Message::External(reply))?;
         }
         Ok(changed)
+    }
+
+    fn with_editor<T>(
+        &mut self,
+        edit: impl FnOnce() -> RuntimeResult<T>,
+    ) -> RuntimeResult<RuntimeResult<T>> {
+        self.input.paused.store(true, Ordering::Release);
+        let _reading = self
+            .input
+            .reading
+            .lock()
+            .map_err(|_| Report::new(RuntimeError::InputLock))?;
+        self.editor_returned = true;
+        match edit() {
+            Err(error) if matches!(error.current_context(), RuntimeError::RestoreTerminal(_)) => {
+                Err(error)
+            }
+            result => Ok(result),
+        }
     }
 
     fn drain_background(&mut self, app: &mut App) -> RuntimeResult<bool> {
@@ -302,7 +332,7 @@ pub(crate) fn input_message(event: Event) -> Option<Message> {
     Some(Message::Input(input))
 }
 
-fn edit_worktree(path: PathBuf, relative: String, line: Option<u32>) -> RuntimeResult<()> {
+fn worktree_target(path: PathBuf, relative: String, line: Option<u32>) -> RuntimeResult<PathBuf> {
     if !path.is_file() {
         return Err(Report::new(RuntimeError::WorktreeUnavailable(relative)));
     }
@@ -310,7 +340,7 @@ fn edit_worktree(path: PathBuf, relative: String, line: Option<u32>) -> RuntimeR
     if let Some(line) = line {
         target.push(format!(":{line}"));
     }
-    terminal::edit_file("hx", Path::new(&target))
+    Ok(PathBuf::from(target))
 }
 
 fn copy_review(command: &str, text: &str) -> RuntimeResult<()> {
@@ -343,6 +373,12 @@ enum PumpEvent {
     Failure(Report<RuntimeError>),
 }
 
+#[derive(Default)]
+struct InputGate {
+    paused: AtomicBool,
+    reading: Mutex<()>,
+}
+
 struct InputPump {
     events: Receiver<PumpEvent>,
     stop: Arc<AtomicBool>,
@@ -350,11 +386,11 @@ struct InputPump {
 }
 
 impl InputPump {
-    fn start() -> Self {
+    fn start(input: Arc<InputGate>) -> Self {
         let (sender, events) = bounded(INPUT_CAPACITY);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let thread = thread::spawn(move || pump_input(&sender, &thread_stop));
+        let thread = thread::spawn(move || pump_input(&sender, &thread_stop, &input));
         Self {
             events,
             stop,
@@ -372,14 +408,14 @@ impl Drop for InputPump {
     }
 }
 
-fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool) {
+fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool, input: &InputGate) {
     while !stop.load(Ordering::Acquire) {
-        if crate::terminal::EXTERNAL_EDITOR_ACTIVE.load(Ordering::Acquire) {
+        if input.paused.load(Ordering::Acquire) {
             thread::sleep(POLL_INTERVAL);
             continue;
         }
         let input = {
-            let Ok(_input) = crate::terminal::TERMINAL_INPUT.lock() else {
+            let Ok(_input) = input.reading.lock() else {
                 let _ = sender.try_send(PumpEvent::Failure(Report::new(RuntimeError::InputLock)));
                 break;
             };
