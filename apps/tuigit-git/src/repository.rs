@@ -332,15 +332,15 @@ impl RepositoryWorker {
         let highlight_stopping = Arc::clone(&stopping);
         let highlight_completions = completions_tx.clone();
         let highlight_thread = thread::spawn(move || {
-            run_highlighter(highlight_rx, highlight_completions, &highlight_stopping);
+            run_highlighter(&highlight_rx, &highlight_completions, &highlight_stopping);
         });
         let thread = thread::spawn(move || {
             run_worker(
-                RepoPath::Path(root),
-                commands_rx,
-                completions_tx,
-                worker_highlight_jobs,
-                worker_highlight_rx,
+                &RepoPath::Path(root),
+                &commands_rx,
+                &completions_tx,
+                &worker_highlight_jobs,
+                &worker_highlight_rx,
                 &worker_stopping,
             );
         });
@@ -387,11 +387,11 @@ fn join_while_draining(thread: thread::JoinHandle<()>, completions: &Receiver<Co
 }
 
 fn run_worker(
-    repo: RepoPath,
-    commands: Receiver<Command>,
-    completions: Sender<Completion>,
-    highlight_jobs: Sender<HighlightJob>,
-    highlight_rx: Receiver<HighlightJob>,
+    repo: &RepoPath,
+    commands: &Receiver<Command>,
+    completions: &Sender<Completion>,
+    highlight_jobs: &Sender<HighlightJob>,
+    highlight_rx: &Receiver<HighlightJob>,
     stopping: &AtomicBool,
 ) {
     // The repository outlives its traversal without a self-referential session.
@@ -406,7 +406,7 @@ fn run_worker(
         let completion = match command {
             Command::Refresh { generation } => {
                 history = None;
-                refresh(&repo, generation)
+                refresh(repo, generation)
             }
             Command::History { generation, cursor } => {
                 let page = (|| {
@@ -429,15 +429,13 @@ fn run_worker(
                     page,
                 }
             }
-            Command::HistorySearch { generation, query } => {
-                search_history(&repo, generation, query)
-            }
-            Command::Branches { generation } => load_branches(&repo, generation),
+            Command::HistorySearch { generation, query } => search_history(repo, generation, query),
+            Command::Branches { generation } => load_branches(repo, generation),
             Command::PrepareRevert { id } => Completion::RevertPrepared {
-                result: prepare_revert(&repo, &id).map_err(|error| error.to_string()),
+                result: prepare_revert(repo, &id).map_err(|error| error.to_string()),
             },
             Command::PrepareReword { id, message } => Completion::RewordPrepared {
-                result: reword(&repo, &id, &message, true).map_err(|error| error.to_string()),
+                result: reword(repo, &id, &message, true).map_err(|error| error.to_string()),
                 id,
                 message,
             },
@@ -455,7 +453,7 @@ fn run_worker(
                     .map_err(|error| error.to_string())
                     .and_then(|oid| {
                         sync::get_diff_commit(
-                            &repo,
+                            repo,
                             asyncgit::sync::CommitId::new(oid),
                             path.clone(),
                             None,
@@ -495,8 +493,8 @@ fn run_worker(
                         break;
                     }
                     submit_highlight(
-                        &highlight_jobs,
-                        &highlight_rx,
+                        highlight_jobs,
+                        highlight_rx,
                         HighlightJob { target, path, diff },
                     );
                     continue;
@@ -518,7 +516,7 @@ fn run_worker(
                     }
                 }
             }
-            Command::Diff { generation, key } => match load_diff(&repo, &key) {
+            Command::Diff { generation, key } => match load_diff(repo, &key) {
                 Ok(diff) => {
                     if completions
                         .send(Completion::Diff {
@@ -532,8 +530,8 @@ fn run_worker(
                     }
                     let path = key.path.clone();
                     submit_highlight(
-                        &highlight_jobs,
-                        &highlight_rx,
+                        highlight_jobs,
+                        highlight_rx,
                         HighlightJob {
                             target: SyntaxTarget::Status { generation, key },
                             path,
@@ -549,7 +547,7 @@ fn run_worker(
                 },
             },
             Command::Mutate(Mutation::Commit { kind, message }) => {
-                let result = commit(&repo, kind, message, Some(&completions))
+                let result = commit(repo, kind, message, Some(completions))
                     .map_err(|error| error.to_string());
                 let _ = completions.send(Completion::OperationFinished {
                     kind: OperationKind::Commit,
@@ -563,13 +561,13 @@ fn run_worker(
                     _ => None,
                 };
                 Completion::Mutation {
-                    result: mutate(&repo, mutation).map_err(|error| error.to_string()),
+                    result: mutate(repo, mutation).map_err(|error| error.to_string()),
                     reworded,
                 }
             }
-            Command::PrepareCommit { amend } => prepare_commit(&repo, amend, &completions),
+            Command::PrepareCommit { amend } => prepare_commit(repo, amend, completions),
             Command::Operate(kind) => {
-                operate(&repo, kind, &completions);
+                operate(repo, kind, completions);
                 continue;
             }
             Command::Stop => break,
@@ -592,8 +590,8 @@ fn submit_highlight(
 }
 
 fn run_highlighter(
-    jobs: Receiver<HighlightJob>,
-    completions: Sender<Completion>,
+    jobs: &Receiver<HighlightJob>,
+    completions: &Sender<Completion>,
     stopping: &AtomicBool,
 ) {
     let highlighter = SyntaxHighlighter::discover().ok();
@@ -987,9 +985,10 @@ fn mutate(repo: &RepoPath, mutation: Mutation) -> asyncgit::Result<()> {
                 sync::stage_add_file(repo, std::path::Path::new(&path))
             }
         }
-        Mutation::UnstageFile { path } => sync::reset_stage(repo, &path),
+        Mutation::UnstageFile { path } | Mutation::UnstageDirectory { path } => {
+            sync::reset_stage(repo, &path)
+        }
         Mutation::StageDirectory { path } => sync::stage_add_all(repo, &path, None),
-        Mutation::UnstageDirectory { path } => sync::reset_stage(repo, &path),
         Mutation::StageHunk { key, hash } => sync::stage_hunk(repo, &key.path, hash, None),
         Mutation::UnstageHunk { key, hash } => {
             sync::unstage_hunk(repo, &key.path, hash, None).map(|_| ())
@@ -1536,7 +1535,7 @@ mod tests {
         let root = history_commit(&repository, 1, &[]);
         let right = history_commit(&repository, 2, &[root]);
         let mut left = root;
-        for time in 3..(HISTORY_PAGE_SIZE as i64 * 2 + 3) {
+        for time in 3..(i64::try_from(HISTORY_PAGE_SIZE).unwrap() * 2 + 3) {
             left = history_commit(&repository, time, &[left]);
         }
         let merge = history_commit(&repository, 1000, &[left, right]);
@@ -1623,11 +1622,11 @@ mod tests {
         let repository = Repository::init(temp.path()).expect("repository");
         let mut empty = HistoryTraversal::new(&repository, 1, 1).expect("empty traversal");
         let page = empty.page(1, None).expect("empty page");
-        assert!(page.entries.is_empty());
+        assert_eq!(page.entries.len(), 0);
         assert!(page.next.is_none());
 
         let mut parents = Vec::new();
-        for time in 0..HISTORY_PAGE_SIZE as i64 {
+        for time in 0..i64::try_from(HISTORY_PAGE_SIZE).unwrap() {
             parents = vec![history_commit(&repository, time, &parents)];
         }
         repository
@@ -1644,7 +1643,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("repository directory");
         let repository = Repository::init(temp.path()).expect("repository");
         let mut parents = Vec::new();
-        for time in 0..=HISTORY_PAGE_SIZE as i64 {
+        for time in 0..=i64::try_from(HISTORY_PAGE_SIZE).unwrap() {
             parents = vec![history_commit(&repository, time, &parents)];
         }
         repository
@@ -1701,7 +1700,7 @@ mod tests {
             },
         )
         .expect("unstage file");
-        assert!(fixture.statuses(StatusType::Stage).is_empty());
+        assert_eq!(fixture.statuses(StatusType::Stage).len(), 0);
 
         mutate(
             &fixture.path,
@@ -1748,7 +1747,7 @@ mod tests {
             },
         )
         .expect("unstage hunk");
-        assert!(fixture.statuses(StatusType::Stage).is_empty());
+        assert_eq!(fixture.statuses(StatusType::Stage).len(), 0);
     }
 
     #[test]
@@ -1780,7 +1779,7 @@ mod tests {
             },
         )
         .expect("unstage line");
-        assert!(fixture.statuses(StatusType::Stage).is_empty());
+        assert_eq!(fixture.statuses(StatusType::Stage).len(), 0);
 
         mutate(
             &fixture.path,

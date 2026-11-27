@@ -1,4 +1,10 @@
-use super::*;
+use super::source_line;
+use super::{
+    Anchor, App, Block, Borders, COMPLETION_BATCH, Color, Command, Constraint, DiffProjection,
+    FileDiff, Frame, KeyCode, KeyEvent, Layout, Line, MoveSelection, NoteEditor, Paragraph, Path,
+    PathBuf, Rect, Side, Span, Style, StyledSpan, Target, UnicodeWidthChar, chrome,
+    note_editor_cursor_row, note_editor_lines, note_lines, note_ui, syntax_style, viewport_start,
+};
 use crate::files::{Completion as FilesCompletion, Content, Mode};
 
 impl App {
@@ -117,7 +123,7 @@ impl App {
                 self.files.visual = None;
             }
             KeyCode::Char('R') => self.files.reload(),
-            KeyCode::Char('H') | KeyCode::Char('b') | KeyCode::Char('s') => {
+            KeyCode::Char('H' | 'b' | 's') => {
                 if key.code == KeyCode::Char('H') {
                     if self.files.tree.selected_file().is_none() {
                         return false;
@@ -192,10 +198,10 @@ impl App {
                 }
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.files.selected = self.files.selected.saturating_add(1)
+                self.files.selected = self.files.selected.saturating_add(1);
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.files.selected = self.files.selected.saturating_sub(1)
+                self.files.selected = self.files.selected.saturating_sub(1);
             }
             KeyCode::PageDown => self.files.selected = self.files.selected.saturating_add(10),
             KeyCode::PageUp => self.files.selected = self.files.selected.saturating_sub(10),
@@ -208,10 +214,10 @@ impl App {
                 }
             }
             KeyCode::Left | KeyCode::Char('h') => {
-                self.files.horizontal = self.files.horizontal.saturating_sub(4)
+                self.files.horizontal = self.files.horizontal.saturating_sub(4);
             }
             KeyCode::Right | KeyCode::Char('l') => {
-                self.files.horizontal = self.files.horizontal.saturating_add(4)
+                self.files.horizontal = self.files.horizontal.saturating_add(4);
             }
             _ => return false,
         }
@@ -266,9 +272,9 @@ impl App {
         let Content::History(entries) = &self.files.content else {
             return;
         };
-        if !entries
+        if entries
             .get(self.files.history_selected)
-            .is_some_and(|entry| entry.id == id)
+            .is_none_or(|entry| entry.id != id)
         {
             return;
         }
@@ -304,7 +310,7 @@ impl App {
                 self.files.source_focus = false;
                 return true;
             }
-            KeyCode::Esc | KeyCode::Char('H') | KeyCode::Char('s') | KeyCode::Char('b') => {
+            KeyCode::Esc | KeyCode::Char('H' | 's' | 'b') => {
                 self.files.request.mode = if key.code == KeyCode::Char('b') {
                     Mode::Blame
                 } else {
@@ -478,8 +484,8 @@ impl App {
             let anchor = Anchor {
                 path: path.clone(),
                 side: Side::New,
-                start: start as u32 + 1,
-                end: end as u32 + 1,
+                start: source_line(start),
+                end: source_line(end),
                 excerpt: excerpt.join("\n"),
                 excerpt_offset: 0,
                 context_before: start
@@ -575,10 +581,10 @@ impl App {
                     if self.active_note == Some(note.id) && !editing {
                         rows.focus_here(0);
                     }
-                    if !self
+                    if self
                         .note_editor
                         .as_ref()
-                        .is_some_and(|editor| editor.id == Some(note.id))
+                        .is_none_or(|editor| editor.id != Some(note.id))
                     {
                         rows.extend(note_lines(note, inner.width as usize, height));
                     }
@@ -612,17 +618,13 @@ impl App {
                     rows.focus_here(note_editor_cursor_row(editor, inner.width as usize, height));
                     rows.extend(note_editor_lines(editor, inner.width as usize, height));
                 }
-                for index in start
-                    ..source
-                        .lines
-                        .len()
-                        .min(self.files.selected.saturating_add(height).saturating_add(1))
-                {
+                let end = self.files.selected.saturating_add(height).saturating_add(1);
+                for (index, text) in source.lines.iter().enumerate().take(end).skip(start) {
                     if index == self.files.selected && !editing && self.active_note.is_none() {
                         rows.focus_here(0);
                     }
                     let editor_targeted = self.note_editor.as_ref().is_some_and(|editor| matches!(&editor.target,
-                        Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && index + 1 >= *start as usize && index + 1 <= *end as usize));
+                        Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && index >= (*start as usize).saturating_sub(1) && index < *end as usize));
                     let selected = editor_targeted
                         || !editing
                             && self.files.source_focus
@@ -633,7 +635,7 @@ impl App {
                                 }));
                     let background = chrome::selection_style(selected).bg.unwrap_or(Color::Reset);
                     let annotated = self.review.draft.notes.iter().any(|note| !note.stale && matches!(&note.target,
-                        Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && (index + 1) as u32 >= *start && (index + 1) as u32 <= *end));
+                        Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && source_line(index) >= *start && source_line(index) <= *end));
                     let selected_range = !editing && selected && self.files.visual.is_some();
                     let marker = if editor_targeted || selected_range {
                         "▌"
@@ -655,7 +657,7 @@ impl App {
                             .bg(background),
                     )];
                     spans.extend(source_spans(
-                        &source.lines[index],
+                        text,
                         self.files
                             .syntax
                             .get(index)
@@ -672,10 +674,10 @@ impl App {
                             if self.active_note == Some(note.id) && !editing {
                                 rows.focus_here(0);
                             }
-                            if !self
+                            if self
                                 .note_editor
                                 .as_ref()
-                                .is_some_and(|editor| editor.id == Some(note.id))
+                                .is_none_or(|editor| editor.id != Some(note.id))
                             {
                                 rows.extend(note_lines(note, inner.width as usize, height));
                             }
@@ -733,8 +735,45 @@ impl App {
     }
 }
 
+fn source_spans<'a>(
+    text: &'a str,
+    syntax: &[StyledSpan],
+    horizontal: usize,
+    width: usize,
+    background: Color,
+) -> Vec<Span<'a>> {
+    let mut column = 0;
+    let mut spans = Vec::new();
+    for (byte, ch) in text.char_indices() {
+        let cells = if ch == '\t' {
+            4 - column % 4
+        } else {
+            ch.width().unwrap_or(0)
+        };
+        if column >= horizontal.saturating_add(width) {
+            break;
+        }
+        if column >= horizontal && column + cells <= horizontal.saturating_add(width) {
+            let style = syntax
+                .iter()
+                .find(|span| byte >= span.start && byte < span.end)
+                .map_or(Style::default().bg(background), |span| {
+                    syntax_style(span.style, background)
+                });
+            if ch == '\t' {
+                spans.push(Span::styled(" ".repeat(cells), style));
+            } else if !ch.is_control() {
+                spans.push(Span::styled(&text[byte..byte + ch.len_utf8()], style));
+            }
+        }
+        column += cells;
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::{DiffKey, DiffLineType, KeyModifiers, View, review};
     use super::*;
     use crate::files::{Request, Source};
 
@@ -830,7 +869,7 @@ mod tests {
         );
         editor.text = "hunk feedback".into();
         app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(!app.matching_note_ids().is_empty());
+        assert_ne!(app.matching_note_ids().len(), 0);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
         terminal
@@ -841,7 +880,7 @@ mod tests {
             .buffer()
             .content
             .iter()
-            .map(|cell| cell.symbol())
+            .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains("Comment on this hunk"));
         assert!(text.contains("hunk feedback"));
@@ -913,7 +952,7 @@ mod tests {
         let text = buffer
             .content
             .iter()
-            .map(|cell| cell.symbol())
+            .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains("Comment on lines 1–2"));
         assert!(text.contains("second comment line"));
@@ -1001,7 +1040,7 @@ mod tests {
         let text = buffer
             .content
             .iter()
-            .map(|cell| cell.symbol())
+            .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains("File history"));
         assert!(!text.contains("Tracked files"));
@@ -1032,40 +1071,4 @@ mod tests {
             "ab"
         );
     }
-}
-
-fn source_spans<'a>(
-    text: &'a str,
-    syntax: &[StyledSpan],
-    horizontal: usize,
-    width: usize,
-    background: Color,
-) -> Vec<Span<'a>> {
-    let mut column = 0;
-    let mut spans = Vec::new();
-    for (byte, ch) in text.char_indices() {
-        let cells = if ch == '\t' {
-            4 - column % 4
-        } else {
-            ch.width().unwrap_or(0)
-        };
-        if column >= horizontal.saturating_add(width) {
-            break;
-        }
-        if column >= horizontal && column + cells <= horizontal.saturating_add(width) {
-            let style = syntax
-                .iter()
-                .find(|span| byte >= span.start && byte < span.end)
-                .map_or(Style::default().bg(background), |span| {
-                    syntax_style(span.style, background)
-                });
-            if ch == '\t' {
-                spans.push(Span::styled(" ".repeat(cells), style));
-            } else if !ch.is_control() {
-                spans.push(Span::styled(&text[byte..byte + ch.len_utf8()], style));
-            }
-        }
-        column += cells;
-    }
-    spans
 }

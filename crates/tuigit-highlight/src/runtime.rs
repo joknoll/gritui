@@ -57,9 +57,9 @@ impl Runtime {
             // User overrides are not a standalone language registry.
             .find(|path| {
                 path.is_file()
-                    && !user_languages
+                    && user_languages
                         .as_ref()
-                        .is_some_and(|user| path.canonicalize().ok().as_ref() == Some(user))
+                        .is_none_or(|user| path.canonicalize().ok().as_ref() != Some(user))
             })
     }
 

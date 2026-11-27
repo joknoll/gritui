@@ -1,10 +1,10 @@
+use crate::file_tree::{FileTree, MoveSelection};
 use asyncgit::{
     FileDiff, StatusItem, StatusItemType,
     sync::diff::{DiffLinePosition, DiffLineType},
 };
 use crossbeam_channel::TryRecvError;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crate::file_tree::{FileTree, MoveSelection};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -170,6 +170,10 @@ enum HistoryAction {
     MixedReset,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent selectors and modal switches do not encode one lifecycle"
+)]
 pub struct App {
     root: PathBuf,
     clipboard: String,
@@ -436,7 +440,6 @@ impl App {
                     self.request_history();
                 }
             }
-            Completion::Status { .. } => {}
             Completion::History {
                 generation,
                 cursor,
@@ -452,7 +455,6 @@ impl App {
                     Err(error) => self.message = Some(format!("loading history: {error}")),
                 }
             }
-            Completion::History { .. } => {}
             Completion::HistorySearch {
                 generation,
                 query,
@@ -465,7 +467,6 @@ impl App {
                 }
                 Err(error) => self.message = Some(error),
             },
-            Completion::HistorySearch { .. } => {}
             Completion::Branches {
                 generation,
                 entries,
@@ -487,7 +488,10 @@ impl App {
                 }
                 Err(error) => self.message = Some(error),
             },
-            Completion::Branches { .. } => {}
+            Completion::Status { .. }
+            | Completion::History { .. }
+            | Completion::HistorySearch { .. }
+            | Completion::Branches { .. } => {}
             Completion::RevertPrepared { result } => {
                 self.busy = false;
                 match result {
@@ -495,7 +499,7 @@ impl App {
                         self.editor = Some(CommitEditor {
                             kind: CommitKind::Revert,
                             message,
-                        })
+                        });
                     }
                     Err(error) => self.message = Some(error),
                 }
@@ -701,12 +705,12 @@ impl App {
             }
             Completion::Mutation { result, reworded } => {
                 self.busy = false;
-                if result.is_ok() {
-                    if let Some(id) = reworded {
-                        self.review.mark_commit_stale(&id);
-                        self.history_restore = None;
-                        self.history_reword_index = Some(self.history_selected);
-                    }
+                if result.is_ok()
+                    && let Some(id) = reworded
+                {
+                    self.review.mark_commit_stale(&id);
+                    self.history_restore = None;
+                    self.history_reword_index = Some(self.history_selected);
                 }
                 self.message = result.err();
                 self.refresh();
@@ -862,7 +866,7 @@ impl App {
                         self.request_history_diff();
                         self.request_branches();
                     }
-                    _ => {}
+                    View::Worktrees => {}
                 }
             }
             if view == View::History
@@ -886,8 +890,7 @@ impl App {
             KeyCode::Char('w') => {
                 self.focus = match self.focus {
                     Focus::Unstaged => Focus::Staged,
-                    Focus::Staged => Focus::Unstaged,
-                    Focus::Diff => Focus::Unstaged,
+                    Focus::Staged | Focus::Diff => Focus::Unstaged,
                 };
                 self.request_selected_diff();
                 true
@@ -914,7 +917,7 @@ impl App {
                 self.diff_horizontal = self
                     .diff_horizontal
                     .saturating_add(4)
-                    .min(self.diff_max_width.min(u16::MAX as usize) as u16);
+                    .min(u16::try_from(self.diff_max_width).unwrap_or(u16::MAX));
                 old != self.diff_horizontal
             }
             KeyCode::Tab => match self.focus {
@@ -1080,13 +1083,13 @@ impl App {
                     .min(self.history.len().saturating_sub(1));
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.history_selected = self.history_selected.saturating_sub(1)
+                self.history_selected = self.history_selected.saturating_sub(1);
             }
             KeyCode::PageDown => {
                 self.history_selected = self
                     .history_selected
                     .saturating_add(10)
-                    .min(self.history.len().saturating_sub(1))
+                    .min(self.history.len().saturating_sub(1));
             }
             KeyCode::PageUp => self.history_selected = self.history_selected.saturating_sub(10),
             KeyCode::Char('G') => self.history_selected = self.history.len().saturating_sub(1),
@@ -1180,17 +1183,17 @@ impl App {
                 self.branch_selected = self
                     .branch_selected
                     .saturating_add(1)
-                    .min(len.saturating_sub(1))
+                    .min(len.saturating_sub(1));
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.branch_selected = self.branch_selected.saturating_sub(1)
+                self.branch_selected = self.branch_selected.saturating_sub(1);
             }
             KeyCode::Char('/') => {
                 self.history_input = Some(HistoryInput {
                     title: "Search branches",
                     value: String::new(),
                     kind: HistoryInputKind::BranchSearch,
-                })
+                });
             }
             KeyCode::Char('n') => return self.move_branch_match(1),
             KeyCode::Char('N') => return self.move_branch_match(-1),
@@ -1291,7 +1294,7 @@ impl App {
             match input.kind {
                 HistoryInputKind::Search => self.update_history_search(value),
                 HistoryInputKind::BranchSearch => {
-                    self.branch_query = value.clone();
+                    self.branch_query.clone_from(&value);
                     self.select_branch_query(&value);
                 }
                 HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
@@ -1337,7 +1340,7 @@ impl App {
             match kind {
                 HistoryInputKind::Search => self.update_history_search(value),
                 HistoryInputKind::BranchSearch => {
-                    self.branch_query = value.clone();
+                    self.branch_query.clone_from(&value);
                     self.select_branch_query(&value);
                 }
                 _ => {}
@@ -1347,7 +1350,7 @@ impl App {
     }
 
     fn update_history_search(&mut self, query: String) {
-        self.history_query = query.clone();
+        self.history_query.clone_from(&query);
         if query.is_empty() {
             self.history_matches.clear();
             self.history_match = 0;
@@ -1446,7 +1449,7 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => {
                 *selected = selected
                     .saturating_add(1)
-                    .min(actions.len().saturating_sub(1))
+                    .min(actions.len().saturating_sub(1));
             }
             KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
             KeyCode::Enter => {
@@ -1762,7 +1765,7 @@ impl App {
         if key.code == KeyCode::Char('a') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.prepare_commit(true);
         }
-        if matches!(key.code, KeyCode::Char('d') | KeyCode::Char('s'))
+        if matches!(key.code, KeyCode::Char('d' | 's'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
             let editor = self.editor.as_ref().expect("editor checked above");
@@ -1925,7 +1928,7 @@ impl App {
                             target,
                             checkout: true,
                             upstream: None,
-                        })
+                        });
                     }
                 }
                 true
@@ -2543,8 +2546,7 @@ impl App {
             }
             match byte {
                 0x1b => operation.ansi_escape = true,
-                b'\n' | b'\t' => operation.output.push(byte),
-                0x20..=0x7e | 0x80..=0xff => operation.output.push(byte),
+                b'\n' | b'\t' | 0x20..=0x7e | 0x80..=0xff => operation.output.push(byte),
                 _ => {}
             }
         }
@@ -2555,10 +2557,9 @@ impl App {
         operation.scroll = u16::try_from(
             operation
                 .output
-                .iter()
-                .filter(|&&byte| byte == b'\n')
+                .split(|&byte| byte == b'\n')
                 .count()
-                .saturating_sub(1),
+                .saturating_sub(2),
         )
         .unwrap_or(u16::MAX);
     }
@@ -2592,7 +2593,9 @@ impl App {
             View::Status => self.draw_status(frame, body),
             View::History => self.draw_history(frame, body),
             View::Files => self.draw_source_view(frame, body),
-            _ => frame.render_widget(Paragraph::new(format!("{} view", self.view.title())), body),
+            View::Worktrees => {
+                frame.render_widget(Paragraph::new(format!("{} view", self.view.title())), body)
+            }
         }
         self.draw_footer(frame, footer);
         self.draw_operation_drawer(frame);
@@ -2619,7 +2622,13 @@ impl App {
             );
         }
         if let Some((actions, selected)) = &self.history_actions {
-            let area = centered_size(frame.area(), 36, actions.len() as u16 + 2);
+            let area = centered_size(
+                frame.area(),
+                36,
+                u16::try_from(actions.len())
+                    .unwrap_or(u16::MAX)
+                    .saturating_add(2),
+            );
             let lines = actions
                 .iter()
                 .enumerate()
@@ -2653,9 +2662,9 @@ impl App {
             );
         }
         if let Some(confirmation) = &self.confirmation {
-            self.draw_confirmation(frame, confirmation);
+            Self::draw_confirmation(frame, confirmation);
         } else if self.discard_confirmation {
-            self.draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
+            Self::draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
         }
         self.draw_note_overlays(frame);
     }
@@ -2702,13 +2711,10 @@ impl App {
                 Text::from(vec![
                     Line::from(branch.name.clone()),
                     Line::from(format!("{}  {}", &branch.id[..8], branch.subject)),
-                    Line::from(
-                        branch
-                            .upstream
-                            .as_ref()
-                            .map(|upstream| format!("Upstream: {upstream}"))
-                            .unwrap_or_else(|| "No upstream".into()),
-                    ),
+                    Line::from(branch.upstream.as_ref().map_or_else(
+                        || "No upstream".into(),
+                        |upstream| format!("Upstream: {upstream}"),
+                    )),
                     Line::from(""),
                     Line::from("Enter checkout  c create  r rename  d delete"),
                 ])
@@ -2790,8 +2796,7 @@ impl App {
                     items
                         .iter()
                         .find(|item| item.path == info.full_path_str())
-                        .map(|item| item.status)
-                        .unwrap_or(StatusItemType::Modified)
+                        .map_or(StatusItemType::Modified, |item| item.status)
                 });
                 let style = if active {
                     chrome::selection_style(true)
@@ -2878,10 +2883,10 @@ impl App {
             if let Some(key) = &self.diff_key {
                 for note in &self.review.draft.notes {
                     if matches!(&note.target, Target::File { path } if path == &key.path)
-                        && !self
+                        && self
                             .note_editor
                             .as_ref()
-                            .is_some_and(|editor| editor.id == Some(note.id))
+                            .is_none_or(|editor| editor.id != Some(note.id))
                     {
                         rows.extend(note_lines(
                             note,
@@ -3004,7 +3009,9 @@ impl App {
         }
         let output = String::from_utf8_lossy(&operation.output);
         let line_count = output.lines().count().max(1);
-        let height = (line_count.clamp(1, 6) as u16 + 2).min(available_height);
+        let height = u16::try_from(line_count.saturating_add(2).clamp(3, 8))
+            .unwrap_or(8)
+            .min(available_height);
         let scroll = u16::try_from(line_count.saturating_sub(height.saturating_sub(2) as usize))
             .unwrap_or(u16::MAX);
         let area = Rect::new(
@@ -3030,11 +3037,11 @@ impl App {
         );
     }
 
-    fn draw_confirmation(&self, frame: &mut Frame, confirmation: &Confirmation) {
-        self.draw_confirmation_prompt(frame, confirmation.title, &confirmation.prompt);
+    fn draw_confirmation(frame: &mut Frame, confirmation: &Confirmation) {
+        Self::draw_confirmation_prompt(frame, confirmation.title, &confirmation.prompt);
     }
 
-    fn draw_confirmation_prompt(&self, frame: &mut Frame, title: &str, prompt: &str) {
+    fn draw_confirmation_prompt(frame: &mut Frame, title: &str, prompt: &str) {
         let area = centered_size(frame.area(), 56, 7);
         let block = Block::default()
             .title(Span::styled(
@@ -3596,7 +3603,14 @@ fn prepare_emphasis(diff: &FileDiff) -> Vec<Vec<(usize, usize)>> {
     result
 }
 
-fn changed_word_ranges(old: &str, new: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+type WordRanges = Vec<(usize, usize)>;
+
+fn source_line(index: usize) -> u32 {
+    u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX)
+}
+
+fn changed_word_ranges(old: &str, new: &str) -> (WordRanges, WordRanges) {
+    const SIMILARITY_DENOMINATOR: usize = 5;
     let diff = TextDiff::configure().diff_words(old, new);
     let (mut deleted, mut added, mut old_at, mut new_at, mut unchanged) =
         (Vec::new(), Vec::new(), 0, 0, 0);
@@ -3625,7 +3639,7 @@ fn changed_word_ranges(old: &str, new: &str) -> (Vec<(usize, usize)>, Vec<(usize
         }
     }
     let total = old.trim().len().max(new.trim().len());
-    if total == 0 || unchanged as f64 / (total as f64) < 0.2 {
+    if total == 0 || unchanged < total.div_ceil(SIMILARITY_DENOMINATOR) {
         (Vec::new(), Vec::new())
     } else {
         (deleted, added)
@@ -3763,7 +3777,7 @@ fn diff_line<'a>(
     Line::from(spans)
 }
 
-fn clip_spans<'a>(spans: Vec<Span<'a>>, mut skip: usize, width: usize) -> Vec<Span<'a>> {
+fn clip_spans(spans: Vec<Span<'_>>, mut skip: usize, width: usize) -> Vec<Span<'_>> {
     let mut remaining = width;
     let mut result = Vec::new();
     for span in spans {
@@ -3854,7 +3868,7 @@ fn format_commit_date(seconds: i64, offset_minutes: i32) -> String {
     let month_prime = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
     let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += if month <= 2 { 1 } else { 0 };
+    year += i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
@@ -3882,7 +3896,7 @@ mod tests {
             let signature = git2::Signature::new(
                 "Test",
                 "test@example.com",
-                &git2::Time::new(index as i64, 0),
+                &git2::Time::new(i64::try_from(index).unwrap(), 0),
             )
             .expect("signature");
             let parents = parent.iter().collect::<Vec<_>>();

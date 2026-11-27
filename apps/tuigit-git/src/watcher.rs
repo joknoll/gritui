@@ -97,7 +97,7 @@ impl EventSink {
         };
         match self.sender.try_send(event) {
             Ok(()) => self.pending_scope = RefreshScope::None,
-            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {}
         }
     }
 }
@@ -112,7 +112,7 @@ impl RepositoryWatcher {
     pub fn start(root: PathBuf) -> Self {
         let (events_tx, events) = bounded(EVENT_CAPACITY);
         let (stop, stop_rx) = bounded(1);
-        let thread = thread::spawn(move || run(root, events_tx, stop_rx));
+        let thread = thread::spawn(move || run(&root, events_tx, &stop_rx));
         Self {
             events,
             stop,
@@ -136,7 +136,7 @@ impl Drop for RepositoryWatcher {
     }
 }
 
-fn run(root: PathBuf, events: Sender<RepositoryEvent>, stop: Receiver<()>) {
+fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
     let (raw_tx, raw_rx) = unbounded();
     let mut sink = EventSink {
         sender: events,
@@ -156,7 +156,7 @@ fn run(root: PathBuf, events: Sender<RepositoryEvent>, stop: Receiver<()>) {
             return;
         }
     };
-    let repository = match git2::Repository::discover(&root) {
+    let repository = match git2::Repository::discover(root) {
         Ok(repository) => repository,
         Err(error) => {
             sink.report(format!("repository watcher unavailable: {error}"));
@@ -170,7 +170,7 @@ fn run(root: PathBuf, events: Sender<RepositoryEvent>, stop: Receiver<()>) {
     update_watches(
         &mut watcher,
         &repository,
-        &root,
+        root,
         &git_dir,
         &common_dir,
         &mut installed,
@@ -195,7 +195,7 @@ fn run(root: PathBuf, events: Sender<RepositoryEvent>, stop: Receiver<()>) {
             update_watches(
                 &mut watcher,
                 &repository,
-                &root,
+                root,
                 &git_dir,
                 &common_dir,
                 &mut installed,

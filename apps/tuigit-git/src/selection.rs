@@ -1,4 +1,8 @@
-use super::*;
+use super::source_line;
+use super::{
+    Anchor, App, DiffLineType, FileDiff, Focus, HistoryFocus, HunkDirection, KeyCode, KeyEvent,
+    KeyModifiers, Side, Target, View,
+};
 use crate::files::{Content, Mode};
 
 #[derive(Clone, Copy)]
@@ -43,15 +47,15 @@ fn paragraph(lines: &[PreviewLine<'_>], selected: usize, around: bool) -> Option
         {
             next += 1;
         }
-        if !lines[next].blank() {
-            selected = next;
-        } else {
+        if lines[next].blank() {
             while selected > 0
                 && lines[selected].blank()
                 && contiguous(&lines[selected - 1], &lines[selected])
             {
                 selected -= 1;
             }
+        } else {
+            selected = next;
         }
     }
     let current = &lines[selected];
@@ -253,7 +257,7 @@ impl App {
                 self.files.source_focus
                     && matches!(self.files.request.mode, Mode::Source | Mode::History)
             }
-            _ => false,
+            View::Worktrees => false,
         }
     }
 
@@ -267,7 +271,7 @@ impl App {
                         .enumerate()
                         .map(|(index, text)| PreviewLine {
                             text,
-                            location: Some((0, Side::New, index as u32 + 1)),
+                            location: Some((0, Side::New, source_line(index))),
                         })
                         .collect(),
                     _ => Vec::new(),
@@ -349,10 +353,10 @@ impl App {
             }
             match (prefix, key.code) {
                 (Prefix::Match, KeyCode::Char('a')) if key.modifiers.is_empty() => {
-                    self.preview_prefix = Some(Prefix::Around)
+                    self.preview_prefix = Some(Prefix::Around);
                 }
                 (Prefix::Match, KeyCode::Char('i')) if key.modifiers.is_empty() => {
-                    self.preview_prefix = Some(Prefix::Inside)
+                    self.preview_prefix = Some(Prefix::Inside);
                 }
                 (Prefix::Around | Prefix::Inside, KeyCode::Char('p'))
                     if key.modifiers.is_empty() =>
@@ -378,7 +382,7 @@ impl App {
                     self.message = Some(
                         "Unknown selection key · map around paragraph · mip inside paragraph"
                             .into(),
-                    )
+                    );
                 }
             }
             return Some(true);
@@ -394,15 +398,12 @@ impl App {
                 KeyCode::Char('g') => self.preview_prefix = Some(Prefix::Goto),
                 KeyCode::Char(';') => self.set_preview_selection(self.preview_cursor(), None),
                 KeyCode::Esc if self.preview_selection().is_some() => {
-                    self.set_preview_selection(self.preview_cursor(), None)
+                    self.set_preview_selection(self.preview_cursor(), None);
                 }
                 KeyCode::Char('x') => {
                     let cursor = self.preview_cursor();
                     let lines = self.preview_lines();
-                    if !lines
-                        .get(cursor)
-                        .is_some_and(|line| line.location.is_some())
-                    {
+                    if lines.get(cursor).is_none_or(|line| line.location.is_none()) {
                         return Some(false);
                     }
                     let (start, end) = self.preview_selection().unwrap_or((cursor, cursor));
@@ -466,6 +467,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Completion, DiffKey, DiffLinePosition, Event, Path};
     use super::*;
 
     fn key(code: KeyCode) -> Event {
@@ -495,7 +497,7 @@ mod tests {
                             content: (*text).into(),
                             position: DiffLinePosition {
                                 old_lineno: None,
-                                new_lineno: Some(index as u32 + 1),
+                                new_lineno: Some(source_line(index)),
                             },
                         }),
                 )
@@ -534,7 +536,7 @@ mod tests {
             app.files.source_focus = true;
             app.files.path = Some("notes.md".into());
             app.files.history_selected = 0;
-            app.files.selected = if source { 0 } else { 1 };
+            app.files.selected = usize::from(!source);
             app.diff_selected = 1;
             app.files.request.mode = if source { Mode::Source } else { Mode::History };
             app.files.content = if source {
@@ -674,7 +676,7 @@ mod tests {
             KeyCode::Char('r'),
             KeyModifiers::CONTROL,
         )));
-        assert!(app.review.draft.notes.is_empty());
+        assert_eq!(app.review.draft.notes.len(), 0);
         press(&mut app, "ma");
         app.handle(key(KeyCode::Esc));
         assert!(app.preview_prefix.is_none());

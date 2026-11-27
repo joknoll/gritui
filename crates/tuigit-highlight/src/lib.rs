@@ -8,6 +8,10 @@ pub struct StyledSpan {
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent modifiers are also the JSON protocol fields"
+)]
 pub struct SyntaxStyle {
     pub foreground: Option<(u8, u8, u8)>,
     pub bold: bool,

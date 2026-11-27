@@ -1,0 +1,3 @@
+# Test fixtures may fail loudly without making fallible paths in the apps panic.
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true

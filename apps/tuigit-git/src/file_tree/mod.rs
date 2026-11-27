@@ -5,6 +5,6 @@ mod filetreeitems;
 mod item;
 
 pub(crate) use self::{
-	filetree::{FileTree, MoveSelection, VisualSelection},
-	item::{FileTreeItem, TreeItemInfo},
+    filetree::{FileTree, MoveSelection, VisualSelection},
+    item::{FileTreeItem, TreeItemInfo},
 };

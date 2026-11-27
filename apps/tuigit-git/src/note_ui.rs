@@ -1,4 +1,10 @@
-use super::*;
+use super::source_line;
+use super::{
+    Anchor, App, Block, Borders, Clear, Color, DiffLineType, FileDiff, Focus, Frame, HistoryFocus,
+    HunkDirection, KeyCode, KeyEvent, KeyModifiers, Line, NoteEditor, Paragraph, Side, Style,
+    StyledSpan, Target, UnicodeWidthChar, UnicodeWidthStr, View, centered_size, chrome, diff_line,
+    note_editor_cursor_row, note_editor_lines, note_lines, note_scope, review, viewport_start,
+};
 use crate::files::{Content, Mode};
 
 #[derive(Clone, Copy)]
@@ -95,7 +101,7 @@ impl NoteEditor {
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                self.insert(&ch.to_string())
+                self.insert(&ch.to_string());
             }
             KeyCode::Enter => self.insert("\n"),
             KeyCode::Tab => self.insert("    "),
@@ -103,13 +109,13 @@ impl NoteEditor {
                 self.cursor = self.text[..self.cursor]
                     .char_indices()
                     .next_back()
-                    .map_or(0, |(index, _)| index)
+                    .map_or(0, |(index, _)| index);
             }
             KeyCode::Right => {
                 self.cursor += self.text[self.cursor..]
                     .chars()
                     .next()
-                    .map_or(0, char::len_utf8)
+                    .map_or(0, char::len_utf8);
             }
             KeyCode::Home => self.cursor = self.line_start(),
             KeyCode::End => self.cursor = self.line_end(),
@@ -163,7 +169,7 @@ impl App {
                 self.files.request.mode == Mode::Source
                     || self.files.request.mode == Mode::History && self.files.source_focus
             }
-            _ => false,
+            View::Worktrees => false,
         };
         let delete = std::mem::take(&mut self.pending_note_delete);
         if delete && self.message.as_deref() == Some("d again to delete comment") {
@@ -221,7 +227,7 @@ impl App {
             if self.files.request.mode == Mode::Source {
                 return matches!(&note.target, Target::Source { path, range }
                     if Some(path) == self.files.path.as_ref() && range.is_none_or(|(start, end)|
-                        self.files.source_focus && (self.files.selected as u32 + 1) >= start && (self.files.selected as u32 + 1) <= end));
+                        self.files.source_focus && (source_line(self.files.selected)) >= start && (source_line(self.files.selected)) <= end));
             }
             if self.files.request.mode != Mode::History || !self.files.source_focus {
                 return false;
@@ -359,10 +365,10 @@ impl App {
         match key.code {
             KeyCode::Esc => self.note_chooser = None,
             KeyCode::Up | KeyCode::Char('k') => {
-                chooser.selected = chooser.selected.saturating_sub(1)
+                chooser.selected = chooser.selected.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                chooser.selected = (chooser.selected + 1).min(chooser.ids.len().saturating_sub(1))
+                chooser.selected = (chooser.selected + 1).min(chooser.ids.len().saturating_sub(1));
             }
             KeyCode::Enter => {
                 let chooser = self.note_chooser.take().expect("chooser is open");
@@ -375,7 +381,13 @@ impl App {
 
     pub(super) fn draw_note_overlays(&self, frame: &mut Frame) {
         if let Some(chooser) = &self.note_chooser {
-            let area = centered_size(frame.area(), 72, (chooser.ids.len() as u16 + 4).min(14));
+            let area = centered_size(
+                frame.area(),
+                72,
+                u16::try_from(chooser.ids.len().saturating_add(4))
+                    .unwrap_or(u16::MAX)
+                    .min(14),
+            );
             let block = Block::default()
                 .title(" Choose comment · Enter select · Esc cancel ")
                 .borders(Borders::ALL)
@@ -421,7 +433,7 @@ impl App {
             .as_ref()
             .is_some_and(|editor| editor.discard_confirmation)
         {
-            self.draw_confirmation_prompt(
+            Self::draw_confirmation_prompt(
                 frame,
                 "Discard comment changes",
                 "Discard unsaved comment changes?",
@@ -520,7 +532,7 @@ impl App {
                                         line.position.new_lineno
                                     }) == Some(*end)
                             }
-                            _ => false,
+                            Target::Source { .. } => false,
                         };
                         if matches {
                             return Some((index, note.id));
@@ -621,11 +633,11 @@ impl App {
 
 /// Keep only viewport rows around the selected code row or the text cursor.
 /// Callers project at most two screens of code before adding local annotations.
-pub(super) fn projected_rows<'a>(
-    mut rows: Vec<Line<'a>>,
+pub(super) fn projected_rows(
+    mut rows: Vec<Line<'_>>,
     focus: usize,
     height: usize,
-) -> Vec<Line<'a>> {
+) -> Vec<Line<'_>> {
     if height == 0 {
         return Vec::new();
     }
@@ -687,6 +699,7 @@ impl<'a> RowProjection<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct DiffProjection<'a, 'p> {
     pub diff: &'a FileDiff,
     pub path: &'p str,
@@ -727,10 +740,10 @@ impl App {
                 if self.active_note == Some(note.id) && !editing {
                     rows.focus_here(0);
                 }
-                if !self
+                if self
                     .note_editor
                     .as_ref()
-                    .is_some_and(|editor| editor.id == Some(note.id))
+                    .is_none_or(|editor| editor.id != Some(note.id))
                 {
                     rows.extend(note_lines(note, width, height));
                 }
@@ -846,10 +859,10 @@ impl App {
                             if self.active_note == Some(note.id) && !editing {
                                 rows.focus_here(0);
                             }
-                            if !self
+                            if self
                                 .note_editor
                                 .as_ref()
-                                .is_some_and(|editor| editor.id == Some(note.id))
+                                .is_none_or(|editor| editor.id != Some(note.id))
                             {
                                 rows.extend(note_lines(note, width, height));
                             }
@@ -857,10 +870,8 @@ impl App {
                     }
                     if let Some(editor) = &self.note_editor {
                         let here = match &editor.target {
-                            Target::Hunk { path: target, .. } => {
-                                target == path && index == selected
-                            }
-                            Target::Lines { path: target, .. } => {
+                            Target::Hunk { path: target, .. }
+                            | Target::Lines { path: target, .. } => {
                                 target == path && index == selected
                             }
                             _ => false,
@@ -900,6 +911,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{DiffKey, DiffLinePosition, Event, note_editor_projection};
     use super::*;
 
     fn editor(text: &str) -> NoteEditor {
@@ -978,12 +990,12 @@ mod tests {
         app.open_note(false);
         app.handle_note_editor_key(key(KeyCode::Enter));
         assert!(app.note_editor.as_ref().unwrap().error.is_some());
-        assert!(app.review.draft.notes.is_empty());
+        assert_eq!(app.review.draft.notes.len(), 0);
         assert!(app.handle(Event::Paste("first\r\nsecond\u{1b}".into())));
         app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         app.handle_note_editor_key(key(KeyCode::Char('x')));
         assert_eq!(app.note_editor.as_ref().unwrap().text, "first\nsecond\nx");
-        assert!(app.review.draft.notes.is_empty());
+        assert_eq!(app.review.draft.notes.len(), 0);
         app.handle_note_editor_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
         assert!(app.note_editor.is_none());
         assert_eq!(app.review.draft.notes[0].text, "first\nsecond\nx");
@@ -1071,7 +1083,7 @@ mod tests {
         app.history_focus = HistoryFocus::Diff;
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('d')));
-        assert!(app.review.draft.notes.is_empty());
+        assert_eq!(app.review.draft.notes.len(), 0);
         app.view = View::Files;
         app.files.path = Some("a".into());
         app.files.source_focus = true;
@@ -1087,7 +1099,7 @@ mod tests {
             .unwrap();
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('d')));
-        assert!(app.review.draft.notes.is_empty());
+        assert_eq!(app.review.draft.notes.len(), 0);
         app.files.request.mode = Mode::History;
         app.files.history_diff = app.diff.clone();
         app.files.content = Content::History(vec![crate::files::FileCommit {
@@ -1100,7 +1112,7 @@ mod tests {
         app.review.add("history".into(), target, None).unwrap();
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('d')));
-        assert!(app.review.draft.notes.is_empty());
+        assert_eq!(app.review.draft.notes.len(), 0);
     }
 
     #[test]
@@ -1120,8 +1132,8 @@ mod tests {
                     .any(|span| span.content.contains('▏'))
             );
             let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
-                width as u16,
-                height as u16,
+                u16::try_from(width).unwrap(),
+                u16::try_from(height).unwrap(),
             ))
             .unwrap();
             terminal
@@ -1190,7 +1202,7 @@ mod tests {
                 .buffer()
                 .content
                 .iter()
-                .map(|cell| cell.symbol())
+                .map(ratatui::buffer::Cell::symbol)
                 .collect::<String>()
         };
         let text = render(&app);

@@ -4,7 +4,6 @@ version = "0.7.0"
 authors = ["extrawurst <mail@rusticorn.com>"]
 edition = "2021"
 description = "adds git hooks support based on git2-rs"
-homepage = "https://github.com/gitui-org/gitui"
 repository = "https://github.com/gitui-org/gitui"
 documentation = "https://docs.rs/git2-hooks/"
 readme = "README.md"
@@ -17,7 +16,10 @@ git2 = "0.21"
 gix-path = "0.12"
 log = "0.4"
 shellexpand = "3.1"
-thiserror = "2.0"
+thiserror.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

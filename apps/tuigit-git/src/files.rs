@@ -99,7 +99,7 @@ impl State {
             history_diff_revision: 0,
             history_error: None,
             worker: Worker::start(root),
-            tree: Default::default(),
+            tree: crate::file_tree::FileTree::default(),
             request: Request {
                 revision: 0,
                 path: None,
@@ -357,8 +357,7 @@ fn blame(repo: &git2::Repository, root: &Path, path: &str) -> Result<Vec<BlameLi
             BlameLine {
                 commit: hunk
                     .as_ref()
-                    .map(|h| h.final_commit_id())
-                    .unwrap_or(git2::Oid::ZERO_SHA1),
+                    .map_or(git2::Oid::ZERO_SHA1, git2::BlameHunk::final_commit_id),
                 author: hunk
                     .and_then(|h| {
                         h.final_signature()

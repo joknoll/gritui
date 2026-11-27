@@ -88,7 +88,7 @@ impl InputPump {
         let (sender, events) = bounded(INPUT_CAPACITY);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let thread = thread::spawn(move || pump_input(sender, &thread_stop));
+        let thread = thread::spawn(move || pump_input(&sender, &thread_stop));
         Self {
             events,
             stop,
@@ -106,20 +106,17 @@ impl Drop for InputPump {
     }
 }
 
-fn pump_input(sender: Sender<PumpEvent>, stop: &AtomicBool) {
+fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool) {
     while !stop.load(Ordering::Acquire) {
         if crate::terminal::EXTERNAL_EDITOR_ACTIVE.load(Ordering::Acquire) {
             thread::sleep(POLL_INTERVAL);
             continue;
         }
         let input = {
-            let _input = match crate::terminal::TERMINAL_INPUT.lock() {
-                Ok(input) => input,
-                Err(_) => {
-                    let _ = sender
-                        .try_send(PumpEvent::Failure("terminal input lock is poisoned".into()));
-                    break;
-                }
+            let Ok(_input) = crate::terminal::TERMINAL_INPUT.lock() else {
+                let _ =
+                    sender.try_send(PumpEvent::Failure("terminal input lock is poisoned".into()));
+                break;
             };
             match event::poll(POLL_INTERVAL) {
                 Ok(false) => Ok(None),
@@ -129,7 +126,7 @@ fn pump_input(sender: Sender<PumpEvent>, stop: &AtomicBool) {
         };
         match input {
             Ok(Some(event)) => {
-                if !send_bounded(&sender, PumpEvent::Input(event), stop) {
+                if !send_bounded(sender, PumpEvent::Input(event), stop) {
                     break;
                 }
             }

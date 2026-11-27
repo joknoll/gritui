@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    App, Block, Borders, Clear, Color, Focus, Frame, HistoryFocus, HistoryInputKind, KeyCode,
+    KeyEvent, Line, Modifier, Paragraph, Rect, Span, Style, UnicodeWidthChar, UnicodeWidthStr,
+    View, centered_size, selection,
+};
 
 #[derive(Clone, Copy)]
 struct Shortcut {
@@ -123,7 +127,7 @@ impl App {
             match kind {
                 HistoryInputKind::Search => self.update_history_search(value),
                 HistoryInputKind::BranchSearch => {
-                    self.branch_query = value.clone();
+                    self.branch_query.clone_from(&value);
                     self.select_branch_query(&value);
                 }
                 _ => {}
@@ -337,7 +341,7 @@ impl App {
                         hints.push(shortcut("s", "Source"));
                     }
                     crate::files::Mode::Blame => {
-                        hints.extend([shortcut("s", "Source"), shortcut("H", "File history")])
+                        hints.extend([shortcut("s", "Source"), shortcut("H", "File history")]);
                     }
                 }
                 hints.extend([
@@ -467,24 +471,24 @@ impl App {
     pub(super) fn handle_help_key(&mut self, key: KeyEvent) -> bool {
         self.help_scroll = self.help_scroll.min(self.help_max_scroll.get());
         match key.code {
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => self.help_open = false,
+            KeyCode::Esc | KeyCode::Char('?' | 'q') => self.help_open = false,
             KeyCode::Down | KeyCode::Char('j') => {
                 self.help_scroll = self
                     .help_scroll
                     .saturating_add(1)
-                    .min(self.help_max_scroll.get())
+                    .min(self.help_max_scroll.get());
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.help_scroll = self.help_scroll.saturating_sub(1)
+                self.help_scroll = self.help_scroll.saturating_sub(1);
             }
             KeyCode::PageDown => {
                 self.help_scroll = self
                     .help_scroll
                     .saturating_add(self.help_page_height.get())
-                    .min(self.help_max_scroll.get())
+                    .min(self.help_max_scroll.get());
             }
             KeyCode::PageUp => {
-                self.help_scroll = self.help_scroll.saturating_sub(self.help_page_height.get())
+                self.help_scroll = self.help_scroll.saturating_sub(self.help_page_height.get());
             }
             KeyCode::Home | KeyCode::Char('g') => self.help_scroll = 0,
             KeyCode::End | KeyCode::Char('G') => self.help_scroll = self.help_max_scroll.get(),
@@ -540,10 +544,8 @@ impl App {
                 shortcut("O", "Close output drawer"),
             ],
         );
-        let maximum = rows
-            .len()
-            .saturating_sub(inner.height as usize)
-            .min(u16::MAX as usize) as u16;
+        let maximum =
+            u16::try_from(rows.len().saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX);
         self.help_max_scroll.set(maximum);
         self.help_page_height.set(inner.height.max(1));
         frame.render_widget(Clear, area);
@@ -557,6 +559,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        CommitEditor, CommitKind, Completion, ConfirmAction, Confirmation, DiffKey, Duration,
+        Event, FileDiff, HistoryAction, Instant, KeyModifiers, OperationKind, OperationState, Path,
+    };
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -567,7 +573,11 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| app.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();
-            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            let text: String = buffer
+                .content
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect();
             assert!(!text.contains("Worktrees"));
             assert!(!text.contains(&app.root.display().to_string()));
             if width >= 80 {
@@ -785,7 +795,7 @@ mod tests {
             .buffer()
             .content
             .iter()
-            .map(|cell| cell.symbol())
+            .map(ratatui::buffer::Cell::symbol)
             .collect();
         assert!(text.contains("Ctrl-s Commit"));
         assert!(!text.contains("? Help"));

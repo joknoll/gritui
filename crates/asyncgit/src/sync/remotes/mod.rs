@@ -1,16 +1,13 @@
-//!
-
 mod callbacks;
 /// Push operations and progress events.
 pub mod push;
 
 use crate::{
-	error::{Error, Result},
-	sync::{
-		cred::BasicAuthCredential,
-		remotes::push::ProgressNotification, repository::repo, utils,
-	},
-	ProgressPercent,
+    error::{Error, Result},
+    sync::{
+        cred::BasicAuthCredential, remotes::push::ProgressNotification, repository::repo, utils,
+    },
+    ProgressPercent,
 };
 use crossbeam_channel::Sender;
 use git2::{FetchOptions, ProxyOptions, Repository};
@@ -23,44 +20,38 @@ use super::RepoPath;
 /// origin
 pub(super) const DEFAULT_REMOTE_NAME: &str = "origin";
 
-///
 pub(super) fn proxy_auto<'a>() -> ProxyOptions<'a> {
-	let mut proxy = ProxyOptions::new();
-	proxy.auto();
-	proxy
+    let mut proxy = ProxyOptions::new();
+    proxy.auto();
+    proxy
 }
 
 /// Test helper for listing the configured remotes.
 #[cfg(test)]
-pub(super) fn get_remotes(
-	repo_path: &RepoPath,
-) -> Result<Vec<String>> {
+pub(super) fn get_remotes(repo_path: &RepoPath) -> Result<Vec<String>> {
+    let repo = repo(repo_path)?;
+    let remotes = repo.remotes()?;
+    let remotes: Vec<String> = remotes
+        .iter()
+        .flatten()
+        .flatten()
+        .map(String::from)
+        .collect();
 
-	let repo = repo(repo_path)?;
-	let remotes = repo.remotes()?;
-	let remotes: Vec<String> = remotes
-		.iter()
-		.flatten()
-		.flatten()
-		.map(String::from)
-		.collect();
-
-	Ok(remotes)
+    Ok(remotes)
 }
 
 /// Gets the current branch the user is on.
 /// Returns none if they are not on a branch
 /// and Err if there was a problem finding the branch
-fn get_current_branch(
-	repo: &Repository,
-) -> Result<Option<git2::Branch<'_>>> {
-	for b in repo.branches(None)? {
-		let branch = b?.0;
-		if branch.is_head() {
-			return Ok(Some(branch));
-		}
-	}
-	Ok(None)
+fn get_current_branch(repo: &Repository) -> Result<Option<git2::Branch<'_>>> {
+    for b in repo.branches(None)? {
+        let branch = b?.0;
+        if branch.is_head() {
+            return Ok(Some(branch));
+        }
+    }
+    Ok(None)
 }
 
 /// Tries to find the default repo to fetch from based on configuration.
@@ -74,33 +65,28 @@ fn get_current_branch(
 /// [git-config-branch-name-remote]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-branchltnamegtremote
 ///
 /// Falls back to `get_default_remote_in_repo`.
-pub fn get_default_remote_for_fetch(
-	repo_path: &RepoPath,
-) -> Result<String> {
-	let repo = repo(repo_path)?;
-	get_default_remote_for_fetch_in_repo(&repo)
+pub fn get_default_remote_for_fetch(repo_path: &RepoPath) -> Result<String> {
+    let repo = repo(repo_path)?;
+    get_default_remote_for_fetch_in_repo(&repo)
 }
 
 // TODO: Very similar to `get_default_remote_for_push_in_repo`. Can probably be refactored.
-pub(crate) fn get_default_remote_for_fetch_in_repo(
-	repo: &Repository,
-) -> Result<String> {
+pub(crate) fn get_default_remote_for_fetch_in_repo(repo: &Repository) -> Result<String> {
+    let config = repo.config()?;
 
-	let config = repo.config()?;
+    let branch = get_current_branch(repo)?;
 
-	let branch = get_current_branch(repo)?;
+    if let Some(branch) = branch {
+        let remote_name = bytes2string(branch.name_bytes()?)?;
 
-	if let Some(branch) = branch {
-		let remote_name = bytes2string(branch.name_bytes()?)?;
+        let entry_name = format!("branch.{remote_name}.remote");
 
-		let entry_name = format!("branch.{remote_name}.remote");
+        if let Ok(entry) = config.get_entry(&entry_name) {
+            return bytes2string(entry.value_bytes());
+        }
+    }
 
-		if let Ok(entry) = config.get_entry(&entry_name) {
-			return bytes2string(entry.value_bytes());
-		}
-	}
-
-	get_default_remote_in_repo(repo)
+    get_default_remote_in_repo(repo)
 }
 
 /// Tries to find the default repo to push to based on configuration.
@@ -123,323 +109,262 @@ pub(crate) fn get_default_remote_for_fetch_in_repo(
 /// [git-config-branch-name-remote]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-branchltnamegtremote
 ///
 /// Falls back to `get_default_remote_in_repo`.
-pub fn get_default_remote_for_push(
-	repo_path: &RepoPath,
-) -> Result<String> {
-	let repo = repo(repo_path)?;
-	get_default_remote_for_push_in_repo(&repo)
+pub fn get_default_remote_for_push(repo_path: &RepoPath) -> Result<String> {
+    let repo = repo(repo_path)?;
+    get_default_remote_for_push_in_repo(&repo)
 }
 
 // TODO: Very similar to `get_default_remote_for_fetch_in_repo`. Can probably be refactored.
-pub(crate) fn get_default_remote_for_push_in_repo(
-	repo: &Repository,
-) -> Result<String> {
+pub(crate) fn get_default_remote_for_push_in_repo(repo: &Repository) -> Result<String> {
+    let config = repo.config()?;
 
-	let config = repo.config()?;
+    let branch = get_current_branch(repo)?;
 
-	let branch = get_current_branch(repo)?;
+    if let Some(branch) = branch {
+        let remote_name = bytes2string(branch.name_bytes()?)?;
 
-	if let Some(branch) = branch {
-		let remote_name = bytes2string(branch.name_bytes()?)?;
+        let entry_name = format!("branch.{remote_name}.pushRemote");
 
-		let entry_name = format!("branch.{remote_name}.pushRemote");
+        if let Ok(entry) = config.get_entry(&entry_name) {
+            return bytes2string(entry.value_bytes());
+        }
 
-		if let Ok(entry) = config.get_entry(&entry_name) {
-			return bytes2string(entry.value_bytes());
-		}
+        if let Ok(entry) = config.get_entry("remote.pushDefault") {
+            return bytes2string(entry.value_bytes());
+        }
 
-		if let Ok(entry) = config.get_entry("remote.pushDefault") {
-			return bytes2string(entry.value_bytes());
-		}
+        let entry_name = format!("branch.{remote_name}.remote");
 
-		let entry_name = format!("branch.{remote_name}.remote");
+        if let Ok(entry) = config.get_entry(&entry_name) {
+            return bytes2string(entry.value_bytes());
+        }
+    }
 
-		if let Ok(entry) = config.get_entry(&entry_name) {
-			return bytes2string(entry.value_bytes());
-		}
-	}
-
-	get_default_remote_in_repo(repo)
+    get_default_remote_in_repo(repo)
 }
 
 /// Prefer origin or the only configured remote.
-fn get_default_remote_in_repo(
-	repo: &Repository,
-) -> Result<String> {
+fn get_default_remote_in_repo(repo: &Repository) -> Result<String> {
+    let remotes = repo.remotes()?;
 
-	let remotes = repo.remotes()?;
+    // if `origin` exists return that
+    let found_origin = remotes
+        .iter()
+        .any(|r| r.ok().flatten().is_some_and(|r| r == DEFAULT_REMOTE_NAME));
+    if found_origin {
+        return Ok(DEFAULT_REMOTE_NAME.into());
+    }
 
-	// if `origin` exists return that
-	let found_origin = remotes.iter().any(|r| {
-		r.ok().flatten().is_some_and(|r| r == DEFAULT_REMOTE_NAME)
-	});
-	if found_origin {
-		return Ok(DEFAULT_REMOTE_NAME.into());
-	}
+    //if only one remote exists pick that
+    if remotes.len() == 1 {
+        let first_remote = remotes
+            .iter()
+            .flatten()
+            .flatten()
+            .next()
+            .map(String::from)
+            .ok_or_else(|| Error::Generic("no remote found".into()))?;
 
-	//if only one remote exists pick that
-	if remotes.len() == 1 {
-		let first_remote = remotes
-			.iter()
-			.flatten()
-			.flatten()
-			.next()
-			.map(String::from)
-			.ok_or_else(|| {
-				Error::Generic("no remote found".into())
-			})?;
+        return Ok(first_remote);
+    }
 
-		return Ok(first_remote);
-	}
-
-	//inconclusive
-	Err(Error::NoDefaultRemoteFound)
+    //inconclusive
+    Err(Error::NoDefaultRemoteFound)
 }
 
-///
 fn fetch_from_remote(
-	repo_path: &RepoPath,
-	remote: &str,
-	basic_credential: Option<BasicAuthCredential>,
-	progress_sender: Option<Sender<ProgressNotification>>,
+    repo_path: &RepoPath,
+    remote: &str,
+    basic_credential: Option<BasicAuthCredential>,
+    progress_sender: Option<Sender<ProgressNotification>>,
 ) -> Result<()> {
-	let repo = repo(repo_path)?;
+    let repo = repo(repo_path)?;
 
-	let mut remote = repo.find_remote(remote)?;
+    let mut remote = repo.find_remote(remote)?;
 
-	let mut options = FetchOptions::new();
-	let callbacks = Callbacks::new(progress_sender, basic_credential);
-	options.prune(git2::FetchPrune::On);
-	options.proxy_options(proxy_auto());
-	options.download_tags(git2::AutotagOption::All);
-	options.remote_callbacks(callbacks.callbacks());
-	remote.fetch(&[] as &[&str], Some(&mut options), None)?;
-	// fetch tags (also removing remotely deleted ones)
-	remote.fetch(
-		&["refs/tags/*:refs/tags/*"],
-		Some(&mut options),
-		None,
-	)?;
+    let mut options = FetchOptions::new();
+    let callbacks = Callbacks::new(progress_sender, basic_credential);
+    options.prune(git2::FetchPrune::On);
+    options.proxy_options(proxy_auto());
+    options.download_tags(git2::AutotagOption::All);
+    options.remote_callbacks(callbacks.callbacks());
+    remote.fetch(&[] as &[&str], Some(&mut options), None)?;
+    // fetch tags (also removing remotely deleted ones)
+    remote.fetch(&["refs/tags/*:refs/tags/*"], Some(&mut options), None)?;
 
-	Ok(())
+    Ok(())
 }
 
 /// updates/prunes all branches from all remotes
 pub fn fetch_all(
-	repo_path: &RepoPath,
-	basic_credential: &Option<BasicAuthCredential>,
-	progress_sender: &Option<Sender<ProgressPercent>>,
+    repo_path: &RepoPath,
+    basic_credential: &Option<BasicAuthCredential>,
+    progress_sender: &Option<Sender<ProgressPercent>>,
 ) -> Result<()> {
+    let repo = repo(repo_path)?;
+    let remotes = repo
+        .remotes()?
+        .iter()
+        .flatten()
+        .flatten()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let remotes_count = remotes.len();
 
-	let repo = repo(repo_path)?;
-	let remotes = repo
-		.remotes()?
-		.iter()
-		.flatten()
-		.flatten()
-		.map(String::from)
-		.collect::<Vec<_>>();
-	let remotes_count = remotes.len();
+    for (idx, remote) in remotes.into_iter().enumerate() {
+        fetch_from_remote(repo_path, &remote, basic_credential.clone(), None)?;
 
-	for (idx, remote) in remotes.into_iter().enumerate() {
-		fetch_from_remote(
-			repo_path,
-			&remote,
-			basic_credential.clone(),
-			None,
-		)?;
+        if let Some(sender) = progress_sender {
+            let progress = ProgressPercent::new(idx, remotes_count);
+            sender.send(progress)?;
+        }
+    }
 
-		if let Some(sender) = progress_sender {
-			let progress = ProgressPercent::new(idx, remotes_count);
-			sender.send(progress)?;
-		}
-	}
-
-	Ok(())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-	use super::*;
-	use crate::sync::tests::{
-		debug_cmd_print, repo_clone, repo_init,
-	};
+    use super::*;
+    use crate::sync::tests::{debug_cmd_print, repo_clone, repo_init};
 
-	#[test]
-	fn test_default_remote() {
-		let (remote_dir, _remote) = repo_init().unwrap();
-		let remote_path = remote_dir.path().to_str().unwrap();
-		let (repo_dir, _repo) = repo_clone(remote_path).unwrap();
-		let repo_path: &RepoPath =
-			&repo_dir.keep().as_os_str().to_str().unwrap().into();
+    #[test]
+    fn test_default_remote() {
+        let (remote_dir, _remote) = repo_init().unwrap();
+        let remote_path = remote_dir.path().to_str().unwrap();
+        let (repo_dir, _repo) = repo_clone(remote_path).unwrap();
+        let repo_path: &RepoPath = &repo_dir.keep().as_os_str().to_str().unwrap().into();
 
-		debug_cmd_print(
-			repo_path,
-			&format!("git remote add second {remote_path}")[..],
-		);
+        debug_cmd_print(
+            repo_path,
+            &format!("git remote add second {remote_path}")[..],
+        );
 
-		let remotes = get_remotes(repo_path).unwrap();
+        let remotes = get_remotes(repo_path).unwrap();
 
-		assert_eq!(
-			remotes,
-			vec![String::from("origin"), String::from("second")]
-		);
+        assert_eq!(
+            remotes,
+            vec![String::from("origin"), String::from("second")]
+        );
 
-		let first =
-			get_default_remote_in_repo(&repo(repo_path).unwrap())
-				.unwrap();
-		assert_eq!(first, String::from("origin"));
-	}
+        let first = get_default_remote_in_repo(&repo(repo_path).unwrap()).unwrap();
+        assert_eq!(first, String::from("origin"));
+    }
 
-	#[test]
-	fn test_default_remote_out_of_order() {
-		let (remote_dir, _remote) = repo_init().unwrap();
-		let remote_path = remote_dir.path().to_str().unwrap();
-		let (repo_dir, _repo) = repo_clone(remote_path).unwrap();
-		let repo_path: &RepoPath =
-			&repo_dir.keep().as_os_str().to_str().unwrap().into();
+    #[test]
+    fn test_default_remote_out_of_order() {
+        let (remote_dir, _remote) = repo_init().unwrap();
+        let remote_path = remote_dir.path().to_str().unwrap();
+        let (repo_dir, _repo) = repo_clone(remote_path).unwrap();
+        let repo_path: &RepoPath = &repo_dir.keep().as_os_str().to_str().unwrap().into();
 
-		debug_cmd_print(
-			repo_path,
-			"git remote rename origin alternate",
-		);
+        debug_cmd_print(repo_path, "git remote rename origin alternate");
 
-		debug_cmd_print(
-			repo_path,
-			&format!("git remote add origin {remote_path}")[..],
-		);
+        debug_cmd_print(
+            repo_path,
+            &format!("git remote add origin {remote_path}")[..],
+        );
 
-		//NOTE: apparently remotes are not chronolically sorted but alphabetically
-		let remotes = get_remotes(repo_path).unwrap();
+        //NOTE: apparently remotes are not chronolically sorted but alphabetically
+        let remotes = get_remotes(repo_path).unwrap();
 
-		assert_eq!(
-			remotes,
-			vec![String::from("alternate"), String::from("origin")]
-		);
+        assert_eq!(
+            remotes,
+            vec![String::from("alternate"), String::from("origin")]
+        );
 
-		let first =
-			get_default_remote_in_repo(&repo(repo_path).unwrap())
-				.unwrap();
-		assert_eq!(first, String::from("origin"));
-	}
+        let first = get_default_remote_in_repo(&repo(repo_path).unwrap()).unwrap();
+        assert_eq!(first, String::from("origin"));
+    }
 
-	#[test]
-	fn test_default_remote_inconclusive() {
-		let (remote_dir, _remote) = repo_init().unwrap();
-		let remote_path = remote_dir.path().to_str().unwrap();
-		let (repo_dir, _repo) = repo_clone(remote_path).unwrap();
-		let repo_path: &RepoPath =
-			&repo_dir.keep().as_os_str().to_str().unwrap().into();
+    #[test]
+    fn test_default_remote_inconclusive() {
+        let (remote_dir, _remote) = repo_init().unwrap();
+        let remote_path = remote_dir.path().to_str().unwrap();
+        let (repo_dir, _repo) = repo_clone(remote_path).unwrap();
+        let repo_path: &RepoPath = &repo_dir.keep().as_os_str().to_str().unwrap().into();
 
-		debug_cmd_print(
-			repo_path,
-			"git remote rename origin alternate",
-		);
+        debug_cmd_print(repo_path, "git remote rename origin alternate");
 
-		debug_cmd_print(
-			repo_path,
-			&format!("git remote add someremote {remote_path}")[..],
-		);
+        debug_cmd_print(
+            repo_path,
+            &format!("git remote add someremote {remote_path}")[..],
+        );
 
-		let remotes = get_remotes(repo_path).unwrap();
-		assert_eq!(
-			remotes,
-			vec![
-				String::from("alternate"),
-				String::from("someremote")
-			]
-		);
+        let remotes = get_remotes(repo_path).unwrap();
+        assert_eq!(
+            remotes,
+            vec![String::from("alternate"), String::from("someremote")]
+        );
 
-		let default_remote =
-			get_default_remote_in_repo(&repo(repo_path).unwrap());
+        let default_remote = get_default_remote_in_repo(&repo(repo_path).unwrap());
 
-		assert!(matches!(
-			default_remote,
-			Err(Error::NoDefaultRemoteFound)
-		));
-	}
+        assert!(matches!(default_remote, Err(Error::NoDefaultRemoteFound)));
+    }
 
-	#[test]
-	fn test_default_remote_for_fetch() {
-		let (remote_dir, _remote) = repo_init().unwrap();
-		let remote_path = remote_dir.path().to_str().unwrap();
-		let (repo_dir, repo) = repo_clone(remote_path).unwrap();
-		let repo_path: &RepoPath =
-			&repo_dir.keep().as_os_str().to_str().unwrap().into();
+    #[test]
+    fn test_default_remote_for_fetch() {
+        let (remote_dir, _remote) = repo_init().unwrap();
+        let remote_path = remote_dir.path().to_str().unwrap();
+        let (repo_dir, repo) = repo_clone(remote_path).unwrap();
+        let repo_path: &RepoPath = &repo_dir.keep().as_os_str().to_str().unwrap().into();
 
-		debug_cmd_print(
-			repo_path,
-			"git remote rename origin alternate",
-		);
+        debug_cmd_print(repo_path, "git remote rename origin alternate");
 
-		debug_cmd_print(
-			repo_path,
-			&format!("git remote add someremote {remote_path}")[..],
-		);
+        debug_cmd_print(
+            repo_path,
+            &format!("git remote add someremote {remote_path}")[..],
+        );
 
-		let mut config = repo.config().unwrap();
+        let mut config = repo.config().unwrap();
 
-		config
-			.set_str("branch.master.remote", "branchremote")
-			.unwrap();
+        config
+            .set_str("branch.master.remote", "branchremote")
+            .unwrap();
 
-		let default_fetch_remote =
-			get_default_remote_for_fetch_in_repo(&repo);
+        let default_fetch_remote = get_default_remote_for_fetch_in_repo(&repo);
 
-		assert!(
-			matches!(default_fetch_remote, Ok(remote_name) if remote_name == "branchremote")
-		);
-	}
+        assert!(matches!(default_fetch_remote, Ok(remote_name) if remote_name == "branchremote"));
+    }
 
-	#[test]
-	fn test_default_remote_for_push() {
-		let (remote_dir, _remote) = repo_init().unwrap();
-		let remote_path = remote_dir.path().to_str().unwrap();
-		let (repo_dir, repo) = repo_clone(remote_path).unwrap();
-		let repo_path: &RepoPath =
-			&repo_dir.keep().as_os_str().to_str().unwrap().into();
+    #[test]
+    fn test_default_remote_for_push() {
+        let (remote_dir, _remote) = repo_init().unwrap();
+        let remote_path = remote_dir.path().to_str().unwrap();
+        let (repo_dir, repo) = repo_clone(remote_path).unwrap();
+        let repo_path: &RepoPath = &repo_dir.keep().as_os_str().to_str().unwrap().into();
 
-		debug_cmd_print(
-			repo_path,
-			"git remote rename origin alternate",
-		);
+        debug_cmd_print(repo_path, "git remote rename origin alternate");
 
-		debug_cmd_print(
-			repo_path,
-			&format!("git remote add someremote {remote_path}")[..],
-		);
+        debug_cmd_print(
+            repo_path,
+            &format!("git remote add someremote {remote_path}")[..],
+        );
 
-		let mut config = repo.config().unwrap();
+        let mut config = repo.config().unwrap();
 
-		config
-			.set_str("branch.master.remote", "branchremote")
-			.unwrap();
+        config
+            .set_str("branch.master.remote", "branchremote")
+            .unwrap();
 
-		let default_push_remote =
-			get_default_remote_for_push_in_repo(&repo);
+        let default_push_remote = get_default_remote_for_push_in_repo(&repo);
 
-		assert!(
-			matches!(default_push_remote, Ok(remote_name) if remote_name == "branchremote")
-		);
+        assert!(matches!(default_push_remote, Ok(remote_name) if remote_name == "branchremote"));
 
-		config.set_str("remote.pushDefault", "pushdefault").unwrap();
+        config.set_str("remote.pushDefault", "pushdefault").unwrap();
 
-		let default_push_remote =
-			get_default_remote_for_push_in_repo(&repo);
+        let default_push_remote = get_default_remote_for_push_in_repo(&repo);
 
-		assert!(
-			matches!(default_push_remote, Ok(remote_name) if remote_name == "pushdefault")
-		);
+        assert!(matches!(default_push_remote, Ok(remote_name) if remote_name == "pushdefault"));
 
-		config
-			.set_str("branch.master.pushRemote", "branchpushremote")
-			.unwrap();
+        config
+            .set_str("branch.master.pushRemote", "branchpushremote")
+            .unwrap();
 
-		let default_push_remote =
-			get_default_remote_for_push_in_repo(&repo);
+        let default_push_remote = get_default_remote_for_push_in_repo(&repo);
 
-		assert!(
-			matches!(default_push_remote, Ok(remote_name) if remote_name == "branchpushremote")
-		);
-	}
+        assert!(
+            matches!(default_push_remote, Ok(remote_name) if remote_name == "branchpushremote")
+        );
+    }
 }

@@ -1,4 +1,4 @@
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Commit<'a> {
     pub id: &'a str,
     pub parents: &'a [String],
@@ -164,9 +164,9 @@ mod tests {
         let expected = Graph::default().append(commits.clone());
         for boundary in 0..=commits.len() {
             let mut graph = Graph::default();
-            let mut rows = graph.append(commits[..boundary].iter().cloned());
+            let mut rows = graph.append(commits[..boundary].iter().copied());
             let first_page = rows.clone();
-            rows.extend(graph.append(commits[boundary..].iter().cloned()));
+            rows.extend(graph.append(commits[boundary..].iter().copied()));
             assert_eq!(rows, expected);
             assert_eq!(&rows[..boundary], first_page.as_slice());
         }
@@ -236,8 +236,8 @@ mod tests {
         let expected = Graph::default().append(commits.clone());
         for boundary in 0..=commits.len() {
             let mut graph = Graph::default();
-            let mut rows = graph.append(commits[..boundary].iter().cloned());
-            rows.extend(graph.append(commits[boundary..].iter().cloned()));
+            let mut rows = graph.append(commits[..boundary].iter().copied());
+            rows.extend(graph.append(commits[boundary..].iter().copied()));
             assert_eq!(rows, expected);
         }
     }

@@ -1,5 +1,9 @@
 use super::chrome::{fit, panel_border, selection_style};
-use super::*;
+use super::{
+    App, Block, Borders, Color, Constraint, Frame, HistoryEntry, HistoryFocus, HistoryGraphRow,
+    KeyCode, KeyEvent, Layout, Line, MoveSelection, Paragraph, Path, Rect, Span, Style,
+    UnicodeWidthChar, UnicodeWidthStr, View, Wrap, format_commit_date, viewport_start,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) struct CommitLayout {
@@ -518,7 +522,7 @@ fn fit_text(value: &str, width: usize, pad: bool) -> String {
 }
 
 fn relative_age(time: i64, now: u64) -> String {
-    let age = now.saturating_sub(time.max(0) as u64);
+    let age = now.saturating_sub(u64::try_from(time).unwrap_or_default());
     match age {
         0..60 => "<1m ago".into(),
         60..3600 => format!("{}m ago", age / 60),
@@ -592,6 +596,7 @@ fn lane_color(lane: usize) -> Color {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Completion, FileDiff, KeyModifiers};
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -604,7 +609,8 @@ mod tests {
                 "Readable subject\n\n{}",
                 (0..50)
                     .map(|line| format!("Body line {line} with useful details\n"))
-                    .collect::<String>()
+                    .collect::<Vec<_>>()
+                    .concat()
             ),
             author: "Long author name 界".into(),
             email: "author@example.com".into(),
@@ -647,7 +653,7 @@ mod tests {
             .buffer()
             .content
             .iter()
-            .map(|cell| cell.symbol())
+            .map(ratatui::buffer::Cell::symbol)
             .collect()
     }
 

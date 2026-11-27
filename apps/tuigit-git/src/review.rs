@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use anyhow::{Result, bail};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +97,7 @@ impl Review {
                 target,
                 anchor,
                 stale: false,
-            })
+            });
         });
         Ok(())
     }
@@ -167,7 +169,7 @@ impl Review {
                 let new_path = &matches[0].1;
                 *path = new_path.clone();
                 if let Some(anchor) = &mut note.anchor {
-                    anchor.path = new_path.clone();
+                    anchor.path.clone_from(new_path);
                 }
             } else if matches.len() > 1 {
                 note.stale = true;
@@ -234,8 +236,8 @@ impl Review {
             let stale = matches.len() != 1;
             if !stale {
                 let width = anchor.end - anchor.start;
-                anchor.start = matches[0] as u32 + 1;
-                anchor.end = anchor.start + width;
+                anchor.start = u32::try_from(matches[0].saturating_add(1)).unwrap_or(u32::MAX);
+                anchor.end = anchor.start.saturating_add(width);
                 anchor.snapshot = source.expect("matched available source").1;
                 *range = Some((anchor.start, anchor.end));
             }
@@ -328,21 +330,23 @@ pub fn markdown(draft: &Draft) -> Result<String> {
                 "`{}:{start}{}{}`",
                 display_path(path),
                 if start == end {
-                    "".into()
+                    String::new()
                 } else {
                     format!("-{end}")
                 },
                 if *side == Side::Old { " (old)" } else { "" }
             ),
         };
-        let stale = (note.stale || note.anchor.as_ref().is_some_and(|anchor| anchor.stale))
-            .then_some(" (stale)")
-            .unwrap_or("");
-        output.push_str(&format!(
-            "{}. **{target}{stale}** {}\n",
+        let mut stale = "";
+        if note.stale || note.anchor.as_ref().is_some_and(|anchor| anchor.stale) {
+            stale = " (stale)";
+        }
+        let _ = writeln!(
+            output,
+            "{}. **{target}{stale}** {}",
             index + 1,
             note.text.trim().replace('\n', "\n   ")
-        ));
+        );
     }
     Ok(output)
 }
