@@ -1,11 +1,12 @@
-use super::chrome::{fit, panel_border, selection_style};
-use super::{
+use super::PageLoad;
+use crate::app::chrome::{fit, panel_border, selection_style};
+use crate::app::{
     App, Block, Borders, Color, Constraint, Frame, HistoryEntry, HistoryFocus, HistoryGraphRow,
-    KeyCode, KeyEvent, Layout, Line, MoveSelection, Paragraph, Path, Rect, Span, Style,
-    UnicodeWidthChar, UnicodeWidthStr, View, Wrap, format_commit_date, viewport_start,
+    Layout, Line, Paragraph, Rect, Span, Style, Text, UnicodeWidthChar, UnicodeWidthStr, Wrap,
+    format_commit_date, viewport_start,
 };
 
-pub(super) struct CommitLayout {
+pub(in crate::app) struct CommitLayout {
     id: String,
     decorations: Vec<String>,
     width: usize,
@@ -84,126 +85,89 @@ impl CommitLayout {
 }
 
 impl App {
-    pub(super) fn handle_history_detail_key(&mut self, key: KeyEvent) -> bool {
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            self.history_focus = match (self.history_focus, key.code == KeyCode::BackTab) {
-                (HistoryFocus::Files, false) | (HistoryFocus::Commit, true) => HistoryFocus::Diff,
-                (HistoryFocus::Diff, false) | (HistoryFocus::Files, true) => HistoryFocus::Commit,
-                _ => HistoryFocus::Files,
-            };
-            self.diff_fullscreen = false;
-            self.pending_g = false;
-            if self.history_focus == HistoryFocus::Diff {
-                self.request_history_diff();
-            }
-            return true;
-        }
-        if self.history_focus == HistoryFocus::Diff {
-            return self.handle_history_diff_key(key);
-        }
-        if key.code == KeyCode::Esc {
-            if self.history_focus == HistoryFocus::Commit {
-                self.history_focus = HistoryFocus::Files;
-            } else {
-                self.history_detail = false;
-            }
-            self.pending_g = false;
-            return true;
-        }
-        if key.code == KeyCode::Char('r') {
-            return self.edit_history_message();
-        }
-        let pending_g = std::mem::take(&mut self.pending_g);
-        if self.history_focus == HistoryFocus::Commit {
-            let (height, max_scroll) = self.metrics.history_commit_viewport;
-            let old = self.history_commit_scroll;
-            let page = height.saturating_sub(1).max(1);
-            self.history_commit_scroll = match key.code {
-                KeyCode::Down | KeyCode::Char('j') => old.saturating_add(1),
-                KeyCode::Up | KeyCode::Char('k') => old.saturating_sub(1),
-                KeyCode::PageDown => old.saturating_add(page),
-                KeyCode::PageUp => old.saturating_sub(page),
-                KeyCode::Home => 0,
-                KeyCode::End | KeyCode::Char('G') => max_scroll,
-                KeyCode::Char('g') if pending_g => 0,
-                KeyCode::Char('g') => {
-                    self.pending_g = true;
-                    return true;
-                }
-                _ => return false,
-            }
-            .min(max_scroll);
-            return self.history_commit_scroll != old;
-        }
-        match key.code {
-            KeyCode::Down | KeyCode::Char('j') => self.move_history_file(MoveSelection::Down),
-            KeyCode::Up | KeyCode::Char('k') => self.move_history_file(MoveSelection::Up),
-            KeyCode::PageDown => self.move_history_file(MoveSelection::PageDown),
-            KeyCode::PageUp => self.move_history_file(MoveSelection::PageUp),
-            KeyCode::Home => self.move_history_file(MoveSelection::Top),
-            KeyCode::End | KeyCode::Char('G') => self.move_history_file(MoveSelection::End),
-            KeyCode::Char('g') if pending_g => self.move_history_file(MoveSelection::Top),
-            KeyCode::Char('g') => {
-                self.pending_g = true;
-                true
-            }
-            KeyCode::Left | KeyCode::Char('h') => self.move_history_file(MoveSelection::Left),
-            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
-                if self.history_tree.selected_file().is_some() {
-                    self.request_history_diff();
-                    self.history_focus = HistoryFocus::Diff;
-                    true
+    pub(in crate::app) fn draw_branches(&self, frame: &mut Frame, area: Rect) {
+        let [list, detail] =
+            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+                .areas(area);
+        let height = list.height.saturating_sub(2) as usize;
+        let start = viewport_start(
+            self.history.branch_selected,
+            self.history.branches.len(),
+            height,
+        );
+        let lines = self
+            .history
+            .branches
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(height)
+            .map(|(index, branch)| {
+                let kind = if branch.is_local { "local " } else { "remote" };
+                let head = if branch.is_head { '*' } else { ' ' };
+                let upstream = branch
+                    .upstream
+                    .as_ref()
+                    .map(|value| format!(" → {value}"))
+                    .unwrap_or_default();
+                let style = if index == self.history.branch_selected {
+                    Style::default().bg(Color::DarkGray).fg(Color::White)
                 } else {
-                    self.move_history_file(MoveSelection::Right)
-                }
-            }
-            _ => false,
-        }
+                    Style::default().fg(if branch.is_local {
+                        Color::White
+                    } else {
+                        Color::Blue
+                    })
+                };
+                Line::styled(format!("{head} {kind:6} {}{upstream}", branch.name), style)
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::default().title("Branches").borders(Borders::ALL)),
+            list,
+        );
+        let text = self
+            .history
+            .branches
+            .get(self.history.branch_selected)
+            .map_or_else(
+                || Text::from("No branches"),
+                |branch| {
+                    Text::from(vec![
+                        Line::from(branch.name.clone()),
+                        Line::from(format!("{}  {}", &branch.id[..8], branch.subject)),
+                        Line::from(branch.upstream.as_ref().map_or_else(
+                            || "No upstream".into(),
+                            |upstream| format!("Upstream: {upstream}"),
+                        )),
+                        Line::from(""),
+                        Line::from("Enter checkout  c create  r rename  d delete"),
+                    ])
+                },
+            );
+        frame.render_widget(
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .block(Block::default().title("Branch tip").borders(Borders::ALL)),
+            detail,
+        );
     }
 
-    pub(super) fn ensure_history_file_selected(&mut self) {
-        if self.history_tree.selected_file().is_none()
-            && let Some(path) = self
-                .history
-                .get(self.history_selected)
-                .and_then(|entry| entry.files.first())
-                .map(|file| file.path.clone())
-        {
-            self.history_tree.select_file(Path::new(&path));
-        }
-    }
-
-    pub(super) fn clear_history_diff(&mut self) {
-        if self.view == View::History || self.history_diff.is_some() {
-            self.diff = None;
-            self.diff_key = None;
-            self.syntax.clear();
-            self.emphasis.clear();
-            self.diff_selected = 0;
-            self.diff_horizontal = 0;
-            self.visual_anchor = None;
-            self.active_note = None;
-            self.pending_note_delete = false;
-        }
-        self.history_diff = None;
-        self.history_diff_request = None;
-    }
-
-    pub(super) fn draw_history(
+    pub(in crate::app) fn draw_history(
         &self,
         frame: &mut Frame,
         area: Rect,
-        render: &mut super::RenderState,
+        render: &mut crate::app::RenderState,
     ) {
-        if self.history_branches {
+        if self.history.branches_open {
             self.draw_branches(frame, area);
             return;
         }
-        if self.history_detail {
+        if self.history.detail {
             if self.diff_fullscreen {
                 self.draw_history_diff(frame, area);
             } else if area.width < 100 {
-                match self.history_focus {
+                match self.history.focus {
                     HistoryFocus::Files => self.draw_history_files(frame, area, render),
                     HistoryFocus::Diff => self.draw_history_diff(frame, area),
                     HistoryFocus::Commit => self.draw_history_commit(frame, area, render),
@@ -228,7 +192,12 @@ impl App {
         }
     }
 
-    fn draw_history_sidebar(&self, frame: &mut Frame, area: Rect, render: &mut super::RenderState) {
+    fn draw_history_sidebar(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        render: &mut crate::app::RenderState,
+    ) {
         let [commit, files] =
             Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area);
         self.draw_history_commit(frame, commit, render);
@@ -238,10 +207,11 @@ impl App {
     fn draw_history_list(&self, frame: &mut Frame, area: Rect, now: u64) {
         let height = area.height.saturating_sub(2) as usize;
         let width = area.width.saturating_sub(2) as usize;
-        let start = viewport_start(self.history_selected, self.history.len(), height);
-        let visible = height.min(self.history.len().saturating_sub(start));
+        let start = viewport_start(self.history.selected, self.history.entries.len(), height);
+        let visible = height.min(self.history.entries.len().saturating_sub(start));
         let graph_width = self
-            .history_graph
+            .history
+            .graph
             .iter()
             .skip(start)
             .take(visible)
@@ -253,6 +223,7 @@ impl App {
 
         let lines = self
             .history
+            .entries
             .iter()
             .enumerate()
             .skip(start)
@@ -260,36 +231,38 @@ impl App {
             .map(|(index, entry)| {
                 history_row(
                     entry,
-                    self.history_graph.get(index),
+                    self.history.graph.get(index),
                     graph_width,
                     width,
                     now,
-                    index == self.history_selected,
+                    index == self.history.selected,
                 )
             })
             .collect::<Vec<_>>();
-        let title = if self.history_loading {
-            format!("Commits · {} loaded · loading…", self.history.len())
-        } else if self.history_query.is_empty() {
+        let title = if self.history.page == PageLoad::Loading {
+            format!("Commits · {} loaded · loading…", self.history.entries.len())
+        } else if self.history.query.is_empty() {
             format!(
                 "Commits · {}/{}",
-                self.history_selected
+                self.history
+                    .selected
                     .saturating_add(1)
-                    .min(self.history.len()),
-                self.history.len()
+                    .min(self.history.entries.len()),
+                self.history.entries.len()
             )
         } else {
             format!(
                 "Commits · search {}/{}",
-                self.history_match
+                self.history
+                    .match_index
                     .saturating_add(1)
-                    .min(self.history_matches.len()),
-                self.history_matches.len()
+                    .min(self.history.matches.len()),
+                self.history.matches.len()
             )
         };
-        let lines = if self.history.is_empty() {
+        let lines = if self.history.entries.is_empty() {
             vec![Line::styled(
-                if self.history_loading {
+                if self.history.page == PageLoad::Loading {
                     "Loading commits…"
                 } else {
                     "No commits"
@@ -308,19 +281,21 @@ impl App {
     fn draw_history_diff(&self, frame: &mut Frame, area: Rect) {
         let current = self
             .history
-            .get(self.history_selected)
-            .zip(self.history_tree.selected_file());
-        if self.history_diff.as_ref().is_some_and(|(id, path)| {
+            .entries
+            .get(self.history.selected)
+            .zip(self.history.tree.selected_file());
+        if self.history.diff.as_ref().is_some_and(|(id, path)| {
             current.is_some_and(|(entry, file)| entry.id == *id && file.full_path_str() == path)
         }) && self.diff.is_some()
         {
             self.draw_diff(frame, area);
         } else {
-            let text = if self.history_diff_request.is_some() {
+            let text = if self.history.diff_request.is_some() {
                 "Loading commit diff…"
             } else if self
                 .history
-                .get(self.history_selected)
+                .entries
+                .get(self.history.selected)
                 .is_none_or(|entry| entry.files.is_empty())
             {
                 "This commit has no changed files"
@@ -332,21 +307,26 @@ impl App {
                     .wrap(Wrap { trim: false })
                     .block(history_block(
                         "Diff".into(),
-                        self.history_focus == HistoryFocus::Diff,
+                        self.history.focus == HistoryFocus::Diff,
                     )),
                 area,
             );
         }
     }
 
-    fn draw_history_commit(&self, frame: &mut Frame, area: Rect, render: &mut super::RenderState) {
+    fn draw_history_commit(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        render: &mut crate::app::RenderState,
+    ) {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(panel_border(
-                self.history_detail && self.history_focus == HistoryFocus::Commit,
+                self.history.detail && self.history.focus == HistoryFocus::Commit,
             ));
         let inner = block.inner(area);
-        let Some(entry) = self.history.get(self.history_selected) else {
+        let Some(entry) = self.history.entries.get(self.history.selected) else {
             frame.render_widget(
                 Paragraph::new("No commit selected").block(block.title("Commit")),
                 area,
@@ -368,7 +348,7 @@ impl App {
         let height = inner.height as usize;
         let max_scroll = layout.rows.len().saturating_sub(height);
         render.metrics.history_commit_viewport = (height, max_scroll);
-        let scroll = self.history_commit_scroll.min(max_scroll);
+        let scroll = self.history.commit_scroll.min(max_scroll);
         let title = if max_scroll > 0 {
             format!("Commit · {}/{}", scroll + 1, max_scroll + 1)
         } else {
@@ -380,19 +360,26 @@ impl App {
         );
     }
 
-    fn draw_history_files(&self, frame: &mut Frame, area: Rect, render: &mut super::RenderState) {
+    fn draw_history_files(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        render: &mut crate::app::RenderState,
+    ) {
         let height = area.height.saturating_sub(2) as usize;
         let width = area.width.saturating_sub(2) as usize;
         render.metrics.history_tree_height = Some(height);
         let visual = self
-            .history_tree
+            .history
+            .tree
             .visual_selection()
             .copied()
             .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
         let start = viewport_start(visual.index, visual.count, height);
-        let entry = self.history.get(self.history_selected);
+        let entry = self.history.entries.get(self.history.selected);
         let lines = self
-            .history_tree
+            .history
+            .tree
             .iterate(start, height)
             .map(|(item, selected)| {
                 let status = entry
@@ -417,7 +404,7 @@ impl App {
                     ),
                 };
                 let style =
-                    if selected && self.history_detail && self.history_focus == HistoryFocus::Files
+                    if selected && self.history.detail && self.history.focus == HistoryFocus::Files
                     {
                         selection_style(true)
                     } else {
@@ -434,7 +421,7 @@ impl App {
         frame.render_widget(
             Paragraph::new(lines).block(history_block(
                 title,
-                self.history_detail && self.history_focus == HistoryFocus::Files,
+                self.history.detail && self.history.focus == HistoryFocus::Files,
             )),
             area,
         );
@@ -597,9 +584,9 @@ fn lane_color(lane: usize) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::TestApp;
-    use super::super::{Completion, FileDiff, KeyModifiers};
     use super::*;
+    use crate::app::tests::TestApp;
+    use crate::app::{Completion, FileDiff, KeyCode, KeyEvent, KeyModifiers, Path, View};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn entry() -> HistoryEntry {
@@ -636,8 +623,8 @@ mod tests {
         git2::Repository::init(temp.path()).expect("repository");
         let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
         app.view = View::History;
-        app.history = vec![entry()];
-        app.history_graph = vec![HistoryGraphRow {
+        app.history.entries = vec![entry()];
+        app.history.graph = vec![HistoryGraphRow {
             cells: vec!['●'],
             lane: 0,
         }];
@@ -649,11 +636,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
         terminal
             .draw(|frame| {
-                app.draw_history(
-                    frame,
-                    frame.area(),
-                    &mut super::super::RenderState::default(),
-                );
+                app.draw_history(frame, frame.area(), &mut crate::app::RenderState::default());
             })
             .expect("draw");
         terminal
@@ -722,7 +705,7 @@ mod tests {
     #[test]
     fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
         let (_temp, mut app) = app();
-        app.history_graph.extend((0..100).map(|_| HistoryGraphRow {
+        app.history.graph.extend((0..100).map(|_| HistoryGraphRow {
             cells: vec!['│'; 99],
             lane: 0,
         }));
@@ -740,7 +723,7 @@ mod tests {
                         app.draw_history(
                             frame,
                             frame.area(),
-                            &mut super::super::RenderState::default(),
+                            &mut crate::app::RenderState::default(),
                         );
                     })
                     .unwrap();
@@ -761,11 +744,11 @@ mod tests {
                 assert_eq!(buffer[(sidebar_x, height / 2 + 1)].fg, Color::DarkGray);
             }
         }
-        app.history_graph = vec![HistoryGraphRow {
+        app.history.graph = vec![HistoryGraphRow {
             cells: vec!['●'],
             lane: 0,
         }];
-        app.history_graph.extend((0..100).map(|_| HistoryGraphRow {
+        app.history.graph.extend((0..100).map(|_| HistoryGraphRow {
             cells: vec!['│'; 99],
             lane: 0,
         }));
@@ -776,17 +759,17 @@ mod tests {
     #[test]
     fn history_details_focus_scroll_and_file_selection_survive_reentry() {
         let (_temp, mut app) = app();
-        app.history_tree.select_file(Path::new("file-20.rs"));
+        app.history.tree.select_file(Path::new("file-20.rs"));
         assert!(app.handle_history_key(key(KeyCode::Enter)));
-        assert_eq!(app.history_focus, HistoryFocus::Files);
+        assert_eq!(app.history.focus, HistoryFocus::Files);
         let rendered = render(&app, 80, 24);
         assert!(rendered.contains("file-20.rs"));
         assert!(!rendered.contains("Author:"));
         assert!(app.handle_history_key(key(KeyCode::Tab)));
-        assert_eq!(app.history_focus, HistoryFocus::Diff);
+        assert_eq!(app.history.focus, HistoryFocus::Diff);
         assert!(app.handle_history_key(key(KeyCode::Tab)));
-        assert_eq!(app.history_focus, HistoryFocus::Commit);
-        let mut rendered = super::super::RenderState::default();
+        assert_eq!(app.history.focus, HistoryFocus::Commit);
+        let mut rendered = crate::app::RenderState::default();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal
@@ -794,58 +777,58 @@ mod tests {
             .unwrap();
         app.metrics = rendered.metrics;
         assert!(app.handle_history_key(key(KeyCode::PageDown)));
-        let scroll = app.history_commit_scroll;
+        let scroll = app.history.commit_scroll;
         assert!(scroll > 0);
         assert!(app.handle_history_key(key(KeyCode::Esc)));
-        assert_eq!(app.history_focus, HistoryFocus::Files);
+        assert_eq!(app.history.focus, HistoryFocus::Files);
         assert!(app.handle_history_key(key(KeyCode::Esc)));
-        assert!(!app.history_detail);
+        assert!(!app.history.detail);
         assert!(app.handle_history_key(key(KeyCode::Char('l'))));
         assert_eq!(
-            app.history_tree.selected_file().unwrap().full_path_str(),
+            app.history.tree.selected_file().unwrap().full_path_str(),
             "file-20.rs"
         );
-        assert_eq!(app.history_commit_scroll, scroll);
+        assert_eq!(app.history.commit_scroll, scroll);
         assert!(app.handle_history_key(key(KeyCode::BackTab)));
-        assert_eq!(app.history_focus, HistoryFocus::Commit);
+        assert_eq!(app.history.focus, HistoryFocus::Commit);
         for width in [80, 120, 160, 80] {
             render(&app, width, 24);
-            assert_eq!(app.history_commit_scroll, scroll);
+            assert_eq!(app.history.commit_scroll, scroll);
             assert_eq!(
-                app.history_tree.selected_file().unwrap().full_path_str(),
+                app.history.tree.selected_file().unwrap().full_path_str(),
                 "file-20.rs"
             );
         }
         assert!(app.handle_history_key(key(KeyCode::BackTab)));
-        assert_eq!(app.history_focus, HistoryFocus::Diff);
+        assert_eq!(app.history.focus, HistoryFocus::Diff);
         app.diff_fullscreen = true;
         assert!(app.handle_history_key(key(KeyCode::Esc)));
         assert!(!app.diff_fullscreen);
-        assert_eq!(app.history_focus, HistoryFocus::Diff);
+        assert_eq!(app.history.focus, HistoryFocus::Diff);
     }
 
     #[test]
     fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         let (_temp, mut app) = app();
-        app.history_detail = true;
+        app.history.detail = true;
         assert!(app.request_history_diff());
-        let request = app.history_diff_request.clone().unwrap();
+        let request = app.history.diff_request.clone().unwrap();
         app.complete(Completion::HistoryDiff {
             generation: request.0,
             id: request.1.clone(),
             path: request.2.clone(),
             result: Ok(FileDiff::default()),
         });
-        assert!(app.history_diff.is_some());
+        assert!(app.history.diff.is_some());
         app.diff_selected = 17;
         app.diff_horizontal = 9;
         assert!(app.request_history_diff());
         assert_eq!(app.diff_selected, 17);
         assert_eq!(app.diff_horizontal, 9);
-        assert!(app.history_diff_request.is_none());
-        app.history_tree.select_file(Path::new("file-01.rs"));
+        assert!(app.history.diff_request.is_none());
+        app.history.tree.select_file(Path::new("file-01.rs"));
         assert!(app.request_history_diff());
-        assert!(app.history_diff.is_none());
+        assert!(app.history.diff.is_none());
         assert!(app.diff.is_none());
         assert_eq!(app.diff_selected, 0);
         app.complete(Completion::HistoryDiff {
@@ -855,7 +838,7 @@ mod tests {
             result: Ok(FileDiff::default()),
         });
         assert!(app.diff.is_none());
-        assert_eq!(app.history_diff_request.as_ref().unwrap().2, "file-01.rs");
+        assert_eq!(app.history.diff_request.as_ref().unwrap().2, "file-01.rs");
         assert!(render(&app, 120, 32).contains("Loading commit diff"));
     }
 
@@ -878,10 +861,10 @@ mod tests {
     #[test]
     fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
         let (_temp, mut app) = app();
-        app.history[0].message = "Long commit body with useful context\n".repeat(10_000);
-        app.history_detail = true;
-        app.history_focus = HistoryFocus::Commit;
-        let mut rendered = super::super::RenderState::default();
+        app.history.entries[0].message = "Long commit body with useful context\n".repeat(10_000);
+        app.history.detail = true;
+        app.history.focus = HistoryFocus::Commit;
+        let mut rendered = crate::app::RenderState::default();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal
@@ -901,7 +884,7 @@ mod tests {
         let cached = &rendered.history_commit_layout;
         let layout = cached.as_ref().unwrap();
         assert_eq!(layout.rows.as_ptr(), pointer);
-        let visible = layout.visible_lines(app.history_commit_scroll, 22);
+        let visible = layout.visible_lines(app.history.commit_scroll, 22);
         assert_eq!(visible.len(), 22);
         assert!(visible.iter().all(|line| line.width() <= 78));
     }

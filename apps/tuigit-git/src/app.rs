@@ -32,17 +32,19 @@ use crate::{
     watcher::{RefreshScope, RepositoryEvent},
 };
 
-#[path = "app/files/ui.rs"]
+#[path = "app/files/mod.rs"]
 mod files_ui;
-#[path = "app/history/ui.rs"]
+#[path = "app/history/mod.rs"]
 mod history_ui;
-#[path = "app/notes/ui.rs"]
-mod note_ui;
-use note_ui::{DiffProjection, NoteAction, NoteChooser};
-#[path = "app/chrome.rs"]
+use history_ui::PageLoad;
+mod notes;
+use notes::{DiffProjection, NoteChooser, NoteEditor};
 mod chrome;
-#[path = "app/review/selection.rs"]
+mod operations;
+#[path = "app/review/mod.rs"]
 mod selection;
+mod status;
+mod view;
 
 const OPERATION_OUTPUT_LIMIT: usize = 1024 * 1024;
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -97,8 +99,9 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Focus {
+    #[default]
     Unstaged,
     Staged,
     Diff,
@@ -115,8 +118,9 @@ struct CommitEditor {
     message: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum HistoryFocus {
+    #[default]
     Files,
     Diff,
     Commit,
@@ -133,17 +137,6 @@ enum ConfirmAction {
     AbortRevert,
     PrepareRevert(String),
     CreateBranch { name: String, target: String },
-}
-
-struct NoteEditor {
-    id: Option<u64>,
-    target: Target,
-    anchor: Option<Anchor>,
-    text: String,
-    cursor: usize,
-    original: String,
-    error: Option<String>,
-    discard_confirmation: bool,
 }
 
 #[derive(Clone)]
@@ -272,6 +265,8 @@ pub(crate) struct RenderState {
     reason = "Independent selectors and modal switches do not encode one lifecycle"
 )]
 pub struct App {
+    status: status::StatusState,
+    history: history_ui::HistoryState,
     root: PathBuf,
     clipboard: String,
     external_editor: Option<String>,
@@ -286,40 +281,9 @@ pub struct App {
     last_fallback_refresh: Instant,
     pending_refresh: RefreshScope,
     status_refresh_in_flight: bool,
-    unstaged: Vec<StatusItem>,
-    staged: Vec<StatusItem>,
-    unstaged_tree: FileTree,
-    staged_tree: FileTree,
-    history: Vec<HistoryEntry>,
-    history_graph: Vec<HistoryGraphRow>,
-    history_selected: usize,
-    history_reword_index: Option<usize>,
-    history_loading: bool,
-    history_generation: Option<u64>,
-    history_cursor: Option<HistoryCursor>,
-    history_exhausted: bool,
-    history_restore: Option<String>,
-    history_lanes: history_graph::Graph,
-    history_tree: FileTree,
-    history_detail: bool,
-    history_focus: HistoryFocus,
-    history_diff: Option<(String, String)>,
-    history_diff_request: Option<(u64, String, String)>,
-    history_detail_id: Option<String>,
-    history_commit_scroll: usize,
     metrics: RenderMetrics,
-    history_branches: bool,
-    branches: Vec<BranchEntry>,
-    branch_selected: usize,
-    history_input: Option<HistoryInput>,
-    history_query: String,
-    branch_query: String,
-    history_matches: Vec<String>,
-    history_match: usize,
-    history_actions: Option<(Vec<HistoryAction>, usize)>,
     diff_selected: usize,
     diff_horizontal: u16,
-    focus: Focus,
     diff_staged: bool,
     diff_key: Option<DiffKey>,
     diff: Option<FileDiff>,
@@ -365,6 +329,8 @@ impl App {
             view,
             status_pane_percent: status_pane_percent.clamp(20, 45),
             quit: false,
+            history: history_ui::HistoryState::default(),
+            status: status::StatusState::default(),
             effects: Vec::new(),
             repository_slots: 0,
             now,
@@ -372,40 +338,9 @@ impl App {
             last_fallback_refresh: now,
             pending_refresh: RefreshScope::None,
             status_refresh_in_flight: false,
-            unstaged: Vec::new(),
-            staged: Vec::new(),
-            unstaged_tree: FileTree::default(),
-            staged_tree: FileTree::default(),
-            history: Vec::new(),
-            history_graph: Vec::new(),
-            history_selected: 0,
-            history_reword_index: None,
-            history_loading: false,
-            history_generation: None,
-            history_cursor: None,
-            history_exhausted: false,
-            history_restore: None,
-            history_lanes: history_graph::Graph::default(),
-            history_tree: FileTree::default(),
-            history_detail: false,
-            history_focus: HistoryFocus::Files,
-            history_diff: None,
-            history_diff_request: None,
-            history_detail_id: None,
-            history_commit_scroll: 0,
             metrics: RenderMetrics::default(),
-            history_branches: false,
-            branches: Vec::new(),
-            branch_selected: 0,
-            history_input: None,
-            history_query: String::new(),
-            branch_query: String::new(),
-            history_matches: Vec::new(),
-            history_match: 0,
-            history_actions: None,
             diff_selected: 0,
             diff_horizontal: 0,
-            focus: Focus::Unstaged,
             diff_staged: false,
             diff_key: None,
             diff: None,
@@ -443,10 +378,10 @@ impl App {
     ) -> Update {
         self.now = now;
         self.metrics = metrics;
-        self.history_tree.window_height = metrics.history_tree_height;
+        self.history.tree.window_height = metrics.history_tree_height;
         self.files.tree.window_height = metrics.files_tree_height;
-        self.unstaged_tree.window_height = metrics.unstaged_height;
-        self.staged_tree.window_height = metrics.staged_height;
+        self.status.unstaged_tree.window_height = metrics.unstaged_height;
+        self.status.staged_tree.window_height = metrics.staged_height;
         self.repository_slots = repository_slots;
         let changed = match message {
             Message::Start => {
@@ -527,11 +462,12 @@ impl App {
                     .map(|item| Path::new(&item.path))
                     .collect::<Vec<_>>();
                 let tree_result = self
+                    .status
                     .unstaged_tree
                     .update(&unstaged_paths)
-                    .and_then(|()| self.staged_tree.update(&staged_paths));
-                self.unstaged = unstaged;
-                self.staged = staged;
+                    .and_then(|()| self.status.staged_tree.update(&staged_paths));
+                self.status.unstaged = unstaged;
+                self.status.staged = staged;
                 self.busy = false;
                 self.status_refresh_in_flight = false;
                 if let Err(error) = tree_result {
@@ -539,13 +475,13 @@ impl App {
                 }
                 match self.view {
                     View::Status => self.request_selected_diff(),
-                    View::History if self.history_detail => {
+                    View::History if self.history.detail => {
                         self.request_history_diff();
                     }
                     _ => {}
                 }
                 self.flush_external_refresh();
-                if self.view == View::History && self.history_generation != Some(self.generation) {
+                if self.view == View::History && self.history.generation != Some(self.generation) {
                     self.request_history();
                 }
             }
@@ -554,11 +490,11 @@ impl App {
                 cursor,
                 page,
             } if generation == self.generation
-                && self.history_generation == Some(generation)
-                && self.history_loading
-                && cursor == self.history_cursor =>
+                && self.history.generation == Some(generation)
+                && self.history.page == PageLoad::Loading
+                && cursor == self.history.cursor =>
             {
-                self.history_loading = false;
+                self.history.page = PageLoad::Idle;
                 match page {
                     Ok(page) => self.append_history_page(cursor, page),
                     Err(error) => self.message = Some(crate::repository::error_message(&error)),
@@ -568,10 +504,10 @@ impl App {
                 generation,
                 query,
                 ids,
-            } if generation == self.generation && query == self.history_query => match ids {
+            } if generation == self.generation && query == self.history.query => match ids {
                 Ok(ids) => {
-                    self.history_matches = ids;
-                    self.history_match = 0;
+                    self.history.matches = ids;
+                    self.history.match_index = 0;
                     self.select_history_match();
                 }
                 Err(error) => self.message = Some(crate::repository::error_message(&error)),
@@ -582,18 +518,20 @@ impl App {
             } if generation == self.generation => match entries {
                 Ok(entries) => {
                     let selected = self
+                        .history
                         .branches
-                        .get(self.branch_selected)
+                        .get(self.history.branch_selected)
                         .map(|branch| branch.reference.clone());
-                    self.branches = entries;
-                    self.branch_selected = selected
+                    self.history.branches = entries;
+                    self.history.branch_selected = selected
                         .and_then(|reference| {
-                            self.branches
+                            self.history
+                                .branches
                                 .iter()
                                 .position(|branch| branch.reference == reference)
                         })
                         .unwrap_or(0)
-                        .min(self.branches.len().saturating_sub(1));
+                        .min(self.history.branches.len().saturating_sub(1));
                 }
                 Err(error) => self.message = Some(crate::repository::error_message(&error)),
             },
@@ -627,20 +565,22 @@ impl App {
                 path,
                 result,
             } => {
-                let requested = self.history_diff_request.as_ref()
+                let requested = self.history.diff_request.as_ref()
                     == Some(&(generation, id.clone(), path.clone()));
                 if requested {
-                    self.history_diff_request = None;
+                    self.history.diff_request = None;
                 }
                 if requested
                     && self.view == View::History
                     && generation == self.generation
                     && self
                         .history
-                        .get(self.history_selected)
+                        .entries
+                        .get(self.history.selected)
                         .is_some_and(|entry| entry.id == id)
                     && self
-                        .history_tree
+                        .history
+                        .tree
                         .selected_file()
                         .is_some_and(|file| file.full_path_str() == path)
                 {
@@ -660,10 +600,10 @@ impl App {
                                 path: format!("{id}:{path}"),
                                 staged: false,
                             });
-                            self.history_diff = Some((id, path));
+                            self.history.diff = Some((id, path));
                         }
                         Err(error) => {
-                            self.history_diff = None;
+                            self.history.diff = None;
                             self.diff = None;
                             self.diff_key = None;
                             self.message = Some(crate::repository::error_message(&error));
@@ -680,7 +620,7 @@ impl App {
                     && generation == self.generation
                     && self.selected_key().as_ref() == Some(&key)
                 {
-                    self.history_diff = None;
+                    self.history.diff = None;
                     self.diff_key = Some(key.clone());
                     self.emphasis = prepare_emphasis(&diff);
                     self.diff_max_width = diff
@@ -732,7 +672,8 @@ impl App {
                 } if self.view == View::History
                     && generation == self.generation
                     && self
-                        .history_diff
+                        .history
+                        .diff
                         .as_ref()
                         .is_some_and(|current| current.0 == id && current.1 == path) =>
                 {
@@ -819,8 +760,8 @@ impl App {
                     && let Some(id) = reworded
                 {
                     self.review.mark_commit_stale(&id);
-                    self.history_restore = None;
-                    self.history_reword_index = Some(self.history_selected);
+                    self.history.restore = None;
+                    self.history.reword_index = Some(self.history.selected);
                 }
                 self.message = result.err().as_ref().map(crate::repository::error_message);
                 self.refresh();
@@ -880,10 +821,10 @@ impl App {
         if self.note_chooser.is_some() {
             return self.handle_note_chooser_key(key);
         }
-        if self.history_input.is_some() {
+        if self.history.input.is_some() {
             return self.handle_history_input_key(key);
         }
-        if self.history_actions.is_some() {
+        if self.history.actions.is_some() {
             return self.handle_history_action_key(key);
         }
         if self.note_editor.is_some() {
@@ -984,8 +925,8 @@ impl App {
                 }
             }
             if view == View::History
-                && (self.history_generation != Some(self.generation)
-                    || (self.history.is_empty() && !self.history_loading))
+                && (self.history.generation != Some(self.generation)
+                    || (self.history.entries.is_empty() && self.history.page != PageLoad::Loading))
             {
                 self.request_history();
             }
@@ -1002,31 +943,31 @@ impl App {
         }
         let handled = match key.code {
             KeyCode::Char('w') => {
-                self.focus = match self.focus {
+                self.status.focus = match self.status.focus {
                     Focus::Unstaged => Focus::Staged,
                     Focus::Staged | Focus::Diff => Focus::Unstaged,
                 };
                 self.request_selected_diff();
                 true
             }
-            KeyCode::Char('h') if self.focus != Focus::Diff => self.move_tree_left(),
-            KeyCode::Char('l') if self.focus != Focus::Diff => {
+            KeyCode::Char('h') if self.status.focus != Focus::Diff => self.move_tree_left(),
+            KeyCode::Char('l') if self.status.focus != Focus::Diff => {
                 if self.move_tree_right() {
                     true
                 } else {
-                    self.enter_diff(self.focus == Focus::Staged)
+                    self.enter_diff(self.status.focus == Focus::Staged)
                 }
             }
-            KeyCode::Char('h') if self.focus == Focus::Diff => {
+            KeyCode::Char('h') if self.status.focus == Focus::Diff => {
                 let old = self.diff_horizontal;
                 self.diff_horizontal = self.diff_horizontal.saturating_sub(4);
                 old != self.diff_horizontal
             }
-            KeyCode::Char('l') if self.focus == Focus::Diff && !self.diff_fullscreen => {
+            KeyCode::Char('l') if self.status.focus == Focus::Diff && !self.diff_fullscreen => {
                 self.diff_fullscreen = true;
                 true
             }
-            KeyCode::Char('l') if self.focus == Focus::Diff => {
+            KeyCode::Char('l') if self.status.focus == Focus::Diff => {
                 let old = self.diff_horizontal;
                 self.diff_horizontal = self
                     .diff_horizontal
@@ -1034,28 +975,28 @@ impl App {
                     .min(u16::try_from(self.diff_max_width).unwrap_or(u16::MAX));
                 old != self.diff_horizontal
             }
-            KeyCode::Tab => match self.focus {
+            KeyCode::Tab => match self.status.focus {
                 Focus::Staged => self.enter_diff(true),
                 Focus::Unstaged => {
-                    self.focus = Focus::Staged;
+                    self.status.focus = Focus::Staged;
                     self.request_selected_diff();
                     true
                 }
                 Focus::Diff => {
-                    self.focus = Focus::Unstaged;
+                    self.status.focus = Focus::Unstaged;
                     self.request_selected_diff();
                     true
                 }
             },
-            KeyCode::BackTab => match self.focus {
+            KeyCode::BackTab => match self.status.focus {
                 Focus::Unstaged => self.enter_diff(false),
                 Focus::Staged => {
-                    self.focus = Focus::Unstaged;
+                    self.status.focus = Focus::Unstaged;
                     self.request_selected_diff();
                     true
                 }
                 Focus::Diff => {
-                    self.focus = Focus::Staged;
+                    self.status.focus = Focus::Staged;
                     self.request_selected_diff();
                     true
                 }
@@ -1083,7 +1024,7 @@ impl App {
             KeyCode::Char('n') => self.open_note(false),
             KeyCode::Char('N') => self.open_note(true),
             KeyCode::Char('C') => self.open_file_note(),
-            KeyCode::Char('v') if self.focus == Focus::Diff => {
+            KeyCode::Char('v') if self.status.focus == Focus::Diff => {
                 self.visual_anchor = self.visual_anchor.xor(Some(self.diff_selected));
                 true
             }
@@ -1096,7 +1037,7 @@ impl App {
             KeyCode::Char('y') => self.copy_review(),
             KeyCode::Enter => self.stage_selected(),
             KeyCode::Char('r') => self.confirm_revert(),
-            KeyCode::Char('c') if self.focus == Focus::Staged => self.prepare_commit(false),
+            KeyCode::Char('c') if self.status.focus == Focus::Staged => self.prepare_commit(false),
             KeyCode::Char('a') => self.stage_all(),
             KeyCode::Char('f') => self.start_operation(OperationKind::Fetch),
             KeyCode::Char('p') => self.start_operation(OperationKind::Push),
@@ -1109,9 +1050,9 @@ impl App {
                 operation.scroll = operation.scroll.saturating_add(1);
                 true
             }),
-            KeyCode::Esc if self.focus == Focus::Diff => {
+            KeyCode::Esc if self.status.focus == Focus::Diff => {
                 self.diff_fullscreen = false;
-                self.focus = if self.diff_staged {
+                self.status.focus = if self.diff_staged {
                     Focus::Staged
                 } else {
                     Focus::Unstaged
@@ -1138,148 +1079,6 @@ impl App {
         handled
     }
 
-    fn handle_history_key(&mut self, key: KeyEvent) -> bool {
-        if self.history_branches {
-            return self.handle_branch_key(key);
-        }
-        if self.history_detail {
-            return self.handle_history_detail_key(key);
-        }
-        if matches!(key.code, KeyCode::Enter | KeyCode::Char('l')) && !self.history.is_empty() {
-            self.history_detail = true;
-            self.history_focus = HistoryFocus::Files;
-            self.diff_fullscreen = false;
-            self.pending_g = false;
-            self.request_history_diff();
-            return true;
-        }
-        let old = self.history_selected;
-        match key.code {
-            KeyCode::Char('b') => {
-                self.history_branches = true;
-                self.request_branches();
-                return true;
-            }
-            KeyCode::Char('/') => {
-                self.history_input = Some(HistoryInput {
-                    title: "Search history",
-                    value: self.history_query.clone(),
-                    kind: HistoryInputKind::Search,
-                });
-                return true;
-            }
-            KeyCode::Char('n') => return self.move_history_match(1),
-            KeyCode::Char('N') => return self.move_history_match(-1),
-            KeyCode::Esc if !self.history_query.is_empty() => {
-                self.history_query.clear();
-                self.history_matches.clear();
-                self.history_match = 0;
-                return true;
-            }
-            KeyCode::Char('a') => {
-                self.history_actions = Some((
-                    vec![
-                        HistoryAction::Reword,
-                        HistoryAction::Revert,
-                        HistoryAction::Undo,
-                        HistoryAction::Uncommit,
-                        HistoryAction::SoftReset,
-                        HistoryAction::MixedReset,
-                    ],
-                    0,
-                ));
-                return true;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.history_selected = self
-                    .history_selected
-                    .saturating_add(1)
-                    .min(self.history.len().saturating_sub(1));
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.history_selected = self.history_selected.saturating_sub(1);
-            }
-            KeyCode::PageDown => {
-                self.history_selected = self
-                    .history_selected
-                    .saturating_add(10)
-                    .min(self.history.len().saturating_sub(1));
-            }
-            KeyCode::PageUp => self.history_selected = self.history_selected.saturating_sub(10),
-            KeyCode::Char('G') => self.history_selected = self.history.len().saturating_sub(1),
-            KeyCode::Char('g') if self.pending_g => {
-                self.history_selected = 0;
-                self.pending_g = false;
-            }
-            KeyCode::Char('g') => {
-                self.pending_g = true;
-                return true;
-            }
-            KeyCode::Char('r') => return self.edit_history_message(),
-            _ => {
-                self.pending_g = false;
-                return false;
-            }
-        }
-        if key.code != KeyCode::Char('g') {
-            self.pending_g = false;
-        }
-        let changed = old != self.history_selected;
-        if changed {
-            self.sync_history_tree();
-            self.history_restore = if self.history_loading && self.history_cursor.is_none() {
-                self.history
-                    .get(self.history_selected)
-                    .map(|entry| entry.id.clone())
-            } else {
-                None
-            };
-            self.history_reword_index = None;
-        }
-        if self.history_selected.saturating_add(40) >= self.history.len() {
-            self.request_history();
-        }
-        changed
-    }
-
-    fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Esc => {
-                if self.diff_fullscreen {
-                    self.diff_fullscreen = false;
-                } else {
-                    self.history_focus = HistoryFocus::Files;
-                }
-                true
-            }
-            KeyCode::Char('l') => {
-                self.diff_fullscreen = true;
-                true
-            }
-            KeyCode::Char('o') => self.open_selected_file(),
-            KeyCode::Char('r') => self.edit_history_message(),
-            KeyCode::Down | KeyCode::Char('j') => self.move_diff_selection(1),
-            KeyCode::Up | KeyCode::Char('k') => self.move_diff_selection(-1),
-            KeyCode::PageDown => self.move_diff_selection(10),
-            KeyCode::PageUp => self.move_diff_selection(-10),
-            KeyCode::Char('n') => self.open_note(false),
-            KeyCode::Char('N') => self.open_note(true),
-            KeyCode::Char('C') => self.open_file_note(),
-            KeyCode::Char('v') => {
-                self.visual_anchor = self.visual_anchor.xor(Some(self.diff_selected));
-                true
-            }
-            KeyCode::Char('e') => self.edit_selected_note(),
-            KeyCode::Char('E') => self.edit_note_externally(),
-            KeyCode::Char('u') => {
-                self.review.undo();
-                true
-            }
-            KeyCode::Char('y') => self.copy_review(),
-            _ => false,
-        }
-    }
-
     fn move_diff_selection(&mut self, amount: isize) -> bool {
         let old = self.diff_selected;
         self.diff_selected = self
@@ -1287,378 +1086,6 @@ impl App {
             .saturating_add_signed(amount)
             .min(self.diff_len().saturating_sub(1));
         old != self.diff_selected
-    }
-
-    fn handle_branch_key(&mut self, key: KeyEvent) -> bool {
-        let len = self.branches.len();
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('b') => self.history_branches = false,
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.branch_selected = self
-                    .branch_selected
-                    .saturating_add(1)
-                    .min(len.saturating_sub(1));
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.branch_selected = self.branch_selected.saturating_sub(1);
-            }
-            KeyCode::Char('/') => {
-                self.history_input = Some(HistoryInput {
-                    title: "Search branches",
-                    value: String::new(),
-                    kind: HistoryInputKind::BranchSearch,
-                });
-            }
-            KeyCode::Char('n') => return self.move_branch_match(1),
-            KeyCode::Char('N') => return self.move_branch_match(-1),
-            KeyCode::Enter => {
-                let Some(branch) = self.branches.get(self.branch_selected) else {
-                    return false;
-                };
-                if branch.is_local {
-                    self.send_mutation(Mutation::CheckoutBranch {
-                        name: branch.name.clone(),
-                    });
-                } else {
-                    let name = branch
-                        .name
-                        .split_once('/')
-                        .map_or(branch.name.as_str(), |(_, name)| name)
-                        .to_owned();
-                    self.confirmation = Some(Confirmation {
-                        title: "Track remote branch",
-                        prompt: format!("Create and check out local branch {name}?"),
-                        action: ConfirmAction::Mutation(Mutation::CreateBranch {
-                            name,
-                            target: branch.id.clone(),
-                            checkout: true,
-                            upstream: Some(branch.reference.clone()),
-                        }),
-                    });
-                }
-            }
-            KeyCode::Char('c') => {
-                let Some(target) = self
-                    .history
-                    .get(self.history_selected)
-                    .map(|entry| entry.id.clone())
-                else {
-                    return false;
-                };
-                self.history_input = Some(HistoryInput {
-                    title: "Create branch",
-                    value: String::new(),
-                    kind: HistoryInputKind::CreateBranch { target },
-                });
-            }
-            KeyCode::Char('r') => {
-                let Some(branch) = self
-                    .branches
-                    .get(self.branch_selected)
-                    .filter(|branch| branch.is_local)
-                else {
-                    return false;
-                };
-                self.history_input = Some(HistoryInput {
-                    title: "Rename branch",
-                    value: branch.name.clone(),
-                    kind: HistoryInputKind::RenameBranch {
-                        reference: branch.reference.clone(),
-                    },
-                });
-            }
-            KeyCode::Char('d') => {
-                let Some(branch) = self
-                    .branches
-                    .get(self.branch_selected)
-                    .filter(|branch| branch.is_local && !branch.is_head)
-                else {
-                    return false;
-                };
-                self.confirmation = Some(Confirmation {
-                    title: "Delete branch",
-                    prompt: format!(
-                        "Delete {} at {}? Recover with: git branch {} {}",
-                        branch.name,
-                        &branch.id[..8],
-                        branch.name,
-                        branch.id
-                    ),
-                    action: ConfirmAction::Mutation(Mutation::DeleteBranch {
-                        reference: branch.reference.clone(),
-                    }),
-                });
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn handle_history_input_key(&mut self, key: KeyEvent) -> bool {
-        if key.code == KeyCode::Esc {
-            self.history_input = None;
-            return true;
-        }
-        if key.code == KeyCode::Enter {
-            let input = self
-                .history_input
-                .take()
-                .expect("history input checked above");
-            let value = input.value.trim().to_owned();
-            match input.kind {
-                HistoryInputKind::Search => self.update_history_search(value),
-                HistoryInputKind::BranchSearch => {
-                    self.branch_query.clone_from(&value);
-                    self.select_branch_query(&value);
-                }
-                HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
-                    self.confirmation = Some(Confirmation {
-                        title: "Create branch",
-                        prompt: format!("Create {value} at {} and check it out?", &target[..8]),
-                        action: ConfirmAction::CreateBranch {
-                            name: value,
-                            target,
-                        },
-                    });
-                }
-                HistoryInputKind::RenameBranch { reference } if !value.is_empty() => self
-                    .send_mutation(Mutation::RenameBranch {
-                        reference,
-                        name: value,
-                    }),
-                _ => {}
-            }
-            return true;
-        }
-        let mut changed = false;
-        if let Some(input) = &mut self.history_input {
-            match key.code {
-                KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    input.value.push(character);
-                    changed = true;
-                }
-                KeyCode::Backspace => {
-                    input.value.pop();
-                    changed = true;
-                }
-                _ => return false,
-            }
-        }
-        if changed {
-            let input = self
-                .history_input
-                .as_ref()
-                .expect("history input checked above");
-            let kind = input.kind.clone();
-            let value = input.value.clone();
-            match kind {
-                HistoryInputKind::Search => self.update_history_search(value),
-                HistoryInputKind::BranchSearch => {
-                    self.branch_query.clone_from(&value);
-                    self.select_branch_query(&value);
-                }
-                _ => {}
-            }
-        }
-        true
-    }
-
-    fn update_history_search(&mut self, query: String) {
-        self.history_query.clone_from(&query);
-        if query.is_empty() {
-            self.history_matches.clear();
-            self.history_match = 0;
-        } else if self
-            .queue_repository(Command::HistorySearch {
-                generation: self.generation,
-                query,
-            })
-            .is_err()
-        {
-            self.message = Some("repository operation queue is full".into());
-        }
-    }
-
-    fn select_history_match(&mut self) {
-        let Some(id) = self.history_matches.get(self.history_match) else {
-            return;
-        };
-        if let Some(index) = self.history.iter().position(|entry| &entry.id == id) {
-            self.history_restore = None;
-            self.history_reword_index = None;
-            if self.history_selected != index {
-                self.history_selected = index;
-                self.sync_history_tree();
-            }
-        } else {
-            self.request_history();
-        }
-    }
-
-    fn move_history_match(&mut self, amount: isize) -> bool {
-        if self.history_matches.is_empty() {
-            return false;
-        }
-        self.history_match = self
-            .history_match
-            .saturating_add_signed(amount)
-            .min(self.history_matches.len() - 1);
-        self.select_history_match();
-        true
-    }
-
-    fn select_branch_query(&mut self, query: &str) {
-        if query.is_empty() {
-            return;
-        }
-        if let Some(index) = self
-            .branches
-            .iter()
-            .position(|branch| branch.name.to_lowercase().contains(&query.to_lowercase()))
-        {
-            self.branch_selected = index;
-        }
-    }
-
-    fn move_branch_match(&mut self, amount: isize) -> bool {
-        let query = self.branch_query.as_str();
-        if query.is_empty() || self.branches.is_empty() {
-            return false;
-        }
-        let matches = self
-            .branches
-            .iter()
-            .enumerate()
-            .filter_map(|(index, branch)| {
-                branch
-                    .name
-                    .to_lowercase()
-                    .contains(&query.to_lowercase())
-                    .then_some(index)
-            })
-            .collect::<Vec<_>>();
-        let Some(position) = matches
-            .iter()
-            .position(|index| *index == self.branch_selected)
-        else {
-            return false;
-        };
-        self.branch_selected = matches[position
-            .saturating_add_signed(amount)
-            .min(matches.len().saturating_sub(1))];
-        true
-    }
-
-    fn handle_history_action_key(&mut self, key: KeyEvent) -> bool {
-        let Some((actions, selected)) = &mut self.history_actions else {
-            return false;
-        };
-        match key.code {
-            KeyCode::Esc => {
-                self.history_actions = None;
-                return true;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                *selected = selected
-                    .saturating_add(1)
-                    .min(actions.len().saturating_sub(1));
-            }
-            KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-            KeyCode::Enter => {
-                let action = actions[*selected];
-                self.history_actions = None;
-                return self.run_history_action(action);
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn run_history_action(&mut self, action: HistoryAction) -> bool {
-        let Some(entry) = self.history.get(self.history_selected).cloned() else {
-            return false;
-        };
-        if matches!(action, HistoryAction::Reword) {
-            return self.edit_history_message();
-        }
-        if matches!(action, HistoryAction::Revert) {
-            self.confirmation = Some(Confirmation {
-                title: "Revert commit",
-                prompt: format!(
-                    "Create a commit reverting {} {}?",
-                    &entry.id[..8],
-                    entry.subject
-                ),
-                action: ConfirmAction::PrepareRevert(entry.id.clone()),
-            });
-            return true;
-        }
-        let target = match action {
-            HistoryAction::Undo | HistoryAction::Uncommit => self
-                .branches
-                .iter()
-                .find(|branch| branch.is_head)
-                .and_then(|branch| self.history.iter().find(|entry| entry.id == branch.id))
-                .and_then(|entry| entry.parents.first())
-                .cloned(),
-            HistoryAction::SoftReset | HistoryAction::MixedReset => Some(entry.id.clone()),
-            _ => None,
-        };
-        let Some(target) = target else {
-            self.request_branches();
-            self.message =
-                Some("current branch parent is unavailable; refresh and try again".into());
-            return true;
-        };
-        let soft = matches!(action, HistoryAction::Undo | HistoryAction::SoftReset);
-        let label = if soft {
-            "Keep changes staged"
-        } else {
-            "Keep changes unstaged"
-        };
-        self.confirmation = Some(Confirmation {
-            title: "Reset branch",
-            prompt: format!(
-                "Reset the current branch to {}? {label}; working files are preserved.",
-                &target[..8]
-            ),
-            action: ConfirmAction::Mutation(Mutation::Reset { target, soft }),
-        });
-        true
-    }
-
-    fn request_branches(&mut self) {
-        if self
-            .queue_repository(Command::Branches {
-                generation: self.generation,
-            })
-            .is_err()
-        {
-            self.message = Some("repository operation queue is full".into());
-        }
-    }
-
-    fn edit_history_message(&mut self) -> bool {
-        let Some(entry) = self.history.get(self.history_selected) else {
-            return false;
-        };
-        if entry.parents.len() > 1 {
-            self.message = Some("git history cannot reword merge commits".into());
-            return true;
-        }
-        let Some(command) = self.external_editor.clone() else {
-            self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
-            return true;
-        };
-        self.effects.push(Effect::EditText {
-            command,
-            text: entry.message.clone(),
-            target: EditTarget::Commit {
-                id: entry.id.clone(),
-                previous_message: entry.message.clone(),
-            },
-        });
-        true
     }
 
     fn complete_external(&mut self, reply: ExternalReply) {
@@ -1731,280 +1158,6 @@ impl App {
         }
     }
 
-    fn move_history_file(&mut self, direction: MoveSelection) -> bool {
-        let changed = self.history_tree.move_selection(direction);
-        if changed {
-            self.request_history_diff();
-        }
-        changed
-    }
-
-    fn request_history_diff(&mut self) -> bool {
-        let Some(id) = self
-            .history
-            .get(self.history_selected)
-            .map(|entry| entry.id.clone())
-        else {
-            self.clear_history_diff();
-            return false;
-        };
-        let Some(path) = self
-            .history_tree
-            .selected_file()
-            .map(|file| file.full_path_str().to_owned())
-        else {
-            self.clear_history_diff();
-            return false;
-        };
-        if self.history_diff.as_ref() == Some(&(id.clone(), path.clone())) && self.diff.is_some() {
-            return true;
-        }
-        let request = (self.generation, id.clone(), path.clone());
-        if self.history_diff_request.as_ref() == Some(&request) {
-            return true;
-        }
-        self.clear_history_diff();
-        if self
-            .queue_repository(Command::HistoryDiff {
-                generation: self.generation,
-                id,
-                path,
-            })
-            .is_ok()
-        {
-            self.history_diff_request = Some(request);
-            true
-        } else {
-            self.message = Some("repository operation queue is full".into());
-            false
-        }
-    }
-
-    fn sync_history_tree(&mut self) {
-        let id = self
-            .history
-            .get(self.history_selected)
-            .map(|entry| entry.id.clone());
-        let changed = self.history_detail_id != id;
-        if changed {
-            self.history_detail_id = id;
-            self.history_commit_scroll = 0;
-            if self.history_diff.is_some() || self.history_diff_request.is_some() {
-                self.clear_history_diff();
-            }
-        }
-        let paths = self
-            .history
-            .get(self.history_selected)
-            .into_iter()
-            .flat_map(|entry| &entry.files)
-            .map(|file| Path::new(&file.path))
-            .collect::<Vec<_>>();
-        if let Err(error) = self.history_tree.update(&paths) {
-            self.message = Some(format!("failed to build commit file tree: {error}"));
-        }
-        if changed {
-            self.ensure_history_file_selected();
-        }
-        if self.history_detail && self.view == View::History {
-            self.request_history_diff();
-        }
-    }
-
-    fn append_history_page(&mut self, cursor: Option<HistoryCursor>, page: HistoryPage) {
-        let previous_selection = self.history_selected;
-        if cursor.is_none() {
-            self.history.clear();
-            self.history_graph.clear();
-            self.history_lanes = history_graph::Graph::default();
-            self.history_selected = 0;
-        }
-        let rows =
-            self.history_lanes
-                .append(page.entries.iter().map(|entry| history_graph::Commit {
-                    id: &entry.id,
-                    parents: &entry.parents,
-                }));
-        self.history_graph.extend(rows);
-        if let Some(id) = &self.history_restore
-            && let Some(index) = page.entries.iter().position(|entry| &entry.id == id)
-        {
-            self.history_selected = self.history.len() + index;
-            self.history_restore = None;
-        }
-        self.history.extend(page.entries);
-        self.history_cursor = page.next;
-        self.history_exhausted = page.next.is_none();
-        if let Some(index) = self.history_reword_index
-            && (index < self.history.len() || self.history_exhausted)
-        {
-            self.history_selected = index.min(self.history.len().saturating_sub(1));
-            self.history_reword_index = None;
-        }
-        if self.history_exhausted {
-            self.history_restore = None;
-        }
-        if cursor.is_none() || self.history_selected != previous_selection {
-            self.sync_history_tree();
-        }
-        if !self.history_query.is_empty() {
-            self.select_history_match();
-        }
-        if self.history_restore.is_some() || self.history_reword_index.is_some() {
-            self.request_history();
-        }
-    }
-
-    fn request_history(&mut self) {
-        if self.history_generation != Some(self.generation) {
-            self.history_loading = false;
-            self.history_cursor = None;
-            self.history_exhausted = false;
-            if self.history_restore.is_none() && self.history_reword_index.is_none() {
-                self.history_restore = self
-                    .history
-                    .get(self.history_selected)
-                    .map(|entry| entry.id.clone());
-            }
-            self.history_generation = Some(self.generation);
-        }
-        if self.history_loading || self.history_exhausted {
-            return;
-        }
-        if self
-            .queue_repository(Command::History {
-                generation: self.generation,
-                cursor: self.history_cursor,
-            })
-            .is_ok()
-        {
-            self.history_loading = true;
-        } else {
-            self.message = Some("repository operation queue is full".into());
-        }
-    }
-
-    fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
-        if self
-            .operation
-            .as_ref()
-            .is_some_and(|operation| operation.active && operation.kind == OperationKind::Commit)
-            && matches!(key.code, KeyCode::Esc | KeyCode::Char('1' | '2' | '3'))
-        {
-            self.commit_editor_hidden = true;
-            if key.code != KeyCode::Esc {
-                self.handle_key(key);
-            }
-            return true;
-        }
-        if self.busy
-            || self
-                .operation
-                .as_ref()
-                .is_some_and(|operation| operation.active)
-        {
-            return true;
-        }
-        if key.code == KeyCode::Esc {
-            let abort_revert = self
-                .editor
-                .as_ref()
-                .is_some_and(|editor| matches!(editor.kind, CommitKind::Revert));
-            if abort_revert {
-                self.confirmation = Some(Confirmation {
-                    title: "Abort revert",
-                    prompt: "Reset tracked files to HEAD and abort revert? All tracked changes and later edits will be lost.".into(),
-                    action: ConfirmAction::AbortRevert,
-                });
-            } else {
-                self.editor = None;
-            }
-            return true;
-        }
-        if key.code == KeyCode::Char('a') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return self.prepare_commit(true);
-        }
-        if matches!(key.code, KeyCode::Char('d' | 's'))
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-        {
-            let editor = self.editor.as_ref().expect("editor checked above");
-            if editor.message.trim().is_empty() {
-                self.message = Some("commit message is empty".into());
-            } else {
-                self.send_mutation(Mutation::Commit {
-                    kind: editor.kind,
-                    message: editor.message.clone(),
-                });
-            }
-            return true;
-        }
-        let editor = self.editor.as_mut().expect("editor checked above");
-        match key.code {
-            KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                editor.message.push(character);
-            }
-            KeyCode::Enter => editor.message.push('\n'),
-            KeyCode::Backspace => {
-                editor.message.pop();
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn handle_note_editor_key(&mut self, key: KeyEvent) -> bool {
-        let editor = self
-            .note_editor
-            .as_mut()
-            .expect("note editor checked above");
-        if editor.discard_confirmation {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Enter => self.note_editor = None,
-                KeyCode::Char('n') | KeyCode::Esc => editor.discard_confirmation = false,
-                _ => return false,
-            }
-            return true;
-        }
-        if key.code == KeyCode::Esc {
-            if editor.dirty() {
-                editor.discard_confirmation = true;
-            } else {
-                self.note_editor = None;
-            }
-            return true;
-        }
-        if (key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL))
-            || (key.code == KeyCode::Enter && key.modifiers.is_empty())
-        {
-            return self.save_note_editor();
-        }
-        self.note_editor
-            .as_mut()
-            .expect("note editor checked above")
-            .input(key)
-    }
-
-    fn save_note_editor(&mut self) -> bool {
-        let editor = self
-            .note_editor
-            .as_mut()
-            .expect("note editor checked above");
-        if editor.text.trim().is_empty() {
-            editor.error = Some("Comment cannot be blank".into());
-            return true;
-        }
-        let editor = self.note_editor.take().expect("note editor checked above");
-        let result = match editor.id {
-            Some(id) => self.review.edit(id, editor.text),
-            None => self.review.add(editor.text, editor.target, editor.anchor),
-        };
-        self.message = Some(result.err().map_or_else(
-            || "Comment saved · y copy review".into(),
-            |error| error.to_string(),
-        ));
-        true
-    }
-
     fn copy_review(&mut self) -> bool {
         let text = match review::markdown(&self.review.draft) {
             Ok(text) => text,
@@ -2021,81 +1174,6 @@ impl App {
         true
     }
 
-    fn handle_confirmation_key(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Char('y') | KeyCode::Enter => {
-                if self.confirmation.as_ref().is_some_and(|confirmation| {
-                    matches!(
-                        confirmation.action,
-                        ConfirmAction::AbortRevert | ConfirmAction::PrepareRevert(_)
-                    )
-                }) && (self.busy
-                    || self
-                        .operation
-                        .as_ref()
-                        .is_some_and(|operation| operation.active))
-                {
-                    self.message = Some(
-                        "Wait for the current operation before changing the repository".into(),
-                    );
-                    return true;
-                }
-                let confirmation = self
-                    .confirmation
-                    .take()
-                    .expect("confirmation checked above");
-                match confirmation.action {
-                    ConfirmAction::Mutation(mutation) => self.send_mutation(mutation),
-                    ConfirmAction::AbortRevert => {
-                        self.send_mutation(Mutation::AbortRevert);
-                        if self.busy {
-                            self.editor = None;
-                        }
-                    }
-                    ConfirmAction::PrepareRevert(id) => {
-                        self.busy = true;
-                        if self
-                            .queue_repository(Command::PrepareRevert { id })
-                            .is_err()
-                        {
-                            self.busy = false;
-                            self.message = Some("repository operation queue is full".into());
-                        }
-                    }
-                    ConfirmAction::CreateBranch { name, target } => {
-                        self.send_mutation(Mutation::CreateBranch {
-                            name,
-                            target,
-                            checkout: true,
-                            upstream: None,
-                        });
-                    }
-                }
-                true
-            }
-            KeyCode::Char('n') => {
-                let confirmation = self
-                    .confirmation
-                    .take()
-                    .expect("confirmation checked above");
-                if let ConfirmAction::CreateBranch { name, target } = confirmation.action {
-                    self.send_mutation(Mutation::CreateBranch {
-                        name,
-                        target,
-                        checkout: false,
-                        upstream: None,
-                    });
-                }
-                true
-            }
-            KeyCode::Esc => {
-                self.confirmation = None;
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn refresh(&mut self) {
         self.last_fallback_refresh = self.now;
         self.diff = None;
@@ -2108,7 +1186,9 @@ impl App {
             self.reload_files();
         }
         self.generation = self.generation.wrapping_add(1);
-        self.history_loading = false;
+        if self.history.page == PageLoad::Loading {
+            self.history.page = PageLoad::Idle;
+        }
         if self
             .queue_repository(Command::Refresh {
                 generation: self.generation,
@@ -2135,42 +1215,11 @@ impl App {
         }
         let refresh = std::mem::take(&mut self.pending_refresh);
         let refresh_history = matches!(refresh, RefreshScope::History)
-            && (self.view == View::History || !self.history.is_empty());
+            && (self.view == View::History || !self.history.entries.is_empty());
         if self.request_status_refresh() && refresh_history {
             self.request_history();
         } else if !self.status_refresh_in_flight {
             self.pending_refresh.merge(refresh);
-        }
-    }
-
-    fn request_selected_diff(&mut self) {
-        let Some(key) = self.selected_key() else {
-            self.history_diff = None;
-            self.diff = None;
-            self.diff_key = None;
-            return;
-        };
-        // Refresh the same file in place; never label an old file's content as a new selection.
-        if self.history_diff.take().is_some() || self.diff_key.as_ref() != Some(&key) {
-            self.diff = None;
-            self.diff_key = Some(key.clone());
-            self.syntax.clear();
-            self.emphasis.clear();
-            self.diff_selected = 0;
-            self.diff_horizontal = 0;
-            self.visual_anchor = None;
-            self.active_note = None;
-        }
-        if self
-            .queue_repository(Command::Diff {
-                generation: self.generation,
-                key,
-            })
-            .is_err()
-        {
-            self.diff = None;
-            self.diff_key = None;
-            self.message = Some("repository operation queue is full".into());
         }
     }
 
@@ -2184,13 +1233,14 @@ impl App {
             return false;
         };
         let worktree_path = if self.view == View::History {
-            self.history_diff
+            self.history
+                .diff
                 .as_ref()
                 .map_or(key.path.as_str(), |(_, path)| path.as_str())
         } else {
             &key.path
         };
-        let line = if self.view == View::History || self.focus == Focus::Diff {
+        let line = if self.view == View::History || self.status.focus == Focus::Diff {
             self.selected_line_with_hunk()
                 .and_then(|(line, _)| line.position.new_lineno)
         } else {
@@ -2202,92 +1252,6 @@ impl App {
             line,
         });
         true
-    }
-
-    fn selected_key(&self) -> Option<DiffKey> {
-        let staged = match self.focus {
-            Focus::Unstaged => false,
-            Focus::Staged => true,
-            Focus::Diff => self.diff_staged,
-        };
-        let tree = if staged {
-            &self.staged_tree
-        } else {
-            &self.unstaged_tree
-        };
-        Some(DiffKey {
-            path: tree.selected_file()?.full_path_str().to_owned(),
-            staged,
-        })
-    }
-
-    fn enter_diff(&mut self, staged: bool) -> bool {
-        if self.selected_status(staged).is_none() {
-            return false;
-        }
-        self.diff_staged = staged;
-        self.focus = Focus::Diff;
-        if self.selected_key().as_ref() != self.diff_key.as_ref() {
-            self.request_selected_diff();
-        }
-        true
-    }
-
-    fn move_tree_left(&mut self) -> bool {
-        match self.focus {
-            Focus::Unstaged => self.unstaged_tree.move_selection(MoveSelection::Left),
-            Focus::Staged => self.staged_tree.move_selection(MoveSelection::Left),
-            Focus::Diff => false,
-        }
-    }
-
-    fn move_tree_right(&mut self) -> bool {
-        let tree = match self.focus {
-            Focus::Unstaged => &mut self.unstaged_tree,
-            Focus::Staged => &mut self.staged_tree,
-            Focus::Diff => return false,
-        };
-        if tree.selected_file().is_some() {
-            return false;
-        }
-        tree.move_selection(MoveSelection::Right)
-    }
-
-    fn selected_status(&self, staged: bool) -> Option<&StatusItem> {
-        let tree = if staged {
-            &self.staged_tree
-        } else {
-            &self.unstaged_tree
-        };
-        let path = tree.selected_file()?.full_path_str();
-        let items = if staged { &self.staged } else { &self.unstaged };
-        items.iter().find(|item| item.path == path)
-    }
-
-    fn move_selection(&mut self, amount: isize) -> bool {
-        let direction = match amount {
-            ..=-2 => MoveSelection::PageUp,
-            -1 => MoveSelection::Up,
-            0 => return false,
-            1 => MoveSelection::Down,
-            2.. => MoveSelection::PageDown,
-        };
-        let changed = match self.focus {
-            Focus::Unstaged => self.unstaged_tree.move_selection(direction),
-            Focus::Staged => self.staged_tree.move_selection(direction),
-            Focus::Diff => {
-                let old = self.diff_selected;
-                self.diff_selected = self
-                    .diff_selected
-                    .saturating_add_signed(amount)
-                    .min(self.diff_len().saturating_sub(1));
-                old != self.diff_selected
-            }
-        };
-        if changed && self.focus != Focus::Diff {
-            self.request_selected_diff();
-        }
-        changed
     }
 
     fn move_to_hunk(&mut self, direction: HunkDirection) -> bool {
@@ -2311,168 +1275,10 @@ impl App {
         true
     }
 
-    fn move_to_start(&mut self) {
-        match self.focus {
-            Focus::Unstaged => {
-                self.unstaged_tree.move_selection(MoveSelection::Top);
-            }
-            Focus::Staged => {
-                self.staged_tree.move_selection(MoveSelection::Top);
-            }
-            Focus::Diff => self.diff_selected = 0,
-        }
-        if self.focus != Focus::Diff {
-            self.request_selected_diff();
-        }
-    }
-
-    fn move_to_end(&mut self) -> bool {
-        match self.focus {
-            Focus::Unstaged => {
-                self.unstaged_tree.move_selection(MoveSelection::End);
-            }
-            Focus::Staged => {
-                self.staged_tree.move_selection(MoveSelection::End);
-            }
-            Focus::Diff => self.diff_selected = self.diff_len().saturating_sub(1),
-        }
-        if self.focus != Focus::Diff {
-            self.request_selected_diff();
-        }
-        true
-    }
-
-    fn stage_selected(&mut self) -> bool {
-        if self.busy {
-            return false;
-        }
-        let mutation = match self.focus {
-            Focus::Unstaged => self.selected_status(false).map_or_else(
-                || {
-                    self.unstaged_tree
-                        .selected_item()
-                        .map(|item| Mutation::StageDirectory {
-                            path: item.info().full_path_str().to_owned(),
-                        })
-                },
-                |item| {
-                    Some(Mutation::StageFile {
-                        path: item.path.clone(),
-                        status: item.status,
-                    })
-                },
-            ),
-            Focus::Staged => self.selected_status(true).map_or_else(
-                || {
-                    self.staged_tree
-                        .selected_item()
-                        .map(|item| Mutation::UnstageDirectory {
-                            path: item.info().full_path_str().to_owned(),
-                        })
-                },
-                |item| {
-                    Some(Mutation::UnstageFile {
-                        path: item.path.clone(),
-                    })
-                },
-            ),
-            Focus::Diff => self.diff_mutation(false),
-        };
-        if let Some(mutation) = mutation {
-            self.send_mutation(mutation);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn stage_all(&mut self) -> bool {
-        if self.busy {
-            return false;
-        }
-        let mutation = match self.focus {
-            Focus::Unstaged if !self.unstaged.is_empty() => {
-                Some(Mutation::StageDirectory { path: "*".into() })
-            }
-            Focus::Staged if !self.staged.is_empty() => {
-                Some(Mutation::UnstageDirectory { path: "*".into() })
-            }
-            _ => None,
-        };
-        if let Some(mutation) = mutation {
-            self.send_mutation(mutation);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn confirm_revert(&mut self) -> bool {
-        if self.busy {
-            return false;
-        }
-        let mutation = match self.focus {
-            Focus::Unstaged => self
-                .selected_status(false)
-                .map(|item| Mutation::RevertFile {
-                    path: item.path.clone(),
-                }),
-            Focus::Staged => None,
-            Focus::Diff => self.diff_mutation(true),
-        };
-        let Some(mutation) = mutation else {
-            return false;
-        };
-        self.confirmation = Some(Confirmation {
-            title: "Discard change",
-            prompt: "Discard the selected working-tree change?".into(),
-            action: ConfirmAction::Mutation(mutation),
-        });
-        true
-    }
-
-    fn open_file_note(&mut self) -> bool {
-        let Some(path) = self.review_diff_path() else {
-            return false;
-        };
-        self.note_editor = Some(NoteEditor::new(
-            None,
-            Target::File { path },
-            None,
-            String::new(),
-        ));
-        true
-    }
-
-    fn open_note(&mut self, hunk: bool) -> bool {
-        if self.view == View::Files && self.files.request.mode != crate::files::Mode::History {
-            return !hunk && self.open_source_note(false);
-        }
-        let Some(path) = self.review_diff_path() else {
-            return false;
-        };
-        let Some(diff) = self.review_diff() else {
-            return false;
-        };
-        let (selected, visual) = if self.view == View::Files {
-            (self.files.selected, self.files.visual)
-        } else {
-            (self.diff_selected, self.visual_anchor)
-        };
-        match selection::diff_note(diff, path, selected, visual, self.generation, hunk) {
-            Ok((target, anchor)) => {
-                self.visual_anchor = None;
-                self.files.visual = None;
-                self.note_editor = Some(NoteEditor::new(None, target, anchor, String::new()));
-            }
-            Err(message) => self.message = Some(message),
-        }
-        true
-    }
-
     fn selected_line_with_hunk(&self) -> Option<(&asyncgit::DiffLine, usize)> {
         self.line_at(self.diff_selected)
     }
+
     fn line_at(&self, index: usize) -> Option<(&asyncgit::DiffLine, usize)> {
         let mut current = 0;
         for (hunk, h) in self.diff.as_ref()?.hunks.iter().enumerate() {
@@ -2484,200 +1290,6 @@ impl App {
             }
         }
         None
-    }
-    fn edit_selected_note(&mut self) -> bool {
-        self.choose_note(NoteAction::Edit)
-    }
-    fn edit_note_externally(&mut self) -> bool {
-        if self.external_editor.is_none() {
-            self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
-            return true;
-        }
-        if self.choose_note(NoteAction::External) {
-            return true;
-        }
-        if !self.open_note(false) {
-            return false;
-        }
-        self.run_note_external_editor();
-        true
-    }
-
-    fn diff_mutation(&self, revert: bool) -> Option<Mutation> {
-        let key = self.diff_key.clone()?;
-        if revert && key.staged {
-            return None;
-        }
-        match self.selected_diff_row()? {
-            DiffRow::Header(hash) => Some(if revert {
-                Mutation::RevertHunk { key, hash }
-            } else if key.staged {
-                Mutation::UnstageHunk { key, hash }
-            } else {
-                Mutation::StageHunk { key, hash }
-            }),
-            DiffRow::Line(line, DiffLineType::Add | DiffLineType::Delete) => Some(if revert {
-                Mutation::RevertLine { key, line }
-            } else if key.staged {
-                Mutation::UnstageLine { key, line }
-            } else {
-                Mutation::StageLine { key, line }
-            }),
-            DiffRow::Line(_, DiffLineType::None | DiffLineType::Header) => None,
-        }
-    }
-
-    fn selected_diff_row(&self) -> Option<DiffRow> {
-        let diff = self.diff.as_ref()?;
-        let mut index = 0;
-        for hunk in &diff.hunks {
-            for line in &hunk.lines {
-                if index == self.diff_selected {
-                    return Some(if line.line_type == DiffLineType::Header {
-                        DiffRow::Header(hunk.header_hash)
-                    } else {
-                        DiffRow::Line(line.position, line.line_type)
-                    });
-                }
-                index += 1;
-            }
-        }
-        None
-    }
-
-    fn prepare_commit(&mut self, amend: bool) -> bool {
-        if self.busy
-            || self
-                .operation
-                .as_ref()
-                .is_some_and(|operation| operation.active)
-            || self.staged.is_empty() && !amend
-        {
-            return false;
-        }
-        self.busy = true;
-        self.operation = Some(OperationState {
-            kind: OperationKind::Commit,
-            started: self.now,
-            output: Vec::new(),
-            drawer_open: false,
-            scroll: 0,
-            active: true,
-            ansi_escape: false,
-        });
-        if self
-            .queue_repository(Command::PrepareCommit { amend })
-            .is_err()
-        {
-            self.busy = false;
-            self.operation = None;
-            self.message = Some("repository operation queue is full".into());
-            return false;
-        }
-        true
-    }
-
-    fn send_mutation(&mut self, mutation: Mutation) {
-        if self
-            .operation
-            .as_ref()
-            .is_some_and(|operation| operation.active)
-        {
-            self.message =
-                Some("Wait for the current operation before changing the repository".into());
-            return;
-        }
-        self.busy = true;
-        self.message = None;
-        if matches!(&mutation, Mutation::Commit { .. }) {
-            if let Some(operation) = &mut self.operation {
-                operation.kind = OperationKind::Commit;
-                operation.started = self.now;
-                operation.active = true;
-            } else {
-                self.operation = Some(OperationState {
-                    kind: OperationKind::Commit,
-                    started: self.now,
-                    output: Vec::new(),
-                    drawer_open: false,
-                    scroll: 0,
-                    active: true,
-                    ansi_escape: false,
-                });
-            }
-        }
-        if self.queue_repository(Command::Mutate(mutation)).is_err() {
-            self.busy = false;
-            if let Some(operation) = &mut self.operation
-                && operation.kind == OperationKind::Commit
-            {
-                operation.active = false;
-            }
-            self.message = Some("repository operation queue is full".into());
-        }
-    }
-
-    fn start_operation(&mut self, kind: OperationKind) -> bool {
-        if self.busy
-            || self
-                .operation
-                .as_ref()
-                .is_some_and(|operation| operation.active)
-        {
-            return false;
-        }
-        self.busy = true;
-        self.message = None;
-        self.operation = Some(OperationState {
-            kind,
-            started: self.now,
-            output: Vec::new(),
-            drawer_open: false,
-            scroll: 0,
-            active: true,
-            ansi_escape: false,
-        });
-        if self.queue_repository(Command::Operate(kind)).is_err() {
-            self.busy = false;
-            self.operation = None;
-            self.message = Some("repository operation queue is full".into());
-            return false;
-        }
-        true
-    }
-
-    fn append_operation_output(&mut self, bytes: &[u8]) {
-        let Some(operation) = &mut self.operation else {
-            return;
-        };
-        if operation.kind != OperationKind::Commit {
-            operation.drawer_open = true;
-        }
-        for &byte in bytes {
-            if operation.ansi_escape {
-                if byte.is_ascii_alphabetic() {
-                    operation.ansi_escape = false;
-                }
-                continue;
-            }
-            match byte {
-                0x1b => operation.ansi_escape = true,
-                b'\n' | b'\t' | 0x20..=0x7e | 0x80..=0xff => operation.output.push(byte),
-                _ => {}
-            }
-        }
-        if operation.output.len() > OPERATION_OUTPUT_LIMIT {
-            let excess = operation.output.len() - OPERATION_OUTPUT_LIMIT;
-            operation.output.drain(..excess);
-        }
-        operation.scroll = u16::try_from(
-            operation
-                .output
-                .split(|&byte| byte == b'\n')
-                .count()
-                .saturating_sub(2),
-        )
-        .unwrap_or(u16::MAX);
     }
 
     pub fn tick(&mut self) -> bool {
@@ -2696,519 +1308,6 @@ impl App {
 
     fn diff_len(&self) -> usize {
         self.diff.as_ref().map_or(0, |diff| diff.lines)
-    }
-
-    pub fn draw(&self, frame: &mut Frame, render: &mut RenderState) {
-        let [tabs, body, footer] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
-        self.draw_tabs(frame, tabs);
-        match self.view {
-            View::Status => self.draw_status(frame, body, render),
-            View::History => self.draw_history(frame, body, render),
-            View::Files => self.draw_source_view(frame, body, render),
-            View::Worktrees => {
-                frame.render_widget(Paragraph::new(format!("{} view", self.view.title())), body);
-            }
-        }
-        self.draw_footer(frame, footer);
-        self.draw_operation_drawer(frame);
-        if self.help_open {
-            self.draw_help(frame, render);
-        }
-        if let Some(editor) = &self.editor
-            && !self.commit_editor_hidden
-            && self.note_editor.is_none()
-            && self.note_chooser.is_none()
-            && self.history_input.is_none()
-            && self.history_actions.is_none()
-            && !self.help_open
-        {
-            self.draw_editor(frame, editor);
-        }
-        if let Some(input) = &self.history_input {
-            let area = centered_size(frame.area(), 64, 3);
-            frame.render_widget(Clear, area);
-            frame.render_widget(
-                Paragraph::new(input.value.as_str())
-                    .block(Block::default().title(input.title).borders(Borders::ALL)),
-                area,
-            );
-        }
-        if let Some((actions, selected)) = &self.history_actions {
-            let area = centered_size(
-                frame.area(),
-                36,
-                u16::try_from(actions.len())
-                    .unwrap_or(u16::MAX)
-                    .saturating_add(2),
-            );
-            let lines = actions
-                .iter()
-                .enumerate()
-                .map(|(index, action)| {
-                    let label = match action {
-                        HistoryAction::Reword => "Reword",
-                        HistoryAction::Revert => "Revert",
-                        HistoryAction::Undo => "Undo last commit",
-                        HistoryAction::Uncommit => "Uncommit and unstage",
-                        HistoryAction::SoftReset => "Soft reset to selection",
-                        HistoryAction::MixedReset => "Mixed reset to selection",
-                    };
-                    Line::styled(
-                        label,
-                        if index == *selected {
-                            Style::default().bg(Color::DarkGray).fg(Color::White)
-                        } else {
-                            Style::default()
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-            frame.render_widget(Clear, area);
-            frame.render_widget(
-                Paragraph::new(lines).block(
-                    Block::default()
-                        .title("Commit action")
-                        .borders(Borders::ALL),
-                ),
-                area,
-            );
-        }
-        if let Some(confirmation) = &self.confirmation {
-            Self::draw_confirmation(frame, confirmation);
-        } else if self.discard_confirmation {
-            Self::draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
-        }
-        self.draw_note_overlays(frame);
-    }
-
-    fn draw_branches(&self, frame: &mut Frame, area: Rect) {
-        let [list, detail] =
-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-                .areas(area);
-        let height = list.height.saturating_sub(2) as usize;
-        let start = viewport_start(self.branch_selected, self.branches.len(), height);
-        let lines = self
-            .branches
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
-            .map(|(index, branch)| {
-                let kind = if branch.is_local { "local " } else { "remote" };
-                let head = if branch.is_head { '*' } else { ' ' };
-                let upstream = branch
-                    .upstream
-                    .as_ref()
-                    .map(|value| format!(" → {value}"))
-                    .unwrap_or_default();
-                let style = if index == self.branch_selected {
-                    Style::default().bg(Color::DarkGray).fg(Color::White)
-                } else {
-                    Style::default().fg(if branch.is_local {
-                        Color::White
-                    } else {
-                        Color::Blue
-                    })
-                };
-                Line::styled(format!("{head} {kind:6} {}{upstream}", branch.name), style)
-            })
-            .collect::<Vec<_>>();
-        frame.render_widget(
-            Paragraph::new(lines).block(Block::default().title("Branches").borders(Borders::ALL)),
-            list,
-        );
-        let text = self.branches.get(self.branch_selected).map_or_else(
-            || Text::from("No branches"),
-            |branch| {
-                Text::from(vec![
-                    Line::from(branch.name.clone()),
-                    Line::from(format!("{}  {}", &branch.id[..8], branch.subject)),
-                    Line::from(branch.upstream.as_ref().map_or_else(
-                        || "No upstream".into(),
-                        |upstream| format!("Upstream: {upstream}"),
-                    )),
-                    Line::from(""),
-                    Line::from("Enter checkout  c create  r rename  d delete"),
-                ])
-            },
-        );
-        frame.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .block(Block::default().title("Branch tip").borders(Borders::ALL)),
-            detail,
-        );
-    }
-
-    fn draw_status(&self, frame: &mut Frame, area: Rect, render: &mut RenderState) {
-        if self.diff_fullscreen {
-            self.draw_diff(frame, area);
-            return;
-        }
-        let [files, diff] = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(self.status_pane_percent),
-                Constraint::Percentage(100 - self.status_pane_percent),
-            ])
-            .areas(area);
-        let (unstaged_height, staged_height) = match self.focus {
-            Focus::Unstaged => (67, 33),
-            Focus::Staged => (33, 67),
-            Focus::Diff => (50, 50),
-        };
-        let [unstaged, staged] = Layout::vertical([
-            Constraint::Percentage(unstaged_height),
-            Constraint::Percentage(staged_height),
-        ])
-        .areas(files);
-        render.metrics.unstaged_height = Some(usize::from(unstaged.height.saturating_sub(2)));
-        render.metrics.staged_height = Some(usize::from(staged.height.saturating_sub(2)));
-        self.draw_files(
-            frame,
-            unstaged,
-            "Unstaged",
-            &self.unstaged,
-            &self.unstaged_tree,
-            Focus::Unstaged,
-        );
-        self.draw_files(
-            frame,
-            staged,
-            "Staged",
-            &self.staged,
-            &self.staged_tree,
-            Focus::Staged,
-        );
-        self.draw_diff(frame, diff);
-    }
-
-    fn draw_files(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        title: &str,
-        items: &[StatusItem],
-        tree: &FileTree,
-        focus: Focus,
-    ) {
-        let height = area.height.saturating_sub(2) as usize;
-        let width = area.width.saturating_sub(2) as usize;
-        let visual = tree
-            .visual_selection()
-            .copied()
-            .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
-        let start = viewport_start(visual.index, visual.count, height);
-        let lines = tree
-            .iterate(start, height)
-            .map(|(entry, selected)| {
-                let info = entry.info();
-                let indent = "  ".repeat(info.indent() as usize);
-                let active = self.focus == focus && selected;
-                let status = (!entry.kind().is_path()).then(|| {
-                    items
-                        .iter()
-                        .find(|item| item.path == info.full_path_str())
-                        .map_or(StatusItemType::Modified, |item| item.status)
-                });
-                let style = if active {
-                    chrome::selection_style(true)
-                } else {
-                    Style::default().fg(status.map_or(Color::White, status_color))
-                };
-                let mut text = status.map_or_else(
-                    || {
-                        format!(
-                            "  {indent}{}{}",
-                            if entry.kind().is_path_collapsed() {
-                                '▸'
-                            } else {
-                                '▾'
-                            },
-                            info.path_str()
-                        )
-                    },
-                    |status| format!("{} {indent}{}", status_marker(status), info.path_str()),
-                );
-                text = chrome::fit(&text, width);
-                if active {
-                    text.push_str(
-                        &" ".repeat(width.saturating_sub(UnicodeWidthStr::width(text.as_str()))),
-                    );
-                }
-                Line::styled(text, style)
-            })
-            .collect::<Vec<_>>();
-        let lines = if items.is_empty() {
-            vec![Line::styled(
-                if focus == Focus::Staged {
-                    "No staged changes"
-                } else {
-                    "Working tree clean"
-                },
-                Style::default().fg(Color::DarkGray),
-            )]
-        } else {
-            lines
-        };
-        frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .title(format!(" {title} · {} ", items.len()))
-                    .borders(Borders::ALL)
-                    .border_style(chrome::panel_border(self.focus == focus)),
-            ),
-            area,
-        );
-    }
-
-    fn draw_diff(&self, frame: &mut Frame, area: Rect) {
-        let focused = self.view == View::History && self.history_focus == HistoryFocus::Diff
-            || self.view == View::Status && self.focus == Focus::Diff;
-        let path = if self.view == View::History {
-            self.history_diff.as_ref().map(|(_, path)| path.as_str())
-        } else {
-            self.diff_key.as_ref().map(|key| key.path.as_str())
-        };
-        let title = path.map_or_else(|| " Diff ".into(), |path| format!(" Diff · {path} "));
-        let block = Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(chrome::panel_border(focused));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let rows = if let (Some(diff), Some(key)) = (&self.diff, &self.diff_key) {
-            self.annotated_diff_rows(DiffProjection {
-                diff,
-                path: &key.path,
-                syntax: &self.syntax,
-                emphasis: &self.emphasis,
-                selected: self.diff_selected,
-                horizontal: self.diff_horizontal as usize,
-                visual: self.visual_anchor,
-                focused,
-                width: inner.width as usize,
-                height: inner.height as usize,
-            })
-        } else {
-            let mut rows = note_ui::RowProjection::new(inner.height as usize);
-            rows.focus_here(0);
-            if let Some(key) = &self.diff_key {
-                for note in &self.review.draft.notes {
-                    if matches!(&note.target, Target::File { path } if path == &key.path)
-                        && self
-                            .note_editor
-                            .as_ref()
-                            .is_none_or(|editor| editor.id != Some(note.id))
-                    {
-                        rows.extend(note_lines(
-                            note,
-                            inner.width as usize,
-                            inner.height as usize,
-                        ));
-                    }
-                }
-                if let Some(editor) = &self.note_editor
-                    && matches!(&editor.target, Target::File { path } | Target::Hunk { path, .. } | Target::Lines { path, .. } if path == &key.path)
-                {
-                    rows.focus_here(note_editor_cursor_row(
-                        editor,
-                        inner.width as usize,
-                        inner.height as usize,
-                    ));
-                    rows.extend(note_editor_lines(
-                        editor,
-                        inner.width as usize,
-                        inner.height as usize,
-                    ));
-                }
-            }
-            if rows.is_empty() {
-                rows.push(Line::styled(
-                    if path.is_some() {
-                        "Loading diff…"
-                    } else {
-                        "Select a file to inspect its changes"
-                    },
-                    Style::default().fg(Color::DarkGray),
-                ));
-            }
-            rows.finish()
-        };
-        frame.render_widget(Paragraph::new(rows), inner);
-    }
-
-    fn draw_operation_drawer(&self, frame: &mut Frame) {
-        let Some(operation) = &self.operation else {
-            return;
-        };
-        if !operation.drawer_open {
-            return;
-        }
-        let full = frame.area();
-        let height = (full.height / 3).max(5).min(full.height);
-        let area = Rect::new(
-            full.x,
-            full.bottom().saturating_sub(height + 1),
-            full.width,
-            height,
-        );
-        let output = String::from_utf8_lossy(&operation.output);
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(output.as_ref())
-                .scroll((operation.scroll, 0))
-                .block(
-                    Block::default()
-                        .title(format!(
-                            "{} output  [/] scroll  O close",
-                            operation.kind.label()
-                        ))
-                        .borders(Borders::TOP),
-                ),
-            area,
-        );
-    }
-
-    fn draw_editor(&self, frame: &mut Frame, editor: &CommitEditor) {
-        let area = centered(frame.area(), 60, 20);
-        frame.render_widget(Clear, area);
-        let title = match editor.kind {
-            CommitKind::Normal => "Commit",
-            CommitKind::Amend(_) => "Amend",
-            CommitKind::Revert => "Revert commit",
-        };
-        let message = if editor.message.is_empty() {
-            Text::from(Line::styled(
-                "type commit message...",
-                Style::default().fg(Color::DarkGray),
-            ))
-        } else {
-            Text::from(editor.message.as_str())
-        };
-        frame.render_widget(
-            Paragraph::new(message).wrap(Wrap { trim: false }).block(
-                Block::default()
-                    .title(Span::styled(
-                        title,
-                        Style::default().add_modifier(Modifier::BOLD),
-                    ))
-                    .borders(Borders::ALL),
-            ),
-            area,
-        );
-        let first_line_chars = editor
-            .message
-            .lines()
-            .next()
-            .map_or(0, |line| line.chars().count());
-        frame.render_widget(
-            Paragraph::new(format!("───[{first_line_chars} chars]┘")).alignment(Alignment::Right),
-            Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
-        );
-        self.draw_commit_output(frame, area);
-    }
-
-    fn draw_commit_output(&self, frame: &mut Frame, editor_area: Rect) {
-        let Some(operation) = &self.operation else {
-            return;
-        };
-        if operation.kind != OperationKind::Commit || operation.output.is_empty() {
-            return;
-        }
-        let available_height = frame.area().bottom().saturating_sub(editor_area.bottom());
-        if available_height < 3 {
-            return;
-        }
-        let output = String::from_utf8_lossy(&operation.output);
-        let line_count = output.lines().count().max(1);
-        let height = u16::try_from(line_count.saturating_add(2).clamp(3, 8))
-            .unwrap_or(8)
-            .min(available_height);
-        let scroll = u16::try_from(line_count.saturating_sub(height.saturating_sub(2) as usize))
-            .unwrap_or(u16::MAX);
-        let area = Rect::new(
-            editor_area.x,
-            editor_area.bottom(),
-            editor_area.width,
-            height,
-        );
-        let indicator = if operation.active {
-            const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
-            SPINNER[(self
-                .now
-                .saturating_duration_since(operation.started)
-                .as_millis()
-                / 80) as usize
-                % SPINNER.len()]
-        } else {
-            '×'
-        };
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(output.as_ref()).scroll((scroll, 0)).block(
-                Block::default()
-                    .title(format!("Commit output  {indicator}"))
-                    .borders(Borders::ALL),
-            ),
-            area,
-        );
-    }
-
-    fn draw_confirmation(frame: &mut Frame, confirmation: &Confirmation) {
-        Self::draw_confirmation_prompt(frame, confirmation.title, &confirmation.prompt);
-    }
-
-    fn draw_confirmation_prompt(frame: &mut Frame, title: &str, prompt: &str) {
-        let area = centered_size(frame.area(), 56, 7);
-        let block = Block::default()
-            .title(Span::styled(
-                format!(" {title} "),
-                Style::default().fg(Color::Cyan),
-            ))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan))
-            .style(Style::default().bg(Color::Rgb(30, 30, 30)));
-        let inner = block.inner(area);
-        let [message, buttons] =
-            Layout::vertical([Constraint::Length(2), Constraint::Length(2)]).areas(inner);
-        let [yes, no] = Layout::horizontal([Constraint::Length(10), Constraint::Length(10)])
-            .flex(ratatui::layout::Flex::Center)
-            .areas(buttons);
-
-        frame.render_widget(Clear, area);
-        frame.render_widget(block, area);
-        frame.render_widget(
-            Paragraph::new(prompt)
-                .alignment(Alignment::Center)
-                .style(Style::default().fg(Color::White).bg(Color::Rgb(30, 30, 30))),
-            message,
-        );
-        let button_style = Style::default().fg(Color::Gray).bg(Color::Rgb(30, 30, 30));
-        let shortcut_style = button_style.add_modifier(Modifier::BOLD);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("[ ", button_style),
-                Span::styled("y", shortcut_style),
-                Span::styled("es ]", button_style),
-            ]))
-            .alignment(Alignment::Center),
-            yes,
-        );
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("[ ", button_style),
-                Span::styled("n", shortcut_style),
-                Span::styled("o ]", button_style),
-            ]))
-            .alignment(Alignment::Center),
-            no,
-        );
     }
 }
 
@@ -4139,7 +2238,7 @@ mod tests {
         assert!(text.contains("Unstaged · 0"));
         assert!(text.contains("Staged · 0"));
         assert!(rendered.metrics.staged_height.is_some());
-        assert!(app.staged_tree.window_height.is_none());
+        assert!(app.status.staged_tree.window_height.is_none());
     }
 
     pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
@@ -4206,12 +2305,12 @@ mod tests {
     fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
         let (_temp, mut app) = history_app(201);
         complete_history_page(&mut app);
-        assert_eq!(app.history.len(), 200);
-        let first = app.history[0].id.clone();
-        let graph = app.history_graph.clone();
-        app.history_selected = 120;
-        let selected = app.history[120].id.clone();
-        let cursor = app.history_cursor;
+        assert_eq!(app.history.entries.len(), 200);
+        let first = app.history.entries[0].id.clone();
+        let graph = app.history.graph.clone();
+        app.history.selected = 120;
+        let selected = app.history.entries[120].id.clone();
+        let cursor = app.history.cursor;
         assert!(cursor.is_some());
         app.request_history();
         for (generation, cursor) in [(app.generation - 1, cursor), (app.generation, None)] {
@@ -4223,19 +2322,19 @@ mod tests {
                     next: None,
                 }),
             });
-            assert!(app.history_loading);
-            assert_eq!(app.history.len(), 200);
+            assert!(app.history.page == PageLoad::Loading);
+            assert_eq!(app.history.entries.len(), 200);
         }
         complete_history_page(&mut app);
-        assert_eq!(app.history.len(), 201);
-        assert_eq!(app.history[0].id, first);
-        assert_eq!(app.history[app.history_selected].id, selected);
-        assert_eq!(&app.history_graph[..200], graph.as_slice());
-        assert!(app.history_exhausted);
-        app.history_matches = vec!["missing search result".into()];
+        assert_eq!(app.history.entries.len(), 201);
+        assert_eq!(app.history.entries[0].id, first);
+        assert_eq!(app.history.entries[app.history.selected].id, selected);
+        assert_eq!(&app.history.graph[..200], graph.as_slice());
+        assert!(app.history.page == PageLoad::Exhausted);
+        app.history.matches = vec!["missing search result".into()];
         app.select_history_match();
         app.request_history();
-        assert!(!app.history_loading);
+        assert!(app.history.page != PageLoad::Loading);
     }
 
     #[test]
@@ -4244,8 +2343,8 @@ mod tests {
         complete_history_page(&mut app);
         app.request_history();
         complete_history_page(&mut app);
-        app.history_selected = 200;
-        let selected = app.history[200].id.clone();
+        app.history.selected = 200;
+        let selected = app.history.entries[200].id.clone();
         let generation = app.generation;
         assert!(app.request_status_refresh());
         app.request_history();
@@ -4257,14 +2356,14 @@ mod tests {
                 next: None,
             }),
         });
-        assert!(app.history_loading);
+        assert!(app.history.page == PageLoad::Loading);
         complete_history_page(&mut app);
-        assert_eq!(app.history.len(), 200);
-        assert!(app.history_loading);
+        assert_eq!(app.history.entries.len(), 200);
+        assert!(app.history.page == PageLoad::Loading);
         complete_history_page(&mut app);
-        assert_eq!(app.history_selected, 200);
-        assert_eq!(app.history[app.history_selected].id, selected);
-        assert!(app.history_restore.is_none());
+        assert_eq!(app.history.selected, 200);
+        assert_eq!(app.history.entries[app.history.selected].id, selected);
+        assert!(app.history.restore.is_none());
     }
 
     #[test]
@@ -4279,14 +2378,14 @@ mod tests {
             .expect("root commit")
             .expect("commit id")
             .to_string();
-        app.history_query = "commit 0".into();
-        app.history_matches = vec![target.clone()];
+        app.history.query = "commit 0".into();
+        app.history.matches = vec![target.clone()];
         app.select_history_match();
         app.flush();
-        assert!(app.history_loading);
+        assert!(app.history.page == PageLoad::Loading);
         complete_history_page(&mut app);
-        assert_eq!(app.history[app.history_selected].id, target);
-        assert!(!app.history_loading);
+        assert_eq!(app.history.entries[app.history.selected].id, target);
+        assert!(app.history.page != PageLoad::Loading);
     }
 
     #[test]
@@ -4297,7 +2396,7 @@ mod tests {
             path: "commit:deleted.rs".into(),
             staged: false,
         });
-        app.history_diff = Some(("commit".into(), "deleted.rs".into()));
+        app.history.diff = Some(("commit".into(), "deleted.rs".into()));
         assert!(app.handle_history_diff_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
         assert!(!app.diff_fullscreen);
         assert!(!temp.path().join("deleted.rs").exists());
@@ -4310,7 +2409,7 @@ mod tests {
     #[test]
     fn status_diff_l_opens_fullscreen_and_escape_returns_to_tree() {
         let (_temp, mut app) = history_app(0);
-        app.focus = Focus::Diff;
+        app.status.focus = Focus::Diff;
         assert!(app.handle(Event::Key(KeyEvent::new(
             KeyCode::Char('l'),
             KeyModifiers::NONE
@@ -4318,7 +2417,7 @@ mod tests {
         assert!(app.diff_fullscreen);
         assert!(app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))));
         assert!(!app.diff_fullscreen);
-        assert_eq!(app.focus, Focus::Unstaged);
+        assert_eq!(app.status.focus, Focus::Unstaged);
     }
 
     #[test]
@@ -4353,18 +2452,20 @@ mod tests {
         git2::Repository::init(temp.path()).expect("initialize repository");
         let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         app.generation = 5;
-        app.unstaged = vec![status("alpha"), status("beta")];
+        app.status.unstaged = vec![status("alpha"), status("beta")];
         let paths = app
             .state
+            .status
             .unstaged
             .iter()
             .map(|item| Path::new(&item.path))
             .collect::<Vec<_>>();
         app.state
+            .status
             .unstaged_tree
             .update(&paths)
             .expect("build initial tree");
-        app.unstaged_tree.select_file(Path::new("beta"));
+        app.status.unstaged_tree.select_file(Path::new("beta"));
 
         app.complete(Completion::Status {
             generation: 4,
@@ -4374,6 +2475,7 @@ mod tests {
         });
         assert_eq!(
             app.state
+                .status
                 .unstaged_tree
                 .selected_file()
                 .expect("selected file")
@@ -4389,6 +2491,7 @@ mod tests {
         });
         assert_eq!(
             app.state
+                .status
                 .unstaged_tree
                 .selected_file()
                 .expect("selected file")

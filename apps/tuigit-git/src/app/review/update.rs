@@ -1,12 +1,11 @@
-use super::source_line;
-use super::{
+use crate::app::{
     Anchor, App, DiffLineType, FileDiff, Focus, HistoryFocus, HunkDirection, KeyCode, KeyEvent,
-    KeyModifiers, Side, Target, View,
+    KeyModifiers, Side, Target, View, source_line,
 };
 use crate::files::{Content, Mode};
 
 #[derive(Clone, Copy)]
-pub(super) enum Prefix {
+pub(in crate::app) enum Prefix {
     Match,
     Around,
     Inside,
@@ -113,7 +112,7 @@ fn diff_preview_lines(diff: &FileDiff) -> Vec<PreviewLine<'_>> {
         .collect()
 }
 
-pub(super) fn diff_note(
+pub(in crate::app) fn diff_note(
     diff: &FileDiff,
     path: String,
     selected: usize,
@@ -211,7 +210,7 @@ pub(super) fn diff_note(
 }
 
 impl App {
-    pub(super) fn review_diff_path(&self) -> Option<String> {
+    pub(in crate::app) fn review_diff_path(&self) -> Option<String> {
         if self.view != View::Files {
             return self.diff_key.as_ref().map(|key| key.path.clone());
         }
@@ -228,7 +227,7 @@ impl App {
         ))
     }
 
-    pub(super) fn review_diff(&self) -> Option<&FileDiff> {
+    pub(in crate::app) fn review_diff(&self) -> Option<&FileDiff> {
         if self.view == View::Files {
             self.files.history_diff.as_ref()
         } else {
@@ -236,7 +235,7 @@ impl App {
         }
     }
 
-    pub(super) fn selected_review_line(&self) -> Option<(&asyncgit::DiffLine, usize)> {
+    pub(in crate::app) fn selected_review_line(&self) -> Option<(&asyncgit::DiffLine, usize)> {
         self.review_diff()?
             .hunks
             .iter()
@@ -245,13 +244,13 @@ impl App {
             .nth(self.preview_cursor())
     }
 
-    pub(super) fn preview_focused(&self) -> bool {
+    pub(in crate::app) fn preview_focused(&self) -> bool {
         match self.view {
-            View::Status => self.focus == Focus::Diff,
+            View::Status => self.status.focus == Focus::Diff,
             View::History => {
-                self.history_detail
-                    && !self.history_branches
-                    && self.history_focus == HistoryFocus::Diff
+                self.history.detail
+                    && !self.history.branches_open
+                    && self.history.focus == HistoryFocus::Diff
             }
             View::Files => {
                 self.files.source_focus
@@ -298,7 +297,7 @@ impl App {
         }
     }
 
-    pub(super) fn preview_selection(&self) -> Option<(usize, usize)> {
+    pub(in crate::app) fn preview_selection(&self) -> Option<(usize, usize)> {
         if !self.preview_focused() {
             return None;
         }
@@ -334,7 +333,7 @@ impl App {
         true
     }
 
-    pub(super) fn handle_preview_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(in crate::app) fn handle_preview_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
         if !self.preview_focused() {
             // A focus/content update must never reinterpret a pending suffix
             // as a normal command (notably p = push).
@@ -440,7 +439,7 @@ impl App {
         None
     }
 
-    pub(super) fn navigate_paragraph(&mut self, direction: HunkDirection) -> bool {
+    pub(in crate::app) fn navigate_paragraph(&mut self, direction: HunkDirection) -> bool {
         if !self.preview_focused() {
             return false;
         }
@@ -467,8 +466,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Completion, DiffKey, DiffLinePosition, Event, Path, tests::TestApp};
     use super::*;
+    use crate::app::{Completion, DiffKey, DiffLinePosition, Event, Path, tests::TestApp};
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -509,8 +508,8 @@ mod tests {
     }
 
     fn app() -> (tempfile::TempDir, TestApp) {
-        let (dir, mut app) = super::super::tests::history_app(0);
-        app.focus = Focus::Diff;
+        let (dir, mut app) = crate::app::tests::history_app(0);
+        app.status.focus = Focus::Diff;
         app.diff_key = Some(DiffKey {
             path: "notes.md".into(),
             staged: false,
@@ -531,8 +530,8 @@ mod tests {
             (View::Files, true),
         ] {
             app.view = view;
-            app.history_detail = true;
-            app.history_focus = HistoryFocus::Diff;
+            app.history.detail = true;
+            app.history.focus = HistoryFocus::Diff;
             app.files.source_focus = true;
             app.files.path = Some("notes.md".into());
             app.files.history_selected = 0;
@@ -680,16 +679,16 @@ mod tests {
         press(&mut app, "ma");
         app.handle(key(KeyCode::Esc));
         assert!(app.preview_prefix.is_none());
-        assert_eq!(app.focus, Focus::Diff);
+        assert_eq!(app.status.focus, Focus::Diff);
         press(&mut app, "[a");
         assert!(!app.busy);
         press(&mut app, "mip");
         assert_eq!(app.preview_selection(), Some((1, 2)));
         app.handle(key(KeyCode::Esc));
         assert!(app.preview_selection().is_none());
-        assert_eq!(app.focus, Focus::Diff);
+        assert_eq!(app.status.focus, Focus::Diff);
         app.handle(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Unstaged);
+        assert_eq!(app.status.focus, Focus::Unstaged);
     }
 
     #[test]
@@ -736,7 +735,10 @@ mod tests {
     #[test]
     fn asynchronous_refresh_cannot_turn_pending_selection_keys_into_repository_actions() {
         let (_dir, mut app) = app();
-        app.unstaged_tree.update(&[Path::new("notes.md")]).unwrap();
+        app.status
+            .unstaged_tree
+            .update(&[Path::new("notes.md")])
+            .unwrap();
         let refresh = |app: &mut TestApp| {
             app.complete(Completion::Diff {
                 generation: app.generation,
@@ -757,7 +759,7 @@ mod tests {
         assert!(!app.busy);
         assert!(app.pending_note_navigation.is_none());
         press(&mut app, "ma");
-        app.focus = Focus::Unstaged;
+        app.status.focus = Focus::Unstaged;
         press(&mut app, "p");
         assert!(app.operation.is_none());
     }

@@ -91,7 +91,7 @@ impl App {
     pub(super) fn handle_paste(&mut self, text: &str) -> bool {
         if self.confirmation.is_some()
             || self.note_chooser.is_some()
-            || self.history_actions.is_some()
+            || self.history.actions.is_some()
             || self.help_open
             || self.discard_confirmation
         {
@@ -107,7 +107,7 @@ impl App {
             .collect();
         if let Some(editor) = &mut self.editor
             && !self.commit_editor_hidden
-            && self.history_input.is_none()
+            && self.history.input.is_none()
         {
             if self.busy
                 || self
@@ -120,14 +120,14 @@ impl App {
             editor.message.push_str(&text);
             return true;
         }
-        if let Some(input) = &mut self.history_input {
+        if let Some(input) = &mut self.history.input {
             input.value.push_str(&text.replace(['\n', '\t'], " "));
             let kind = input.kind.clone();
             let value = input.value.clone();
             match kind {
                 HistoryInputKind::Search => self.update_history_search(value),
                 HistoryInputKind::BranchSearch => {
-                    self.branch_query.clone_from(&value);
+                    self.history.branch_query.clone_from(&value);
                     self.select_branch_query(&value);
                 }
                 _ => {}
@@ -147,14 +147,14 @@ impl App {
         {
             return vec![shortcut("y/Enter", "Confirm"), shortcut("n/Esc", "Cancel")];
         }
-        if self.note_chooser.is_some() || self.history_actions.is_some() {
+        if self.note_chooser.is_some() || self.history.actions.is_some() {
             return vec![
                 shortcut("Enter", "Choose"),
                 shortcut("j/k", "Select"),
                 shortcut("Esc", "Cancel"),
             ];
         }
-        if self.history_input.is_some() {
+        if self.history.input.is_some() {
             return vec![shortcut("Enter", "Apply"), shortcut("Esc", "Cancel")];
         }
         if self.help_open {
@@ -226,7 +226,7 @@ impl App {
 
     fn view_shortcuts(&self) -> Vec<Shortcut> {
         match self.view {
-            View::Status if self.focus == Focus::Diff => vec![
+            View::Status if self.status.focus == Focus::Diff => vec![
                 shortcut("n", "Comment"),
                 shortcut(
                     "Enter",
@@ -255,7 +255,7 @@ impl App {
                 let mut hints = vec![
                     shortcut(
                         "Enter",
-                        if self.focus == Focus::Staged {
+                        if self.status.focus == Focus::Staged {
                             "Unstage"
                         } else {
                             "Stage"
@@ -263,13 +263,13 @@ impl App {
                     ),
                     shortcut("l", "Open diff"),
                 ];
-                if self.focus == Focus::Staged {
+                if self.status.focus == Focus::Staged {
                     hints.push(shortcut("c", "Commit"));
                 }
                 hints.extend([
                     shortcut(
                         "a",
-                        if self.focus == Focus::Staged {
+                        if self.status.focus == Focus::Staged {
                             "Unstage all"
                         } else {
                             "Stage all"
@@ -283,7 +283,7 @@ impl App {
                 ]);
                 hints
             }
-            View::History if self.history_branches => vec![
+            View::History if self.history.branches_open => vec![
                 shortcut("Enter", "Checkout"),
                 shortcut("c", "Create"),
                 shortcut("r", "Rename"),
@@ -292,13 +292,13 @@ impl App {
                 shortcut("n/N", "Search match"),
                 shortcut("Esc", "History"),
             ],
-            View::History if self.history_detail => {
+            View::History if self.history.detail => {
                 let mut hints = vec![
                     shortcut("Tab", "Change pane"),
                     shortcut("j/k", "Move/scroll"),
                     shortcut("Esc", "Back"),
                 ];
-                if self.history_focus == HistoryFocus::Diff {
+                if self.history.focus == HistoryFocus::Diff {
                     hints.extend([
                         shortcut("n", "Comment"),
                         shortcut("map", "Paragraph"),
@@ -306,7 +306,7 @@ impl App {
                         shortcut("y", "Copy review"),
                         shortcut("o", "Open file"),
                     ]);
-                } else if self.history_focus == HistoryFocus::Files {
+                } else if self.history.focus == HistoryFocus::Files {
                     hints.push(shortcut("Enter/l", "Open diff"));
                 }
                 hints.push(shortcut("r", "Reword"));
@@ -391,8 +391,8 @@ impl App {
             && self.confirmation.is_none()
             && !self.discard_confirmation
             && self.note_chooser.is_none()
-            && self.history_input.is_none()
-            && self.history_actions.is_none();
+            && self.history.input.is_none()
+            && self.history.actions.is_none();
         let help_width = if help_available { 9 } else { 0 };
         let mut indicators = Vec::new();
         if self.note_editor.is_some() {
@@ -774,7 +774,7 @@ mod tests {
                 .contains("Wait for the current operation")
         );
         app.confirmation = None;
-        app.history_actions = Some((vec![HistoryAction::Revert], 0));
+        app.history.actions = Some((vec![HistoryAction::Revert], 0));
         app.complete(Completion::OperationFinished {
             kind: OperationKind::Commit,
             result: Err(rootcause::Report::new(
@@ -825,10 +825,11 @@ mod tests {
     #[test]
     fn status_file_switch_clears_old_diff_before_completion() {
         let (_temp, mut app) = super::super::tests::history_app(0);
-        app.unstaged_tree
+        app.status
+            .unstaged_tree
             .update(&[Path::new("old"), Path::new("new")])
             .unwrap();
-        app.unstaged_tree.select_file(Path::new("new"));
+        app.status.unstaged_tree.select_file(Path::new("new"));
         app.diff_key = Some(DiffKey {
             path: "old".into(),
             staged: false,

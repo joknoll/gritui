@@ -178,7 +178,7 @@ fn inline_card_frame_survives_code_viewport_projection() {
         for position in [0, editor.text.len()] {
             editor.cursor = position;
             let (rows, cursor) = note_editor_projection(&editor, 80, height);
-            let mut projection = note_ui::RowProjection::new(height);
+            let mut projection = notes::RowProjection::new(height);
             for _ in 0..100 {
                 projection.push(Line::raw("code before"));
             }
