@@ -1,15 +1,10 @@
 use crate::error::Result;
 use git2::Repository;
 use scopetime::scope_time;
-use serde::{Deserialize, Serialize};
-
-use super::{repository::repo, RepoPath};
 
 // see https://git-scm.com/docs/git-config#Documentation/git-config.txt-statusshowUntrackedFiles
 /// represents the `status.showUntrackedFiles` git config state
-#[derive(
-	Hash, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Hash, Copy, Clone, Default, PartialEq, Eq)]
 pub enum ShowUntrackedFilesConfig {
 	///
 	#[default]
@@ -22,18 +17,8 @@ pub enum ShowUntrackedFilesConfig {
 
 impl ShowUntrackedFilesConfig {
 	///
-	pub const fn include_none(self) -> bool {
-		matches!(self, Self::No)
-	}
-
-	///
 	pub const fn include_untracked(self) -> bool {
 		matches!(self, Self::Normal | Self::All)
-	}
-
-	///
-	pub const fn recurse_untracked_dirs(self) -> bool {
-		matches!(self, Self::All)
 	}
 }
 
@@ -102,24 +87,7 @@ pub fn push_default_strategy_config_repo(
 	)
 }
 
-///
-pub fn untracked_files_config(
-	repo_path: &RepoPath,
-) -> Result<ShowUntrackedFilesConfig> {
-	let repo = repo(repo_path)?;
-	untracked_files_config_repo(&repo)
-}
-
-/// get string from config
-pub fn get_config_string(
-	repo_path: &RepoPath,
-	key: &str,
-) -> Result<Option<String>> {
-	let repo = repo(repo_path)?;
-	get_config_string_repo(&repo, key)
-}
-
-pub fn get_config_string_repo(
+fn get_config_string_repo(
 	repo: &Repository,
 	key: &str,
 ) -> Result<Option<String>> {
@@ -139,32 +107,5 @@ pub fn get_config_string_repo(
 		Ok(entry.value().ok().map(std::string::ToString::to_string))
 	} else {
 		Ok(None)
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::sync::tests::repo_init;
-
-	#[test]
-	fn test_get_config() {
-		let bad_dir_cfg = get_config_string(
-			&"oodly_noodly".into(),
-			"this.doesnt.exist",
-		);
-		assert!(bad_dir_cfg.is_err());
-
-		let (_td, repo) = repo_init().unwrap();
-		let path = repo.path();
-		let rpath = path.as_os_str().to_str().unwrap();
-		let bad_cfg =
-			get_config_string(&rpath.into(), "this.doesnt.exist");
-		assert!(bad_cfg.is_ok());
-		assert!(bad_cfg.unwrap().is_none());
-		// repo init sets user.name
-		let good_cfg = get_config_string(&rpath.into(), "user.name");
-		assert!(good_cfg.is_ok());
-		assert!(good_cfg.unwrap().is_some());
 	}
 }

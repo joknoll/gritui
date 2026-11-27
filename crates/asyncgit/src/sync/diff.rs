@@ -1,9 +1,7 @@
 //! sync git api for fetching a diff
 
 use super::{
-	commit_files::{
-		get_commit_diff, get_compare_commits_diff, OldNew,
-	},
+	commit_files::get_commit_diff,
 	utils::{get_head_repo, work_dir},
 	CommitId, RepoPath,
 };
@@ -11,14 +9,13 @@ use crate::{
 	error::Error,
 	error::Result,
 	hash,
-	sync::{get_stashes, repository::repo},
+	sync::{repository::repo, stash::get_stashes},
 };
 use easy_cast::Conv;
 use git2::{
 	Delta, Diff, DiffDelta, DiffFormat, DiffHunk, Patch, Repository,
 };
 use scopetime::scope_time;
-use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, fs, path::Path, rc::Rc};
 
 /// type of diff of a single line
@@ -128,9 +125,7 @@ pub struct FileDiff {
 }
 
 /// see <https://libgit2.org/libgit2/#HEAD/type/git_diff_options>
-#[derive(
-	Debug, Hash, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Debug, Hash, Clone, Copy, PartialEq, Eq)]
 pub struct DiffOptions {
 	/// see <https://libgit2.org/libgit2/#HEAD/type/git_diff_options>
 	pub ignore_whitespace: bool,
@@ -230,23 +225,6 @@ pub fn get_diff_commit(
 		options,
 		Some(&get_stashes(repo_path)?.into_iter().collect()),
 	)?;
-
-	raw_diff_to_file_diff(&diff, work_dir)
-}
-
-/// get file changes of a diff between two commits
-pub fn get_diff_commits(
-	repo_path: &RepoPath,
-	ids: OldNew<CommitId>,
-	p: String,
-	options: Option<DiffOptions>,
-) -> Result<FileDiff> {
-	scope_time!("get_diff_commits");
-
-	let repo = repo(repo_path)?;
-	let work_dir = work_dir(&repo)?;
-	let diff =
-		get_compare_commits_diff(&repo, ids, Some(p), options)?;
 
 	raw_diff_to_file_diff(&diff, work_dir)
 }

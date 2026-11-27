@@ -5,9 +5,7 @@ use crate::{
 	error::{Error, Result},
 	sync::{repository::repo, utils::get_head_repo},
 };
-use git2::{
-	message_prettify, ErrorCode, ObjectType, Repository, Signature,
-};
+use git2::{message_prettify, ErrorCode, Repository, Signature};
 use scopetime::scope_time;
 
 ///
@@ -80,7 +78,7 @@ pub(crate) fn signature_allow_undefined_name(
 	signature
 }
 
-/// this does not run any git hooks, git-hooks have to be executed manually, checkout `hooks_commit_msg` for example
+/// Create a commit without running hooks. Hook runners are separate.
 pub fn commit(repo_path: &RepoPath, msg: &str) -> Result<CommitId> {
 	scope_time!("commit");
 
@@ -144,34 +142,6 @@ pub fn commit(repo_path: &RepoPath, msg: &str) -> Result<CommitId> {
 	Ok(commit_id.into())
 }
 
-/// Tag a commit.
-///
-/// This function will return an `Err(…)` variant if the tag’s name is refused
-/// by git or if the tag already exists.
-pub fn tag_commit(
-	repo_path: &RepoPath,
-	commit_id: &CommitId,
-	tag: &str,
-	message: Option<&str>,
-) -> Result<CommitId> {
-	scope_time!("tag_commit");
-
-	let repo = repo(repo_path)?;
-
-	let object_id = commit_id.get_oid();
-	let target =
-		repo.find_object(object_id, Some(ObjectType::Commit))?;
-
-	let c = if let Some(message) = message {
-		let signature = signature_allow_undefined_name(&repo)?;
-		repo.tag(tag, &target, &signature, message, false)?.into()
-	} else {
-		repo.tag_lightweight(tag, &target, false)?.into()
-	};
-
-	Ok(c)
-}
-
 /// Loads the comment prefix from config & uses it to prettify commit messages
 pub fn commit_message_prettify(
 	repo_path: &RepoPath,
@@ -190,24 +160,21 @@ pub fn commit_message_prettify(
 #[cfg(test)]
 mod tests {
 	use crate::error::Result;
-	use crate::sync::tags::Tag;
-	use crate::sync::RepoPath;
 	use crate::sync::{
-		commit, get_commit_details, get_commit_files, stage_add_file,
-		tags::get_tags,
+		commit, get_commit_details, stage_add_file,
 		tests::{get_statuses, repo_init, repo_init_empty},
 		utils::get_head,
-		LogWalker,
+		RepoPath,
 	};
-	use commit::{amend, commit_message_prettify, tag_commit};
+	use commit::{amend, commit_message_prettify};
 	use git2::Repository;
 	use std::{fs::File, io::Write, path::Path};
 
-	fn count_commits(repo: &Repository, max: usize) -> usize {
-		let mut items = Vec::new();
-		let mut walk = LogWalker::new(repo, max).unwrap();
-		walk.read(&mut items).unwrap();
-		items.len()
+	fn count_commits(repo: &Repository) -> usize {
+		let mut walk = repo.revwalk().unwrap();
+		walk.push_head().unwrap();
+		let commits: std::result::Result<Vec<_>, _> = walk.collect();
+		commits.unwrap().len()
 	}
 
 	#[test]
@@ -274,7 +241,7 @@ mod tests {
 		stage_add_file(repo_path, file_path1)?;
 		let id = commit(repo_path, "commit msg")?;
 
-		assert_eq!(count_commits(&repo, 10), 1);
+		assert_eq!(count_commits(&repo), 1);
 
 		File::create(root.join(file_path2))?.write_all(b"test2")?;
 
@@ -282,14 +249,13 @@ mod tests {
 
 		let new_id = amend(repo_path, id, "amended")?;
 
-		assert_eq!(count_commits(&repo, 10), 1);
+		assert_eq!(count_commits(&repo), 1);
 
 		let details = get_commit_details(repo_path, new_id)?;
 		assert_eq!(details.message.unwrap().subject, "amended");
 
-		let files = get_commit_files(repo_path, new_id, None)?;
-
-		assert_eq!(files.len(), 2);
+		let tree = repo.find_commit(new_id.into())?.tree()?;
+		assert_eq!(tree.len(), 2);
 
 		let head = get_head(repo_path)?;
 
@@ -347,73 +313,6 @@ mod tests {
 		assert_eq!(committer.email, "changed@example.com");
 	}
 
-	#[test]
-	fn test_tag() -> Result<()> {
-		let file_path = Path::new("foo");
-		let (_td, repo) = repo_init_empty().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		File::create(root.join(file_path))?
-			.write_all(b"test\nfoo")?;
-
-		stage_add_file(repo_path, file_path)?;
-
-		let new_id = commit(repo_path, "commit msg")?;
-
-		tag_commit(repo_path, &new_id, "tag", None)?;
-
-		assert_eq!(
-			get_tags(repo_path).unwrap()[&new_id],
-			vec![Tag::new("tag")]
-		);
-
-		assert!(tag_commit(repo_path, &new_id, "tag", None).is_err());
-
-		assert_eq!(
-			get_tags(repo_path).unwrap()[&new_id],
-			vec![Tag::new("tag")]
-		);
-
-		tag_commit(repo_path, &new_id, "second-tag", None)?;
-
-		assert_eq!(
-			get_tags(repo_path).unwrap()[&new_id],
-			vec![Tag::new("second-tag"), Tag::new("tag")]
-		);
-
-		Ok(())
-	}
-
-	#[test]
-	fn test_tag_with_message() -> Result<()> {
-		let file_path = Path::new("foo");
-		let (_td, repo) = repo_init_empty().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		File::create(root.join(file_path))?
-			.write_all(b"test\nfoo")?;
-
-		stage_add_file(repo_path, file_path)?;
-
-		let new_id = commit(repo_path, "commit msg")?;
-
-		tag_commit(repo_path, &new_id, "tag", Some("tag-message"))?;
-
-		assert_eq!(
-			get_tags(repo_path).unwrap()[&new_id][0]
-				.annotation
-				.as_ref()
-				.unwrap(),
-			"tag-message"
-		);
-
-		Ok(())
-	}
-
 	/// Beware: this test has to be run with a `$HOME/.gitconfig` that has
 	/// `user.email` not set. Otherwise, git falls back to the value of
 	/// `user.email` in `$HOME/.gitconfig` and this test fails.
@@ -444,7 +343,7 @@ mod tests {
 		let success = commit(repo_path, "commit msg");
 
 		assert!(success.is_ok());
-		assert_eq!(count_commits(&repo, 10), 1);
+		assert_eq!(count_commits(&repo), 1);
 
 		let details =
 			get_commit_details(repo_path, success.unwrap()).unwrap();
@@ -474,7 +373,7 @@ mod tests {
 		let mut success = commit(repo_path, "commit msg");
 
 		assert!(success.is_ok());
-		assert_eq!(count_commits(&repo, 10), 1);
+		assert_eq!(count_commits(&repo), 1);
 
 		let mut details =
 			get_commit_details(repo_path, success.unwrap()).unwrap();
@@ -487,7 +386,7 @@ mod tests {
 		success = commit(repo_path, "commit msg");
 
 		assert!(success.is_ok());
-		assert_eq!(count_commits(&repo, 10), 2);
+		assert_eq!(count_commits(&repo), 2);
 
 		details =
 			get_commit_details(repo_path, success.unwrap()).unwrap();

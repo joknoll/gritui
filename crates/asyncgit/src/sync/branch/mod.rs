@@ -1,48 +1,19 @@
 //! branch functions
 
-pub mod merge_commit;
-pub mod merge_ff;
-pub mod merge_rebase;
-pub mod rename;
+pub(super) mod rename;
 
 use super::{utils::bytes2string, RepoPath};
+#[cfg(test)]
+use crate::sync::utils::get_head_repo;
 use crate::{
 	error::{Error, Result},
 	sync::{
 		remotes::get_default_remote_for_push_in_repo,
-		repository::repo, utils::get_head_repo, CommitId,
+		repository::repo, CommitId,
 	},
 };
 use git2::{Branch, BranchType, Repository};
 use scopetime::scope_time;
-use std::collections::HashSet;
-
-/// returns the branch-name head is currently pointing to
-/// this might be expensive, see `cached::BranchName`
-pub(crate) fn get_branch_name(
-	repo_path: &RepoPath,
-) -> Result<String> {
-	let repo = repo(repo_path)?;
-
-	get_branch_name_repo(&repo)
-}
-
-/// ditto
-pub(crate) fn get_branch_name_repo(
-	repo: &Repository,
-) -> Result<String> {
-	scope_time!("get_branch_name_repo");
-
-	let head_ref = repo.head().map_err(|e| {
-		if e.code() == git2::ErrorCode::UnbornBranch {
-			Error::NoHead
-		} else {
-			e.into()
-		}
-	})?;
-
-	bytes2string(head_ref.shorthand_bytes())
-}
 
 ///
 #[derive(Clone, Debug)]
@@ -50,11 +21,7 @@ pub struct LocalBranch {
 	///
 	pub is_head: bool,
 	///
-	pub has_upstream: bool,
-	///
 	pub upstream: Option<UpstreamBranch>,
-	///
-	pub remote: Option<String>,
 }
 
 ///
@@ -66,18 +33,9 @@ pub struct UpstreamBranch {
 
 ///
 #[derive(Clone, Debug)]
-pub struct RemoteBranch {
-	///
-	pub has_tracking: bool,
-}
-
-///
-#[derive(Clone, Debug)]
-pub enum BranchDetails {
-	///
+enum BranchDetails {
 	Local(LocalBranch),
-	///
-	Remote(RemoteBranch),
+	Remote,
 }
 
 ///
@@ -91,8 +49,7 @@ pub struct BranchInfo {
 	pub top_commit_message: String,
 	///
 	pub top_commit: CommitId,
-	///
-	pub details: BranchDetails,
+	details: BranchDetails,
 }
 
 impl BranchInfo {
@@ -103,11 +60,6 @@ impl BranchInfo {
 		}
 
 		None
-	}
-
-	/// returns whether branch is local
-	pub const fn is_local(&self) -> bool {
-		matches!(self.details, BranchDetails::Local(_))
 	}
 }
 
@@ -130,22 +82,10 @@ pub fn get_branches_info(
 
 	let repo = repo(repo_path)?;
 
-	let (filter, remotes_with_tracking) = if local {
-		(BranchType::Local, HashSet::default())
+	let filter = if local {
+		BranchType::Local
 	} else {
-		let remotes: HashSet<_> = repo
-			.branches(Some(BranchType::Local))?
-			.filter_map(|b| {
-				let branch = b.ok()?.0;
-				let upstream = branch.upstream();
-				upstream
-					.ok()?
-					.name_bytes()
-					.ok()
-					.map(ToOwned::to_owned)
-			})
-			.collect();
-		(BranchType::Remote, remotes)
+		BranchType::Remote
 	};
 
 	let mut branches_for_display: Vec<BranchInfo> = repo
@@ -155,15 +95,6 @@ pub fn get_branches_info(
 			let top_commit = branch.get().peel_to_commit()?;
 			let reference = bytes2string(branch.get().name_bytes())?;
 			let upstream = branch.upstream();
-
-			let remote = repo
-				.branch_upstream_remote(&reference)
-				.ok()
-				.as_ref()
-				.and_then(|upstream_remote| {
-					git2::Buf::as_str(upstream_remote).ok()
-				})
-				.map(String::from);
 
 			let name_bytes = branch.name_bytes()?;
 
@@ -177,15 +108,10 @@ pub fn get_branches_info(
 			let details = if local {
 				BranchDetails::Local(LocalBranch {
 					is_head: branch.is_head(),
-					has_upstream: upstream_branch.is_some(),
 					upstream: upstream_branch,
-					remote,
 				})
 			} else {
-				BranchDetails::Remote(RemoteBranch {
-					has_tracking: remotes_with_tracking
-						.contains(name_bytes),
-				})
+				BranchDetails::Remote
 			};
 
 			Ok(BranchInfo {
@@ -204,15 +130,6 @@ pub fn get_branches_info(
 	branches_for_display.sort_by(|a, b| a.name.cmp(&b.name));
 
 	Ok(branches_for_display)
-}
-
-///
-#[derive(Debug, Default)]
-pub struct BranchCompare {
-	///
-	pub ahead: usize,
-	///
-	pub behind: usize,
 }
 
 ///
@@ -269,45 +186,6 @@ pub fn get_branch_upstream_merge(
 	}
 }
 
-/// returns whether the pull merge strategy is set to rebase
-pub fn config_is_pull_rebase(repo_path: &RepoPath) -> Result<bool> {
-	let repo = repo(repo_path)?;
-	let config = repo.config()?;
-
-	if let Ok(rebase) = config.get_entry("pull.rebase") {
-		let value =
-			rebase.value().map(String::from).unwrap_or_default();
-		return Ok(value == "true");
-	}
-
-	Ok(false)
-}
-
-///
-pub fn branch_compare_upstream(
-	repo_path: &RepoPath,
-	branch: &str,
-) -> Result<BranchCompare> {
-	scope_time!("branch_compare_upstream");
-
-	let repo = repo(repo_path)?;
-
-	let branch = repo.find_branch(branch, BranchType::Local)?;
-
-	let upstream = branch.upstream()?;
-
-	let branch_commit =
-		branch.into_reference().peel_to_commit()?.id();
-
-	let upstream_commit =
-		upstream.into_reference().peel_to_commit()?.id();
-
-	let (ahead, behind) =
-		repo.graph_ahead_behind(branch_commit, upstream_commit)?;
-
-	Ok(BranchCompare { ahead, behind })
-}
-
 /// Switch branch to given `branch_name`.
 ///
 /// Method will fail if there are conflicting changes between current and target branch. However,
@@ -344,79 +222,6 @@ pub fn checkout_branch(
 	Ok(())
 }
 
-/// Detach HEAD to point to a commit then checkout HEAD, does not work if there are uncommitted changes
-pub fn checkout_commit(
-	repo_path: &RepoPath,
-	commit_hash: CommitId,
-) -> Result<()> {
-	scope_time!("checkout_commit");
-
-	let repo = repo(repo_path)?;
-	let cur_ref = repo.head()?;
-	let statuses = repo.statuses(Some(
-		git2::StatusOptions::new().include_ignored(false),
-	))?;
-
-	if statuses.is_empty() {
-		repo.set_head_detached(commit_hash.into())?;
-
-		if let Err(e) = repo.checkout_head(Some(
-			git2::build::CheckoutBuilder::new().force(),
-		)) {
-			repo.set_head(
-				bytes2string(cur_ref.name_bytes())?.as_str(),
-			)?;
-			return Err(Error::Git(e));
-		}
-		Ok(())
-	} else {
-		Err(Error::UncommittedChanges)
-	}
-}
-
-///
-pub fn checkout_remote_branch(
-	repo_path: &RepoPath,
-	branch: &BranchInfo,
-) -> Result<()> {
-	scope_time!("checkout_remote_branch");
-
-	let repo = repo(repo_path)?;
-	let cur_ref = repo.head()?;
-
-	if !repo
-		.statuses(Some(
-			git2::StatusOptions::new().include_ignored(false),
-		))?
-		.is_empty()
-	{
-		return Err(Error::UncommittedChanges);
-	}
-
-	let name = branch.name.find('/').map_or_else(
-		|| branch.name.clone(),
-		|pos| branch.name[pos..].to_string(),
-	);
-
-	let commit = repo.find_commit(branch.top_commit.into())?;
-	let mut new_branch = repo.branch(&name, &commit, false)?;
-	new_branch.set_upstream(Some(&branch.name))?;
-
-	repo.set_head(
-		bytes2string(new_branch.into_reference().name_bytes())?
-			.as_str(),
-	)?;
-
-	if let Err(e) = repo.checkout_head(Some(
-		git2::build::CheckoutBuilder::new().force(),
-	)) {
-		// This is safe because cur_ref was just found
-		repo.set_head(bytes2string(cur_ref.name_bytes())?.as_str())?;
-		return Err(Error::Git(e));
-	}
-	Ok(())
-}
-
 /// The user must not be on the branch for the branch to be deleted
 pub fn delete_branch(
 	repo_path: &RepoPath,
@@ -434,8 +239,9 @@ pub fn delete_branch(
 	Ok(())
 }
 
-/// creates a new branch pointing to current HEAD commit and updating HEAD to new branch
-pub fn create_branch(
+/// Test fixture: create a branch at HEAD and switch to it.
+#[cfg(test)]
+pub(super) fn create_branch(
 	repo_path: &RepoPath,
 	name: &str,
 ) -> Result<String> {
@@ -452,79 +258,6 @@ pub fn create_branch(
 	repo.set_head(branch_ref_name.as_str())?;
 
 	Ok(branch_ref_name)
-}
-
-#[cfg(test)]
-mod tests_branch_name {
-	use super::*;
-	use crate::sync::tests::{repo_init, repo_init_empty};
-
-	#[test]
-	fn test_smoke() {
-		let (_td, repo) = repo_init().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		assert_eq!(
-			get_branch_name(repo_path).unwrap().as_str(),
-			"master"
-		);
-	}
-
-	#[test]
-	fn test_empty_repo() {
-		let (_td, repo) = repo_init_empty().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		assert!(matches!(
-			get_branch_name(repo_path),
-			Err(Error::NoHead)
-		));
-	}
-}
-
-#[cfg(test)]
-mod tests_create_branch {
-	use super::*;
-	use crate::sync::tests::repo_init;
-
-	#[test]
-	fn test_smoke() {
-		let (_td, repo) = repo_init().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		create_branch(repo_path, "branch1").unwrap();
-
-		assert_eq!(
-			get_branch_name(repo_path).unwrap().as_str(),
-			"branch1"
-		);
-	}
-}
-
-#[cfg(test)]
-mod tests_branch_compare {
-	use super::*;
-	use crate::sync::tests::repo_init;
-
-	#[test]
-	fn test_smoke() {
-		let (_td, repo) = repo_init().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		create_branch(repo_path, "test").unwrap();
-
-		let res = branch_compare_upstream(repo_path, "test");
-
-		assert!(res.is_err());
-	}
 }
 
 #[cfg(test)]
@@ -643,24 +376,6 @@ mod tests_branches {
 
 		let branches = get_branches_info(repo_path, true).unwrap();
 		assert_eq!(branches.len(), 3);
-		assert_eq!(
-			branches[1]
-				.local_details()
-				.unwrap()
-				.remote
-				.as_ref()
-				.unwrap(),
-			"r1"
-		);
-		assert_eq!(
-			branches[2]
-				.local_details()
-				.unwrap()
-				.remote
-				.as_ref()
-				.unwrap(),
-			"r2"
-		);
 
 		assert_eq!(
 			get_branch_remote(repo_path, "r1branch")
@@ -806,33 +521,6 @@ mod tests_checkout {
 }
 
 #[cfg(test)]
-mod tests_checkout_commit {
-	use super::*;
-	use crate::sync::tests::{repo_init, write_commit_file};
-	use crate::sync::RepoPath;
-
-	#[test]
-	fn test_smoke() {
-		let (_td, repo) = repo_init().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		let commit =
-			write_commit_file(&repo, "test_1.txt", "test", "commit1");
-		write_commit_file(&repo, "test_2.txt", "test", "commit2");
-
-		checkout_commit(repo_path, commit).unwrap();
-
-		assert!(repo.head_detached().unwrap());
-		assert_eq!(
-			repo.head().unwrap().target().unwrap(),
-			commit.get_oid()
-		);
-	}
-}
-
-#[cfg(test)]
 mod test_delete_branch {
 	use super::*;
 	use crate::sync::tests::repo_init;
@@ -886,17 +574,6 @@ mod test_remote_branches {
 	use crate::sync::tests::{
 		repo_clone, repo_init_bare, write_commit_file,
 	};
-
-	impl BranchInfo {
-		/// returns details about remote branch or None
-		const fn remote_details(&self) -> Option<&RemoteBranch> {
-			if let BranchDetails::Remote(details) = &self.details {
-				Some(details)
-			} else {
-				None
-			}
-		}
-	}
 
 	#[test]
 	fn test_remote_branches() {
@@ -955,184 +632,5 @@ mod test_remote_branches {
 		assert_eq!(&branches[0].name, "origin/HEAD");
 		assert_eq!(&branches[1].name, "origin/foo");
 		assert_eq!(&branches[2].name, "origin/master");
-	}
-
-	#[test]
-	fn test_checkout_remote_branch() {
-		let (r1_dir, _repo) = repo_init_bare().unwrap();
-
-		let (clone1_dir, clone1) =
-			repo_clone(r1_dir.path().to_str().unwrap()).unwrap();
-		let clone1_dir = clone1_dir.path().to_str().unwrap();
-
-		// clone1
-
-		write_commit_file(&clone1, "test.txt", "test", "commit1");
-		push_branch(
-			&clone1_dir.into(),
-			"origin",
-			"master",
-			false,
-			false,
-			None,
-			None,
-		)
-		.unwrap();
-		create_branch(&clone1_dir.into(), "foo").unwrap();
-		write_commit_file(&clone1, "test.txt", "test2", "commit2");
-		push_branch(
-			&clone1_dir.into(),
-			"origin",
-			"foo",
-			false,
-			false,
-			None,
-			None,
-		)
-		.unwrap();
-
-		// clone2
-
-		let (clone2_dir, _clone2) =
-			repo_clone(r1_dir.path().to_str().unwrap()).unwrap();
-
-		let clone2_dir = clone2_dir.path().to_str().unwrap();
-
-		let local_branches =
-			get_branches_info(&clone2_dir.into(), true).unwrap();
-
-		assert_eq!(local_branches.len(), 1);
-
-		let branches =
-			get_branches_info(&clone2_dir.into(), false).unwrap();
-
-		// checkout origin/foo
-		checkout_remote_branch(&clone2_dir.into(), &branches[1])
-			.unwrap();
-
-		assert_eq!(
-			get_branches_info(&clone2_dir.into(), true)
-				.unwrap()
-				.len(),
-			2
-		);
-
-		assert_eq!(
-			&get_branch_name(&clone2_dir.into()).unwrap(),
-			"foo"
-		);
-	}
-
-	#[test]
-	fn test_checkout_remote_branch_hierarchical() {
-		let (r1_dir, _repo) = repo_init_bare().unwrap();
-
-		let (clone1_dir, clone1) =
-			repo_clone(r1_dir.path().to_str().unwrap()).unwrap();
-		let clone1_dir = clone1_dir.path().to_str().unwrap();
-
-		// clone1
-
-		let branch_name = "bar/foo";
-
-		write_commit_file(&clone1, "test.txt", "test", "commit1");
-		push_branch(
-			&clone1_dir.into(),
-			"origin",
-			"master",
-			false,
-			false,
-			None,
-			None,
-		)
-		.unwrap();
-		create_branch(&clone1_dir.into(), branch_name).unwrap();
-		write_commit_file(&clone1, "test.txt", "test2", "commit2");
-		push_branch(
-			&clone1_dir.into(),
-			"origin",
-			branch_name,
-			false,
-			false,
-			None,
-			None,
-		)
-		.unwrap();
-
-		// clone2
-
-		let (clone2_dir, _clone2) =
-			repo_clone(r1_dir.path().to_str().unwrap()).unwrap();
-		let clone2_dir = clone2_dir.path().to_str().unwrap();
-
-		let branches =
-			get_branches_info(&clone2_dir.into(), false).unwrap();
-
-		checkout_remote_branch(&clone2_dir.into(), &branches[1])
-			.unwrap();
-
-		assert_eq!(
-			&get_branch_name(&clone2_dir.into()).unwrap(),
-			branch_name
-		);
-	}
-
-	#[test]
-	fn test_has_tracking() {
-		let (r1_dir, _repo) = repo_init_bare().unwrap();
-
-		let (clone1_dir, clone1) =
-			repo_clone(r1_dir.path().to_str().unwrap()).unwrap();
-		let clone1_dir = clone1_dir.path().to_str().unwrap();
-
-		// clone1
-
-		write_commit_file(&clone1, "test.txt", "test", "commit1");
-		push_branch(
-			&clone1_dir.into(),
-			"origin",
-			"master",
-			false,
-			false,
-			None,
-			None,
-		)
-		.unwrap();
-		create_branch(&clone1_dir.into(), "foo").unwrap();
-		write_commit_file(&clone1, "test.txt", "test2", "commit2");
-		push_branch(
-			&clone1_dir.into(),
-			"origin",
-			"foo",
-			false,
-			false,
-			None,
-			None,
-		)
-		.unwrap();
-
-		let branches_1 =
-			get_branches_info(&clone1_dir.into(), false).unwrap();
-
-		assert!(branches_1[0].remote_details().unwrap().has_tracking);
-		assert!(branches_1[1].remote_details().unwrap().has_tracking);
-
-		// clone2
-
-		let (clone2_dir, _clone2) =
-			repo_clone(r1_dir.path().to_str().unwrap()).unwrap();
-
-		let clone2_dir = clone2_dir.path().to_str().unwrap();
-
-		let branches_2 =
-			get_branches_info(&clone2_dir.into(), false).unwrap();
-
-		assert!(
-			!branches_2[0].remote_details().unwrap().has_tracking
-		);
-		assert!(
-			!branches_2[1].remote_details().unwrap().has_tracking
-		);
-		assert!(branches_2[2].remote_details().unwrap().has_tracking);
 	}
 }

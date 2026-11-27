@@ -24,8 +24,8 @@ pub fn rename_branch(
 
 #[cfg(test)]
 mod test {
-	use super::super::{checkout_branch, create_branch, RepoPath};
-	use super::rename_branch;
+	use super::super::{checkout_branch, create_branch};
+	use super::{rename_branch, RepoPath};
 	use crate::sync::tests::repo_init;
 
 	#[test]

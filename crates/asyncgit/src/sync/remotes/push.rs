@@ -1,14 +1,14 @@
 use crate::{
 	error::{Error, Result},
-	progress::ProgressPercent,
 	sync::{
-		branch::branch_set_upstream_after_push,
+		branch::{
+			branch_set_upstream_after_push, get_branch_upstream_merge,
+		},
 		config::{
 			push_default_strategy_config_repo,
 			PushDefaultStrategyConfig,
 		},
 		cred::BasicAuthCredential,
-		get_branch_upstream_merge,
 		remotes::{proxy_auto, Callbacks},
 		repository::repo,
 		CommitId, RepoPath,
@@ -18,14 +18,6 @@ use crossbeam_channel::Sender;
 use git2::{PackBuilderStage, PushOptions};
 use scopetime::scope_time;
 use std::fmt::Write as _;
-
-///
-pub trait AsyncProgress: Clone + Send + Sync {
-	///
-	fn is_done(&self) -> bool;
-	///
-	fn progress(&self) -> ProgressPercent;
-}
 
 ///
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,43 +60,12 @@ pub enum ProgressNotification {
 	Done,
 }
 
-impl AsyncProgress for ProgressNotification {
-	fn is_done(&self) -> bool {
-		*self == Self::Done
-	}
-	fn progress(&self) -> ProgressPercent {
-		match *self {
-			Self::Packing {
-				stage,
-				current,
-				total,
-			} => match stage {
-				PackBuilderStage::AddingObjects
-				| PackBuilderStage::Deltafication => {
-					ProgressPercent::new(current, total)
-				}
-			},
-			Self::PushTransfer { current, total, .. } => {
-				ProgressPercent::new(current, total)
-			}
-			Self::Transfer {
-				objects,
-				total_objects,
-				..
-			} => ProgressPercent::new(objects, total_objects),
-			_ => ProgressPercent::full(),
-		}
-	}
-}
-
 ///
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum PushType {
 	///
 	#[default]
 	Branch,
-	///
-	Tag,
 }
 
 /// Push a branch while optionally reporting progress.
@@ -131,13 +92,13 @@ pub fn push_branch(
 }
 
 //TODO: cleanup
-/// Push a branch or tag refspec while optionally reporting progress.
+/// Push a branch refspec while optionally reporting progress.
 #[allow(clippy::too_many_arguments)]
 pub fn push_raw(
 	repo_path: &RepoPath,
 	remote: &str,
 	branch: &str,
-	ref_type: PushType,
+	_ref_type: PushType,
 	force: bool,
 	delete: bool,
 	basic_credential: Option<BasicAuthCredential>,
@@ -164,18 +125,11 @@ pub fn push_raw(
 		(true, false) => "+",
 		(false, false) => "",
 	};
-	let git_ref_type = match ref_type {
-		PushType::Branch => "heads",
-		PushType::Tag => "tags",
-	};
-
 	let mut push_ref =
-		format!("{branch_modifier}refs/{git_ref_type}/{branch}");
+		format!("{branch_modifier}refs/heads/{branch}");
 
 	if !delete
-		&& ref_type == PushType::Branch
-		&& push_default_strategy
-			== PushDefaultStrategyConfig::Upstream
+		&& push_default_strategy == PushDefaultStrategyConfig::Upstream
 	{
 		if let Ok(Some(branch_upstream_merge)) =
 			get_branch_upstream_merge(repo_path, branch)
@@ -340,17 +294,9 @@ mod tests {
 		)
 		.unwrap();
 
-		//NOTE: make sure the commit actually contains that file
-		assert_eq!(
-			sync::get_commit_files(
-				&tmp_repo_dir.path().to_str().unwrap().into(),
-				repo_1_commit,
-				None
-			)
-			.unwrap()[0]
-				.path,
-			String::from("temp_file.txt")
-		);
+		let tree =
+			repo.find_commit(repo_1_commit.into()).unwrap().tree().unwrap();
+		assert!(tree.get_path(Path::new("temp_file.txt")).is_ok());
 
 		let commits = get_commit_ids(&repo, 1);
 		assert!(commits.contains(&repo_1_commit));
@@ -475,7 +421,7 @@ mod tests {
 		.unwrap();
 
 		// Create the local branch
-		sync::create_branch(
+		sync::branch::create_branch(
 			&tmp_repo_dir.path().to_str().unwrap().into(),
 			"test_branch",
 		)

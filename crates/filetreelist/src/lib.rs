@@ -20,15 +20,14 @@
 	clippy::module_name_repetitions,
 	clippy::must_use_candidate,
 	clippy::missing_errors_doc,
-	clippy::empty_docs
+	clippy::empty_docs,
+	clippy::redundant_pub_crate // Keep crate-internal visibility explicit.
 )]
 
 mod error;
 mod filetree;
 mod filetreeitems;
 mod item;
-mod tree_iter;
-mod treeitems_iter;
 
 pub use crate::{
 	filetree::{FileTree, MoveSelection, VisualSelection},

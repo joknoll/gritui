@@ -3,7 +3,6 @@
 mod callbacks;
 /// Push operations and progress events.
 pub mod push;
-pub(crate) mod tags;
 
 use crate::{
 	error::{Error, Result},
@@ -14,77 +13,29 @@ use crate::{
 	ProgressPercent,
 };
 use crossbeam_channel::Sender;
-use git2::{
-	BranchType, FetchOptions, ProxyOptions, Remote, Repository,
-};
+use git2::{FetchOptions, ProxyOptions, Repository};
 use scopetime::scope_time;
 use utils::bytes2string;
 
-pub use callbacks::Callbacks;
-pub use tags::tags_missing_remote;
+pub(super) use callbacks::Callbacks;
 
 use super::RepoPath;
 
 /// origin
-pub const DEFAULT_REMOTE_NAME: &str = "origin";
+pub(super) const DEFAULT_REMOTE_NAME: &str = "origin";
 
 ///
-pub fn proxy_auto<'a>() -> ProxyOptions<'a> {
+pub(super) fn proxy_auto<'a>() -> ProxyOptions<'a> {
 	let mut proxy = ProxyOptions::new();
 	proxy.auto();
 	proxy
 }
 
-///
-pub fn add_remote(
+/// Test helper for listing the configured remotes.
+#[cfg(test)]
+pub(super) fn get_remotes(
 	repo_path: &RepoPath,
-	name: &str,
-	url: &str,
-) -> Result<()> {
-	let repo = repo(repo_path)?;
-	repo.remote(name, url)?;
-	Ok(())
-}
-
-///
-pub fn rename_remote(
-	repo_path: &RepoPath,
-	name: &str,
-	new_name: &str,
-) -> Result<()> {
-	let repo = repo(repo_path)?;
-	repo.remote_rename(name, new_name)?;
-	Ok(())
-}
-
-///
-pub fn update_remote_url(
-	repo_path: &RepoPath,
-	name: &str,
-	new_url: &str,
-) -> Result<()> {
-	let repo = repo(repo_path)?;
-	repo.remote_set_url(name, new_url)?;
-	Ok(())
-}
-
-///
-pub fn delete_remote(
-	repo_path: &RepoPath,
-	remote_name: &str,
-) -> Result<()> {
-	let repo = repo(repo_path)?;
-	repo.remote_delete(remote_name)?;
-	Ok(())
-}
-
-///
-pub fn validate_remote_name(name: &str) -> bool {
-	Remote::is_valid_name(name)
-}
-
-///
-pub fn get_remotes(repo_path: &RepoPath) -> Result<Vec<String>> {
+) -> Result<Vec<String>> {
 	scope_time!("get_remotes");
 
 	let repo = repo(repo_path)?;
@@ -97,27 +48,6 @@ pub fn get_remotes(repo_path: &RepoPath) -> Result<Vec<String>> {
 		.collect();
 
 	Ok(remotes)
-}
-
-///
-pub fn get_remote_url(
-	repo_path: &RepoPath,
-	remote_name: &str,
-) -> Result<Option<String>> {
-	let repo = repo(repo_path)?;
-	let remote = repo.find_remote(remote_name)?.clone();
-	let url = remote.url();
-	if let Ok(u) = url {
-		return Ok(Some(u.to_string()));
-	}
-	Ok(None)
-}
-
-/// tries to find origin or the only remote that is defined if any
-/// in case of multiple remotes and none named *origin* we fail
-pub fn get_default_remote(repo_path: &RepoPath) -> Result<String> {
-	let repo = repo(repo_path)?;
-	get_default_remote_in_repo(&repo)
 }
 
 /// Gets the current branch the user is on.
@@ -236,8 +166,8 @@ pub(crate) fn get_default_remote_for_push_in_repo(
 	get_default_remote_in_repo(repo)
 }
 
-/// see `get_default_remote`
-pub(crate) fn get_default_remote_in_repo(
+/// Prefer origin or the only configured remote.
+fn get_default_remote_in_repo(
 	repo: &Repository,
 ) -> Result<String> {
 	scope_time!("get_default_remote_in_repo");
@@ -334,56 +264,12 @@ pub fn fetch_all(
 	Ok(())
 }
 
-/// fetches from upstream/remote for local `branch`
-pub(crate) fn fetch(
-	repo_path: &RepoPath,
-	branch: &str,
-	basic_credential: Option<BasicAuthCredential>,
-	progress_sender: Option<Sender<ProgressNotification>>,
-) -> Result<usize> {
-	scope_time!("fetch");
-
-	let repo = repo(repo_path)?;
-	let branch_ref = repo
-		.find_branch(branch, BranchType::Local)?
-		.into_reference();
-	let branch_ref = bytes2string(branch_ref.name_bytes())?;
-	let remote_name = repo.branch_upstream_remote(&branch_ref)?;
-	let remote_name = bytes2string(&remote_name)?;
-	let mut remote = repo.find_remote(&remote_name)?;
-
-	let mut options = FetchOptions::new();
-	options.download_tags(git2::AutotagOption::All);
-	let callbacks = Callbacks::new(progress_sender, basic_credential);
-	options.remote_callbacks(callbacks.callbacks());
-	options.proxy_options(proxy_auto());
-
-	remote.fetch(&[branch], Some(&mut options), None)?;
-
-	Ok(remote.stats().received_bytes())
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use crate::sync::tests::{
 		debug_cmd_print, repo_clone, repo_init,
 	};
-
-	#[test]
-	fn test_smoke() {
-		let (remote_dir, _remote) = repo_init().unwrap();
-		let remote_path = remote_dir.path().to_str().unwrap();
-		let (repo_dir, _repo) = repo_clone(remote_path).unwrap();
-		let repo_path: &RepoPath =
-			&repo_dir.keep().as_os_str().to_str().unwrap().into();
-
-		let remotes = get_remotes(repo_path).unwrap();
-
-		assert_eq!(remotes, vec![String::from("origin")]);
-
-		fetch(repo_path, "master", None, None).unwrap();
-	}
 
 	#[test]
 	fn test_default_remote() {

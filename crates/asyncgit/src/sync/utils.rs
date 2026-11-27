@@ -7,13 +7,9 @@ use crate::{
 	error::{Error, Result},
 	sync::config::untracked_files_config_repo,
 };
-use git2::{IndexAddOption, Repository, RepositoryOpenFlags};
+use git2::{IndexAddOption, Repository};
 use scopetime::scope_time;
-use std::{
-	fs::File,
-	io::Write,
-	path::{Path, PathBuf},
-};
+use std::{fs::File, io::Write, path::Path};
 
 ///
 #[derive(PartialEq, Eq, Debug, Clone)]
@@ -25,39 +21,8 @@ pub struct Head {
 }
 
 ///
-pub fn repo_open_error(repo_path: &RepoPath) -> Option<String> {
-	if let Err(e) = Repository::open_ext(
-		repo_path.gitpath(),
-		RepositoryOpenFlags::FROM_ENV,
-		Vec::<&Path>::new(),
-	) {
-		return Some(e.to_string());
-	}
-
-	gix::ThreadSafeRepository::discover_with_environment_overrides(
-		repo_path.gitpath(),
-	)
-	.map_or_else(|e| Some(e.to_string()), |_| None)
-}
-
-///
 pub(crate) fn work_dir(repo: &Repository) -> Result<&Path> {
 	repo.workdir().ok_or(Error::NoWorkDir)
-}
-
-/// path to .git folder
-pub fn repo_dir(repo_path: &RepoPath) -> Result<PathBuf> {
-	let repo = repo(repo_path)?;
-	Ok(repo.path().to_owned())
-}
-
-///
-pub fn repo_work_dir(repo_path: &RepoPath) -> Result<String> {
-	let repo = repo(repo_path)?;
-	work_dir(&repo)?.to_str().map_or_else(
-		|| Err(Error::Generic("invalid workdir".to_string())),
-		|workdir| Ok(workdir.to_string()),
-	)
 }
 
 ///
@@ -76,7 +41,7 @@ pub fn get_head_tuple(repo_path: &RepoPath) -> Result<Head> {
 }
 
 ///
-pub fn get_head_refname(repo: &Repository) -> Result<String> {
+fn get_head_refname(repo: &Repository) -> Result<String> {
 	let head = repo.head()?;
 	let ref_name = bytes2string(head.name_bytes())?;
 
@@ -191,36 +156,6 @@ pub(crate) fn repo_write_file(
 	let mut file = File::create(file_path)?;
 	file.write_all(content.as_bytes())?;
 	Ok(())
-}
-
-///
-pub fn read_file(path: &Path) -> Result<String> {
-	use std::io::Read;
-
-	let mut file = File::open(path)?;
-	let mut buffer = Vec::new();
-	file.read_to_end(&mut buffer)?;
-
-	Ok(String::from_utf8(buffer)?)
-}
-
-#[cfg(test)]
-pub(crate) fn repo_read_file(
-	repo: &Repository,
-	file: &str,
-) -> Result<String> {
-	use std::io::Read;
-
-	let dir = work_dir(repo)?.join(file);
-	let file_path = dir.to_str().ok_or_else(|| {
-		Error::Generic(String::from("invalid file path"))
-	})?;
-
-	let mut file = File::open(file_path)?;
-	let mut buffer = Vec::new();
-	file.read_to_end(&mut buffer)?;
-
-	Ok(String::from_utf8(buffer)?)
 }
 
 #[cfg(test)]

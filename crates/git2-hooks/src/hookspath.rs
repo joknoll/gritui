@@ -288,11 +288,11 @@ fn wait_streaming(
 	let stderr = child.stderr.take();
 	let stdout_thread = stdout.map(|stdout| {
 		let sender = sender.clone();
-		thread::spawn(move || pump_stream(stdout, true, sender))
+		thread::spawn(move || pump_stream(stdout, true, &sender))
 	});
 	let stderr_thread = stderr.map(|stderr| {
 		let sender = sender.clone();
-		thread::spawn(move || pump_stream(stderr, false, sender))
+		thread::spawn(move || pump_stream(stderr, false, &sender))
 	});
 	drop(sender);
 
@@ -327,7 +327,7 @@ fn wait_streaming(
 fn pump_stream(
 	mut reader: impl Read,
 	stdout: bool,
-	sender: mpsc::Sender<StreamMessage>,
+	sender: &mpsc::Sender<StreamMessage>,
 ) {
 	let mut buffer = [0; 8192];
 	loop {

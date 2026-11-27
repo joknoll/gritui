@@ -7,11 +7,12 @@ use crate::{
 			push_default_strategy_config_repo,
 			PushDefaultStrategyConfig,
 		},
-		remotes::{proxy_auto, tags::tags_missing_remote, Callbacks},
+		remotes::{proxy_auto, Callbacks},
 	},
 };
 use git2::{BranchType, Direction, Oid};
-pub use git2_hooks::{PrePushRef, PrepareCommitMsgSource};
+use git2_hooks::PrePushRef;
+pub use git2_hooks::PrepareCommitMsgSource;
 use scopetime::scope_time;
 use std::collections::HashMap;
 
@@ -116,16 +117,11 @@ fn streamed_hook(
 /// Retrieve advertised refs from the remote for the upcoming push.
 fn advertised_remote_refs(
 	repo_path: &RepoPath,
-	remote: Option<&str>,
-	url: &str,
+	remote: &str,
 	basic_credential: Option<crate::sync::cred::BasicAuthCredential>,
 ) -> Result<HashMap<String, Oid>> {
 	let repo = repo(repo_path)?;
-	let mut remote_handle = if let Some(name) = remote {
-		repo.find_remote(name)?
-	} else {
-		repo.remote_anonymous(url)?
-	};
+	let mut remote_handle = repo.find_remote(remote)?;
 
 	let callbacks = Callbacks::new(None, basic_credential);
 	let conn = remote_handle.connect_auth(
@@ -177,18 +173,6 @@ fn get_remote_ref_for_push(
 	Ok(format!("refs/heads/{branch}"))
 }
 
-/// see `git2_hooks::hooks_commit_msg`
-pub fn hooks_commit_msg(
-	repo_path: &RepoPath,
-	msg: &mut String,
-) -> Result<HookResult> {
-	scope_time!("hooks_commit_msg");
-
-	let repo = repo(repo_path)?;
-
-	Ok(git2_hooks::hooks_commit_msg(&repo, None, msg)?.into())
-}
-
 /// Run commit-msg with lifecycle and output events.
 pub fn hooks_commit_msg_streaming(
 	repo_path: &RepoPath,
@@ -199,15 +183,6 @@ pub fn hooks_commit_msg_streaming(
 	streamed_hook(git2_hooks::HOOK_COMMIT_MSG, event, |output| {
 		git2_hooks::hooks_commit_msg_streaming(&repo, None, msg, output)
 	})
-}
-
-/// see `git2_hooks::hooks_pre_commit`
-pub fn hooks_pre_commit(repo_path: &RepoPath) -> Result<HookResult> {
-	scope_time!("hooks_pre_commit");
-
-	let repo = repo(repo_path)?;
-
-	Ok(git2_hooks::hooks_pre_commit(&repo, None)?.into())
 }
 
 /// Run pre-commit with lifecycle and output events.
@@ -221,15 +196,6 @@ pub fn hooks_pre_commit_streaming(
 	})
 }
 
-/// see `git2_hooks::hooks_post_commit`
-pub fn hooks_post_commit(repo_path: &RepoPath) -> Result<HookResult> {
-	scope_time!("hooks_post_commit");
-
-	let repo = repo(repo_path)?;
-
-	Ok(git2_hooks::hooks_post_commit(&repo, None)?.into())
-}
-
 /// Run post-commit with lifecycle and output events.
 pub fn hooks_post_commit_streaming(
 	repo_path: &RepoPath,
@@ -239,22 +205,6 @@ pub fn hooks_post_commit_streaming(
 	streamed_hook(git2_hooks::HOOK_POST_COMMIT, event, |output| {
 		git2_hooks::hooks_post_commit_streaming(&repo, None, output)
 	})
-}
-
-/// see `git2_hooks::hooks_prepare_commit_msg`
-pub fn hooks_prepare_commit_msg(
-	repo_path: &RepoPath,
-	source: PrepareCommitMsgSource,
-	msg: &mut String,
-) -> Result<HookResult> {
-	scope_time!("hooks_prepare_commit_msg");
-
-	let repo = repo(repo_path)?;
-
-	Ok(git2_hooks::hooks_prepare_commit_msg(
-		&repo, None, source, msg,
-	)?
-	.into())
 }
 
 /// Run prepare-commit-msg with lifecycle and output events.
@@ -268,22 +218,6 @@ pub fn hooks_prepare_commit_msg_streaming(
 	streamed_hook(git2_hooks::HOOK_PREPARE_COMMIT_MSG, event, |output| {
 		git2_hooks::hooks_prepare_commit_msg_streaming(&repo, None, source, msg, output)
 	})
-}
-
-/// see `git2_hooks::hooks_pre_push`
-pub fn hooks_pre_push(
-	repo_path: &RepoPath,
-	remote: &str,
-	push: &PrePushTarget<'_>,
-	basic_credential: Option<crate::sync::cred::BasicAuthCredential>,
-) -> Result<HookResult> {
-	hooks_pre_push_streaming(
-		repo_path,
-		remote,
-		push,
-		basic_credential,
-		&mut |_| {},
-	)
 }
 
 /// Run pre-push with lifecycle and output events.
@@ -318,28 +252,18 @@ pub fn hooks_pre_push_streaming(
 		})?
 		.to_string();
 
-	let advertised = advertised_remote_refs(
+	let advertised =
+		advertised_remote_refs(repo_path, remote, basic_credential)?;
+	let PrePushTarget::Branch { branch, delete } = push;
+	let remote_ref =
+		get_remote_ref_for_push(repo_path, branch, *delete)?;
+	let update = pre_push_branch_update(
 		repo_path,
-		Some(remote),
-		&url,
-		basic_credential,
+		branch,
+		&remote_ref,
+		*delete,
+		&advertised,
 	)?;
-	let updates = match push {
-		PrePushTarget::Branch { branch, delete } => {
-			let remote_ref =
-				get_remote_ref_for_push(repo_path, branch, *delete)?;
-			vec![pre_push_branch_update(
-				repo_path,
-				branch,
-				&remote_ref,
-				*delete,
-				&advertised,
-			)?]
-		}
-		PrePushTarget::Tags => {
-			pre_push_tag_updates(repo_path, remote, &advertised)?
-		}
-	};
 
 	streamed_hook(git2_hooks::HOOK_PRE_PUSH, event, |output| {
 		git2_hooks::hooks_pre_push_streaming(
@@ -347,7 +271,7 @@ pub fn hooks_pre_push_streaming(
 			None,
 			Some(remote),
 			&url,
-			&updates,
+			&[update],
 			output,
 		)
 	})
@@ -379,35 +303,6 @@ fn pre_push_branch_update(
 	))
 }
 
-/// Build pre-push updates for tags that are missing on the remote.
-fn pre_push_tag_updates(
-	repo_path: &RepoPath,
-	remote: &str,
-	advertised: &HashMap<String, Oid>,
-) -> Result<Vec<PrePushRef>> {
-	let repo = repo(repo_path)?;
-	let tags = tags_missing_remote(repo_path, remote, None)?;
-	let mut updates = Vec::with_capacity(tags.len());
-
-	for tag_ref in tags {
-		if let Ok(reference) = repo.find_reference(&tag_ref) {
-			let tag_oid = reference.target().or_else(|| {
-				reference.peel_to_commit().ok().map(|c| c.id())
-			});
-			let remote_ref = tag_ref.clone();
-			let advertised_oid = advertised.get(&remote_ref).copied();
-			updates.push(PrePushRef::new(
-				tag_ref.clone(),
-				tag_oid,
-				remote_ref,
-				advertised_oid,
-			));
-		}
-	}
-
-	Ok(updates)
-}
-
 /// What is being pushed.
 pub enum PrePushTarget<'a> {
 	/// Push a single branch.
@@ -417,8 +312,6 @@ pub enum PrePushTarget<'a> {
 		/// Whether this is a delete push.
 		delete: bool,
 	},
-	/// Push tags.
-	Tags,
 }
 
 #[cfg(test)]
@@ -488,7 +381,9 @@ mod tests {
 		let subfolder = root.join("foo/");
 		std::fs::create_dir_all(&subfolder).unwrap();
 
-		let res = hooks_post_commit(&subfolder.into()).unwrap();
+		let res =
+			hooks_post_commit_streaming(&subfolder.into(), &mut |_| {})
+				.unwrap();
 
 		assert_eq!(
 			res,
@@ -515,7 +410,8 @@ mod tests {
 			git2_hooks::HOOK_PRE_COMMIT,
 			hook,
 		);
-		let res = hooks_pre_commit(repo_path).unwrap();
+		let res =
+			hooks_pre_commit_streaming(repo_path, &mut |_| {}).unwrap();
 		if let HookResult::NotOk(res) = res {
 			assert_eq!(
 				res.trim_end().trim_end_matches('/'),
@@ -548,8 +444,12 @@ mod tests {
 		std::fs::create_dir_all(&subfolder).unwrap();
 
 		let mut msg = String::from("test");
-		let res =
-			hooks_commit_msg(&subfolder.into(), &mut msg).unwrap();
+		let res = hooks_commit_msg_streaming(
+			&subfolder.into(),
+			&mut msg,
+			&mut |_| {},
+		)
+		.unwrap();
 
 		assert_eq!(
 			res,
@@ -579,8 +479,12 @@ mod tests {
 		create_hook_in_path(&hooks_folder.join("commit-msg"), hook);
 
 		let mut msg = String::from("test");
-		let res =
-			hooks_commit_msg(&hooks_folder.into(), &mut msg).unwrap();
+		let res = hooks_commit_msg_streaming(
+			&hooks_folder.into(),
+			&mut msg,
+			&mut |_| {},
+		)
+		.unwrap();
 		assert_eq!(
 			res,
 			HookResult::NotOk(String::from("rejected\n"))

@@ -2,7 +2,6 @@ use crate::error::Result;
 use std::path::{Path, PathBuf};
 
 /// holds the information shared among all `FileTreeItem` in a `FileTree`
-#[derive(Debug, Clone)]
 pub struct TreeItemInfo {
 	/// indent level
 	indent: u8,
@@ -17,7 +16,7 @@ pub struct TreeItemInfo {
 
 impl TreeItemInfo {
 	///
-	pub const fn new(indent: u8, full_path: PathBuf) -> Self {
+	const fn new(indent: u8, full_path: PathBuf) -> Self {
 		Self {
 			indent,
 			visible: true,
@@ -27,7 +26,7 @@ impl TreeItemInfo {
 	}
 
 	///
-	pub const fn is_visible(&self) -> bool {
+	pub(crate) const fn is_visible(&self) -> bool {
 		self.visible
 	}
 
@@ -38,7 +37,7 @@ impl TreeItemInfo {
 	}
 
 	///
-	pub fn full_path(&self) -> &Path {
+	pub(crate) fn full_path(&self) -> &Path {
 		self.full_path.as_path()
 	}
 
@@ -49,7 +48,7 @@ impl TreeItemInfo {
 
 	/// returns the last component of `full_path`
 	/// or the last components plus folded up children paths
-	pub fn path(&self) -> &Path {
+	pub(crate) fn path(&self) -> &Path {
 		self.folded.as_ref().map_or_else(
 			|| {
 				Path::new(
@@ -69,49 +68,31 @@ impl TreeItemInfo {
 		self.indent
 	}
 
-	///
-	pub const fn unindent(&mut self) {
-		self.indent = self.indent.saturating_sub(1);
-	}
-
-	pub const fn set_visible(&mut self, visible: bool) {
-		self.visible = visible;
-	}
 }
 
-/// attribute used to indicate the collapse/expand state of a path item
-#[derive(PartialEq, Eq, Debug, Copy, Clone)]
-pub struct PathCollapsed(pub bool);
-
-/// `FileTreeItem` can be of two kinds
-#[derive(PartialEq, Eq, Debug, Clone)]
+/// Directory collapse state or a file leaf.
 pub enum FileTreeItemKind {
-	Path(PathCollapsed),
+	Path { collapsed: bool },
 	File,
 }
 
 impl FileTreeItemKind {
 	pub const fn is_path(&self) -> bool {
-		matches!(self, Self::Path(_))
+		matches!(self, Self::Path { .. })
 	}
 
 	pub const fn is_path_collapsed(&self) -> bool {
-		match self {
-			Self::Path(collapsed) => collapsed.0,
-			Self::File => false,
-		}
+		matches!(self, Self::Path { collapsed: true })
 	}
 }
 
-/// `FileTreeItem` can be of two kinds: see `FileTreeItem` but shares an info
-#[derive(Debug, Clone)]
 pub struct FileTreeItem {
 	info: TreeItemInfo,
 	kind: FileTreeItemKind,
 }
 
 impl FileTreeItem {
-	pub fn new_file(path: &Path) -> Result<Self> {
+	pub(crate) fn new_file(path: &Path) -> Result<Self> {
 		let item_path = PathBuf::from(path);
 
 		let indent = u8::try_from(
@@ -124,18 +105,18 @@ impl FileTreeItem {
 		})
 	}
 
-	pub fn new_path(path: &Path, collapsed: bool) -> Result<Self> {
+	pub(crate) fn new_path(path: &Path, collapsed: bool) -> Result<Self> {
 		let indent =
 			u8::try_from(path.ancestors().count().saturating_sub(2))?;
 
 		Ok(Self {
 			info: TreeItemInfo::new(indent, path.to_owned()),
-			kind: FileTreeItemKind::Path(PathCollapsed(collapsed)),
+			kind: FileTreeItemKind::Path { collapsed },
 		})
 	}
 
 	///
-	pub fn fold(&mut self, next: Self) {
+	pub(crate) fn fold(&mut self, next: Self) {
 		if let Some(folded) = self.info.folded.as_mut() {
 			*folded = folded.join(next.info.path());
 		} else {
@@ -152,8 +133,8 @@ impl FileTreeItem {
 	}
 
 	///
-	pub const fn info_mut(&mut self) -> &mut TreeItemInfo {
-		&mut self.info
+	pub(crate) const fn unindent(&mut self) {
+		self.info.indent = self.info.indent.saturating_sub(1);
 	}
 
 	///
@@ -163,56 +144,33 @@ impl FileTreeItem {
 
 	/// # Panics
 	/// panics if self is not a path
-	pub fn collapse_path(&mut self) {
+	pub(crate) fn collapse_path(&mut self) {
 		assert!(self.kind.is_path());
-		self.kind = FileTreeItemKind::Path(PathCollapsed(true));
+		self.kind = FileTreeItemKind::Path { collapsed: true };
 	}
 
 	/// # Panics
 	/// panics if self is not a path
-	pub fn expand_path(&mut self) {
+	pub(crate) fn expand_path(&mut self) {
 		assert!(self.kind.is_path());
-		self.kind = FileTreeItemKind::Path(PathCollapsed(false));
+		self.kind = FileTreeItemKind::Path { collapsed: false };
 	}
 
 	///
-	pub const fn hide(&mut self) {
+	pub(crate) const fn hide(&mut self) {
 		self.info.visible = false;
 	}
 
 	///
-	pub const fn show(&mut self) {
+	pub(crate) const fn show(&mut self) {
 		self.info.visible = true;
 	}
 }
 
-impl Eq for FileTreeItem {}
-
-impl PartialEq for FileTreeItem {
-	fn eq(&self, other: &Self) -> bool {
-		self.info.full_path.eq(&other.info.full_path)
-	}
-}
-
-impl PartialOrd for FileTreeItem {
-	fn partial_cmp(
-		&self,
-		other: &Self,
-	) -> Option<std::cmp::Ordering> {
-		Some(self.cmp(other))
-	}
-}
-
-impl Ord for FileTreeItem {
-	fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-		self.info.path().cmp(other.info.path())
-	}
-}
-
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
 	use super::*;
-	use pretty_assertions::assert_eq;
 
 	#[test]
 	fn test_smoke() {

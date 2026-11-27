@@ -592,7 +592,7 @@ exit 0
 		assert_eq!(response.code, 42);
 		assert_eq!(response.hook, hook.hook);
 		assert_eq!(stdout, TEXT, "{:?} != {TEXT:?}", stdout);
-		assert!(response.stderr.is_empty());
+		assert_eq!(response.stderr, "");
 	}
 
 	#[test]

@@ -1,4 +1,4 @@
-use super::{commits_info::get_message, CommitId, RepoPath};
+use super::{CommitId, RepoPath};
 use crate::{error::Result, sync::repository::repo};
 use git2::Signature;
 use scopetime::scope_time;
@@ -76,19 +76,10 @@ pub struct CommitDetails {
 	pub committer: Option<CommitSignature>,
 	///
 	pub message: Option<CommitMessage>,
-	///
-	pub hash: String,
-}
-
-impl CommitDetails {
-	///
-	pub fn short_hash(&self) -> &str {
-		&self.hash[0..7]
-	}
 }
 
 /// Get the author of a commit.
-pub fn get_author_of_commit<'a>(
+fn get_author_of_commit<'a>(
 	commit: &'a git2::Commit<'a>,
 	mailmap: &git2::Mailmap,
 ) -> git2::Signature<'a> {
@@ -106,7 +97,7 @@ pub fn get_author_of_commit<'a>(
 }
 
 /// Get the committer of a commit.
-pub fn get_committer_of_commit<'a>(
+fn get_committer_of_commit<'a>(
 	commit: &'a git2::Commit<'a>,
 	mailmap: &git2::Mailmap,
 ) -> git2::Signature<'a> {
@@ -148,14 +139,13 @@ pub fn get_commit_details(
 		Some(committer)
 	};
 
-	let msg =
-		CommitMessage::from(get_message(&commit, None).as_str());
+	let message = String::from_utf8_lossy(commit.message_bytes());
+	let msg = CommitMessage::from(message.trim());
 
 	let details = CommitDetails {
 		author,
 		committer,
 		message: Some(msg),
-		hash: id.to_string(),
 	};
 
 	Ok(details)

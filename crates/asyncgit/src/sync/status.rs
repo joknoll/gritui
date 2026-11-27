@@ -4,10 +4,9 @@ use crate::{
 	error::Result,
 	sync::{
 		config::untracked_files_config_repo,
-		repository::{gix_repo, repo},
+		repository::gix_repo,
 	},
 };
-use git2::{Delta, Status, StatusOptions, StatusShow};
 use scopetime::scope_time;
 use std::path::Path;
 
@@ -64,36 +63,6 @@ impl From<gix::diff::index::ChangeRef<'_, '_>> for StatusItemType {
 	}
 }
 
-impl From<Status> for StatusItemType {
-	fn from(s: Status) -> Self {
-		if s.is_index_new() || s.is_wt_new() {
-			Self::New
-		} else if s.is_index_deleted() || s.is_wt_deleted() {
-			Self::Deleted
-		} else if s.is_index_renamed() || s.is_wt_renamed() {
-			Self::Renamed
-		} else if s.is_index_typechange() || s.is_wt_typechange() {
-			Self::Typechange
-		} else if s.is_conflicted() {
-			Self::Conflicted
-		} else {
-			Self::Modified
-		}
-	}
-}
-
-impl From<Delta> for StatusItemType {
-	fn from(d: Delta) -> Self {
-		match d {
-			Delta::Added => Self::New,
-			Delta::Deleted => Self::Deleted,
-			Delta::Renamed => Self::Renamed,
-			Delta::Typechange => Self::Typechange,
-			_ => Self::Modified,
-		}
-	}
-}
-
 ///
 #[derive(Clone, Hash, PartialEq, Eq, Debug)]
 pub struct StatusItem {
@@ -111,50 +80,6 @@ pub enum StatusType {
 	WorkingDir,
 	///
 	Stage,
-	///
-	Both,
-}
-
-impl From<StatusType> for StatusShow {
-	fn from(s: StatusType) -> Self {
-		match s {
-			StatusType::WorkingDir => Self::Workdir,
-			StatusType::Stage => Self::Index,
-			StatusType::Both => Self::IndexAndWorkdir,
-		}
-	}
-}
-
-///
-pub fn is_workdir_clean(
-	repo_path: &RepoPath,
-	show_untracked: Option<ShowUntrackedFilesConfig>,
-) -> Result<bool> {
-	let repo = repo(repo_path)?;
-
-	if repo.is_bare() && !repo.is_worktree() {
-		return Ok(true);
-	}
-
-	let show_untracked = if let Some(config) = show_untracked {
-		config
-	} else {
-		untracked_files_config_repo(&repo)?
-	};
-
-	let mut options = StatusOptions::default();
-	options
-		.show(StatusShow::Workdir)
-		.update_index(true)
-		.include_untracked(show_untracked.include_untracked())
-		.renames_head_to_index(true)
-		.recurse_untracked_dirs(
-			show_untracked.recurse_untracked_dirs(),
-		);
-
-	let statuses = repo.statuses(Some(&mut options))?;
-
-	Ok(statuses.is_empty())
 }
 
 impl From<ShowUntrackedFilesConfig> for gix::status::UntrackedFiles {
@@ -254,28 +179,6 @@ pub fn get_status(
 				cb,
 			)?;
 		}
-		StatusType::Both => {
-			let iter = status.into_iter(Vec::new())?;
-
-			for item in iter {
-				let item = item?;
-
-				let path = item.location().to_string();
-
-				let status = match item {
-					gix::status::Item::IndexWorktree(item) => {
-						item.summary().map(Into::into)
-					}
-					gix::status::Item::TreeIndex(change_ref) => {
-						Some(change_ref.into())
-					}
-				};
-
-				if let Some(status) = status {
-					res.push(StatusItem { path, status });
-				}
-			}
-		}
 	}
 
 	res.sort_by(|a, b| {
@@ -283,89 +186,4 @@ pub fn get_status(
 	});
 
 	Ok(res)
-}
-
-/// discard all changes in the working directory
-pub fn discard_status(repo_path: &RepoPath) -> Result<bool> {
-	let repo = repo(repo_path)?;
-	let commit = repo.head()?.peel_to_commit()?;
-
-	repo.reset(commit.as_object(), git2::ResetType::Hard, None)?;
-
-	Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::{
-		sync::{
-			commit, stage_add_file,
-			status::{get_status, StatusType},
-			tests::{repo_init, repo_init_bare},
-			RepoPath,
-		},
-		StatusItem, StatusItemType,
-	};
-	use std::{fs::File, io::Write, path::Path};
-	use tempfile::TempDir;
-
-	#[test]
-	fn test_discard_status() {
-		let file_path = Path::new("README.md");
-		let (_td, repo) = repo_init().unwrap();
-		let root = repo.path().parent().unwrap();
-		let repo_path: &RepoPath =
-			&root.as_os_str().to_str().unwrap().into();
-
-		let mut file = File::create(root.join(file_path)).unwrap();
-
-		// initial commit
-		stage_add_file(repo_path, file_path).unwrap();
-		commit(repo_path, "commit msg").unwrap();
-
-		writeln!(file, "Test for discard_status").unwrap();
-
-		let statuses =
-			get_status(repo_path, StatusType::WorkingDir, None)
-				.unwrap();
-		assert_eq!(statuses.len(), 1);
-
-		discard_status(repo_path).unwrap();
-
-		let statuses =
-			get_status(repo_path, StatusType::WorkingDir, None)
-				.unwrap();
-		assert_eq!(statuses.len(), 0);
-	}
-
-	#[test]
-	fn test_get_status_with_workdir() {
-		let (git_dir, _repo) = repo_init_bare().unwrap();
-
-		let separate_workdir = TempDir::new().unwrap();
-
-		let file_path = Path::new("foo");
-		File::create(separate_workdir.path().join(file_path))
-			.unwrap()
-			.write_all(b"a")
-			.unwrap();
-
-		let repo_path = RepoPath::Workdir {
-			gitdir: git_dir.path().into(),
-			workdir: separate_workdir.path().into(),
-		};
-
-		let status =
-			get_status(&repo_path, StatusType::WorkingDir, None)
-				.unwrap();
-
-		assert_eq!(
-			status,
-			vec![StatusItem {
-				path: "foo".into(),
-				status: StatusItemType::New
-			}]
-		);
-	}
 }

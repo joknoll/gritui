@@ -1,7 +1,4 @@
-use crate::{
-	error::Result, filetreeitems::FileTreeItems,
-	tree_iter::TreeIterator, TreeItemInfo,
-};
+use crate::{error::Result, filetreeitems::FileTreeItems, FileTreeItem, TreeItemInfo};
 use std::{cell::Cell, collections::BTreeSet, path::Path};
 
 ///
@@ -58,35 +55,21 @@ impl FileTree {
 
 	///
 	pub const fn is_empty(&self) -> bool {
-		self.items.file_count() == 0
+		self.items.tree_items.is_empty()
 	}
 
-	///
-	pub const fn selection(&self) -> Option<usize> {
-		self.selection
-	}
-
-	///
-	pub fn collapse_but_root(&mut self) {
-		if !self.is_empty() {
-			self.items.collapse(0, true);
-			self.items.expand(0, false);
-		}
-	}
-
-	/// iterates visible elements starting from `start_index_visual`
+	/// A nonzero window includes the starting visible row and up to `max_amount` following rows.
 	pub fn iterate(
 		&self,
 		start_index_visual: usize,
 		max_amount: usize,
-	) -> TreeIterator<'_> {
+	) -> impl Iterator<Item = (&FileTreeItem, bool)> {
 		let start = self
 			.visual_index_to_absolute(start_index_visual)
 			.unwrap_or_default();
-		TreeIterator::new(
-			self.items.iterate(start, max_amount),
-			self.selection,
-		)
+		self.items
+			.iterate(start, max_amount)
+			.map(|(index, item)| (item, self.selection == Some(index)))
 	}
 
 	///
@@ -95,7 +78,7 @@ impl FileTree {
 	}
 
 	/// Returns the selected file or directory.
-	pub fn selected_item(&self) -> Option<&crate::FileTreeItem> {
+	pub fn selected_item(&self) -> Option<&FileTreeItem> {
 		self.selection.map(|index| &self.items.tree_items[index])
 	}
 
@@ -103,7 +86,7 @@ impl FileTree {
 	pub fn selected_file(&self) -> Option<&TreeItemInfo> {
 		self.selected_item()
 			.filter(|item| !item.kind().is_path())
-			.map(crate::FileTreeItem::info)
+			.map(FileTreeItem::info)
 	}
 
 	/// Rebuilds the tree while preserving its selection and collapsed directories.
@@ -134,20 +117,6 @@ impl FileTree {
 		}
 		*self = updated;
 		Ok(())
-	}
-
-	///
-	pub fn collapse_recursive(&mut self) {
-		if let Some(selection) = self.selection {
-			self.items.collapse(selection, true);
-		}
-	}
-
-	///
-	pub fn expand_recursive(&mut self) {
-		if let Some(selection) = self.selection {
-			self.items.expand(selection, true);
-		}
 	}
 
 	fn selection_page_updown(
@@ -195,19 +164,16 @@ impl FileTree {
 					),
 			};
 
-			let changed_index =
-				new_index.is_some_and(|i| i != selection);
-
-			if changed_index {
+			if new_index.is_some_and(|i| i != selection) {
 				self.selection = new_index;
 				self.visual_selection = self.calc_visual_selection();
 			}
 
-			changed_index || new_index.is_some()
+			new_index.is_some()
 		})
 	}
 
-	pub fn select_file(&mut self, path: &Path) -> bool {
+	pub fn select_file(&mut self, path: &Path) {
 		let new_selection = self
 			.items
 			.tree_items
@@ -215,7 +181,7 @@ impl FileTree {
 			.position(|item| item.info().full_path() == path);
 
 		if new_selection == self.selection {
-			return false;
+			return;
 		}
 
 		self.selection = new_selection;
@@ -223,7 +189,6 @@ impl FileTree {
 			self.items.show_element(selection);
 		}
 		self.visual_selection = self.calc_visual_selection();
-		true
 	}
 
 	fn visual_index_to_absolute(
@@ -319,7 +284,7 @@ impl FileTree {
 		let item = &mut self.items.tree_items[current_index];
 
 		if item.kind().is_path() && !item.kind().is_path_collapsed() {
-			self.items.collapse(current_index, false);
+			self.items.collapse(current_index);
 			return Some(current_index);
 		}
 
@@ -334,7 +299,7 @@ impl FileTree {
 
 		if item.kind().is_path() {
 			if item.kind().is_path_collapsed() {
-				self.items.expand(current_selection, false);
+				self.items.expand(current_selection);
 				return Some(current_selection);
 			}
 			return self.selection_updown(
@@ -355,9 +320,9 @@ impl FileTree {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod test {
 	use crate::{FileTree, MoveSelection};
-	use pretty_assertions::assert_eq;
 	use std::{collections::BTreeSet, path::Path};
 
 	#[test]
@@ -406,7 +371,7 @@ mod test {
 		let mut tree =
 			FileTree::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.items.collapse(1, false);
+		tree.items.collapse(1);
 		tree.selection = Some(1);
 
 		assert!(tree.move_selection(MoveSelection::Down));
@@ -482,8 +447,8 @@ mod test {
 		let mut tree =
 			FileTree::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.items.collapse(1, false);
-		tree.items.collapse(0, false);
+		tree.items.collapse(1);
+		tree.items.collapse(0);
 		tree.selection = Some(0);
 
 		assert!(tree.move_selection(MoveSelection::Right));

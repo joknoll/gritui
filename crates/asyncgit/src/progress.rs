@@ -18,14 +18,6 @@ impl ProgressPercent {
 		let progress = u8::try_conv_nearest(progress).unwrap_or(100);
 		Self { progress }
 	}
-	///
-	pub const fn empty() -> Self {
-		Self { progress: 0 }
-	}
-	///
-	pub const fn full() -> Self {
-		Self { progress: 100 }
-	}
 }
 
 #[cfg(test)]
