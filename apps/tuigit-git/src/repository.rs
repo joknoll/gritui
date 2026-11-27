@@ -578,8 +578,7 @@ fn run_worker(
                     _ => None,
                 };
                 Completion::Mutation {
-                    result: mutate(repo, mutation)
-                        .context(RepositoryError::Operation("changing repository")),
+                    result: mutate(repo, mutation),
                     reworded,
                 }
             }
@@ -992,41 +991,100 @@ fn highlight_diff(
     syntax
 }
 
-fn mutate(repo: &RepoPath, mutation: Mutation) -> asyncgit::Result<()> {
+fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
+    let at = |result: asyncgit::Result<()>, operation, target| {
+        result
+            .context(RepositoryError::Operation(operation))
+            .attach_with(|| target)
+    };
     match mutation {
         Mutation::StageFile { path, status } => {
-            if status == StatusItemType::Deleted {
-                sync::stage_addremoved(repo, std::path::Path::new(&path))
+            let result = if status == StatusItemType::Deleted {
+                sync::stage_addremoved(repo, Path::new(&path))
             } else {
-                sync::stage_add_file(repo, std::path::Path::new(&path))
-            }
+                sync::stage_add_file(repo, Path::new(&path))
+            };
+            at(result, "staging file", path)
         }
         Mutation::UnstageFile { path } | Mutation::UnstageDirectory { path } => {
-            sync::reset_stage(repo, &path)
+            at(sync::reset_stage(repo, &path), "unstaging path", path)
         }
-        Mutation::StageDirectory { path } => sync::stage_add_all(repo, &path, None),
-        Mutation::StageHunk { key, hash } => sync::stage_hunk(repo, &key.path, hash, None),
-        Mutation::UnstageHunk { key, hash } => {
-            sync::unstage_hunk(repo, &key.path, hash, None).map(|_| ())
-        }
-        Mutation::StageLine { key, line } => sync::stage_lines(repo, &key.path, false, &[line]),
-        Mutation::UnstageLine { key, line } => sync::stage_lines(repo, &key.path, true, &[line]),
-        Mutation::RevertFile { path } => sync::reset_workdir(repo, &path),
-        Mutation::RevertHunk { key, hash } => sync::reset_hunk(repo, &key.path, hash, None),
-        Mutation::RevertLine { key, line } => sync::discard_lines(repo, &key.path, &[line]),
-        Mutation::Commit { kind, message } => commit(repo, kind, message, None),
-        Mutation::Reword { id, message } => reword(repo, &id, &message, false),
-        Mutation::CheckoutBranch { name } => sync::checkout_branch(repo, &name),
+        Mutation::StageDirectory { path } => at(
+            sync::stage_add_all(repo, &path, None),
+            "staging directory",
+            path,
+        ),
+        Mutation::StageHunk { key, hash } => at(
+            sync::stage_hunk(repo, &key.path, hash, None),
+            "staging hunk",
+            key.path,
+        ),
+        Mutation::UnstageHunk { key, hash } => at(
+            sync::unstage_hunk(repo, &key.path, hash, None).map(|_| ()),
+            "unstaging hunk",
+            key.path,
+        ),
+        Mutation::StageLine { key, line } => at(
+            sync::stage_lines(repo, &key.path, false, &[line]),
+            "staging line",
+            key.path,
+        ),
+        Mutation::UnstageLine { key, line } => at(
+            sync::stage_lines(repo, &key.path, true, &[line]),
+            "unstaging line",
+            key.path,
+        ),
+        Mutation::RevertFile { path } => at(
+            sync::reset_workdir(repo, &path),
+            "discarding file changes",
+            path,
+        ),
+        Mutation::RevertHunk { key, hash } => at(
+            sync::reset_hunk(repo, &key.path, hash, None),
+            "discarding hunk",
+            key.path,
+        ),
+        Mutation::RevertLine { key, line } => at(
+            sync::discard_lines(repo, &key.path, &[line]),
+            "discarding line",
+            key.path,
+        ),
+        Mutation::Commit { kind, message } => commit(repo, kind, message, None)
+            .context(RepositoryError::Operation("committing changes")),
+        Mutation::Reword { id, message } => at(
+            reword(repo, &id, &message, false),
+            "rewriting commit message",
+            id,
+        ),
+        Mutation::CheckoutBranch { name } => at(
+            sync::checkout_branch(repo, &name),
+            "checking out branch",
+            name,
+        ),
         Mutation::CreateBranch {
             name,
             target,
             checkout,
             upstream,
-        } => create_branch(repo, &name, &target, checkout, upstream.as_deref()),
-        Mutation::RenameBranch { reference, name } => rename_branch(repo, &reference, &name),
-        Mutation::DeleteBranch { reference } => delete_branch(repo, &reference),
-        Mutation::Reset { target, soft } => reset(repo, &target, soft),
-        Mutation::AbortRevert => abort_revert(repo),
+        } => create_branch(repo, &name, &target, checkout, upstream.as_deref())
+            .context(RepositoryError::Operation("creating branch"))
+            .attach_with(|| format!("{name} at {target}")),
+        Mutation::RenameBranch { reference, name } => at(
+            rename_branch(repo, &reference, &name),
+            "renaming branch",
+            reference,
+        ),
+        Mutation::DeleteBranch { reference } => at(
+            delete_branch(repo, &reference),
+            "deleting branch",
+            reference,
+        ),
+        Mutation::Reset { target, soft } => {
+            at(reset(repo, &target, soft), "resetting to commit", target)
+        }
+        Mutation::AbortRevert => {
+            abort_revert(repo).context(RepositoryError::Operation("aborting revert"))
+        }
     }
 }
 
