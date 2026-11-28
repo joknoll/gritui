@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "probe-current"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[[bin]]
+name = "probe-current"
+path = "../current.rs"
+
+[dependencies]
+asyncgit = { path = "../../../crates/asyncgit", default-features = false }
+git2 = "0.21"
