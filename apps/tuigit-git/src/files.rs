@@ -7,7 +7,7 @@ use rootcause::{Report, prelude::ResultExt};
 use thiserror::Error;
 
 #[cfg(feature = "grit-read")]
-use crate::repository::grit_read::discover;
+use crate::repository::grit_read::{commit_subject_pretty, discover};
 
 #[derive(Debug, Error)]
 #[error("{0}")]
@@ -290,7 +290,6 @@ fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<Str
 fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     use grit_lib::{
         ident::parse_signature,
-        objects::commit_subject_pretty,
         progress::{CancelToken, NullProgress},
         revwalk::{
             ResolveOptions,
@@ -337,7 +336,7 @@ fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
                 id: id.to_string(),
                 author: parse_signature(&commit.author)
                     .map_or_else(|| "?".into(), |author| author.name),
-                subject: commit_subject_pretty(commit.message.trim_start_matches('\n')),
+                subject: commit_subject_pretty(&commit.message),
             });
         }
     }

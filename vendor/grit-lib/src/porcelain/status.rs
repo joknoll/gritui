@@ -293,7 +293,7 @@ pub fn status_options_from_config(
 /// When both keys are absent, rename detection is **on** (Git default). Either key set to
 /// `false`/`no`/`off`/`0` disables detection.
 #[must_use]
-pub fn status_renames_from_config(config: &ConfigSet) -> Option<RenameDetection> {
+pub(crate) fn status_renames_from_config(config: &ConfigSet) -> Option<RenameDetection> {
     if let Some(v) = config.value("status.renames") {
         return parse_status_renames_config_value(&v);
     }

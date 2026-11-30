@@ -36,7 +36,7 @@ pub(crate) use core::{
     tree_entry_span, tree_name_cmp,
 };
 pub use core::{
-    commit_subject_pretty, parse_commit, parse_tag, parse_tree, parse_tree_for_algo, read_commit_subject_line,
+    parse_commit, parse_tag, parse_tree, parse_tree_for_algo, read_commit_subject_line,
     serialize_commit, serialize_tag, serialize_tree, short_hex, tag_object_line_oid,
     tree_entry_cmp, CommitData, FileMode, HashAlgo, Object, ObjectId, ObjectIdPrefix, ObjectInfo,
     ObjectKind, ObjectRef, TagData, TreeEntry, TreeEntryRef, TreeRefIter,

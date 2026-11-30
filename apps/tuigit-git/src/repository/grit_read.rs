@@ -15,9 +15,9 @@ use asyncgit::{
     },
 };
 use grit_lib::{
-    config::environment::RepositoryOptions,
+    config::{ConfigSet, environment::RepositoryOptions},
     diff::{DiffEntry, DiffStatus},
-    porcelain::status::{StatusOptions, UntrackedMode, status_renames_from_config},
+    porcelain::status::{RenameDetection, StatusOptions, UntrackedMode},
     progress::{CancelToken, NullProgress},
     repo::Repository,
 };
@@ -236,9 +236,7 @@ fn hunk_coordinates(
 }
 
 pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
-    use grit_lib::{
-        objects::commit_subject_pretty, refs::check_ref_format::RefNameRef, state::HeadState,
-    };
+    use grit_lib::{refs::check_ref_format::RefNameRef, state::HeadState};
 
     let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
     let refs = repo.references();
@@ -274,7 +272,7 @@ pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>>
                 name: name.to_owned(),
                 reference: reference.into(),
                 id: oid.to_string(),
-                subject: commit_subject_pretty(commit.message.trim_start_matches('\n')),
+                subject: commit_subject_pretty(&commit.message),
                 is_local,
                 is_head,
                 upstream,
@@ -282,6 +280,19 @@ pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>>
         }
     }
     Ok(entries)
+}
+
+/// Fold the first paragraph for branch and Files display, preserving leading and internal spaces.
+// TODO(grit): Remove once the pinned library exposes its pretty subject formatter publicly.
+pub(crate) fn commit_subject_pretty(message: &str) -> String {
+    let mut parts = Vec::new();
+    for line in message.trim_start_matches('\n').lines() {
+        if line.trim().is_empty() {
+            break;
+        }
+        parts.push(line.trim_end());
+    }
+    parts.join(" ")
 }
 
 pub(super) fn status(
@@ -359,6 +370,29 @@ pub(super) fn status(
         },
         targets,
     ))
+}
+
+// TODO(grit): Remove once the pinned library exposes rename policy independently of
+// untracked-mode parsing. Keep Tuigit's untracked default and fallback unchanged.
+fn status_renames_from_config(config: &ConfigSet) -> Option<RenameDetection> {
+    // These fixed keys are valid. Keep the vendor helper's lenient lookup and precedence.
+    let value = config
+        .get("status.renames")
+        .ok()
+        .flatten()
+        .or_else(|| config.get("diff.renames").ok().flatten());
+    let Some(value) = value.as_deref().map(str::trim) else {
+        return Some(RenameDetection::default());
+    };
+    if value.eq_ignore_ascii_case("false")
+        || value.eq_ignore_ascii_case("no")
+        || value.eq_ignore_ascii_case("off")
+        || value == "0"
+    {
+        return None;
+    }
+    let copies = value.eq_ignore_ascii_case("copy") || value.eq_ignore_ascii_case("copies");
+    Some(RenameDetection::default().with_copies(copies))
 }
 
 fn status_rows(
