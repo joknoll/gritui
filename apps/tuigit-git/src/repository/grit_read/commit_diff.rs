@@ -15,7 +15,7 @@ use grit_lib::{
     },
     objects::ObjectId,
     repo::Repository,
-    repo_relpath::storage_bytes,
+    repo_relpath::{storage_bytes, storage_string},
     worktree::pathspec::{Pathspec, PathspecGlobalFlags},
 };
 use rootcause::prelude::ResultExt;
@@ -67,8 +67,11 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
     let id = id
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading commit id"))?;
+    // Grit pathspecs and diff entries use storage form, including for literal names
+    // that would otherwise be decoded as a non-UTF-8 path.
+    let stored_path = storage_string(path.as_bytes());
     let pathspec = Pathspec::scoped(
-        [format!(":(top,literal){path}")],
+        [format!(":(top,literal){stored_path}")],
         PathspecGlobalFlags::default(),
     );
     let options = DiffOptions::default()
@@ -97,7 +100,7 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
     }
 
     let mut out = FileDiff::default();
-    for file in files.into_iter().filter(|file| file.path == path) {
+    for file in files.into_iter().filter(|file| file.path == stored_path) {
         out.sizes = (file.old_size, file.new_size);
         out.size_delta = i64::try_from(file.new_size)
             .unwrap_or(i64::MAX)
