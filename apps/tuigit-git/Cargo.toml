@@ -11,6 +11,9 @@ description = "A minimal, review-oriented terminal Git client"
 name = "tuigit"
 path = "src/main.rs"
 
+[features]
+grit-read = ["dep:grit-lib"]
+
 [dependencies]
 asyncgit.workspace = true
 clap.workspace = true
@@ -18,6 +21,7 @@ crossbeam-channel.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
 git2.workspace = true
+grit-lib = { version = "=0.5.33", optional = true }
 notify.workspace = true
 ratatui.workspace = true
 rootcause.workspace = true

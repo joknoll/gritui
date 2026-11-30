@@ -1,9 +1,11 @@
+#[cfg(feature = "grit-read")]
+pub(crate) mod grit_read;
+
+#[cfg(any(not(feature = "grit-read"), test))]
+use asyncgit::sync::StatusType;
 use asyncgit::{
     FileDiff, StatusItem, StatusItemType,
-    sync::{
-        self, CommitId, HookResult, PrepareCommitMsgSource, RepoPath, StatusType,
-        diff::DiffLinePosition,
-    },
+    sync::{self, CommitId, HookResult, PrepareCommitMsgSource, RepoPath, diff::DiffLinePosition},
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TrySendError, bounded};
 use rootcause::{Report, prelude::ResultExt};
@@ -631,24 +633,31 @@ fn run_highlighter(
 }
 
 fn refresh(repo: &RepoPath, generation: u64) -> Completion {
-    let result: RepositoryResult<Completion> = (|| {
-        let unstaged = sync::get_status(repo, StatusType::WorkingDir, None)
-            .context(RepositoryError::Operation("reading working tree status"))?;
-        let staged = sync::get_status(repo, StatusType::Stage, None)
-            .context(RepositoryError::Operation("reading index status"))?;
-        let renames = renamed_paths(repo).context(RepositoryError::Operation("reading renames"))?;
-        Ok(Completion::Status {
-            generation,
-            unstaged,
-            staged,
-            renames,
-        })
-    })();
+    #[cfg(feature = "grit-read")]
+    let result = grit_read::status(repo.gitpath(), generation);
+    #[cfg(not(feature = "grit-read"))]
+    let result = legacy_status(repo, generation);
     result
         .attach_with(|| repo.gitpath().display().to_string())
         .unwrap_or_else(|error| Completion::RefreshFailed { generation, error })
 }
 
+#[cfg(not(feature = "grit-read"))]
+fn legacy_status(repo: &RepoPath, generation: u64) -> RepositoryResult<Completion> {
+    let unstaged = sync::get_status(repo, StatusType::WorkingDir, None)
+        .context(RepositoryError::Operation("reading working tree status"))?;
+    let staged = sync::get_status(repo, StatusType::Stage, None)
+        .context(RepositoryError::Operation("reading index status"))?;
+    let renames = renamed_paths(repo).context(RepositoryError::Operation("reading renames"))?;
+    Ok(Completion::Status {
+        generation,
+        unstaged,
+        staged,
+        renames,
+    })
+}
+
+#[cfg(not(feature = "grit-read"))]
 fn renamed_paths(repo: &RepoPath) -> Result<Vec<(String, String)>, git2::Error> {
     let repository = git2::Repository::discover(repo.gitpath())?;
     let index = repository.index()?;

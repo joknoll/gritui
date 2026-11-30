@@ -13,10 +13,9 @@ mod watcher;
 use app::App;
 use clap::Parser;
 use config::Config;
-use git2::Repository;
 use rootcause::{Report, prelude::ResultExt};
 use state::UiState;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use thiserror::Error;
 
@@ -34,6 +33,9 @@ enum AppError {
     Discover,
     #[error("repository has no working tree")]
     NoWorktree,
+    #[cfg(feature = "grit-read")]
+    #[error("experimental Grit reads do not support the {0} override")]
+    RepositoryOverride(&'static str),
     #[error("loading configuration")]
     Config,
     #[error("loading UI state")]
@@ -84,13 +86,23 @@ fn run() -> Result<(), Report<AppError>> {
     }
 }
 
-fn discover_worktree(path: &std::path::Path) -> Result<PathBuf, Report<AppError>> {
-    let repository = Repository::discover(path)
+fn discover_worktree(path: &Path) -> Result<PathBuf, Report<AppError>> {
+    #[cfg(feature = "grit-read")]
+    let worktree = {
+        // While writes use a different engine, do not accept overrides that can redirect one
+        // engine to a different repository, index, or ref namespace than the other.
+        if let Some(name) = repository::grit_read::target_override() {
+            return Err(Report::new(AppError::RepositoryOverride(name)));
+        }
+        repository::grit_read::discover(path).map(|repo| repo.work_tree().map(Path::to_path_buf))
+    };
+    #[cfg(not(feature = "grit-read"))]
+    let worktree =
+        git2::Repository::discover(path).map(|repo| repo.workdir().map(Path::to_path_buf));
+
+    worktree
         .context(AppError::Discover)
-        .attach_with(|| path.display().to_string())?;
-    repository
-        .workdir()
-        .map(std::path::Path::to_path_buf)
+        .attach_with(|| path.display().to_string())?
         .ok_or_else(|| {
             Report::<AppError>::new(AppError::NoWorktree).attach(path.display().to_string())
         })
