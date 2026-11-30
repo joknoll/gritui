@@ -2405,8 +2405,6 @@ dependencies = [
 [[package]]
 name = "grit-lib"
 version = "0.5.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba663668430bb4ac10577fb36844d94eb4c24add871e7ef6c64e0b6b30b33ca"
 dependencies = [
  "crc32fast",
  "encoding_rs",
