@@ -15,6 +15,9 @@
 //! Push *result* reporting reuses [`crate::push_report::PushRefResult`] /
 //! [`crate::push_report::PushRefStatus`] rather than redefining it.
 
+pub(crate) mod named_fetch;
+mod named_fetch_refs;
+
 use crate::environment::RepositoryOptions;
 use crate::error::RefError;
 use crate::partial_clone::ObjectFilterSpec;
@@ -366,6 +369,8 @@ impl FetchAllOptions {
 /// Options controlling a fetch.
 #[non_exhaustive]
 pub struct FetchOptions {
+    /// Internal opt-in. Set only in a driver that routes to guarded publication.
+    pub(crate) named_scope: Option<named_fetch::NamedFetchScope>,
     /// Positive refspecs selecting what to fetch.
     pub refspecs: Vec<String>,
     /// Negative refspecs excluding refs from the positive set.
@@ -458,6 +463,7 @@ pub struct FetchOptions {
 impl Default for FetchOptions {
     fn default() -> Self {
         Self {
+            named_scope: None,
             refspecs: Vec::new(),
             negative_refspecs: Vec::new(),
             tags: TagMode::Following,
@@ -534,6 +540,7 @@ impl CloneReflog {
 impl Clone for FetchOptions {
     fn clone(&self) -> Self {
         Self {
+            named_scope: self.named_scope.clone(),
             refspecs: self.refspecs.clone(),
             negative_refspecs: self.negative_refspecs.clone(),
             tags: self.tags,
@@ -790,7 +797,44 @@ pub struct FetchOutcome {
     pub promisor: Option<crate::promisor_remote::PromisorHandshake>,
 }
 
+/// Exact selected source ref for the later named `FETCH_HEAD` writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct GuardedNamedFetchRow<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) oid: ObjectId,
+    pub(crate) kind: GuardedNamedFetchRefKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GuardedNamedFetchRefKind {
+    Branch,
+    Tag,
+}
+
 impl FetchOutcome {
+    /// Snapshot rows from a *successful guarded* local or wire fetch. This view does not
+    /// attest to guarded publication for a native outcome. Use only after the driver has
+    /// verified completion and received `Ok` from guarded publication. No re-listing,
+    /// redaction, peeled IDs, bare HEAD row or prune rows.
+    pub(crate) fn guarded_named_fetch_rows(
+        &self,
+    ) -> impl Iterator<Item = GuardedNamedFetchRow<'_>> {
+        self.updates.iter().filter_map(|update| {
+            let kind = if update.remote_ref.starts_with("refs/heads/") {
+                GuardedNamedFetchRefKind::Branch
+            } else if update.remote_ref.starts_with("refs/tags/") {
+                GuardedNamedFetchRefKind::Tag
+            } else {
+                return None;
+            };
+            Some(GuardedNamedFetchRow {
+                source: &update.remote_ref,
+                oid: update.new_oid?,
+                kind,
+            })
+        })
+    }
+
     /// Count of remote branch refs represented in [`Self::updates`].
     #[must_use]
     pub fn branch_count(&self) -> u64 {
@@ -2387,6 +2431,16 @@ pub(crate) fn fetch_local_into(
 ) -> Result<FetchOutcome> {
     crate::progress::poll_cancel(progress, cancel)?;
     ensure_local_remote_repository(remote_git_dir)?;
+    if let Some(scope) = &opts.named_scope {
+        return named_fetch::fetch_guarded_named_local(
+            local,
+            remote_git_dir,
+            opts,
+            scope,
+            progress,
+            cancel,
+        );
+    }
     let local_git_dir = local.git_dir();
     validate_fetch_depth_local(local_git_dir, opts)?;
 

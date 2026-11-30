@@ -167,6 +167,7 @@ pub struct UreqHttpClient {
     auth_settings: super::auth_exchange::HttpAuthSettings,
     pinned_pool: super::pinned::PinnedPool,
     fixed_push_route: bool,
+    fixed_fetch_route: bool,
 }
 
 impl UreqHttpClient {
@@ -195,6 +196,7 @@ impl UreqHttpClient {
             auth_settings: super::auth_exchange::HttpAuthSettings::default(),
             pinned_pool: super::pinned::PinnedPool::default(),
             fixed_push_route: false,
+            fixed_fetch_route: false,
         }
     }
 
@@ -272,6 +274,15 @@ impl UreqHttpClient {
     #[must_use]
     pub fn with_fixed_push_route(mut self) -> Self {
         self.fixed_push_route = true;
+        self.save_cookies = false;
+        self
+    }
+
+    /// Keep upload-pack discovery and requests on the configured HTTPS route.
+    /// Do not follow redirects or save cookies.
+    #[must_use]
+    pub fn with_fixed_fetch_route(mut self) -> Self {
+        self.fixed_fetch_route = true;
         self.save_cookies = false;
         self
     }
@@ -1579,7 +1590,7 @@ impl UreqHttpClient {
             let req = self
                 .apply_tls_for_url(req, url)
                 .map_err(map_config_err_to_ureq)?;
-            let req = if self.fixed_push_route {
+            let req = if self.fixed_push_route || self.fixed_fetch_route {
                 req.config().max_redirects(0).build()
             } else {
                 req
@@ -1621,7 +1632,7 @@ impl UreqHttpClient {
             req = req.header(&name, &value);
         }
         let req = self.apply_tls_for_url(req, url)?;
-        let req = if self.fixed_push_route {
+        let req = if self.fixed_push_route || self.fixed_fetch_route {
             req.config().max_redirects(0).build()
         } else {
             req
@@ -1696,7 +1707,7 @@ impl UreqHttpClient {
         if !response_needs_auth_retry(head.status) {
             self.invalidate_auth_on_cross_origin_redirect(url, &head.final_url);
             self.save_response_cookies(&head.set_cookie);
-            if head.status >= 400 {
+            if head.status >= 400 || self.fixed_fetch_route && !(200..300).contains(&head.status) {
                 drain_response_body(reader);
                 return Err(http_status_error(url, head.status));
             }
@@ -1773,7 +1784,9 @@ impl UreqHttpClient {
             drain_response_body(retry_reader);
             return Err(auth_error(url, AuthFailure::Rejected));
         }
-        if retry_head.status >= 400 {
+        if retry_head.status >= 400
+            || self.fixed_fetch_route && !(200..300).contains(&retry_head.status)
+        {
             drain_response_body(retry_reader);
             return Err(http_status_error(url, retry_head.status));
         }
@@ -2112,6 +2125,9 @@ impl UreqHttpClient {
         let initial_auth = self.auth_header_for_url(url);
         let first = attempt(url, request_auth_for_initial(&initial_auth))?;
         if !response_needs_auth_retry(first.status) {
+            if self.fixed_fetch_route && !(200..300).contains(&first.status) {
+                return Err(http_status_error(url, first.status));
+            }
             self.invalidate_auth_on_cross_origin_redirect(url, &first.final_url);
             self.save_response_cookies(&first.set_cookie);
             return finalize_status(
@@ -2182,7 +2198,7 @@ impl UreqHttpClient {
             self.clear_auth_header();
             return Err(auth_error(url, AuthFailure::Rejected));
         }
-        if retry.status >= 400 {
+        if retry.status >= 400 || self.fixed_fetch_route && !(200..300).contains(&retry.status) {
             return Err(http_status_error(url, retry.status));
         }
         // Success: approve + cache the working auth header for this origin only.

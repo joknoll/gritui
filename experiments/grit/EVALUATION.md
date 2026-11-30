@@ -257,6 +257,14 @@ Push in the opt-in app now previews one named remote, one non-force branch desti
 
 Locked default and all-feature builds and tests, formatting, strict Clippy, 36 unchanged normalized screens, and 26 real-terminal checks passed with disposable endpoints. The HTTPS checks covered both buffered and streamed requests. In the lost-receipt case the branch advanced, local tracking stayed unchanged, and the app told the user to check the remote before retrying. Fetch and the default engine are unchanged. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/push-integration.iCww2lp0/`.
 
+### Guarded Fetch
+
+Fetch in the opt-in app plans all enabled named remotes before transfer. It supports a single canonical tracking mapping per remote over local paths, file URLs, SSH, or HTTPS. It refuses overlapping tracking scopes, including scopes owned by skipped remotes, and requires complete v2 responses and clean SSH service exit. HTTPS refuses redirects and uses read-only credential helpers. The native Grit entry points and the default app engine are unchanged.
+
+The app updates direct tracking refs against their raw expected values and prunes only stale direct refs in each exclusive tracking scope. It leaves remote `HEAD` aliases alone, keeps local-only tags, and refuses to replace an existing tag. It locks and replaces the requesting worktree's `FETCH_HEAD` only after all enabled remotes succeed. The file records exact selected branch and tag IDs with opaque configured-remote labels. A confirmed empty advertisement can authorize pruning and an empty file; an interrupted response cannot. Fetch stops on the first failure. Earlier object or ref updates are not rolled back, and files-backend ref writes are not a single atomic transaction.
+
+Locked builds and tests, formatting, strict Clippy and 36 unchanged normalized screens passed. The 36 Fetch PTYs used disposable local, loopback SSH, and TLS endpoints, including a mixed three-transport run, SSH exit failures, competing refs and config, interrupted HTTP responses, two ref backends, linked and unborn worktrees, and authenticated CONNECT proxies. Eight separate Push PTYs checked the existing route and completion guards. Evidence: `/var/tmp/tuigit-grit-dev/fetch-integration.9JTZ5lvN/`.
+
 ## Implementation
 
 | Area | Legacy path | Grit opportunity and limits |

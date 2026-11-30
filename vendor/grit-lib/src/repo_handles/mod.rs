@@ -46,8 +46,8 @@ pub use reflog::{
 };
 pub use remote::has_remote_section;
 pub use remote::{
-    ConfiguredRemote, RemoteRemoval, RemoteUrlKind, RemoveOptions, RepositoryRemotes, SetHead,
-    SetHeadOutcome, UrlChange,
+    ConfiguredRemote, GuardedFetchError, RemoteRemoval, RemoteUrlKind, RemoveOptions,
+    RepositoryRemotes, SetHead, SetHeadOutcome, UrlChange,
 };
 pub use remote_rename::RemoteRename;
 pub use stash::RepositoryStash;

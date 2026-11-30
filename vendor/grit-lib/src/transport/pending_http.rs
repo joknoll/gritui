@@ -42,6 +42,29 @@ where
 /// A blocking HTTP operation running on its own thread.
 pub(crate) struct PendingHttp<T>(Receiver<Result<T>>);
 
+enum WaitDeadline {
+    LowSpeed(Duration),
+    GuardedResponseEnd,
+}
+
+impl WaitDeadline {
+    fn expired(&self, started: Instant) -> Option<Error> {
+        match *self {
+            Self::LowSpeed(window) if started.elapsed() >= window => {
+                Some(remote_err(RemoteError::HttpLowSpeedStall {
+                    detail: LOW_SPEED_STALL_MSG.to_owned(),
+                }))
+            }
+            Self::GuardedResponseEnd if started.elapsed() >= Duration::from_secs(5) => {
+                Some(crate::transport::transport_io_err(
+                    "timed out waiting for guarded HTTP response end",
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl<T: Send + 'static> PendingHttp<T> {
     /// Spawn `work` on a named background thread and return a handle to its result.
     pub(crate) fn spawn<F>(thread_name: &str, work: F) -> std::io::Result<Self>
@@ -78,6 +101,35 @@ impl<T: Send + 'static> PendingHttp<T> {
         stack_watch: Option<&std::sync::atomic::AtomicBool>,
         low_speed_window: Option<Duration>,
     ) -> Result<T> {
+        self.wait_inner(
+            cancel,
+            owner,
+            stack_watch,
+            low_speed_window.map(WaitDeadline::LowSpeed),
+        )
+    }
+
+    pub(crate) fn wait_for_response_end(
+        &self,
+        cancel: &CancelToken,
+        owner: &CancelToken,
+        stack_watch: &std::sync::atomic::AtomicBool,
+    ) -> Result<T> {
+        self.wait_inner(
+            cancel,
+            Some(owner),
+            Some(stack_watch),
+            Some(WaitDeadline::GuardedResponseEnd),
+        )
+    }
+
+    fn wait_inner(
+        &self,
+        cancel: &CancelToken,
+        owner: Option<&CancelToken>,
+        stack_watch: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Option<WaitDeadline>,
+    ) -> Result<T> {
         cancel.poll_before_wait();
         let signal = CancelSignal::new(cancel);
         let started = Instant::now();
@@ -88,10 +140,8 @@ impl<T: Send + 'static> PendingHttp<T> {
             if stack_watch.is_some_and(|w| w.load(std::sync::atomic::Ordering::Relaxed)) {
                 return Err(Error::Cancelled);
             }
-            if low_speed_window.is_some_and(|window| started.elapsed() >= window) {
-                return Err(remote_err(RemoteError::HttpLowSpeedStall {
-                    detail: LOW_SPEED_STALL_MSG.to_owned(),
-                }));
+            if let Some(err) = deadline.as_ref().and_then(|d| d.expired(started)) {
+                return Err(err);
             }
             match self.0.recv_timeout(HTTP_CANCEL_POLL) {
                 Ok(response) => return response,

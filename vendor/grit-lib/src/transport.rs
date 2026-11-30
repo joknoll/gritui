@@ -55,7 +55,7 @@ fn ssh_transport_err(detail: impl Into<String>) -> Error {
     })
 }
 
-fn transport_io_err(detail: impl Into<String>) -> Error {
+pub(crate) fn transport_io_err(detail: impl Into<String>) -> Error {
     remote_err(RemoteError::Transport {
         url: None,
         detail: detail.into(),
@@ -247,6 +247,93 @@ pub trait Connection: Send {
     /// True when the v0/v1 ref advertisement ended with a flush pkt-line (`0000`) on connect.
     fn saw_ref_advertisement_flush(&self) -> bool {
         false
+    }
+
+    /// Whether this v2 upload-pack connection verified its greeting and supports
+    /// explicit response and session completion. Unsupported transports fail closed.
+    fn supports_guarded_fetch(&self) -> bool {
+        false
+    }
+
+    /// Verify the end of one response, after the caller consumed its Git flush.
+    fn verify_fetch_response_end(&mut self, _cancel: &CancelToken) -> Result<()> {
+        Err(transport_io_err(
+            "guarded fetch response completion is unsupported",
+        ))
+    }
+
+    /// End a successfully parsed guarded fetch and verify transport completion.
+    /// This is distinct from best-effort cleanup and the native, in-process `finish`.
+    fn finish_guarded_fetch(&mut self, _cancel: &CancelToken) -> Result<()> {
+        Err(transport_io_err("guarded fetch completion is unsupported"))
+    }
+}
+
+/// After a stateless response's Git flush, allow only clean EOF or the
+/// optional response-end marker followed by clean EOF.
+pub(crate) fn verify_stateless_response_end(reader: &mut dyn Read) -> Result<()> {
+    // Five bytes suffice to distinguish the optional marker from trailing
+    // data, without reading an unbounded body. Propagate transport I/O errors.
+    let mut tail = Vec::with_capacity(5);
+    reader.take(5).read_to_end(&mut tail)?;
+    if matches!(tail.as_slice(), b"" | b"0002") {
+        Ok(())
+    } else {
+        Err(transport_io_err(
+            "unexpected data after guarded Git response",
+        ))
+    }
+}
+
+/// Read one explicit pkt-line boundary. Unlike the native parser, a missing
+/// or partial header is always truncation, not a successful EOF.
+pub(crate) fn read_guarded_pkt_len(reader: &mut dyn Read) -> Result<usize> {
+    let mut header = [0; 4];
+    reader.read_exact(&mut header)?;
+    if !header.iter().all(u8::is_ascii_hexdigit) {
+        return Err(transport_io_err("invalid guarded Git pkt-line length"));
+    }
+    let header = std::str::from_utf8(&header).map_err(std::io::Error::other)?;
+    let len = usize::from_str_radix(header, 16).map_err(std::io::Error::other)?;
+    if (3..=4).contains(&len) || len > 65520 {
+        return Err(transport_io_err("invalid guarded Git pkt-line length"));
+    }
+    Ok(len)
+}
+
+/// Read an upload-pack v2 greeting without accepting EOF, invalid text, or an
+/// intervening v0/v1 advertisement. The reader stops just after the Git flush.
+pub(crate) fn read_guarded_v2_greeting(reader: &mut dyn Read) -> Result<Vec<String>> {
+    if read_guarded_pkt_len(reader)? != 14 {
+        return Err(transport_io_err("guarded fetch requires a v2 greeting"));
+    }
+    let mut version = [0; 10];
+    reader.read_exact(&mut version)?;
+    if version != *b"version 2\n" {
+        return Err(transport_io_err("guarded fetch requires a v2 greeting"));
+    }
+    let mut caps = Vec::new();
+    loop {
+        match read_guarded_pkt_len(reader)? {
+            0 => return Ok(caps),
+            1 | 2 => return Err(transport_io_err("guarded v2 greeting requires a flush")),
+            len => {
+                let mut payload = vec![0; len - 4];
+                reader.read_exact(&mut payload)?;
+                let text = std::str::from_utf8(&payload).map_err(std::io::Error::other)?;
+                let text = text.strip_suffix('\n').unwrap_or(text);
+                let key = text.split_once('=').map_or(text, |(key, _)| key);
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    || text.chars().any(char::is_control)
+                {
+                    return Err(transport_io_err("invalid guarded v2 capability"));
+                }
+                caps.push(text.to_owned());
+            }
+        }
     }
 }
 
@@ -1385,9 +1472,66 @@ pub(crate) struct SshConnection {
     child: Child,
     // `Option` so [`Connection::finish_send`] can drop stdin (sending EOF to the
     // remote `git-upload-pack`) without consuming the connection.
-    writer: Option<ChildStdin>,
-    reader: BufReader<ChildStdout>,
+    writer: Option<SshPipe<ChildStdin>>,
+    reader: SshPipe<BufReader<ChildStdout>>,
     adv: Advertisement,
+}
+
+/// The opt-in token indicates that this pipe runs nonblocking. Native pipes
+/// retain their original blocking IO and teardown.
+struct SshPipe<T> {
+    inner: T,
+    guarded_cancel: Option<CancelToken>,
+}
+
+impl<T> SshPipe<T> {
+    fn io<U>(&mut self, mut op: impl FnMut(&mut T) -> std::io::Result<U>) -> std::io::Result<U> {
+        let Some(cancel) = &self.guarded_cancel else {
+            return op(&mut self.inner);
+        };
+        let started = std::time::Instant::now();
+        loop {
+            cancel.poll_result().map_err(std::io::Error::other)?;
+            match op(&mut self.inner) {
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if started.elapsed() >= Duration::from_secs(30) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "guarded SSH upload-pack pipe stalled",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+impl<T: Read> Read for SshPipe<T> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        self.io(|r| r.read(out))
+    }
+}
+
+impl<T: Write> Write for SshPipe<T> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.io(|w| w.write(data))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.io(Write::flush)
+    }
+}
+
+pub(crate) fn guarded_fetch_error(error: Error) -> Error {
+    if matches!(&error, Error::Io(err) if err.get_ref().is_some_and(|source|
+        matches!(source.downcast_ref::<Error>(), Some(Error::Cancelled))))
+    {
+        Error::Cancelled
+    } else {
+        error
+    }
 }
 
 impl Connection for SshConnection {
@@ -1435,6 +1579,87 @@ impl Connection for SshConnection {
         // another command (which would hang the `child.wait()` in `Drop`).
         self.writer = None;
     }
+
+    fn supports_guarded_fetch(&self) -> bool {
+        self.reader.guarded_cancel.is_some()
+            && self.adv.protocol_version == 2
+            && self.adv.saw_ref_advertisement_flush
+    }
+
+    fn verify_fetch_response_end(&mut self, cancel: &CancelToken) -> Result<()> {
+        // Streaming v2 has no per-command transport boundary beyond the parsed
+        // flush. The final stdout EOF and service status are checked separately.
+        if !self.supports_guarded_fetch() {
+            return Err(transport_io_err("unguarded SSH fetch response"));
+        }
+        cancel.poll_result()
+    }
+
+    #[cfg(unix)]
+    fn finish_guarded_fetch(&mut self, cancel: &CancelToken) -> Result<()> {
+        if !self.supports_guarded_fetch() {
+            return Err(transport_io_err(
+                "SSH guarded fetch requires a complete v2 greeting",
+            ));
+        }
+        cancel.poll_result()?;
+        self.finish_send();
+        let started = std::time::Instant::now();
+        let mut eof = false;
+        loop {
+            cancel.poll_result()?;
+            let status = self.child.try_wait()?;
+            if let Some(status) = status {
+                if !status.success() {
+                    return Err(ssh_transport_err(format!(
+                        "SSH upload-pack failed ({status})"
+                    )));
+                }
+            }
+            if !eof {
+                // Use the already-nonblocking pipe directly so the session
+                // deadline also covers a child that exited without closing stdout.
+                match self.reader.inner.read(&mut [0u8; 1]) {
+                    Ok(0) => eof = true,
+                    Ok(_) => {
+                        return Err(ssh_transport_err(
+                            "unexpected data after SSH upload-pack response",
+                        ))
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            if eof && status.is_some() {
+                return Ok(());
+            }
+            if started.elapsed() >= Duration::from_secs(5) {
+                return Err(ssh_transport_err(
+                    "timed out waiting for SSH upload-pack to exit",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_ssh_pipe_nonblocking(pipe: &impl std::os::fd::AsRawFd) -> std::io::Result<()> {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: the borrowed descriptor is live; neither fcntl command takes a pointer.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: same descriptor as above; F_SETFL takes an integer bitmask.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Serve a fetch from a local repository over the wire protocol, in-process
@@ -1659,8 +1884,22 @@ impl Drop for SshConnection {
         // deadlock against a process that never terminates. (Fields drop after
         // `drop()` returns, i.e. after the wait, so we must close it explicitly.)
         self.writer = None;
-        // Best-effort reap so we don't leak zombies if the caller drops mid-stream.
-        let _ = self.child.wait();
+        if self.reader.guarded_cancel.is_some() {
+            // Errors/cancellation abandon the exchange. This is cleanup only;
+            // success is reported exclusively by finish_guarded_fetch above.
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _ = self.child.kill();
+                let started = std::time::Instant::now();
+                while started.elapsed() < Duration::from_millis(250)
+                    && matches!(self.child.try_wait(), Ok(None))
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        } else {
+            // Best-effort reap so we don't leak zombies if the caller drops mid-stream.
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -1857,15 +2096,39 @@ impl SshTransport {
     }
 }
 
-impl Transport for SshTransport {
-    fn connect(
+impl SshTransport {
+    /// Open a v2 upload-pack session whose completion must be verified explicitly.
+    /// The caller must approve the endpoint and an SSH command that propagates the
+    /// remote service status. Use the same cancellation token for connect and fetch.
+    pub(crate) fn connect_for_guarded_fetch(
+        &self,
+        url: &str,
+        opts: &ConnectOptions,
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn Connection>> {
+        if !cfg!(unix)
+            || opts.protocol_version != 2
+            || !self.batch_mode
+            || !opts.server_options.is_empty()
+        {
+            return Err(transport_io_err(
+                "guarded SSH fetch requires Unix, batch mode and unextended protocol v2",
+            ));
+        }
+        cancel.poll_result()?;
+        self.connect_inner(url, Service::UploadPack, opts, Some(cancel))
+            .map_err(guarded_fetch_error)
+    }
+
+    fn connect_inner(
         &self,
         url: &str,
         service: Service,
         opts: &ConnectOptions,
+        guarded_cancel: Option<&CancelToken>,
     ) -> Result<Box<dyn Connection>> {
         crate::net_trace::net_trace!(
-            opts.network_trace,
+            guarded_cancel.is_none() && opts.network_trace,
             opts.diagnostics.as_ref(),
             "ssh connect {url} (service={}, request protocol v{})",
             service.wire_name(),
@@ -1884,22 +2147,57 @@ impl Transport for SshTransport {
             reader.ok_or_else(|| transport_io_err("ssh child has no stdout".to_owned()))?,
         );
 
-        let adv = read_advertisement(&mut reader)?;
-        verify_ssh_child_after_advertisement(url, &mut child, &adv)?;
-        crate::net_trace::net_trace!(
-            opts.network_trace,
-            opts.diagnostics.as_ref(),
-            "ssh connected: protocol v{}, {} ref(s) advertised",
-            adv.protocol_version,
-            adv.refs.len()
-        );
-
-        Ok(Box::new(SshConnection {
+        // The native handshake historically accepts several incomplete greetings.
+        // Keep its behavior, but give the guarded session bounded cleanup from
+        // the start, including when parsing the greeting fails.
+        let adv = if guarded_cancel.is_none() {
+            let adv = read_advertisement(&mut reader)?;
+            verify_ssh_child_after_advertisement(url, &mut child, &adv)?;
+            crate::net_trace::net_trace!(
+                opts.network_trace,
+                opts.diagnostics.as_ref(),
+                "ssh connected: protocol v{}, {} ref(s) advertised",
+                adv.protocol_version,
+                adv.refs.len()
+            );
+            adv
+        } else {
+            Advertisement::default()
+        };
+        let mut conn = SshConnection {
             child,
-            writer: Some(writer),
-            reader,
+            writer: Some(SshPipe {
+                inner: writer,
+                guarded_cancel: guarded_cancel.cloned(),
+            }),
+            reader: SshPipe {
+                inner: reader,
+                guarded_cancel: guarded_cancel.cloned(),
+            },
             adv,
-        }))
+        };
+        #[cfg(unix)]
+        if guarded_cancel.is_some() {
+            set_ssh_pipe_nonblocking(conn.reader.inner.get_ref())?;
+            if let Some(writer) = &conn.writer {
+                set_ssh_pipe_nonblocking(&writer.inner)?;
+            }
+            conn.adv.capabilities = read_guarded_v2_greeting(&mut conn.reader)?;
+            conn.adv.protocol_version = 2;
+            conn.adv.saw_ref_advertisement_flush = true;
+        }
+        Ok(Box::new(conn))
+    }
+}
+
+impl Transport for SshTransport {
+    fn connect(
+        &self,
+        url: &str,
+        service: Service,
+        opts: &ConnectOptions,
+    ) -> Result<Box<dyn Connection>> {
+        self.connect_inner(url, service, opts, None)
     }
 }
 

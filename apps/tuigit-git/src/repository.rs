@@ -40,13 +40,9 @@ use {
     reword::PendingReword,
 };
 
+use asyncgit::sync;
 #[cfg(not(feature = "grit-read"))]
-use asyncgit::sync::HookResult;
-#[cfg(not(feature = "grit-read"))]
-use asyncgit::sync::StatusType;
-use asyncgit::sync::{self, RepoPath};
-#[cfg(not(feature = "grit-read"))]
-use asyncgit::sync::{CommitId, PrepareCommitMsgSource};
+use asyncgit::sync::{CommitId, HookResult, PrepareCommitMsgSource, RepoPath, StatusType};
 #[cfg(feature = "grit-read")]
 use grit_lib::objects::ObjectId as AmendCommitId;
 
@@ -428,6 +424,9 @@ pub(crate) enum RepositoryError {
     #[cfg(feature = "grit-read")]
     #[error("{name}: {detail}")]
     CommitHook { name: &'static str, detail: String },
+    #[cfg(feature = "grit-read")]
+    #[error("{0}")]
+    Fetch(grit_lib::repo_handles::GuardedFetchError),
     #[error("history cursor expired")]
     ExpiredCursor,
     #[error("reword preview expired; prepare it again")]
@@ -952,7 +951,7 @@ fn run_worker(
                 ))),
             },
             Command::Operate(kind) => {
-                operate(&legacy_repo_path(repo), kind, completions);
+                operate(repo, kind, completions);
                 continue;
             }
             Command::Stop => break,
@@ -1828,24 +1827,32 @@ fn prepare_commit(repo: &Path, amend: bool, completions: &Sender<Completion>) ->
     }
 }
 
-fn operate(repo: &RepoPath, kind: OperationKind, completions: &Sender<Completion>) {
+fn operate(repo: &Path, kind: OperationKind, completions: &Sender<Completion>) {
     let _ = completions.send(Completion::OperationOutput(
         format!("{} started\n", kind.label()).into_bytes(),
     ));
-    let result = match kind {
-        OperationKind::Commit => Err(asyncgit::Error::Generic("commit requires a message".into())),
-        OperationKind::Fetch => fetch(repo, completions),
-        #[cfg(not(feature = "grit-read"))]
-        OperationKind::Push => push(repo, completions),
-        #[cfg(feature = "grit-read")]
-        OperationKind::Push => Err(asyncgit::Error::Generic(
-            "push requires an approved target".into(),
-        )),
-    }
-    .context(RepositoryError::Operation(kind.label()));
+    let result =
+        match kind {
+            OperationKind::Commit => Err(Report::new(RepositoryError::Operation(
+                "commit requires a message",
+            ))),
+            #[cfg(feature = "grit-read")]
+            OperationKind::Fetch => remote::fetch::run(repo, completions),
+            #[cfg(not(feature = "grit-read"))]
+            OperationKind::Fetch => fetch(&legacy_repo_path(repo), completions)
+                .context(RepositoryError::Operation("fetch")),
+            #[cfg(not(feature = "grit-read"))]
+            OperationKind::Push => push(&legacy_repo_path(repo), completions)
+                .context(RepositoryError::Operation("push")),
+            #[cfg(feature = "grit-read")]
+            OperationKind::Push => Err(Report::new(RepositoryError::Operation(
+                "push requires an approved target",
+            ))),
+        };
     let _ = completions.send(Completion::OperationFinished { kind, result });
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn fetch(repo: &RepoPath, completions: &Sender<Completion>) -> asyncgit::Result<()> {
     let remote = sync::get_default_remote_for_fetch(repo)?;
     let _ = completions.send(Completion::OperationOutput(
@@ -1910,6 +1917,7 @@ fn push(repo: &RepoPath, completions: &Sender<Completion>) -> asyncgit::Result<(
     result
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn credentials(
     repo: &RepoPath,
     push: bool,

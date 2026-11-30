@@ -811,6 +811,41 @@ fn parse_advertisement(body: &[u8]) -> Result<Discovery> {
     })
 }
 
+fn parse_discovery_advertisement(body: &[u8], guarded_fetch: bool) -> Result<Discovery> {
+    if !guarded_fetch {
+        return parse_advertisement(strip_service_advertisement_for_discovery(body, None)?);
+    }
+    // Raw v2 discovery needs no preamble. If one is sent, accept only the
+    // exact upload-pack service marker and its explicit flush.
+    let mut remaining = body
+        .strip_prefix(b"001e# service=git-upload-pack\n0000")
+        .unwrap_or(body);
+    let caps = crate::transport::read_guarded_v2_greeting(&mut remaining)?;
+    crate::transport::verify_stateless_response_end(&mut remaining)?;
+    let object_format = caps
+        .iter()
+        .find_map(|c| c.strip_prefix("object-format="))
+        .unwrap_or("sha1")
+        .to_owned();
+    // Do not lose contradictory/duplicated advertised capabilities when
+    // converting to the native discovery representation.
+    let n_caps = caps.len();
+    let caps: HashSet<_> = caps.into_iter().collect();
+    if caps.len() != n_caps {
+        return Err(crate::transport::transport_io_err(
+            "duplicate guarded v2 capability",
+        ));
+    }
+    Ok(Discovery {
+        protocol_version: 2,
+        refs: Vec::new(),
+        caps,
+        head_symref: None,
+        object_format,
+        saw_ref_advertisement_flush: true,
+    })
+}
+
 /// Build the `info/refs?service=git-upload-pack` discovery URL for `repo_url`.
 fn info_refs_url(repo_url: &str) -> String {
     smart_info_refs_discovery_url(repo_url)
@@ -1023,6 +1058,7 @@ impl<C: HttpClient + Clone + 'static> SmartHttpTransport<C> {
     /// `version=2` to request a v2 advertisement); when `None`, the client's
     /// default ([`HttpClient::git_protocol_header`]) is used.
     /// Discover capabilities/refs and re-base the repo URL when `info/refs` redirects.
+    #[allow(clippy::too_many_arguments)]
     fn discover_with_redirect(
         &self,
         repo_url: &str,
@@ -1031,6 +1067,7 @@ impl<C: HttpClient + Clone + 'static> SmartHttpTransport<C> {
         cancel: &CancelToken,
         owner: &CancelToken,
         stack_watch: &std::sync::atomic::AtomicBool,
+        guarded_fetch: bool,
     ) -> Result<(String, Discovery)> {
         let info_url = info_refs_url_for_service(repo_url, service);
         let gp = git_protocol.or_else(|| self.client.git_protocol_header());
@@ -1043,16 +1080,19 @@ impl<C: HttpClient + Clone + 'static> SmartHttpTransport<C> {
             stack_watch,
         )?;
         if let Some(new_base) = rebased_base_from_redirect(repo_url, final_url.as_deref()) {
+            if guarded_fetch {
+                return Err(crate::transport::transport_io_err(
+                    "guarded fetch does not follow redirects",
+                ));
+            }
             let _redirect = format!("http(s): redirected base {repo_url} -> {new_base}");
             self.client.reset_auth_after_redirect_rebase();
             let url = info_refs_url_for_service(&new_base, service);
             let body = get_interruptible(&self.client, &url, gp, cancel, owner, stack_watch)?;
-            let stripped = strip_service_advertisement_for_discovery(&body, None)?;
-            let disc = parse_advertisement(stripped)?;
+            let disc = parse_discovery_advertisement(&body, guarded_fetch)?;
             return Ok((new_base, disc));
         }
-        let stripped = strip_service_advertisement_for_discovery(&body, None)?;
-        let disc = parse_advertisement(stripped)?;
+        let disc = parse_discovery_advertisement(&body, guarded_fetch)?;
         Ok((repo_url.to_owned(), disc))
     }
 }
@@ -1119,8 +1159,38 @@ impl<C: HttpClient + Clone + 'static> SmartHttpTransport<C> {
         opts: &ConnectOptions,
         owner: &CancelToken,
     ) -> Result<Box<dyn Connection>> {
+        self.connect_inner(url, service, opts, owner, false)
+    }
+
+    /// Open an HTTPS v2 upload-pack session whose HTTP response ends must be checked.
+    /// The caller must supply a client approved for the endpoint and redirect policy.
+    pub(crate) fn connect_for_guarded_fetch_with_owner(
+        &self,
+        url: &str,
+        opts: &ConnectOptions,
+        owner: &CancelToken,
+    ) -> Result<Box<dyn Connection>> {
+        if opts.protocol_version != 2
+            || !opts.server_options.is_empty()
+            || !url::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https")
+        {
+            return Err(crate::transport::transport_io_err(
+                "guarded smart HTTP fetch requires HTTPS and unextended protocol v2",
+            ));
+        }
+        self.connect_inner(url, Service::UploadPack, opts, owner, true)
+    }
+
+    fn connect_inner(
+        &self,
+        url: &str,
+        service: Service,
+        opts: &ConnectOptions,
+        owner: &CancelToken,
+        guarded_fetch: bool,
+    ) -> Result<Box<dyn Connection>> {
         crate::net_trace::net_trace!(
-            opts.network_trace,
+            !guarded_fetch && opts.network_trace,
             opts.diagnostics.as_ref(),
             "http(s) discover {url} (service={}, request protocol v{})",
             service.wire_name(),
@@ -1135,6 +1205,7 @@ impl<C: HttpClient + Clone + 'static> SmartHttpTransport<C> {
             cancel,
             owner,
             opts.stack_watch.as_ref(),
+            guarded_fetch,
         )?;
         let adv_refs: Vec<(String, ObjectId)> = disc
             .refs
@@ -1150,20 +1221,23 @@ impl<C: HttpClient + Clone + 'static> SmartHttpTransport<C> {
             disc.protocol_version,
             adv_refs.len()
         );
-        Ok(Box::new(StatelessHttpConnection::new(
-            self.client.clone(),
-            service,
-            repo_url,
-            disc.protocol_version,
-            adv_refs,
-            caps,
-            disc.head_symref,
-            disc.object_format,
-            disc.saw_ref_advertisement_flush,
-            gp,
-            opts.cancel.clone(),
-            std::sync::Arc::clone(&opts.stack_watch),
-        )))
+        Ok(Box::new(
+            StatelessHttpConnection::new(
+                self.client.clone(),
+                service,
+                repo_url,
+                disc.protocol_version,
+                adv_refs,
+                caps,
+                disc.head_symref,
+                disc.object_format,
+                disc.saw_ref_advertisement_flush,
+                gp,
+                opts.cancel.clone(),
+                std::sync::Arc::clone(&opts.stack_watch),
+            )
+            .with_guarded_fetch(guarded_fetch),
+        ))
     }
 }
 

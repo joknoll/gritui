@@ -1,5 +1,8 @@
 //! Remote configuration and transport operations scoped to a [`Repository`](crate::repo::Repository).
 
+mod guarded_fetch;
+pub use guarded_fetch::GuardedFetchError;
+
 use crate::error::RefError;
 use crate::worktree::WorktreeError;
 use std::collections::{BTreeSet, HashSet};

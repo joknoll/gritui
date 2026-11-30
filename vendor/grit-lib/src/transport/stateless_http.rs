@@ -216,6 +216,7 @@ pub struct StatelessHttpConnection<C: HttpClient> {
     saw_ref_advertisement_flush: bool,
     pending: Vec<u8>,
     response: Option<Box<dyn Read + Send>>,
+    guarded_fetch: bool,
     fail_read: Option<ErrRead>,
     empty_response: Cursor<Vec<u8>>,
     recv_body: Vec<u8>,
@@ -267,6 +268,7 @@ impl<C: HttpClient + 'static> StatelessHttpConnection<C> {
             saw_ref_advertisement_flush,
             pending: Vec::new(),
             response: None,
+            guarded_fetch: false,
             fail_read: None,
             empty_response: Cursor::new(Vec::new()),
             recv_body: Vec::new(),
@@ -277,6 +279,12 @@ impl<C: HttpClient + 'static> StatelessHttpConnection<C> {
             in_flight_upload: None,
             upload_cancelled: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Discovery has already verified the v2 greeting and its HTTP boundary.
+    pub(crate) fn with_guarded_fetch(mut self, guarded_fetch: bool) -> Self {
+        self.guarded_fetch = guarded_fetch;
+        self
     }
 
     fn wait_http<T: Send + 'static>(
@@ -380,7 +388,15 @@ impl<C: HttpClient + 'static> StatelessHttpConnection<C> {
         {
             return Err(Error::Cancelled);
         }
-        self.drain_response();
+        if self.guarded_fetch {
+            if self.response.is_some() || self.fail_read.is_some() {
+                return Err(crate::transport::transport_io_err(
+                    "previous guarded HTTP response was not completed",
+                ));
+            }
+        } else {
+            self.drain_response();
+        }
         let client = Arc::clone(&self.client);
         let (url, content_type, accept) = (
             self.post_url.clone(),
@@ -563,6 +579,45 @@ impl<C: HttpClient + 'static> Connection for StatelessHttpConnection<C> {
 
     fn stateless_rpc(&self) -> bool {
         true
+    }
+
+    fn supports_guarded_fetch(&self) -> bool {
+        self.guarded_fetch && self.service == Service::UploadPack && self.protocol_version == 2
+    }
+
+    fn verify_fetch_response_end(&mut self, cancel: &CancelToken) -> Result<()> {
+        if !self.supports_guarded_fetch() || self.fail_read.is_some() {
+            return Err(crate::transport::transport_io_err(
+                "guarded HTTP response is unavailable",
+            ));
+        }
+        cancel.poll_result()?;
+        let mut reader = self.response.take().ok_or_else(|| {
+            crate::transport::transport_io_err("no guarded HTTP response to complete")
+        })?;
+        let pending = PendingHttp::spawn("grit-http-response-end", move || {
+            crate::transport::verify_stateless_response_end(reader.as_mut())
+        })?;
+        pending.wait_for_response_end(
+            Self::cancel_ref(&self.operation_cancel()),
+            cancel,
+            self.stack_watch.as_ref(),
+        )?;
+        cancel.poll_result()
+    }
+
+    fn finish_guarded_fetch(&mut self, cancel: &CancelToken) -> Result<()> {
+        if !self.supports_guarded_fetch()
+            || self.in_flight_upload.is_some()
+            || self.response.is_some()
+            || self.fail_read.is_some()
+            || !self.pending.is_empty()
+        {
+            return Err(crate::transport::transport_io_err(
+                "guarded HTTP fetch has an unfinished response",
+            ));
+        }
+        cancel.poll_result()
     }
 
     fn mirror_http_cancel(&mut self, cancel: &CancelToken) {

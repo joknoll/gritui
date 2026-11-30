@@ -13,7 +13,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::fetch_negotiator::SkippingNegotiator;
-use crate::objects::ObjectId;
+use crate::objects::{HashAlgo, ObjectId};
 use crate::pkt_line;
 use crate::protocol_v2;
 use crate::refs::store::RefNameRef;
@@ -715,11 +715,24 @@ fn v2_ls_refs(
     tags: crate::transfer::TagMode,
     refspecs: &[String],
     promisor_reply: Option<&str>,
+    guarded_cancel: Option<&CancelToken>,
 ) -> Result<LsRefsAdvertised> {
     let req = build_v2_ls_refs_request(server_caps, local_odb, tags, refspecs, promisor_reply)?;
     conn.writer().write_all(&req)?;
     conn.writer().flush()?;
-    parse_v2_ls_refs_response(conn.reader())
+    if let Some(cancel) = guarded_cancel {
+        conn.drain_pending_http(cancel)?;
+        let advertised = read_guarded_ls_refs(
+            conn.reader(),
+            local_odb.hash_algo(),
+            protocol_v2::server_advertises_ls_refs_unborn(server_caps),
+            cancel,
+        )?;
+        conn.verify_fetch_response_end(cancel)?;
+        Ok(advertised)
+    } else {
+        parse_v2_ls_refs_response(conn.reader())
+    }
 }
 
 /// Build the `command=ls-refs` request body (capability echo + `0001` + the
@@ -825,6 +838,157 @@ pub(crate) fn parse_v2_ls_refs_response(reader: &mut dyn Read) -> Result<LsRefsA
     Ok((advertised, head_symref, advertised_peel, head_oid))
 }
 
+fn guarded_protocol_error(detail: &str) -> Error {
+    crate::transport::transport_io_err(detail)
+}
+
+/// The guarded path accepts only the v2 ls-refs grammar: it cannot turn an
+/// invalid row into evidence that a tracking ref has vanished.
+fn read_guarded_ls_refs(
+    reader: &mut dyn Read,
+    algo: HashAlgo,
+    requested_unborn: bool,
+    cancel: &CancelToken,
+) -> Result<LsRefsAdvertised> {
+    let mut advertised = Vec::new();
+    let mut head_symref = None;
+    let mut head_oid = None;
+    let mut peels = std::collections::HashMap::new();
+    let mut seen_names = HashSet::new();
+    loop {
+        let line = match read_guarded_text_packet(reader, false, cancel)? {
+            pkt_line::Packet::Flush => return Ok((advertised, head_symref, peels, head_oid)),
+            pkt_line::Packet::Data(line) => line,
+            _ => return Err(guarded_protocol_error("guarded ls-refs requires a flush")),
+        };
+        let invalid = || guarded_protocol_error("invalid guarded ls-refs row");
+        let mut fields = line.split(' ');
+        let id = fields.next().ok_or_else(invalid)?;
+        let name = fields.next().ok_or_else(invalid)?;
+        if name != "HEAD" && !crate::refs::is_valid_fetch_advertised_ref(name) {
+            return Err(invalid());
+        }
+        if !seen_names.insert(name.to_owned()) {
+            return Err(guarded_protocol_error("duplicate ref in guarded ls-refs"));
+        }
+        let mut symref = None;
+        let mut peel = None;
+        for field in fields {
+            if let Some(target) = field.strip_prefix("symref-target:") {
+                if symref.is_some() || !crate::refs::is_valid_advertised_symref_target(target) {
+                    return Err(invalid());
+                }
+                symref = Some(target.to_owned());
+            } else if let Some(hex) = field.strip_prefix("peeled:") {
+                if peel.is_some() {
+                    return Err(invalid());
+                }
+                peel = Some(guarded_oid(hex, algo).ok_or_else(invalid)?);
+            } else {
+                return Err(invalid());
+            }
+        }
+        if id == "unborn" {
+            if !requested_unborn || name != "HEAD" || symref.is_none() || peel.is_some() {
+                return Err(invalid());
+            }
+            head_symref = symref;
+            continue;
+        }
+        let oid = guarded_oid(id, algo).ok_or_else(invalid)?;
+        if name == "HEAD" {
+            head_oid = Some(oid);
+            head_symref = symref;
+        } else {
+            if symref.is_some()
+                && (name.starts_with("refs/heads/") || name.starts_with("refs/tags/"))
+            {
+                return Err(guarded_protocol_error("symbolic advertised branch or tag"));
+            }
+            if let Some(peeled) = peel {
+                peels.insert(name.to_owned(), peeled);
+            }
+            advertised.push((name.to_owned(), oid));
+        }
+    }
+}
+
+fn validate_guarded_capabilities(caps: &[String], local_algo: HashAlgo) -> Result<()> {
+    let mut keys = HashSet::new();
+    let mut object_format = "sha1";
+    for cap in caps {
+        let (key, value) = cap.split_once('=').unwrap_or((cap.as_str(), ""));
+        if !keys.insert(key) {
+            return Err(guarded_protocol_error(
+                "duplicate capability in guarded v2 greeting",
+            ));
+        }
+        if key == "object-format" {
+            object_format = value;
+        }
+    }
+    if !keys.contains("ls-refs") || !keys.contains("fetch") {
+        return Err(guarded_protocol_error(
+            "guarded v2 greeting requires ls-refs and fetch",
+        ));
+    }
+    if keys.contains(protocol_v2::PROMISOR_REMOTE_CAPABILITY) || object_format != local_algo.name()
+    {
+        return Err(guarded_protocol_error(
+            "unsupported promisor or object format in guarded v2 greeting",
+        ));
+    }
+    Ok(())
+}
+
+fn guarded_oid(hex: &str, algo: HashAlgo) -> Option<ObjectId> {
+    let oid = ObjectId::from_hex(hex).ok()?;
+    (oid.algo() == algo && !oid.is_zero()).then_some(oid)
+}
+
+fn read_guarded_text_packet(
+    reader: &mut dyn Read,
+    sideband_all: bool,
+    cancel: &CancelToken,
+) -> Result<pkt_line::Packet> {
+    loop {
+        cancel.poll_result()?;
+        let len = match crate::transport::read_guarded_pkt_len(reader)? {
+            0 => return Ok(pkt_line::Packet::Flush),
+            1 => return Ok(pkt_line::Packet::Delim),
+            2 => return Ok(pkt_line::Packet::ResponseEnd),
+            len => len,
+        };
+        let mut data = vec![0; len - 4];
+        reader.read_exact(&mut data)?;
+        let payload = if sideband_all {
+            match data[0] {
+                1 => &data[1..],
+                2 => continue,
+                3 => return Err(guarded_protocol_error("server aborted guarded fetch")),
+                _ => {
+                    return Err(guarded_protocol_error(
+                        "invalid guarded fetch sideband channel",
+                    ))
+                }
+            }
+        } else {
+            &data
+        };
+        let text = std::str::from_utf8(payload).map_err(std::io::Error::other)?;
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        if text.starts_with("ERR ") {
+            return Err(guarded_protocol_error(
+                "server rejected guarded fetch command",
+            ));
+        }
+        if text.chars().any(char::is_control) {
+            return Err(guarded_protocol_error("invalid guarded Git response text"));
+        }
+        return Ok(pkt_line::Packet::Data(text.to_owned()));
+    }
+}
+
 /// The ordered local `have` list for a v2 fetch, produced on demand.
 ///
 /// Draining the skipping negotiator walks the whole local history, so only as many haves are
@@ -926,6 +1090,8 @@ enum V2FetchMode<'a> {
         /// Accepted promisor remotes, as sent in the `ls-refs` request.
         promisor_reply: Option<&'a str>,
     },
+    /// A guarded named ref fetch with explicit responses and no promisor negotiation.
+    GuardedRefs,
     /// A promisor object-want fetch: no haves (Git's noop negotiator) and no
     /// promisor reply.
     ObjectWants,
@@ -1029,8 +1195,10 @@ fn negotiate_pack_v2(
     if wants.is_empty() {
         return Ok((None, ShallowUpdate::default()));
     }
+    let guarded = matches!(mode, V2FetchMode::GuardedRefs);
     let (skip_local_haves, promisor_reply) = match mode {
         V2FetchMode::Refs { promisor_reply } => (false, promisor_reply),
+        V2FetchMode::GuardedRefs => (false, None),
         V2FetchMode::ObjectWants => (true, None),
     };
     let local_odb = local.odb();
@@ -1093,7 +1261,28 @@ fn negotiate_pack_v2(
         if done {
             break;
         }
-        match read_v2_acknowledgments(conn.reader(), sideband_all)? {
+        let round = if guarded {
+            conn.drain_pending_http(cancel)?;
+            let round = read_guarded_acknowledgments(
+                conn.reader(),
+                sideband_all,
+                local_odb.hash_algo(),
+                cancel,
+            )?;
+            let sent: HashSet<_> = round_haves.iter().copied().collect();
+            if round.common.iter().any(|oid| !sent.contains(oid)) {
+                return Err(guarded_protocol_error(
+                    "guarded fetch ACK did not match a sent have",
+                ));
+            }
+            if !round.ready {
+                conn.verify_fetch_response_end(cancel)?;
+            }
+            Some(round)
+        } else {
+            read_v2_acknowledgments(conn.reader(), sideband_all)?
+        };
+        match round {
             // Not ready: record the new common commits and send the next round.
             // The server re-ACKs every replayed common commit, so only a newly
             // common commit counts as progress toward the in-vain cutoff.
@@ -1116,16 +1305,35 @@ fn negotiate_pack_v2(
         }
     }
     progress.milestone(FetchMilestone::PackRequested);
-    read_v2_fetch_pack_response(
-        conn.reader(),
-        &mut Vec::new(),
-        Some(&mut pack_receive),
-        &mut shallow_update,
-        progress,
-        cancel,
-        sideband_all,
-    )?;
-    Ok((pack_receive.finish()?, shallow_update))
+    if guarded {
+        conn.drain_pending_http(cancel)?;
+        read_guarded_pack(
+            conn.reader(),
+            &mut pack_receive,
+            sideband_all,
+            progress,
+            cancel,
+        )?;
+        conn.verify_fetch_response_end(cancel)?;
+        // Finish the remote service while the spool still owns cleanup on error,
+        // before ingesting a pack or letting the caller apply any refs.
+        conn.finish_guarded_fetch(cancel)?;
+    } else {
+        read_v2_fetch_pack_response(
+            conn.reader(),
+            &mut Vec::new(),
+            Some(&mut pack_receive),
+            &mut shallow_update,
+            progress,
+            cancel,
+            sideband_all,
+        )?;
+    }
+    let path = pack_receive.finish()?;
+    if guarded && path.is_none() {
+        return Err(guarded_protocol_error("guarded fetch returned no pack"));
+    }
+    Ok((path, shallow_update))
 }
 
 /// The shallow/deepen arguments for a v2 `command=fetch` request, derived from
@@ -1345,6 +1553,103 @@ pub(crate) fn read_v2_acknowledgments(
     Ok(Some(V2AckRound { ready, common }))
 }
 
+fn read_guarded_acknowledgments(
+    reader: &mut dyn Read,
+    sideband_all: bool,
+    algo: HashAlgo,
+    cancel: &CancelToken,
+) -> Result<V2AckRound> {
+    let invalid = || guarded_protocol_error("invalid guarded fetch acknowledgments");
+    if read_guarded_text_packet(reader, sideband_all, cancel)?
+        != pkt_line::Packet::Data("acknowledgments".to_owned())
+    {
+        return Err(invalid());
+    }
+    let mut common = Vec::new();
+    let mut nak = false;
+    let mut ready = false;
+    loop {
+        match read_guarded_text_packet(reader, sideband_all, cancel)? {
+            pkt_line::Packet::Flush if !ready && (nak || !common.is_empty()) => break,
+            pkt_line::Packet::Delim if ready => break,
+            pkt_line::Packet::Data(line) if !ready => match line.as_str() {
+                "ready" => ready = true,
+                "NAK" if !nak && common.is_empty() => nak = true,
+                line if !nak => {
+                    let oid = line
+                        .strip_prefix("ACK ")
+                        .and_then(|hex| guarded_oid(hex, algo))
+                        .ok_or_else(invalid)?;
+                    common.push(oid);
+                }
+                _ => return Err(invalid()),
+            },
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(V2AckRound { ready, common })
+}
+
+/// The guarded request does not ask for shallow boundaries, wanted-refs or URIs.
+/// Its final response must contain sideband pack bytes followed by a Git flush.
+fn read_guarded_pack(
+    reader: &mut dyn Read,
+    pack: &mut crate::pack_receive::TempPackReceive,
+    sideband_all: bool,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<()> {
+    use crate::progress::{ProgressPhase, ProgressUnit};
+    if read_guarded_text_packet(reader, sideband_all, cancel)?
+        != pkt_line::Packet::Data("packfile".to_owned())
+    {
+        return Err(guarded_protocol_error(
+            "guarded fetch requires a packfile section",
+        ));
+    }
+    let mut payload = Vec::new();
+    let mut receiving = false;
+    loop {
+        poll_cancel(progress, cancel)?;
+        let len = match crate::transport::read_guarded_pkt_len(reader)? {
+            0 if receiving => break,
+            0..=2 => {
+                return Err(guarded_protocol_error(
+                    "guarded fetch requires a flushed pack",
+                ))
+            }
+            len => len,
+        };
+        payload.resize(len - 4, 0);
+        reader.read_exact(&mut payload)?;
+        match payload[0] {
+            1 if payload.len() > 1 => {
+                if !receiving {
+                    progress.start_with_unit(
+                        ProgressPhase::ReceivingObjects,
+                        ProgressUnit::Bytes,
+                        None,
+                    );
+                    receiving = true;
+                }
+                pack.write_all(&payload[1..])?;
+                progress.inc((payload.len() - 1) as u64);
+            }
+            1 => {}
+            // Do not surface arbitrary server text through guarded progress/errors.
+            2 => {}
+            3 => return Err(guarded_protocol_error("server aborted guarded fetch")),
+            _ => {
+                return Err(guarded_protocol_error(
+                    "invalid guarded fetch sideband channel",
+                ))
+            }
+        }
+    }
+    progress.finish();
+    Ok(())
+}
+
 /// Whether `line` is a v2 `wanted-refs` (or ls-refs) advertisement row:
 /// `<oid> <refname>[ …attributes…]`.
 fn v2_wanted_ref_ad_line(line: &str) -> bool {
@@ -1514,7 +1819,68 @@ pub(crate) fn fetch_remote_into(
     progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<FetchOutcome> {
+    if conn.supports_guarded_fetch() {
+        return Err(guarded_protocol_error(
+            "guarded connection requires the guarded fetch entry point",
+        ));
+    }
+    fetch_remote_into_impl(local, conn, opts, progress, cancel, None)
+}
+
+/// Fetch one configured remote through an authoritative v2 exchange. Bind the
+/// advertised refs to raw local expectations before negotiation, then publish
+/// that same selection only after transport completion and object installation.
+pub(crate) fn fetch_remote_into_guarded(
+    local: &Repository,
+    conn: &mut dyn Connection,
+    opts: &mut FetchOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<FetchOutcome> {
+    let scope = opts
+        .named_scope
+        .clone()
+        .ok_or_else(|| guarded_protocol_error("missing guarded named fetch scope"))?;
+    fetch_remote_into_impl(local, conn, opts, progress, cancel, Some(&scope))
+        .map_err(crate::transport::guarded_fetch_error)
+}
+
+fn guarded_wire_selection(opts: &FetchOptions) -> bool {
+    let (Some(remote), [spec]) = (opts.remote_name.as_deref(), opts.refspecs.as_slice()) else {
+        return false;
+    };
+    crate::refs::is_valid_fetch_advertised_ref(&format!("refs/remotes/{remote}/probe"))
+        && !remote.is_empty()
+        && spec.strip_prefix('+').unwrap_or(spec) == format!("refs/heads/*:refs/remotes/{remote}/*")
+        && (opts.configured_refspecs.is_empty() || opts.configured_refspecs == opts.refspecs)
+        && opts.negative_refspecs.is_empty()
+        && !opts.force
+        && opts.tags == crate::transfer::TagMode::All
+}
+
+fn fetch_remote_into_impl(
+    local: &Repository,
+    conn: &mut dyn Connection,
+    opts: &mut FetchOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+    guarded_scope: Option<&crate::transfer::named_fetch::NamedFetchScope>,
+) -> Result<FetchOutcome> {
     use crate::net_trace::net_trace;
+    let guarded = guarded_scope.is_some();
+    if guarded {
+        poll_cancel(progress, cancel)?;
+        if conn.protocol_version() != 2 || !conn.supports_guarded_fetch() {
+            return Err(guarded_protocol_error(
+                "guarded fetch requires a verified v2 upload-pack connection",
+            ));
+        }
+        if !guarded_wire_selection(opts) {
+            return Err(guarded_protocol_error(
+                "unsupported guarded wire fetch selection",
+            ));
+        }
+    }
     let local_git_dir = local.git_dir();
     // Wall-clock since fetch_remote entry, included in phase-boundary traces so
     // `GRIT_NET_DEBUG=1` shows where time goes (see the "matched"/"done" lines).
@@ -1545,6 +1911,22 @@ pub(crate) fn fetch_remote_into(
                 crate::partial_clone::stored_remote_filter_is_auto(&local_cfg, remote);
         }
     }
+    if guarded
+        && (opts.initial_remote_fetch
+            || opts.pack_spool_only
+            || opts.promisor_object_fetch
+            || !opts.object_wants.is_empty()
+            || opts.has_deepen_request()
+            || opts.filter.is_some()
+            || opts.auto_filter
+            || !local.odb().uses_files_primary()
+            || !crate::promisor_remote::configured_promisor_remotes(&local_cfg, &[]).is_empty()
+            || !crate::shallow::load_shallow_oids(local_git_dir)?.is_empty())
+    {
+        return Err(guarded_protocol_error(
+            "unsupported options or repository for guarded wire fetch",
+        ));
+    }
     if !opts.object_wants.is_empty() {
         return fetch_remote_object_wants(local, conn, opts, progress, cancel);
     }
@@ -1562,7 +1944,11 @@ pub(crate) fn fetch_remote_into(
         >= 2
     {
         let caps: Vec<String> = conn.capabilities().to_vec();
-        promisor_handshake = v2_promisor_handshake(local, &local_cfg, &caps, opts)?;
+        if guarded {
+            validate_guarded_capabilities(&caps, local_odb_for_ls.hash_algo())?;
+        } else {
+            promisor_handshake = v2_promisor_handshake(local, &local_cfg, &caps, opts)?;
+        }
         let promisor_reply = promisor_handshake
             .as_ref()
             .and_then(|h| h.decision.reply_value());
@@ -1573,6 +1959,7 @@ pub(crate) fn fetch_remote_into(
             opts.tags,
             &opts.refspecs,
             promisor_reply.as_deref(),
+            guarded.then_some(cancel),
         )?;
         let default_branch =
             head_symref.map(|t| t.strip_prefix("refs/heads/").unwrap_or(&t).to_owned());
@@ -1622,15 +2009,18 @@ pub(crate) fn fetch_remote_into(
         .into());
     }
 
-    let conn_caps: Vec<String> = conn.capabilities().to_vec();
-    let remote_algo = crate::transfer::remote_hash_algo_from_advertisement(
-        &[v2_caps.as_deref().unwrap_or(&[]), conn_caps.as_slice()],
-        &remote_refs,
-    );
-    let reopened =
+    let reopened = if guarded {
+        None // Guarded capability validation already required the local format.
+    } else {
+        let conn_caps: Vec<String> = conn.capabilities().to_vec();
+        let remote_algo = crate::transfer::remote_hash_algo_from_advertisement(
+            &[v2_caps.as_deref().unwrap_or(&[]), conn_caps.as_slice()],
+            &remote_refs,
+        );
         crate::transfer::sync_empty_destination_object_format(local_git_dir, remote_algo, opts)?
             .then(|| crate::transfer::reopen_after_format_change(local))
-            .transpose()?;
+            .transpose()?
+    };
     let local = reopened.as_ref().unwrap_or(local);
     let local_git_dir = local.git_dir();
     let local_odb = local.odb();
@@ -1680,6 +2070,14 @@ pub(crate) fn fetch_remote_into(
         &mut matched_oids,
         &mut seen_remote_ref,
     );
+    let guarded_plan = guarded_scope
+        .map(|scope| {
+            let listing = remote_refs.iter().filter(|(name, _)| {
+                name.starts_with("refs/heads/") || name.starts_with("refs/tags/")
+            });
+            scope.select(local, opts, listing.cloned())
+        })
+        .transpose()?;
     let fetch_commit_oids: HashSet<ObjectId> = matched
         .iter()
         .filter(|m| !m.is_tag)
@@ -1692,6 +2090,11 @@ pub(crate) fn fetch_remote_into(
     // and the "this is a shallow request" decisions in the negotiators).
     let local_shallow = crate::shallow::load_shallow_oids(local_git_dir)?;
     let shallow_request = opts.has_deepen_request() || !local_shallow.is_empty();
+    if guarded && shallow_request {
+        return Err(guarded_protocol_error(
+            "shallow state changed during guarded wire fetch",
+        ));
+    }
     if shallow_request {
         let local_shallow_set: HashSet<ObjectId> = local_shallow.iter().copied().collect();
         let peel_set = following_peel_commit_set_for_shallow(
@@ -1711,7 +2114,9 @@ pub(crate) fn fetch_remote_into(
     // deepen/`--unshallow` request the wanted tips may already be present (a prior
     // shallow fetch landed them); we must still `want` them so the server fills in
     // the now-reachable ancestors past the old boundary.
-    let wants: Vec<ObjectId> = if shallow_request {
+    let wants: Vec<ObjectId> = if let Some(plan) = &guarded_plan {
+        local_odb.missing_oids(plan.tips())?.into_iter().collect()
+    } else if shallow_request {
         matched_oids
             .iter()
             .copied()
@@ -1777,7 +2182,13 @@ pub(crate) fn fetch_remote_into(
     let wire_filter = wire_filter.as_deref();
 
     if wants.is_empty() {
-        crate::transport::send_client_flush(conn)?;
+        if guarded {
+            // v2 streaming servers exit on stdin EOF; HTTP already checked the
+            // ls-refs body end. An empty listing alone is not session completion.
+            conn.finish_guarded_fetch(cancel)?;
+        } else {
+            crate::transport::send_client_flush(conn)?;
+        }
     } else {
         net_trace!(
             opts.network_trace,
@@ -1796,8 +2207,12 @@ pub(crate) fn fetch_remote_into(
                 wire_filter,
                 progress,
                 cancel,
-                V2FetchMode::Refs {
-                    promisor_reply: promisor_reply.as_deref(),
+                if guarded {
+                    V2FetchMode::GuardedRefs
+                } else {
+                    V2FetchMode::Refs {
+                        promisor_reply: promisor_reply.as_deref(),
+                    }
                 },
             )?
         } else {
@@ -1893,7 +2308,7 @@ pub(crate) fn fetch_remote_into(
 
     // Apply the shallow/unshallow boundary updates to the on-disk `shallow` file
     // before classifying refs (so connectivity reflects the new graft set).
-    if !opts.dry_run {
+    if !guarded && !opts.dry_run {
         crate::shallow::apply_shallow_updates(
             local_git_dir,
             &shallow_update.shallow,
@@ -1906,7 +2321,7 @@ pub(crate) fn fetch_remote_into(
     // `ls-refs` (no wants) and skipped `command=fetch`. Without this a streaming
     // transport (ssh subprocess, daemon socket) hangs at teardown. No-op for
     // v0/v1, where the server closes after its single response.
-    if v2_caps.is_some() && !wants.is_empty() {
+    if !guarded && v2_caps.is_some() && !wants.is_empty() {
         conn.finish_send();
     }
 
@@ -1931,6 +2346,22 @@ pub(crate) fn fetch_remote_into(
             "fetch_remote: retain_following_tags {:?}",
             t.elapsed()
         );
+    }
+
+    if let Some(plan) = guarded_plan {
+        poll_cancel(progress, cancel)?;
+        let updates = crate::transfer::named_fetch::publish_guarded_named_fetch(plan, || {
+            cancel.poll().is_err()
+        })?;
+        return Ok(FetchOutcome {
+            updates,
+            default_branch,
+            new_shallow: Vec::new(),
+            new_unshallow: Vec::new(),
+            transfer,
+            filter_sent,
+            promisor: None,
+        });
     }
 
     // 5. Classify + apply ref updates (ancestry via the now-populated local repo).
