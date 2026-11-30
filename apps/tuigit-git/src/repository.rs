@@ -1231,9 +1231,21 @@ fn mutate(
         Mutation::CreateBranch {
             name,
             target,
-            checkout: false,
-            upstream: None,
-        } => grit_read::branch_edit::create(repo.gitpath(), name, target),
+            checkout,
+            upstream,
+        } => {
+            grit_read::branch_edit::create(repo.gitpath(), &name, &target, upstream.as_deref())?;
+            // Checkout remains a separate step. Keep the created branch if it fails.
+            if checkout {
+                at(
+                    sync::checkout_branch(repo, &name),
+                    "branch created, but checkout failed",
+                    name,
+                )?;
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "grit-read"))]
         Mutation::CreateBranch {
             name,
             target,
@@ -1242,6 +1254,11 @@ fn mutate(
         } => create_branch(repo, &name, &target, checkout, upstream.as_deref())
             .context(RepositoryError::Operation("creating branch"))
             .attach_with(|| format!("{name} at {target}")),
+        #[cfg(feature = "grit-read")]
+        Mutation::RenameBranch { reference, name } => {
+            grit_read::branch_edit::rename(repo.gitpath(), &reference, &name)
+        }
+        #[cfg(not(feature = "grit-read"))]
         Mutation::RenameBranch { reference, name } => at(
             rename_branch(repo, &reference, &name),
             "renaming branch",
@@ -1266,6 +1283,7 @@ fn mutate(
     }
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn create_branch(
     repo: &RepoPath,
     name: &str,
@@ -1305,6 +1323,7 @@ fn create_branch(
     Ok(())
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn rename_branch(repo: &RepoPath, reference: &str, name: &str) -> asyncgit::Result<()> {
     if !sync::validate_branch_name(name)? {
         return Err(asyncgit::Error::Generic("invalid branch name".into()));
@@ -2080,12 +2099,14 @@ mod tests {
             .unwrap()
             .id();
         assert!(
-            create_branch(
+            mutate(
                 &fixture.path,
-                "missing",
-                &head.to_string(),
-                false,
-                Some("refs/remotes/origin/missing")
+                Mutation::CreateBranch {
+                    name: "missing".into(),
+                    target: head.to_string(),
+                    checkout: false,
+                    upstream: Some("refs/remotes/origin/missing".into()),
+                },
             )
             .is_err()
         );

@@ -138,6 +138,12 @@ The current pin has no HTTP client enabled in Tuigit. Its default ureq factory u
 
 The dependency tree still includes `asyncgit`, git2/libgit2, and gix (`dependency-tree.txt`); this is not a cutover. The failing-stub checks are scoped to the migrated operations and isolated probes, not the entire client.
 
+### Branch rename and tracking on the 0.6.0 revision
+
+Grit now creates Tuigit branches, including ones with upstreams, and renames local branches in the opt-in build. Checkout is still a separate legacy operation and leaves a newly created branch in place if checkout fails. No-force rename distinguishes separately stored `topic` and `Topic` even when they have the same tip. It preserves branch config and reflogs and retargets attached HEADs. Those effects are not jointly atomic. The tracking patch reverses the fetch refspec rather than assuming a remote name and source branch from the destination spelling.
+
+A branch-picker PTY renamed the checked-out branch without changing index or worktree contents, then created and checked out a tracking branch whose local remote-tracking ref was `refs/remotes/origin/renamed` and whose remote source was `refs/heads/actual`. A disposable probe also covered loose, packed and reftable collisions, destination lock refusal, linked worktree HEAD, exact and wildcard fetch mappings, and unmapped, excluded and ambiguous refspecs. No PATH `git` calls were recorded. True case-insensitive ref storage was not tested. Locked Rust 1.97.1 build/tests, Rust 1.100.1 all-target Clippy and 36 normalized walkthrough screens passed. Evidence: `/var/tmp/tuigit-grit-dev/engine-drafts.jXoluM/branch-verify.YdaiuF/{verify,pty}.log` and `branch-{build,test,default,clippy,walk}.log` in its parent.
+
 ### Status-to-diff path identity checkpoint
 
 On Unix, commit two regular files named `b"same-\xfe"` and `b"same-\xff"` with identical contents. Change both to the same new contents and stage them. With Grit 0.5.33, `repo.status().run` with `write_index: false` reports two staged `Modified` entries with identical `old_path`, `new_path` (`"same-�"`), `old_oid`, and `new_oid`. The raw bytes in `git diff --cached --raw -z` are distinct. The staged diff in `diff/core.rs::diff_index_to_tree_flatten` keys paths by `String::from_utf8_lossy`; the cache-tree path also emits lossy paths. Neither blob IDs nor row order provide a supported path identity.

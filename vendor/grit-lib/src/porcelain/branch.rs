@@ -3,10 +3,11 @@
 use crate::error::ObjectError;
 use crate::error::RefError;
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use crate::branch_tracking::{
-    remote_tracking_ref_is_mapped, upstream_branch, upstream_config_for_branch_ref,
+    upstream_branch, upstream_config_for_branch_ref, upstream_ref_for_merge,
     write_branch_upstream_config,
 };
 use crate::config::{parse_git_config_maybe_bool, ConfigFile, ConfigScope, ConfigSet};
@@ -21,10 +22,10 @@ use crate::porcelain::checkout_reflog::{
 use crate::refs;
 use crate::refs::store::{
     Expected, RawRef, RefCaseOnlyRename, RefName, RefNameRef, RefReflogRename, RefStorageFormat,
-    RefUpdate, RefUpdateFlags, ReflogUpdate,
+    RefStoreError, RefUpdate, RefUpdateFlags, ReflogUpdate,
 };
 use crate::repo::Repository;
-use crate::rev_parse::peel_to_commit_for_merge_base;
+use crate::rev_parse::{abbreviate_ref_name, peel_to_commit_for_merge_base};
 use crate::state::{resolve_head_for_repository, HeadState};
 use crate::worktree::{
     admin_dirs_match, ensure_branch_not_checked_out_in_any_worktree, list_worktrees,
@@ -232,7 +233,10 @@ pub(crate) fn create_branch(
 
     if opts.dry_run {
         let upstream = match &tracking {
-            Some((remote, merge)) => Some(upstream_tracking_display(remote, merge)),
+            Some((remote, merge)) => {
+                upstream_ref_for_merge(repo.config().snapshot()?.as_ref(), remote, merge)
+                    .map(|name| abbreviate_ref_name(&name))
+            }
             None => upstream_branch(repo, name).map(|base| base.name),
         };
         return Ok(CreateBranchOutcome {
@@ -284,28 +288,21 @@ pub(crate) fn resolve_create_tracking(
         }
         return Ok(None);
     };
-    let is_remote = tracking_ref.starts_with("refs/remotes/");
-    if is_remote && !remote_tracking_ref_is_mapped(repo, &tracking_ref)? {
+    let config = repo.config().snapshot()?;
+    let Some((remote, merge)) = upstream_config_for_branch_ref(&config, &tracking_ref) else {
         if track == TrackMode::Always {
             return Err(Error::Branch(BranchError::UpstreamNotTracking {
                 upstream: start_label.to_owned(),
             }));
         }
         return Ok(None);
-    }
-    let config = repo.config().snapshot()?;
+    };
     if track == TrackMode::Auto
-        && !branch_auto_setup_merge_allows(&config, branch_short, &tracking_ref)
+        && (remote == "." || !branch_auto_setup_merge_allows(&config, branch_short, &merge))
     {
         return Ok(None);
     }
-    upstream_config_for_branch_ref(&tracking_ref)
-        .ok_or_else(|| {
-            Error::Branch(BranchError::UpstreamNotTracking {
-                upstream: start_label.to_owned(),
-            })
-        })
-        .map(Some)
+    Ok(Some((remote, merge)))
 }
 
 /// One local branch in a [`BranchList`].
@@ -508,12 +505,13 @@ pub(crate) fn delete_branch(
     })
 }
 
-/// Rename `refs/heads/<old>` to `refs/heads/<new>` through one ref-store transaction.
+/// Rename `refs/heads/<old>` to `refs/heads/<new>`.
 ///
-/// Copies the branch reflog (plus a Git-compatible rename entry), renames the
-/// `branch.<old>` config section, and retargets every worktree `HEAD` symref that
-/// pointed at `old`. When the branch ref is missing but a worktree `HEAD` still
-/// points at `old` (unborn branch), only `HEAD` and config are updated.
+/// For distinct ref names, the ref transaction checks the source value and the
+/// destination's expected value (absent unless replacing a ref). Then this moves
+/// the branch's reflog history, retargets worktree `HEAD`s and renames the config
+/// section. These steps are not a single transaction across storage files.
+/// An unborn branch only has its `HEAD` and config updated.
 ///
 /// # Errors
 ///
@@ -562,16 +560,16 @@ pub(crate) fn rename_branch(
         });
     }
 
-    let case_only_same_branch = old_existing.as_ref().is_some_and(|old| {
-        opts.old != opts.new
-            && opts.old.eq_ignore_ascii_case(&opts.new)
-            && new_existing
-                .as_ref()
-                .is_none_or(|newer| newer.oid == old.oid)
-    });
+    let case_only_alias = old_existing
+        .as_ref()
+        .zip(new_existing.as_ref())
+        .is_some_and(|(old, new)| old.raw == new.raw)
+        && opts.old.eq_ignore_ascii_case(&opts.new)
+        && repo.ref_store().format() == RefStorageFormat::Files
+        && is_case_only_ref_alias(repo, &old_ref, &new_ref)?;
 
     let replaced = if let Some(existing) = &new_existing {
-        if case_only_same_branch {
+        if case_only_alias {
             None
         } else if !opts.force {
             return Err(Error::Branch(BranchError::AlreadyExists {
@@ -599,7 +597,7 @@ pub(crate) fn rename_branch(
 
     if let Some(existing) = old_existing {
         let reflog_rename = branch_rename_reflog_update(repo, &old_ref, &new_ref, existing.oid);
-        if case_only_same_branch && repo.ref_store().format() == RefStorageFormat::Files {
+        if case_only_alias {
             refs::commit_ref_batch_on_store(
                 repo.ref_store(),
                 &[],
@@ -637,6 +635,24 @@ fn branch_ref(short: &str) -> String {
     format!("{HEADS_PREFIX}{short}")
 }
 
+// A lookup on a case-insensitive filesystem can succeed for a spelling that is
+// not a stored ref name. Ref iteration reports the stored spelling, even for
+// packed refs. Equal tips never establish that two lookups alias one ref.
+fn is_case_only_ref_alias(repo: &Repository, old_ref: &str, new_ref: &str) -> Result<bool> {
+    let mut has_old = false;
+    let mut has_new = false;
+    repo.ref_store().for_each_ref(HEADS_PREFIX, &mut |entry| {
+        has_old |= entry.name.as_str() == old_ref;
+        has_new |= entry.name.as_str() == new_ref;
+        if has_new {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })?;
+    Ok(has_old && !has_new)
+}
+
 fn worktree_heads_on_branch(repo: &Repository, short: &str) -> Result<bool> {
     Ok(list_worktrees(repo)?.into_iter().any(
         |entry| matches!(&entry.head, HeadState::Branch { short_name, .. } if short_name == short),
@@ -670,53 +686,53 @@ fn rename_existing_branch_ref(
     new_existing: Option<&crate::refs::handle::ExistingRef>,
     reflog_rename: RefReflogRename,
 ) -> Result<()> {
-    let mut updates = Vec::new();
-
-    if let Some(new_existing) = new_existing {
-        let (expected, no_deref) = expected_for_existing(new_existing);
-        updates.push(RefUpdate {
+    let flags = RefUpdateFlags {
+        no_deref: true,
+        ..RefUpdateFlags::default()
+    };
+    let updates = [
+        RefUpdate {
             name: RefName::from_trusted(new_ref.to_owned()),
             new_value: Some(RawRef::Direct(old_existing.oid)),
-            expected,
+            expected: new_existing.map_or(Expected::Missing, expected_for_existing),
             reflog: None,
-            flags: RefUpdateFlags {
-                no_deref,
-                ..RefUpdateFlags::default()
-            },
-        });
-    } else {
-        updates.push(RefUpdate {
-            name: RefName::from_trusted(new_ref.to_owned()),
-            new_value: Some(RawRef::Direct(old_existing.oid)),
-            expected: Expected::Missing,
-            reflog: None,
-            flags: RefUpdateFlags::default(),
-        });
-    }
-
-    let (expected, no_deref) = expected_for_existing(old_existing);
-    updates.push(RefUpdate {
-        name: RefName::from_trusted(old_ref.to_owned()),
-        new_value: None,
-        expected,
-        reflog: None,
-        flags: RefUpdateFlags {
-            no_deref,
-            ..RefUpdateFlags::default()
+            flags,
         },
-    });
+        RefUpdate {
+            name: RefName::from_trusted(old_ref.to_owned()),
+            new_value: None,
+            expected: expected_for_existing(old_existing),
+            reflog: None,
+            flags,
+        },
+    ];
 
-    refs::commit_ref_updates_on_store(repo.ref_store(), &updates, &[reflog_rename])?;
+    // Some backends apply the ref deletion before moving the reflog, dropping its
+    // history. Restore it only if missing, without losing later appends.
+    let store = repo.ref_store();
+    let mut history = Vec::new();
+    store.for_each_reflog_entry(RefNameRef::from_trusted(old_ref), false, &mut |entry| {
+        history.push(entry.clone());
+        ControlFlow::Continue(())
+    })?;
+    refs::commit_ref_updates_on_store(store, &updates, &[reflog_rename])?;
+    if !history.is_empty() {
+        store.rewrite_reflog(RefNameRef::from_trusted(new_ref), &mut |mut entries| {
+            if entries.starts_with(&history) {
+                return Ok(entries);
+            }
+            let mut previous = std::mem::take(&mut history);
+            previous.append(&mut entries);
+            Ok(previous)
+        })?;
+    }
     Ok(())
 }
 
-fn expected_for_existing(existing: &crate::refs::handle::ExistingRef) -> (Expected, bool) {
+fn expected_for_existing(existing: &crate::refs::handle::ExistingRef) -> Expected {
     match &existing.raw {
-        RawRef::Symbolic(target) => (
-            Expected::Symref(RefName::from_trusted(target.clone())),
-            true,
-        ),
-        RawRef::Direct(oid) => (Expected::Oid(*oid), false),
+        RawRef::Symbolic(target) => Expected::Symref(RefName::from_trusted(target.clone())),
+        RawRef::Direct(oid) => Expected::Oid(*oid),
     }
 }
 
@@ -820,17 +836,18 @@ fn resolve_set_upstream(
             name: branch.to_owned(),
         }));
     }
-    let full = resolve_upstream_ref(repo, upstream).ok_or_else(|| {
+    let full = resolve_upstream_ref(repo, upstream)?.ok_or_else(|| {
         Error::Branch(BranchError::UpstreamNotTracking {
             upstream: upstream.to_owned(),
         })
     })?;
-    let (remote, merge) = upstream_config_for_branch_ref(&full).ok_or_else(|| {
+    let config = repo.config().snapshot()?;
+    let (remote, merge) = upstream_config_for_branch_ref(&config, &full).ok_or_else(|| {
         Error::Branch(BranchError::UpstreamNotTracking {
             upstream: upstream.to_owned(),
         })
     })?;
-    let display = upstream_tracking_display(&remote, &merge);
+    let display = abbreviate_ref_name(&full);
     Ok((remote, merge, display))
 }
 
@@ -983,21 +1000,14 @@ fn map_checked_out_err(err: Error, name: &str) -> Error {
     }
 }
 
-fn branch_auto_setup_merge_allows(
-    config: &ConfigSet,
-    branch_short: &str,
-    tracking_ref: &str,
-) -> bool {
+fn branch_auto_setup_merge_allows(config: &ConfigSet, branch_short: &str, merge_ref: &str) -> bool {
     let auto_setup = config.value("branch.autoSetupMerge");
     let raw = auto_setup.as_deref();
     match raw {
         None | Some("true") | Some("default") => true,
         Some("inherit") | Some("always") => true,
         Some("false") => false,
-        Some("simple") => tracking_ref
-            .strip_prefix("refs/remotes/")
-            .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(_, tail)| tail == branch_short),
+        Some("simple") => merge_ref.strip_prefix(HEADS_PREFIX) == Some(branch_short),
         Some(value) => parse_git_config_maybe_bool(value).unwrap_or(true),
     }
 }
@@ -1011,56 +1021,44 @@ fn resolve_start_label_as_upstream_ref(
     label: &str,
     allow_local: bool,
 ) -> Result<Option<String>> {
-    if label.starts_with("refs/remotes/") {
-        return Ok(repo
-            .references()
-            .resolve_if_exists(label)?
-            .map(|_| label.to_owned()));
+    if label.starts_with("refs/") {
+        if !allow_local && label.starts_with(HEADS_PREFIX) {
+            return Ok(None);
+        }
+        return resolve_tracking_ref(repo, label.to_owned());
+    }
+    if label.contains('/') {
+        return resolve_tracking_ref(repo, format!("refs/remotes/{label}"));
     }
     if allow_local {
-        if label.starts_with("refs/heads/") {
-            return Ok(repo
-                .references()
-                .resolve_if_exists(label)?
-                .map(|_| label.to_owned()));
-        }
-        if !label.contains('/') && !label.starts_with("refs/") {
-            let local = format!("{HEADS_PREFIX}{label}");
-            if repo.references().resolve_if_exists(&local)?.is_some() {
-                return Ok(Some(local));
-            }
-        }
-    }
-    if label.contains('/') && !label.starts_with("refs/") {
-        let remote = format!("refs/remotes/{label}");
-        if repo.references().resolve_if_exists(&remote)?.is_some() {
-            return Ok(Some(remote));
-        }
+        return resolve_tracking_ref(repo, branch_ref(label));
     }
     Ok(None)
 }
 
-fn resolve_upstream_ref(repo: &Repository, upstream: &str) -> Option<String> {
-    if upstream.starts_with("refs/remotes/") || upstream.starts_with("refs/heads/") {
-        return repo
-            .references()
-            .resolve_if_exists(upstream)
-            .ok()
-            .flatten()
-            .map(|_| upstream.to_owned());
+fn resolve_upstream_ref(repo: &Repository, upstream: &str) -> Result<Option<String>> {
+    if upstream.starts_with("refs/") {
+        return resolve_tracking_ref(repo, upstream.to_owned());
     }
-    [
-        format!("refs/remotes/{upstream}"),
-        format!("refs/heads/{upstream}"),
-    ]
-    .into_iter()
-    .find(|candidate| {
-        repo.references()
-            .resolve_if_exists(candidate)
-            .ok()
-            .flatten()
-            .is_some()
-    })
+    match resolve_tracking_ref(repo, format!("refs/remotes/{upstream}"))? {
+        Some(full) => Ok(Some(full)),
+        None => resolve_tracking_ref(repo, branch_ref(upstream)),
+    }
+}
+
+fn resolve_tracking_ref(repo: &Repository, mut name: String) -> Result<Option<String>> {
+    let store = repo.ref_store();
+    for _ in 0..refs::SYMREF_MAXDEPTH {
+        let Ok(refname) = RefName::try_from(name.as_str()) else {
+            return Ok(None);
+        };
+        match store.read_raw(refname.as_ref())? {
+            Some(RawRef::Direct(_)) => return Ok(Some(name)),
+            Some(RawRef::Symbolic(target)) => name = target,
+            None => return Ok(None),
+        }
+    }
+    Err(RefStoreError::SymrefLoop.into())
 }
 
 #[cfg(test)]

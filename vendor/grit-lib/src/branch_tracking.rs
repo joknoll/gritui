@@ -18,7 +18,8 @@ use crate::rev_parse::abbreviate_ref_name;
 use crate::rev_parse::{peel_to_commit_for_merge_base, resolve_revision_for_range_end};
 use crate::state::{resolve_head, HeadState, InProgressOperation, WtStatusState};
 use crate::transfer::PushRefSpec;
-use crate::transfer::{match_positive, ref_excluded};
+use crate::transfer::{apply_refspec, match_positive, ref_excluded};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The `remote.<name>.fetch` refspecs of one remote, split by polarity.
@@ -27,32 +28,40 @@ struct FetchRefspecs {
     negative: Vec<RefspecItem>,
 }
 
-/// Whether `tracking_ref` is the destination of a positive fetch refspec for its remote.
-///
-/// Returns `false` when `tracking_ref` is not under `refs/remotes/`.
-pub(crate) fn remote_tracking_ref_is_mapped(repo: &Repository, tracking_ref: &str) -> Result<bool> {
-    let Some(rest) = tracking_ref.strip_prefix("refs/remotes/") else {
-        return Ok(false);
-    };
-    let Some((remote, branch)) = rest.split_once('/') else {
-        return Ok(false);
-    };
-    let config = repo.config().snapshot()?;
-    let refspecs = FetchRefspecs::load(&config, remote);
-    let remote_ref = format!("refs/heads/{branch}");
-    Ok(refspecs.tracking_ref(remote, &remote_ref).as_deref() == Some(tracking_ref))
-}
-
 /// Map a resolved upstream ref to `branch.<name>.remote` / `.merge` values.
+///
+/// Reverse the configured fetch refspecs, rather than inferring either component from
+/// the destination's spelling. Do not guess if multiple remotes map to the same ref.
 #[must_use]
-pub(crate) fn upstream_config_for_branch_ref(upstream_full: &str) -> Option<(String, String)> {
-    if let Some(rest) = upstream_full.strip_prefix("refs/remotes/") {
-        let (remote, branch) = rest.split_once('/')?;
-        return Some((remote.to_owned(), format!("refs/heads/{branch}")));
+pub(crate) fn upstream_config_for_branch_ref(
+    config: &ConfigSet,
+    upstream_full: &str,
+) -> Option<(String, String)> {
+    let remotes: BTreeSet<_> = config
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.key.strip_prefix("remote.")?.strip_suffix(".fetch"))
+        .collect();
+    let mut upstream = None;
+    for remote in remotes {
+        let refspecs = FetchRefspecs::load(config, remote);
+        let Some(merge) = refspecs.source_ref(upstream_full) else {
+            continue;
+        };
+        // Forward resolution must lead back to the selected ref, not an excluded
+        // source or an earlier mapping to a different destination.
+        if refspecs.tracking_ref(remote, &merge).as_deref() != Some(upstream_full)
+            || upstream.is_some()
+        {
+            return None;
+        }
+        upstream = Some((remote.to_owned(), merge));
     }
-    upstream_full
-        .strip_prefix("refs/heads/")
-        .map(|branch| (".".to_owned(), format!("refs/heads/{branch}")))
+    upstream.or_else(|| {
+        upstream_full
+            .starts_with("refs/heads/")
+            .then(|| (".".to_owned(), upstream_full.to_owned()))
+    })
 }
 
 /// Local remote-tracking ref that corresponds to `remote_ref` on `remote_name`.
@@ -76,6 +85,15 @@ impl FetchRefspecs {
             .filter_map(|spec| parse_fetch_refspec(spec).ok())
             .partition(|item| item.negative);
         Self { positive, negative }
+    }
+
+    /// First explicit fetch mapping to this local ref, read in reverse.
+    fn source_ref(&self, tracking_ref: &str) -> Option<String> {
+        self.positive.iter().find_map(|item| {
+            let dst = item.dst.as_deref().filter(|dst| !dst.is_empty())?;
+            let src = item.src.as_deref().filter(|src| src.starts_with("refs/"))?;
+            apply_refspec(dst, Some(src), tracking_ref)
+        })
     }
 
     /// The local tracking ref `remote_ref` maps to, or `None` when no positive refspec maps it
