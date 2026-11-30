@@ -227,6 +227,20 @@ impl<'repo> IndexFile<'repo> {
         self.repo.try_write_index(index)
     }
 
+    /// Publish an index-only edit under an existing lock without running `post-index-change`.
+    /// This is for embedders preserving an existing no-hook index write contract.
+    ///
+    /// # Errors
+    /// Propagates the same serialization and lock errors as [`Self::commit_update`].
+    pub fn commit_update_without_hook(
+        &self,
+        lock: &mut crate::index::IndexLock,
+        index: &mut Index,
+    ) -> crate::error::Result<()> {
+        self.repo.flush_index_update(lock, index)?;
+        lock.commit_replace_index()
+    }
+
     /// Stage paths matching [`StageOptions`](crate::porcelain::add::StageOptions) into the index.
     ///
     /// # Errors

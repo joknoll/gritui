@@ -253,6 +253,32 @@ impl<'repo> Diff<'repo> {
         Ok(result)
     }
 
+    /// Compare one exact stage-0 index path with the working tree, without interpreting
+    /// pathspecs, refreshing fsmonitor, or pairing renames. Does not include untracked paths.
+    /// The supplied index is not persisted.
+    ///
+    /// # Errors
+    /// Propagates worktree rule, I/O, and object database errors.
+    pub fn index_to_worktree_path(
+        &self,
+        index: &mut Index,
+        path: &[u8],
+    ) -> Result<Vec<DiffEntry>> {
+        let work_tree = self.work_tree()?;
+        let rules = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::worktree_rules::WorktreeRules::from_repository(self.repo, index)?,
+        ));
+        let paths = std::collections::BTreeSet::from([crate::repo_relpath::storage_string(path)]);
+        crate::diff::changes::unstaged_entries_in(
+            self.repo,
+            index,
+            work_tree,
+            &rules,
+            crate::diff::RENAME_DETECTION_DISABLED,
+            Some(std::sync::Arc::new(paths)),
+        )
+    }
+
     /// Diff the working tree against a tree, through `index` (Git `diff <tree>`).
     ///
     /// When the index's cache tree matches `tree`, this is the cheaper index-to-work-tree

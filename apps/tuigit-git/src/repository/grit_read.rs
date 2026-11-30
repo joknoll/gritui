@@ -1,5 +1,6 @@
 pub(super) mod branch_edit;
 pub(super) mod commit_diff;
+pub(super) mod file_edit;
 pub(super) mod reword;
 
 use std::{borrow::Cow, path::Path};
@@ -15,6 +16,7 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{Completion, Mutation, RepositoryError, RepositoryResult};
+use file_edit::{FileEditTargets, FileIndexAction};
 
 pub(crate) fn target_override() -> Option<&'static str> {
     [
@@ -32,6 +34,17 @@ pub(crate) fn target_override() -> Option<&'static str> {
 
 pub(crate) fn discover(path: &Path) -> grit_lib::error::Result<Repository> {
     Repository::discover(Some(path), &RepositoryOptions::from_process())
+}
+
+pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction)> {
+    match mutation {
+        Mutation::UnstageFile { path } => Some((path, FileIndexAction::Unstage)),
+        Mutation::StageFile {
+            path,
+            status: StatusItemType::Deleted,
+        } => Some((path, FileIndexAction::StageDeletion)),
+        _ => None,
+    }
 }
 
 fn legacy_status_path(path: &str) -> RepositoryResult<Cow<'_, str>> {
@@ -72,7 +85,6 @@ pub(super) fn legacy_status_edit(
     }
     match &mut mutation {
         Mutation::StageFile { path, .. }
-        | Mutation::UnstageFile { path }
         | Mutation::StageDirectory { path }
         | Mutation::UnstageDirectory { path }
         | Mutation::RevertFile { path }
@@ -171,7 +183,10 @@ pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>>
     Ok(entries)
 }
 
-pub(super) fn status(path: &Path, generation: u64) -> RepositoryResult<Completion> {
+pub(super) fn status(
+    path: &Path,
+    generation: u64,
+) -> RepositoryResult<(Completion, FileEditTargets)> {
     // Reopen on refresh so config edits made outside Tuigit are visible.
     let repo = discover(path).context(RepositoryError::Operation("opening status repository"))?;
     let config = repo
@@ -200,6 +215,7 @@ pub(super) fn status(path: &Path, generation: u64) -> RepositoryResult<Completio
         .run(&options, &mut NullProgress, &CancelToken::never())
         .context(RepositoryError::Operation("reading Git status"))?;
 
+    let file_targets = FileEditTargets::new(generation, &model);
     let mut renames = Vec::new();
     let mut staged = status_rows(&model.staged, true, &mut renames);
     let mut unstaged = status_rows(&model.unstaged, false, &mut renames);
@@ -217,12 +233,15 @@ pub(super) fn status(path: &Path, generation: u64) -> RepositoryResult<Completio
     }
     renames.sort_unstable();
     renames.dedup();
-    Ok(Completion::Status {
-        generation,
-        unstaged,
-        staged,
-        renames,
-    })
+    Ok((
+        Completion::Status {
+            generation,
+            unstaged,
+            staged,
+            renames,
+        },
+        file_targets,
+    ))
 }
 
 fn status_rows(

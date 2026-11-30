@@ -236,7 +236,10 @@ pub enum Command {
         generation: u64,
         key: DiffKey,
     },
-    Mutate(Mutation),
+    Mutate {
+        generation: u64,
+        mutation: Mutation,
+    },
     PrepareCommit {
         amend: bool,
     },
@@ -273,6 +276,9 @@ pub(crate) enum RepositoryError {
     #[cfg(feature = "grit-read")]
     #[error("reword target changed since preview; prepare it again")]
     RewordTargetChanged,
+    #[cfg(feature = "grit-read")]
+    #[error("status selection changed; refresh and select the file again")]
+    StatusSelectionChanged,
 }
 
 pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
@@ -449,6 +455,8 @@ fn run_worker(
     let mut history_session = 0_u64;
     let mut reword_preview = 0_u64;
     let mut pending_reword = None;
+    #[cfg(feature = "grit-read")]
+    let mut file_targets = None;
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
             break;
@@ -457,7 +465,12 @@ fn run_worker(
         let completion = match command {
             Command::Refresh { generation } => {
                 history = None;
-                refresh(repo, generation)
+                refresh(
+                    repo,
+                    generation,
+                    #[cfg(feature = "grit-read")]
+                    &mut file_targets,
+                )
             }
             Command::History { generation, cursor } => {
                 let page = (|| {
@@ -620,7 +633,10 @@ fn run_worker(
                     error,
                 },
             },
-            Command::Mutate(Mutation::Commit { kind, message }) => {
+            Command::Mutate {
+                mutation: Mutation::Commit { kind, message },
+                ..
+            } => {
                 let result = commit(repo, kind, message, Some(completions))
                     .context(RepositoryError::Operation("committing changes"));
                 let _ = completions.send(Completion::OperationFinished {
@@ -629,10 +645,22 @@ fn run_worker(
                 });
                 continue;
             }
-            Command::Mutate(mutation) => Completion::Mutation {
-                result: mutate(repo, mutation),
-                reworded: None,
-            },
+            Command::Mutate {
+                generation,
+                mutation,
+            } => {
+                #[cfg(not(feature = "grit-read"))]
+                let _ = generation;
+                Completion::Mutation {
+                    result: mutate(
+                        repo,
+                        mutation,
+                        #[cfg(feature = "grit-read")]
+                        file_targets.as_ref().map(|targets| (generation, targets)),
+                    ),
+                    reworded: None,
+                }
+            }
             Command::PrepareCommit { amend } => prepare_commit(repo, amend, completions),
             Command::Operate(kind) => {
                 operate(repo, kind, completions);
@@ -681,9 +709,19 @@ fn run_highlighter(
     }
 }
 
-fn refresh(repo: &RepoPath, generation: u64) -> Completion {
+fn refresh(
+    repo: &RepoPath,
+    generation: u64,
+    #[cfg(feature = "grit-read")] file_targets: &mut Option<grit_read::file_edit::FileEditTargets>,
+) -> Completion {
     #[cfg(feature = "grit-read")]
-    let result = grit_read::status(repo.gitpath(), generation);
+    let result = {
+        *file_targets = None;
+        grit_read::status(repo.gitpath(), generation).map(|(completion, targets)| {
+            *file_targets = Some(targets);
+            completion
+        })
+    };
     #[cfg(not(feature = "grit-read"))]
     let result = legacy_status(repo, generation);
     result
@@ -1107,7 +1145,22 @@ fn highlight_diff(
     syntax
 }
 
-fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
+fn mutate(
+    repo: &RepoPath,
+    mutation: Mutation,
+    #[cfg(feature = "grit-read")] file_targets: Option<(
+        u64,
+        &grit_read::file_edit::FileEditTargets,
+    )>,
+) -> RepositoryResult<()> {
+    #[cfg(feature = "grit-read")]
+    if let Some((path, action)) = grit_read::index_file_action(&mutation) {
+        let (generation, targets) = file_targets.ok_or_else(|| {
+            Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
+                .attach(path.to_owned())
+        })?;
+        return targets.apply(repo.gitpath(), generation, path, action);
+    }
     #[cfg(feature = "grit-read")]
     let mutation = grit_read::legacy_status_edit(repo, mutation)?;
     let at = |result: asyncgit::Result<()>, operation, target| {
@@ -1591,6 +1644,17 @@ mod tests {
         fn statuses(&self, status_type: StatusType) -> Vec<StatusItem> {
             sync::get_status(&self.path, status_type, None).expect("repository status")
         }
+    }
+
+    #[cfg(feature = "grit-read")]
+    fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
+        let targets = if grit_read::index_file_action(&mutation).is_some() {
+            let (_, targets) = grit_read::status(repo.gitpath(), 0)?;
+            Some(targets)
+        } else {
+            None
+        };
+        super::mutate(repo, mutation, targets.as_ref().map(|targets| (0, targets)))
     }
 
     fn stage_and_commit(repository: &Repository, message: &str) {

@@ -216,7 +216,13 @@ impl App {
                 });
             }
         }
-        if self.queue_repository(Command::Mutate(mutation)).is_err() {
+        if self
+            .queue_repository(Command::Mutate {
+                generation: self.generation,
+                mutation,
+            })
+            .is_err()
+        {
             self.busy = false;
             if let Some(operation) = &mut self.operation
                 && operation.kind == OperationKind::Commit
