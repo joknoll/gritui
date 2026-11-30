@@ -10,10 +10,10 @@ use asyncgit::{
 };
 use grit_lib::{
     diff::{
-        DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
+        DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions, TreeDiffStructured,
         structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
     },
-    index::IndexLoadOptions,
+    index::{Index, IndexLoadOptions},
     objects::{FileMode, ObjectId},
     repo::Repository,
     repo_relpath::{storage_bytes, storage_string},
@@ -36,13 +36,23 @@ pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult
         .head()
         .and_then(|head| head.tree(repo.odb()))
         .context(RepositoryError::Operation("reading staged diff base tree"))?;
+    let files = staged_structured(&repo, &index, head.as_ref(), &storage_bytes(path))?;
+    staged_display(&files)
+}
+
+pub(super) fn staged_structured(
+    repo: &Repository,
+    index: &Index,
+    tree: Option<&ObjectId>,
+    path: &[u8],
+) -> RepositoryResult<Vec<TreeDiffStructured>> {
     let diff = repo.diff();
     // A rename destination is displayed as an addition, as in the legacy single-path diff.
     let Some(entry) = diff
-        .index_to_tree_path(&index, head.as_ref(), &storage_bytes(path))
+        .index_to_tree_path(index, tree, path)
         .context(RepositoryError::Operation("looking up staged file"))?
     else {
-        return Ok(FileDiff::default());
+        return Ok(Vec::new());
     };
     // The legacy single-file diff displays type changes as a deletion and an addition.
     let entries = if entry.status == DiffStatus::TypeChanged {
@@ -60,16 +70,18 @@ pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult
     } else {
         vec![entry]
     };
-    let files = diff
-        .structured(entries, &diff_options())
-        .context(RepositoryError::Operation("loading staged diff"))?;
+    diff.structured(entries, &diff_options())
+        .context(RepositoryError::Operation("loading staged diff"))
+}
+
+pub(super) fn staged_display(files: &[TreeDiffStructured]) -> RepositoryResult<FileDiff> {
     let mut out = FileDiff::default();
     for file in files {
         append_file(
             &mut out,
             file.old_size,
             file.new_size,
-            file.structured.hunks,
+            &file.structured.hunks,
         )?;
     }
     Ok(out)
@@ -150,7 +162,7 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
 
     let mut out = FileDiff::default();
     for file in files.into_iter().filter(|file| file.path == stored_path) {
-        append_file(&mut out, file.old_size, file.new_size, file.hunks)?;
+        append_file(&mut out, file.old_size, file.new_size, &file.hunks)?;
     }
     Ok(out)
 }
@@ -166,7 +178,7 @@ pub(super) fn append_file(
     out: &mut FileDiff,
     old_size: u64,
     new_size: u64,
-    hunks: Vec<StructuredHunk>,
+    hunks: &[StructuredHunk],
 ) -> RepositoryResult<()> {
     out.sizes = (old_size, new_size);
     out.size_delta = i64::try_from(new_size)
@@ -180,7 +192,7 @@ pub(super) fn append_file(
     Ok(())
 }
 
-fn display_hunk(hunk: StructuredHunk) -> RepositoryResult<Hunk> {
+fn display_hunk(hunk: &StructuredHunk) -> RepositoryResult<Hunk> {
     let number = |value: usize| {
         u32::try_from(value).context(RepositoryError::Operation("reading diff coordinates"))
     };
@@ -198,16 +210,16 @@ fn display_hunk(hunk: StructuredHunk) -> RepositoryResult<Hunk> {
         format_hunk_range(hunk.old_start, hunk.old_lines),
         format_hunk_range(hunk.new_start, hunk.new_lines)
     );
-    if let Some(context) = hunk.context {
+    if let Some(context) = &hunk.context {
         header.push(' ');
-        header.push_str(&context);
+        header.push_str(context);
     }
     let mut lines = vec![DiffLine {
         line_type: DiffLineType::Header,
         content: header.into(),
         ..DiffLine::default()
     }];
-    for line in hunk.lines {
+    for line in &hunk.lines {
         let line_type = match line.kind {
             StructuredLineKind::Context => DiffLineType::None,
             StructuredLineKind::Add => DiffLineType::Add,
@@ -215,8 +227,8 @@ fn display_hunk(hunk: StructuredHunk) -> RepositoryResult<Hunk> {
         };
         let text: String = line
             .segments
-            .into_iter()
-            .map(|segment| segment.text)
+            .iter()
+            .map(|segment| segment.text.as_str())
             .collect();
         let position = DiffLinePosition {
             old_lineno: line.old.map(number).transpose()?,

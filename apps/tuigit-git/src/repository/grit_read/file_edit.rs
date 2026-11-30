@@ -3,6 +3,7 @@ use std::{
     path::Path,
 };
 
+use asyncgit::sync::diff::DiffLinePosition;
 use grit_lib::{
     diff::DiffStatus,
     index::{
@@ -23,6 +24,10 @@ use super::{RepositoryError, RepositoryResult, discover};
 #[derive(Clone, Copy)]
 pub(in crate::repository) enum FileIndexAction {
     Unstage,
+    UnstageLine {
+        position: DiffLinePosition,
+        snapshot: u64,
+    },
     StageDeletion,
     StageContents,
 }
@@ -162,7 +167,9 @@ impl FileEditTargets {
         let worktree_target = self.worktree.get(path);
         let unavailable = || selection_changed("not a distinct status path for this action");
         if !match action {
-            FileIndexAction::Unstage => self.staged.contains_key(path),
+            FileIndexAction::Unstage | FileIndexAction::UnstageLine { .. } => {
+                self.staged.contains_key(path)
+            }
             FileIndexAction::StageDeletion => matches!(
                 worktree_target,
                 Some(WorktreeTarget {
@@ -196,7 +203,10 @@ impl FileEditTargets {
             )
             .context(RepositoryError::Operation("loading locked index"))?;
         let current = exact_index_state(&index, &path)?;
-        let matches_selection = if matches!(action, FileIndexAction::Unstage) {
+        let matches_selection = if matches!(
+            action,
+            FileIndexAction::Unstage | FileIndexAction::UnstageLine { .. }
+        ) {
             matches!(&current, SelectedIndex::Merged(entry) if Some(entry) == staged_target)
         } else {
             worktree_target.is_some_and(|target| current == target.index)
@@ -215,23 +225,26 @@ impl FileEditTargets {
         check_path(&path, FileMode::REGULAR, protect)?;
 
         match action {
+            FileIndexAction::UnstageLine { position, snapshot } => {
+                let tree = self.checked_head_tree(&repo)?;
+                let Some(current) = current else {
+                    return Err(operation(
+                        "unstaging a line requires an existing index entry",
+                    ));
+                };
+                check_path(&path, current.mode, protect)?;
+                let entry =
+                    super::unstage_line::reverse(&repo, &index, current, tree, position, snapshot)?;
+                index.add_or_replace(entry);
+            }
             FileIndexAction::Unstage => {
-                let head = repo
-                    .references()
-                    .head()
-                    .context(RepositoryError::Operation("reading HEAD under index lock"))?;
-                if matches!(head, HeadState::Invalid) || head != self.head {
-                    return Err(selection_changed("HEAD changed or is invalid"));
-                }
-                // Do not resolve a new tree from a ref after validating the status snapshot.
-                let leaf = match self.head_tree {
-                    Some(tree) => repo
-                        .odb()
-                        .tree_entry_at_path(&tree, &path)
+                let leaf = if let Some(tree) = self.checked_head_tree(&repo)? {
+                    repo.odb()
+                        .tree_entry_at_path(tree, &path)
                         .context(RepositoryError::Operation("looking up exact HEAD path"))?
-                        .filter(|entry| entry.mode != FileMode::TREE),
-                    None if head.is_unborn() => None,
-                    None => return Err(selection_changed("status did not record a HEAD tree")),
+                        .filter(|entry| entry.mode != FileMode::TREE)
+                } else {
+                    None
                 };
                 if let Some(leaf) = leaf {
                     check_path(&path, leaf.mode, protect)?;
@@ -309,6 +322,24 @@ impl FileEditTargets {
         index_file
             .commit_update_without_hook(&mut lock, &mut index)
             .context(RepositoryError::Operation("writing index after file edit"))
+    }
+
+    fn checked_head_tree(
+        &self,
+        repo: &grit_lib::repo::Repository,
+    ) -> RepositoryResult<Option<&ObjectId>> {
+        let head = repo
+            .references()
+            .head()
+            .context(RepositoryError::Operation("reading HEAD under index lock"))?;
+        if matches!(head, HeadState::Invalid) || head != self.head {
+            return Err(selection_changed("HEAD changed or is invalid"));
+        }
+        // Use the tree captured with the status snapshot, not another ref resolution.
+        if self.head_tree.is_none() && !head.is_unborn() {
+            return Err(selection_changed("status did not record a HEAD tree"));
+        }
+        Ok(self.head_tree.as_ref())
     }
 }
 

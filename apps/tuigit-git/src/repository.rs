@@ -1223,11 +1223,20 @@ fn mutate(
             "staging line",
             key.path,
         ),
+        #[cfg(not(feature = "grit-read"))]
         Mutation::UnstageLine { key, line, .. } => at(
             sync::stage_lines(repo, &key.path, true, &[line]),
             "unstaging line",
             key.path,
         ),
+        #[cfg(feature = "grit-read")]
+        Mutation::UnstageLine { key, .. } => {
+            // Valid staged keys were handled by the locked index dispatcher above.
+            Err(
+                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
+                    .attach(key.path),
+            )
+        }
         Mutation::RevertFile { path } => at(
             sync::reset_workdir(repo, &path),
             "discarding file changes",

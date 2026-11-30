@@ -50,12 +50,7 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
     let mut out = FileDiff::default();
     if (1..=3).any(|stage| index.get(&path, stage).is_some()) {
         // A conflict has no stage-0 baseline. Do not make its markers stageable hunks.
-        append_file(
-            &mut out,
-            0,
-            metadata.as_ref().map_or(0, Metadata::len),
-            Vec::new(),
-        )?;
+        append_file(&mut out, 0, metadata.as_ref().map_or(0, Metadata::len), &[])?;
         return Ok(out);
     }
     let Some(tracked) = index.get(&path, 0) else {
@@ -149,7 +144,7 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
         {
             set_default_hunk_context(&mut hunks, &change.old_bytes.data);
         }
-        append_file(&mut out, old_size, new_size, hunks)?;
+        append_file(&mut out, old_size, new_size, &hunks)?;
     }
     Ok(out)
 }
@@ -300,7 +295,7 @@ fn load_untracked(abs: &Path, metadata: &Metadata) -> RepositoryResult<FileDiff>
         untracked: true,
         ..FileDiff::default()
     };
-    append_file(&mut out, 0, bytes.byte_len(), hunks)?;
+    append_file(&mut out, 0, bytes.byte_len(), &hunks)?;
     Ok(out)
 }
 

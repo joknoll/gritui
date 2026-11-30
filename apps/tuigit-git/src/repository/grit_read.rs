@@ -4,6 +4,7 @@ pub(super) mod commit_diff;
 pub(super) mod file_edit;
 pub(super) mod history;
 pub(super) mod reword;
+mod unstage_line;
 pub(super) mod worktree_diff;
 
 use std::{borrow::Cow, collections::HashSet, path::Path};
@@ -116,6 +117,17 @@ fn require_utf8_repository_path(path: &Path) -> grit_lib::error::Result<()> {
 pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction)> {
     match mutation {
         Mutation::UnstageFile { path } => Some((path, FileIndexAction::Unstage)),
+        Mutation::UnstageLine {
+            key,
+            line,
+            snapshot,
+        } if key.staged => Some((
+            &key.path,
+            FileIndexAction::UnstageLine {
+                position: *line,
+                snapshot: *snapshot,
+            },
+        )),
         Mutation::StageFile {
             path,
             status: StatusItemType::Deleted,
@@ -163,11 +175,6 @@ pub(super) fn legacy_status_edit(
             line,
             snapshot,
         }
-        | Mutation::UnstageLine {
-            key,
-            line,
-            snapshot,
-        }
         | Mutation::RevertLine {
             key,
             line,
@@ -198,10 +205,6 @@ pub(super) fn legacy_status_edit(
             ..
         }
         | Mutation::StageLine {
-            key: super::DiffKey { path, .. },
-            ..
-        }
-        | Mutation::UnstageLine {
             key: super::DiffKey { path, .. },
             ..
         }
