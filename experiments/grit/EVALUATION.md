@@ -300,12 +300,14 @@ To try the app on a disposable checkout from the experiment worktree root:
 cargo run --locked -p tuigit-git --features grit-read -- /path/to/disposable-repo
 ```
 
-To compare the isolated refresh paths:
+To reproduce the isolated refresh comparison, build the legacy probe from the pinned baseline. This checkout no longer carries the legacy probe or its path dependency. The baseline can be extracted without adding a linked worktree:
 
 ```sh
+legacy=$(mktemp -d)
+git archive a77e2e4a9f4be6a64d0e45b9882b8153b1efb512 | tar -xf - -C "$legacy"
 export CARGO_TARGET_DIR=/var/tmp/tuigit-grit-target
-cp Cargo.lock experiments/grit/current/Cargo.lock
-cargo build --release --manifest-path experiments/grit/current/Cargo.toml
+cp "$legacy/Cargo.lock" "$legacy/experiments/grit/current/Cargo.lock"
+cargo build --release --manifest-path "$legacy/experiments/grit/current/Cargo.toml"
 cargo build --release --manifest-path experiments/grit/candidate/Cargo.toml
 experiments/grit/bench-status.sh "$CARGO_TARGET_DIR/release/probe-current" \
   "$CARGO_TARGET_DIR/release/probe-grit"
