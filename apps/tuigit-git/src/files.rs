@@ -1,6 +1,13 @@
 //! Read-only Files adapter. The index defines membership; content comes from the worktree.
+#[cfg(not(feature = "grit-read"))]
+use git2::{Oid as ObjectId, Repository};
+#[cfg(feature = "grit-read")]
+use grit_lib::{objects::ObjectId, repo::Repository};
 use rootcause::{Report, prelude::ResultExt};
 use thiserror::Error;
+
+#[cfg(feature = "grit-read")]
+use crate::repository::grit_read::discover;
 
 #[derive(Debug, Error)]
 #[error("{0}")]
@@ -41,7 +48,7 @@ pub struct Source {
 }
 
 pub struct BlameLine {
-    pub commit: git2::Oid,
+    pub commit: Option<ObjectId>,
     pub author: String,
     pub text: String,
 }
@@ -168,13 +175,21 @@ impl Worker {
     }
 }
 
-fn tracked_paths(repo: &git2::Repository) -> FilesResult<Vec<PathBuf>> {
-    let mut paths = repo
+fn tracked_paths(repo: &Repository) -> FilesResult<Vec<PathBuf>> {
+    #[cfg(not(feature = "grit-read"))]
+    let index = repo.index().context(FilesError("reading tracked paths"))?;
+    #[cfg(feature = "grit-read")]
+    let index = repo
         .index()
-        .context(FilesError("reading tracked paths"))?
-        .iter()
-        .map(|entry| {
-            let path = std::str::from_utf8(&entry.path)
+        .load(&grit_lib::index::IndexLoadOptions::default())
+        .context(FilesError("reading tracked paths"))?;
+    #[cfg(not(feature = "grit-read"))]
+    let paths = index.iter().map(|entry| entry.path);
+    #[cfg(feature = "grit-read")]
+    let paths = index.entries().iter().map(|entry| &entry.path);
+    let mut paths = paths
+        .map(|bytes| {
+            let path = std::str::from_utf8(bytes.as_ref())
                 .context(FilesError("tracked path is not UTF-8"))?;
             Ok(PathBuf::from(path))
         })
@@ -242,8 +257,13 @@ fn read_source(root: &Path, path: &str) -> FilesResult<Source> {
     })
 }
 
+#[cfg(not(feature = "grit-read"))]
+fn discover(root: &Path) -> Result<Repository, git2::Error> {
+    Repository::discover(root)
+}
+
 fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<String>, Content)> {
-    let repo = git2::Repository::discover(root)
+    let repo = discover(root)
         .context(FilesError("discovering Git repository"))
         .attach_with(|| root.display().to_string())?;
     let paths = tracked_paths(&repo)?;
@@ -266,7 +286,66 @@ fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<Str
     Ok((paths, path, content))
 }
 
-fn file_history(repo: &git2::Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
+#[cfg(feature = "grit-read")]
+fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
+    use grit_lib::{
+        ident::parse_signature,
+        objects::commit_subject_pretty,
+        revwalk::{
+            ResolveOptions,
+            rev_list::{OrderingMode, RevListOptions},
+        },
+    };
+
+    let walk = repo.revwalk();
+    let history = walk
+        .walk(
+            "HEAD",
+            &RevListOptions {
+                ordering: OrderingMode::DateOrderWalk,
+                ..RevListOptions::default()
+            },
+        )
+        .context(FilesError("traversing file history"))?;
+    // Git path-limited log simplifies merges differently. Keep the same exact path
+    // comparison against each visited commit's first parent, ignoring mode-only changes.
+    let path_at = |tree: ObjectId| {
+        walk.resolve(&format!("{tree}:{path}"), &ResolveOptions::default())
+            .ok()
+    };
+    let mut rows = Vec::new();
+    for id in history.commits {
+        let commit = repo
+            .objects()
+            .read_commit(&id)
+            .context(FilesError("reading file history commit"))
+            .attach_with(|| id.to_string())?;
+        let current = path_at(commit.tree);
+        let previous = commit
+            .parents
+            .first()
+            .map(|id| {
+                repo.objects()
+                    .commit_tree(id)
+                    .context(FilesError("reading parent tree"))
+                    .attach_with(|| id.to_string())
+            })
+            .transpose()?
+            .and_then(path_at);
+        if current != previous {
+            rows.push(FileCommit {
+                id: id.to_string(),
+                author: parse_signature(&commit.author)
+                    .map_or_else(|| "?".into(), |author| author.name),
+                subject: commit_subject_pretty(commit.message.trim_start_matches('\n')),
+            });
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(not(feature = "grit-read"))]
+fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     let mut walk = repo
         .revwalk()
         .context(FilesError("starting file history traversal"))?;
@@ -303,7 +382,72 @@ fn file_history(repo: &git2::Repository, path: &str) -> FilesResult<Vec<FileComm
     Ok(rows)
 }
 
-fn blame(repo: &git2::Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLine>> {
+#[cfg(feature = "grit-read")]
+fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLine>> {
+    use grit_lib::{
+        blame::{BlameDiffAlgorithm, BlameOptions, build_line_map},
+        ident::parse_signature,
+        revwalk::ResolveOptions,
+    };
+
+    let source = read_source(root, path)?;
+    let walk = repo.revwalk();
+    let start = walk
+        .resolve("HEAD", &ResolveOptions::default())
+        .context(FilesError("finding blame HEAD"))?;
+    let blob = walk
+        .resolve(&format!("{start}:{path}"), &ResolveOptions::default())
+        .context(FilesError("finding committed blame source"))?;
+    let committed = repo
+        .objects()
+        .read(&blob)
+        .context(FilesError("reading committed blame source"))?;
+    let base = repo
+        .diff()
+        .blame(
+            path,
+            &BlameOptions {
+                start: Some(start),
+                ..BlameOptions::default()
+            },
+        )
+        .context(FilesError("reading file blame"))?;
+    // Blame exactly the bytes the source pane shows. Grit's Worktree and Contents
+    // modes run clean filters and can change the number or identity of visible lines.
+    let before: Vec<_> = committed
+        .data
+        .split_inclusive(|&byte| byte == b'\n')
+        // Source rejects NUL; an invalid UTF-8 line cannot match any source line.
+        .map(|bytes| std::str::from_utf8(bytes).unwrap_or("\0"))
+        .collect();
+    let after: Vec<_> = source.text.split_inclusive('\n').collect();
+    let origins = build_line_map(&before, &after, BlameDiffAlgorithm::Myers, false);
+    Ok(source
+        .lines
+        .into_iter()
+        .zip(origins)
+        .map(|(text, origin)| {
+            let commit = origin
+                .and_then(|index| base.lines.get(index))
+                .map(|line| line.commit);
+            let author =
+                commit
+                    .and_then(|oid| base.commits.get(&oid))
+                    .map_or_else(String::new, |info| {
+                        parse_signature(&info.author)
+                            .map_or_else(|| "?".into(), |author| author.name)
+                    });
+            BlameLine {
+                commit,
+                author,
+                text,
+            }
+        })
+        .collect())
+}
+
+#[cfg(not(feature = "grit-read"))]
+fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLine>> {
     let source = read_source(root, path)?;
     let base = repo
         .blame_file(Path::new(path), None)
@@ -320,7 +464,8 @@ fn blame(repo: &git2::Repository, root: &Path, path: &str) -> FilesResult<Vec<Bl
             BlameLine {
                 commit: hunk
                     .as_ref()
-                    .map_or(git2::Oid::ZERO_SHA1, git2::BlameHunk::final_commit_id),
+                    .map(git2::BlameHunk::final_commit_id)
+                    .filter(|oid| !oid.is_zero()),
                 author: hunk
                     .and_then(|h| {
                         h.final_signature()
@@ -384,11 +529,12 @@ mod tests {
         let signature = git2::Signature::now("Author", "a@example.com").unwrap();
         repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
             .unwrap();
+        let repo = discover(dir.path()).expect("discover fixture repository");
         assert_eq!(file_history(&repo, "a").unwrap().len(), 1);
-        assert!(!blame(&repo, dir.path(), "a").unwrap()[0].commit.is_zero());
+        assert!(blame(&repo, dir.path(), "a").unwrap()[0].commit.is_some());
         std::fs::write(dir.path().join("a"), "edited\n").unwrap();
         let lines = blame(&repo, dir.path(), "a").unwrap();
-        assert!(lines[0].commit.is_zero());
+        assert!(lines[0].commit.is_none());
         assert_eq!(lines[0].text, "edited");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a")).unwrap(),

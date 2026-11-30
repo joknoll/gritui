@@ -286,11 +286,10 @@ impl App {
                     if index == self.files.selected {
                         rows.focus_here(0);
                     }
-                    let id = if line.commit.is_zero() {
-                        "worktree".into()
-                    } else {
-                        line.commit.to_string()[..8].to_owned()
-                    };
+                    let id = line.commit.map_or_else(
+                        || "worktree".to_owned(),
+                        |commit| commit.to_string()[..8].to_owned(),
+                    );
                     let prefix = format!("{id} {} {:6} ", line.author, index + 1);
                     let background = chrome::selection_style(
                         self.files.source_focus && index == self.files.selected,
