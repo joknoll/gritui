@@ -17,8 +17,8 @@ use crate::diff::{
 };
 use crate::error::Result;
 use crate::index::{
-    entry_from_metadata, index_file_mtime, sparse_checkout::SparseCheckout,
-    worktree_path_from_index_rel, Index, WorktreeModePolicy,
+    entry_from_metadata, index_file_mtime, worktree_path_from_index_rel, Index,
+    WorktreeModePolicy,
 };
 use crate::objects::{FileMode, ObjectKind};
 use crate::path_icase::{paths_equal_with_options, worktree_path_collision_options};
@@ -61,11 +61,10 @@ pub fn stage_exact_worktree_file(
     let stored = storage_string(path);
     let meta = fs::symlink_metadata(&abs)?;
     let recorded = index.get(path, 0).or_else(|| index.get(path, 2));
-    if recorded.is_some_and(|entry| entry.skip_worktree() || entry.assume_unchanged())
-        || (recorded.is_none()
-            && SparseCheckout::from_config(repo.git_dir(), rules.config())?
-                .is_some_and(|sparse| !sparse.includes_index_path(path)))
-    {
+    // An explicitly selected new file can be outside the sparse patterns when
+    // the index is expanded. exact_worktree_path already refuses descendants
+    // of sparse-directory entries rather than expanding them implicitly.
+    if recorded.is_some_and(|entry| entry.skip_worktree() || entry.assume_unchanged()) {
         return Err(exact_path_error(
             &stored,
             "the index excludes this worktree path",
