@@ -1,4 +1,4 @@
-// File tree adapted from GitUI. See crates/filetreelist/LICENSE.md.
+// File tree adapted from GitUI. See crates/LICENSE.md.
 mod error;
 mod filetree;
 mod filetreeitems;

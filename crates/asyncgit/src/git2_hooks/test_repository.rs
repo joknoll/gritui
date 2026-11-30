@@ -1,4 +1,4 @@
-// Adapted from GitUI. See crates/git2-testing/LICENSE.md.
+// Adapted from GitUI. See crates/LICENSE.md.
 use crate::sync::tests::sandbox_config_files;
 use git2::Repository;
 use tempfile::TempDir;
