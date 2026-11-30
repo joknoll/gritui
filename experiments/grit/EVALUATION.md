@@ -180,6 +180,14 @@ Other local changes still provide literal byte-path comparisons for staged selec
 
 The revision change passed locked Rust 1.97.1 workspace builds and tests with and without Grit, Rust 1.100.1 all-target Clippy, and all 36 normalized walkthrough screens. The original raw/literal staged-selection fixture, invalid-byte and type-change diffs, passive split-index timestamps, and 19 exact index-write checks passed under the PATH Git stub. Reword also passed cancel, stale-target and signer-failure checks and real SSH (`~/`), OpenPGP and X.509 signing. Evidence: `/var/tmp/tuigit-grit-dev/upstream-6c0ca7d.acilYD/{build,clippy,walk,exact,invalid,split,writes,reword,x509}.log`.
 
+#### Worktree diff pane
+
+The opt-in build uses Grit for both Status diffs. The Unstaged pane reads the selected byte path from the live worktree, with no rename pairing or pathspec matching. It keeps a single visible child preview for a collapsed untracked directory, but that preview is not a file write target. The existing display and review-anchor models are unchanged.
+
+Partial stage, unstage, and discard still use the legacy writer. The worker requires a current file selection and rechecks the displayed patch before invoking that writer. It compares hunk hashes, body positions, line kinds and rendered content with libgit2's exact-file diff. The legacy writer also refuses patches addressed to descendants. These checks reject visibly stale or mismatched selections; they do not lock the worktree across a legacy write.
+
+Disposable PTY checks passed for all six hunk and line actions, a changed patch during discard confirmation, a collapsed directory, a raw name, and a literal storage lookalike. They checked the selected index/worktree effect, terminal restoration, and no PATH Git calls. The 36 normalized walkthrough screens matched the previous milestone. Locked Rust 1.97.1 builds/tests and Rust 1.100.1 all-target Clippy passed. Evidence: `/var/tmp/tuigit-grit-dev/worktree-pane.GHzHcwjS/`.
+
 #### Reset audit
 
 A 0.5.33 files-ref probe prepared a dereferencing HEAD update while holding `HEAD.lock` but not the branch lock. A separate Grit ref writer acquired the branch lock. With an OID expectation, a different tip was rejected at commit, but an alias resolving to the same OID was accepted; with a symref expectation, a different branch tip was accepted. A safe reset needs both the expected symbolic HEAD and the expected direct branch tip protected and rechecked together. Mixed reset also needs a coordinated ref/index write: in the probe, index-first left a changed index on ref rejection, and ref-first left a moved ref on index replacement failure. Do not treat a preflight read as a transaction guard. Evidence: `/var/tmp/tuigit-grit-dev/reset-audit.L9Zeti/{probe.rs,races.log,evidence.log}`.

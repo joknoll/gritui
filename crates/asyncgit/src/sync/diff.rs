@@ -170,6 +170,31 @@ pub(crate) fn get_diff_raw(
     Ok(diff)
 }
 
+pub(crate) fn get_exact_diff_raw<'repo>(
+    repo: &'repo Repository,
+    path: &str,
+    stage: bool,
+    reverse: bool,
+    options: Option<DiffOptions>,
+) -> Result<Diff<'repo>> {
+    let diff = get_diff_raw(repo, path, stage, reverse, options)?;
+    // Even with pathspec matching disabled, a directory name can select descendants.
+    if diff.deltas().any(|delta| {
+        delta.old_file().path_bytes() != Some(path.as_bytes())
+            || delta.new_file().path_bytes() != Some(path.as_bytes())
+    }) {
+        return Err(Error::Generic("diff does not select an exact file".into()));
+    }
+    Ok(diff)
+}
+
+/// Returns a diff only if every delta addresses the requested file, not its descendants.
+pub fn get_exact_file_diff(repo_path: &RepoPath, path: &str, stage: bool) -> Result<FileDiff> {
+    let repo = repo(repo_path)?;
+    let diff = get_exact_diff_raw(&repo, path, stage, false, None)?;
+    raw_diff_to_file_diff(&diff, work_dir(&repo)?)
+}
+
 /// Returns the diff of a literal file path, either staged or in the worktree.
 pub fn get_diff(
     repo_path: &RepoPath,

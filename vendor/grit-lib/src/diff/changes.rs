@@ -21,9 +21,9 @@ use crate::diff::{
     apply_rename_detection_to_diff_entries, diff_index_to_tree_with_renames,
     diff_index_to_worktree_with_renames, diff_tree_to_worktree_with_git_dir_and_rules_extras,
     index_mtime_for_diff, load_worktree_side_for_diff, peer_scope_includes_path,
-    read_submodule_head_oid, sort_entries_by_path, submodule_porcelain_flags, DiffEntry,
-    DiffIndexToWorktreeOptions, DiffOptions, DiffSide, DiffStatus, DiffTarget,
-    DiffTreeToWorktreeExtras, LineStat, RenameDetection, RENAME_DETECTION_DISABLED,
+    read_submodule_head_oid, sort_entries_by_path, DiffEntry, DiffIndexToWorktreeOptions,
+    DiffOptions, DiffSide, DiffStatus, DiffTarget, DiffTreeToWorktreeExtras, LineStat,
+    RenameDetection, RENAME_DETECTION_DISABLED,
 };
 use crate::error::Result;
 use crate::index::write_tree::cache_tree_extension_valid;
@@ -189,12 +189,25 @@ pub(crate) fn load_change(
     entry: DiffEntry,
     worktree: Option<&WorktreeSide<'_>>,
 ) -> Result<FileChange> {
+    let binary_override = worktree.and_then(|side| worktree_binary_override(&entry, side));
+    let force_text = binary_override == Some(false);
     let (new_bytes, new_binary) = match worktree {
-        Some(side) => load_worktree_new_side(odb, &entry, side)?,
+        Some(side) => load_worktree_new_side(odb, &entry, side, force_text)?,
         None => load_new_side(odb, &entry)?,
     };
-    let (old_bytes, old_binary) = if new_binary {
-        (old_side_without_payload(odb, &entry, worktree)?, false)
+    let force_binary = binary_override == Some(true);
+    let (old_bytes, old_binary) = if !force_text && (new_binary || force_binary) {
+        (
+            old_side_without_payload(odb, &entry, worktree, force_binary)?,
+            false,
+        )
+    } else if force_text && !matches!(entry.old_mode, FileMode::ABSENT | FileMode::GITLINK) {
+        super::tree_content::load_odb_blob_side_for_diff(
+            odb,
+            &entry.old_oid,
+            entry.old_path.as_deref(),
+            true,
+        )?
     } else {
         load_old_side(odb, &entry)?
     };
@@ -202,8 +215,25 @@ pub(crate) fn load_change(
         entry,
         old_bytes,
         new_bytes,
-        old_binary || new_binary,
+        binary_override.unwrap_or(old_binary || new_binary),
     ))
+}
+
+fn worktree_binary_override(entry: &DiffEntry, side: &WorktreeSide<'_>) -> Option<bool> {
+    use crate::crlf::DiffAttr;
+
+    let rules = side.rules.lock().unwrap_or_else(|e| e.into_inner());
+    let path = crate::repo_relpath::as_utf8_for_matching(entry.path());
+    match rules.file_attrs(&path, false).diff_attr {
+        DiffAttr::Set => Some(false),
+        DiffAttr::Unset => Some(true),
+        DiffAttr::Driver(name) => rules
+            .config()
+            .get_bool(&format!("diff.{name}.binary"))
+            .ok()
+            .flatten(),
+        DiffAttr::Unspecified => None,
+    }
 }
 
 /// Load every entry with [`load_change`], in order.
@@ -222,6 +252,7 @@ fn old_side_without_payload(
     odb: &Odb,
     entry: &DiffEntry,
     worktree: Option<&WorktreeSide<'_>>,
+    force_binary: bool,
 ) -> Result<SideBytes> {
     if entry.old_mode == FileMode::GITLINK {
         return Ok(SideBytes::from_bytes(
@@ -234,7 +265,7 @@ fn old_side_without_payload(
     if let Some(side) = worktree {
         if let Some(path) = entry.old_path.as_deref().or(entry.new_path.as_deref()) {
             if let Some(ie) = side.index.get(&crate::repo_relpath::storage_bytes(path), 0) {
-                if ie.oid == entry.old_oid && !ie.stat_cache_unset() {
+                if ie.oid == entry.old_oid && (force_binary || !ie.stat_cache_unset()) {
                     return Ok(SideBytes::unread(u64::from(ie.size)));
                 }
             }
@@ -251,6 +282,7 @@ fn load_worktree_new_side(
     odb: &Odb,
     entry: &DiffEntry,
     side: &WorktreeSide<'_>,
+    force_read_content: bool,
 ) -> Result<(SideBytes, bool)> {
     if entry.new_mode == FileMode::GITLINK {
         let line = worktree_gitlink_line(entry, side.work_tree);
@@ -274,23 +306,30 @@ fn load_worktree_new_side(
         rules.config(),
         index_entry,
         Some(&rules),
-        false,
+        force_read_content,
     )
 }
 
-/// The submodule's checked-out commit, with `-dirty` when its tracked content is modified.
+/// The submodule's checked-out commit, with `-dirty` when its worktree is dirty.
 fn worktree_gitlink_line(entry: &DiffEntry, work_tree: &Path) -> String {
-    let path = entry.new_path.as_deref().or(entry.old_path.as_deref());
+    let path = entry
+        .new_path
+        .as_deref()
+        .or(entry.old_path.as_deref())
+        .map(|p| crate::repo_relpath::worktree_abs(work_tree, p));
     let head = if entry.new_oid != ObjectId::zero() {
         Some(entry.new_oid)
     } else {
-        path.and_then(|p| read_submodule_head_oid(&work_tree.join(p)))
+        path.as_deref().and_then(read_submodule_head_oid)
     };
     let Some(head) = head.filter(|oid| *oid != ObjectId::zero()) else {
         return String::new();
     };
     let dirty = entry.old_mode == FileMode::GITLINK
-        && path.is_some_and(|p| submodule_porcelain_flags(work_tree, p, entry.old_oid).modified);
+        && path.as_deref().is_some_and(|p| {
+            let flags = super::submodule_porcelain_flags_at_path(p, entry.old_oid);
+            flags.modified || flags.untracked
+        });
     if dirty {
         format!("Subproject commit {}-dirty\n", head.to_hex())
     } else {
@@ -633,6 +672,17 @@ impl<'repo> UncommittedDiff<'repo> {
     /// object read errors.
     pub fn unstaged_entries(&mut self, renames: RenameDetection) -> Result<Vec<DiffEntry>> {
         self.unstaged_entries_for_paths(renames, None)
+    }
+
+    /// Compare one exact stage-0 index path with the working tree, without pathspecs,
+    /// fsmonitor refresh, or rename pairing. Untracked paths and conflicts are not included.
+    ///
+    /// # Errors
+    ///
+    /// Propagates missing worktree, worktree rule, I/O, and object read errors.
+    pub fn unstaged_entries_path(&mut self, path: &[u8]) -> Result<Vec<DiffEntry>> {
+        let paths = BTreeSet::from([crate::repo_relpath::storage_string(path)]);
+        self.unstaged_entries_for_paths(RenameDetection::Off, Some(Arc::new(paths)))
     }
 
     fn unstaged_entries_for_paths(

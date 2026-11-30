@@ -40,6 +40,13 @@ pub struct DiffKey {
     pub staged: bool,
 }
 
+#[cfg(feature = "grit-read")]
+pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    diff.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(crate) fn status_path_label(path: &str) -> Cow<'_, str> {
     #[cfg(feature = "grit-read")]
     if let Cow::Owned(bytes) = grit_lib::repo_relpath::storage_bytes(path) {
@@ -101,18 +108,26 @@ pub enum Mutation {
     StageHunk {
         key: DiffKey,
         hash: u64,
+        #[cfg(feature = "grit-read")]
+        snapshot: u64,
     },
     UnstageHunk {
         key: DiffKey,
         hash: u64,
+        #[cfg(feature = "grit-read")]
+        snapshot: u64,
     },
     StageLine {
         key: DiffKey,
         line: DiffLinePosition,
+        #[cfg(feature = "grit-read")]
+        snapshot: u64,
     },
     UnstageLine {
         key: DiffKey,
         line: DiffLinePosition,
+        #[cfg(feature = "grit-read")]
+        snapshot: u64,
     },
     RevertFile {
         path: String,
@@ -120,10 +135,14 @@ pub enum Mutation {
     RevertHunk {
         key: DiffKey,
         hash: u64,
+        #[cfg(feature = "grit-read")]
+        snapshot: u64,
     },
     RevertLine {
         key: DiffKey,
         line: DiffLinePosition,
+        #[cfg(feature = "grit-read")]
+        snapshot: u64,
     },
     Commit {
         kind: CommitKind,
@@ -456,7 +475,7 @@ fn run_worker(
     let mut reword_preview = 0_u64;
     let mut pending_reword = None;
     #[cfg(feature = "grit-read")]
-    let mut file_targets = None;
+    let mut status_targets = None;
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
             break;
@@ -469,7 +488,7 @@ fn run_worker(
                     repo,
                     generation,
                     #[cfg(feature = "grit-read")]
-                    &mut file_targets,
+                    &mut status_targets,
                 )
             }
             Command::History { generation, cursor } => {
@@ -656,7 +675,7 @@ fn run_worker(
                         repo,
                         mutation,
                         #[cfg(feature = "grit-read")]
-                        file_targets.as_ref().map(|targets| (generation, targets)),
+                        status_targets.as_ref().map(|targets| (generation, targets)),
                     ),
                     reworded: None,
                 }
@@ -712,13 +731,13 @@ fn run_highlighter(
 fn refresh(
     repo: &RepoPath,
     generation: u64,
-    #[cfg(feature = "grit-read")] file_targets: &mut Option<grit_read::file_edit::FileEditTargets>,
+    #[cfg(feature = "grit-read")] status_targets: &mut Option<grit_read::StatusTargets>,
 ) -> Completion {
     #[cfg(feature = "grit-read")]
     let result = {
-        *file_targets = None;
+        *status_targets = None;
         grit_read::status(repo.gitpath(), generation).map(|(completion, targets)| {
-            *file_targets = Some(targets);
+            *status_targets = Some(targets);
             completion
         })
     };
@@ -1095,19 +1114,15 @@ fn prepare_revert(repo: &RepoPath, id: &str) -> asyncgit::Result<String> {
 
 fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<FileDiff> {
     #[cfg(feature = "grit-read")]
-    if key.staged {
-        return grit_read::commit_diff::staged(repo.gitpath(), &key.path)
-            .attach_with(|| key.path.clone());
-    }
-    #[cfg(feature = "grit-read")]
-    let stored = grit_lib::repo_relpath::storage_bytes(&key.path);
-    #[cfg(feature = "grit-read")]
-    let path: &[u8] = &stored;
+    let result = if key.staged {
+        grit_read::commit_diff::staged(repo.gitpath(), &key.path)
+    } else {
+        grit_read::worktree_diff::load(repo.gitpath(), &key.path)
+    };
     #[cfg(not(feature = "grit-read"))]
-    let path = key.path.as_bytes();
-    sync::get_diff(repo, path, key.staged, None)
-        .context(RepositoryError::Operation("diff failed"))
-        .attach_with(|| key.path.clone())
+    let result = sync::get_diff(repo, key.path.as_bytes(), key.staged, None)
+        .context(RepositoryError::Operation("diff failed"));
+    result.attach_with(|| key.path.clone())
 }
 
 fn highlight_diff(
@@ -1148,21 +1163,20 @@ fn highlight_diff(
 fn mutate(
     repo: &RepoPath,
     mutation: Mutation,
-    #[cfg(feature = "grit-read")] file_targets: Option<(
-        u64,
-        &grit_read::file_edit::FileEditTargets,
-    )>,
+    #[cfg(feature = "grit-read")] status_targets: Option<(u64, &grit_read::StatusTargets)>,
 ) -> RepositoryResult<()> {
     #[cfg(feature = "grit-read")]
     if let Some((path, action)) = grit_read::index_file_action(&mutation) {
-        let (generation, targets) = file_targets.ok_or_else(|| {
+        let (generation, targets) = status_targets.ok_or_else(|| {
             Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
                 .attach(path.to_owned())
         })?;
-        return targets.apply(repo.gitpath(), generation, path, action);
+        return targets
+            .index
+            .apply(repo.gitpath(), generation, path, action);
     }
     #[cfg(feature = "grit-read")]
-    let mutation = grit_read::legacy_status_edit(repo, mutation)?;
+    let mutation = grit_read::legacy_status_edit(repo, mutation, status_targets)?;
     let at = |result: asyncgit::Result<()>, operation, target| {
         result
             .context(RepositoryError::Operation(operation))
@@ -1185,22 +1199,22 @@ fn mutate(
             "staging directory",
             path,
         ),
-        Mutation::StageHunk { key, hash } => at(
+        Mutation::StageHunk { key, hash, .. } => at(
             sync::stage_hunk(repo, &key.path, hash, None),
             "staging hunk",
             key.path,
         ),
-        Mutation::UnstageHunk { key, hash } => at(
+        Mutation::UnstageHunk { key, hash, .. } => at(
             sync::unstage_hunk(repo, &key.path, hash, None).map(|_| ()),
             "unstaging hunk",
             key.path,
         ),
-        Mutation::StageLine { key, line } => at(
+        Mutation::StageLine { key, line, .. } => at(
             sync::stage_lines(repo, &key.path, false, &[line]),
             "staging line",
             key.path,
         ),
-        Mutation::UnstageLine { key, line } => at(
+        Mutation::UnstageLine { key, line, .. } => at(
             sync::stage_lines(repo, &key.path, true, &[line]),
             "unstaging line",
             key.path,
@@ -1210,12 +1224,12 @@ fn mutate(
             "discarding file changes",
             path,
         ),
-        Mutation::RevertHunk { key, hash } => at(
+        Mutation::RevertHunk { key, hash, .. } => at(
             sync::reset_hunk(repo, &key.path, hash, None),
             "discarding hunk",
             key.path,
         ),
-        Mutation::RevertLine { key, line } => at(
+        Mutation::RevertLine { key, line, .. } => at(
             sync::discard_lines(repo, &key.path, &[line]),
             "discarding line",
             key.path,
@@ -1657,7 +1671,14 @@ mod tests {
         }
 
         fn diff(&self, staged: bool) -> FileDiff {
-            sync::get_diff(&self.path, "file.txt", staged, None).expect("file diff")
+            load_diff(
+                &self.path,
+                &DiffKey {
+                    path: "file.txt".into(),
+                    staged,
+                },
+            )
+            .expect("file diff")
         }
 
         fn statuses(&self, status_type: StatusType) -> Vec<StatusItem> {
@@ -1667,13 +1688,8 @@ mod tests {
 
     #[cfg(feature = "grit-read")]
     fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
-        let targets = if grit_read::index_file_action(&mutation).is_some() {
-            let (_, targets) = grit_read::status(repo.gitpath(), 0)?;
-            Some(targets)
-        } else {
-            None
-        };
-        super::mutate(repo, mutation, targets.as_ref().map(|targets| (0, targets)))
+        let (_, targets) = grit_read::status(repo.gitpath(), 0)?;
+        super::mutate(repo, mutation, Some((0, &targets)))
     }
 
     fn stage_and_commit(repository: &Repository, message: &str) {
@@ -1948,6 +1964,8 @@ mod tests {
             Mutation::StageHunk {
                 key: key.clone(),
                 hash,
+                #[cfg(feature = "grit-read")]
+                snapshot: status_diff_snapshot(&fixture.diff(false)),
             },
         )
         .expect("stage hunk");
@@ -1962,6 +1980,8 @@ mod tests {
                     ..key
                 },
                 hash: staged.hunks[0].header_hash,
+                #[cfg(feature = "grit-read")]
+                snapshot: status_diff_snapshot(&staged),
             },
         )
         .expect("unstage hunk");
@@ -1982,6 +2002,8 @@ mod tests {
             Mutation::StageLine {
                 key: key.clone(),
                 line: changed_line(&fixture.diff(false)),
+                #[cfg(feature = "grit-read")]
+                snapshot: status_diff_snapshot(&fixture.diff(false)),
             },
         )
         .expect("stage line");
@@ -1994,6 +2016,8 @@ mod tests {
                     ..key.clone()
                 },
                 line: changed_line(&staged),
+                #[cfg(feature = "grit-read")]
+                snapshot: status_diff_snapshot(&staged),
             },
         )
         .expect("unstage line");
@@ -2004,6 +2028,8 @@ mod tests {
             Mutation::RevertLine {
                 key,
                 line: changed_line(&fixture.diff(false)),
+                #[cfg(feature = "grit-read")]
+                snapshot: status_diff_snapshot(&fixture.diff(false)),
             },
         )
         .expect("revert line");

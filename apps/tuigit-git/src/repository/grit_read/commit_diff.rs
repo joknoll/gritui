@@ -155,14 +155,14 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
     Ok(out)
 }
 
-fn diff_options() -> DiffOptions {
+pub(super) fn diff_options() -> DiffOptions {
     DiffOptions::default()
         .with_renames(RenameDetection::Off)
         .with_indent_heuristic(false)
         .with_word_level_inline(false)
 }
 
-fn append_file(
+pub(super) fn append_file(
     out: &mut FileDiff,
     old_size: u64,
     new_size: u64,

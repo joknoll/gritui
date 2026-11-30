@@ -250,23 +250,55 @@ impl App {
 
     fn diff_mutation(&self, revert: bool) -> Option<Mutation> {
         let key = self.diff_key.clone()?;
-        if revert && key.staged {
+        if (revert && key.staged) || self.selected_key().as_ref() != Some(&key) {
             return None;
         }
+        #[cfg(feature = "grit-read")]
+        let snapshot = crate::repository::status_diff_snapshot(self.diff.as_ref()?);
         match self.selected_diff_row()? {
             DiffRow::Header(hash) => Some(if revert {
-                Mutation::RevertHunk { key, hash }
+                Mutation::RevertHunk {
+                    key,
+                    hash,
+                    #[cfg(feature = "grit-read")]
+                    snapshot,
+                }
             } else if key.staged {
-                Mutation::UnstageHunk { key, hash }
+                Mutation::UnstageHunk {
+                    key,
+                    hash,
+                    #[cfg(feature = "grit-read")]
+                    snapshot,
+                }
             } else {
-                Mutation::StageHunk { key, hash }
+                Mutation::StageHunk {
+                    key,
+                    hash,
+                    #[cfg(feature = "grit-read")]
+                    snapshot,
+                }
             }),
             DiffRow::Line(line, DiffLineType::Add | DiffLineType::Delete) => Some(if revert {
-                Mutation::RevertLine { key, line }
+                Mutation::RevertLine {
+                    key,
+                    line,
+                    #[cfg(feature = "grit-read")]
+                    snapshot,
+                }
             } else if key.staged {
-                Mutation::UnstageLine { key, line }
+                Mutation::UnstageLine {
+                    key,
+                    line,
+                    #[cfg(feature = "grit-read")]
+                    snapshot,
+                }
             } else {
-                Mutation::StageLine { key, line }
+                Mutation::StageLine {
+                    key,
+                    line,
+                    #[cfg(feature = "grit-read")]
+                    snapshot,
+                }
             }),
             DiffRow::Line(_, DiffLineType::None | DiffLineType::Header) => None,
         }

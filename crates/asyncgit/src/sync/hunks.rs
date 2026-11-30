@@ -1,5 +1,5 @@
 use super::{
-    diff::{get_diff_raw, DiffOptions, HunkHeader},
+    diff::{get_exact_diff_raw, DiffOptions, HunkHeader},
     RepoPath,
 };
 use crate::{
@@ -17,7 +17,7 @@ pub fn stage_hunk(
 ) -> Result<()> {
     let repo = repo(repo_path)?;
 
-    let diff = get_diff_raw(&repo, file_path, false, false, options)?;
+    let diff = get_exact_diff_raw(&repo, file_path, false, false, options)?;
 
     let mut opt = ApplyOptions::new();
     opt.hunk_callback(|hunk| {
@@ -41,7 +41,7 @@ pub fn reset_hunk(
 ) -> Result<()> {
     let repo = repo(repo_path)?;
 
-    let diff = get_diff_raw(&repo, file_path, false, false, options)?;
+    let diff = get_exact_diff_raw(&repo, file_path, false, false, options)?;
 
     let hunk_index = find_hunk_index(&diff, hunk_hash);
     if let Some(hunk_index) = hunk_index {
@@ -53,7 +53,7 @@ pub fn reset_hunk(
             res
         });
 
-        let diff = get_diff_raw(&repo, file_path, false, true, None)?;
+        let diff = get_exact_diff_raw(&repo, file_path, false, true, None)?;
 
         repo.apply(&diff, ApplyLocation::WorkDir, Some(&mut opt))?;
 
@@ -97,14 +97,14 @@ pub fn unstage_hunk(
 ) -> Result<bool> {
     let repo = repo(repo_path)?;
 
-    let diff = get_diff_raw(&repo, file_path, true, false, options)?;
+    let diff = get_exact_diff_raw(&repo, file_path, true, false, options)?;
     let diff_count_positive = diff.deltas().len();
 
     let hunk_index = find_hunk_index(&diff, hunk_hash);
     let hunk_index =
         hunk_index.map_or_else(|| Err(Error::Generic("hunk not found".to_string())), Ok)?;
 
-    let diff = get_diff_raw(&repo, file_path, true, true, options)?;
+    let diff = get_exact_diff_raw(&repo, file_path, true, true, options)?;
 
     if diff.deltas().len() != diff_count_positive {
         return Err(Error::Generic(format!(

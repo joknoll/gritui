@@ -6000,7 +6000,7 @@ fn worktree_diff_pass1_index_entry(
                 },
             )));
         }
-        let mut flags = submodule_porcelain_flags(work_tree, path_str_ref, ie.oid);
+        let mut flags = submodule_porcelain_flags_at_path(&sub_dir, ie.oid);
         if ignore_submodule_untracked {
             flags.untracked = false;
         }
@@ -6732,7 +6732,12 @@ fn diff_index_to_worktree_inner(
     }
 
     for (path, (_, base_entry)) in unmerged_base {
-        let file_path = index_entry_worktree_abs(work_tree, &path, precompose_unicode, ignorecase);
+        let file_path = index_entry_worktree_abs_bytes(
+            work_tree,
+            &base_entry.path,
+            precompose_unicode,
+            ignorecase,
+        );
         let wt_meta = symlink_metadata_worktree_diff(
             &file_path,
             &path,
@@ -6758,14 +6763,15 @@ fn diff_index_to_worktree_inner(
 
         if !options.for_status {
             if let Some(meta) = wt_meta {
-                let file_attrs = file_attrs_for(&path);
+                let path_match = crate::repo_relpath::as_utf8_for_matching(&path);
+                let file_attrs = file_attrs_for(&path_match);
                 let wt_oid = worktree_file_oid(
                     odb,
                     &file_path,
                     &meta,
                     &conv,
                     &file_attrs,
-                    &path,
+                    &path_match,
                     Some(&base_entry),
                     materialize_dirty_blobs,
                     filter_fp,
@@ -11404,10 +11410,7 @@ fn subtree_oid_at_path(odb: &Odb, root: &ObjectId, path: &str) -> Result<Option<
     let raw = crate::repo_relpath::storage_bytes(path);
     for component in raw.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
         let entries = read_tree(odb, &oid)?;
-        let Some(entry) = entries
-            .iter()
-            .find(|e| e.name.as_slice() == component)
-        else {
+        let Some(entry) = entries.iter().find(|e| e.name.as_slice() == component) else {
             return Ok(None);
         };
         if !is_tree_mode(entry.mode) {
@@ -11864,11 +11867,17 @@ pub fn submodule_porcelain_flags(
     rel_path: &str,
     recorded_oid: ObjectId,
 ) -> SubmodulePorcelainFlags {
-    let sub_dir = super_worktree.join(rel_path);
-    let Some(sub_git_dir) = submodule_embedded_git_dir(&sub_dir) else {
+    submodule_porcelain_flags_at_path(&super_worktree.join(rel_path), recorded_oid)
+}
+
+pub(crate) fn submodule_porcelain_flags_at_path(
+    sub_dir: &Path,
+    recorded_oid: ObjectId,
+) -> SubmodulePorcelainFlags {
+    let Some(sub_git_dir) = submodule_embedded_git_dir(sub_dir) else {
         return SubmodulePorcelainFlags::default();
     };
-    let Some(sub_head) = read_submodule_head_oid(&sub_dir) else {
+    let Some(sub_head) = read_submodule_head_oid(sub_dir) else {
         return SubmodulePorcelainFlags::default();
     };
 
@@ -11891,7 +11900,7 @@ pub fn submodule_porcelain_flags(
         .filter(|e| e.stage() == 0)
         .map(|e| String::from_utf8_lossy(&e.path).into_owned())
         .collect();
-    let untracked = submodule_dir_has_untracked_inner(&sub_dir, &sub_dir, &tracked, &sub_index);
+    let untracked = submodule_dir_has_untracked_inner(sub_dir, sub_dir, &tracked, &sub_index);
 
     let objects_dir = sub_git_dir.join("objects");
     let odb = Odb::new(&objects_dir);
@@ -11916,7 +11925,7 @@ pub fn submodule_porcelain_flags(
         .unwrap_or(Ok(false));
     let staged_dirty = staged_dirty.unwrap_or(false);
 
-    let unstaged_dirty = diff_index_to_worktree(&odb, &mut sub_index, &sub_dir, false, true)
+    let unstaged_dirty = diff_index_to_worktree(&odb, &mut sub_index, sub_dir, false, true)
         .map(|v| !v.is_empty())
         .unwrap_or(false);
 
@@ -11930,13 +11939,8 @@ pub fn submodule_porcelain_flags(
         if e.stage() != 0 || e.mode != FileMode::GITLINK {
             continue;
         }
-        let child = String::from_utf8_lossy(&e.path).into_owned();
-        let full_rel = if rel_path.is_empty() {
-            child
-        } else {
-            format!("{rel_path}/{child}")
-        };
-        let nested = submodule_porcelain_flags(super_worktree, &full_rel, e.oid);
+        let child = crate::index::worktree_path_from_index_rel(sub_dir, &e.path);
+        let nested = submodule_porcelain_flags_at_path(&child, e.oid);
         modified |= nested.modified;
     }
 

@@ -259,11 +259,7 @@ impl<'repo> Diff<'repo> {
     ///
     /// # Errors
     /// Propagates worktree rule, I/O, and object database errors.
-    pub fn index_to_worktree_path(
-        &self,
-        index: &mut Index,
-        path: &[u8],
-    ) -> Result<Vec<DiffEntry>> {
+    pub fn index_to_worktree_path(&self, index: &mut Index, path: &[u8]) -> Result<Vec<DiffEntry>> {
         let work_tree = self.work_tree()?;
         let rules = std::sync::Arc::new(std::sync::Mutex::new(
             crate::worktree_rules::WorktreeRules::from_repository(self.repo, index)?,
@@ -431,6 +427,36 @@ impl<'repo> Diff<'repo> {
         opts: DiffOptions,
     ) -> Result<Vec<FileDiff>> {
         crate::diff::targets::file_diffs_from_changes(self.repo, changes, opts)
+    }
+
+    /// Fill missing hunk contexts using the file change's `.gitattributes` funcname driver.
+    ///
+    /// Returns `true` when a matcher is configured, even if no line matched, so
+    /// callers can use their own default only when there is no driver matcher.
+    ///
+    /// # Errors
+    ///
+    /// Propagates config, attribute and pattern errors.
+    pub fn apply_file_change_funcname(
+        &self,
+        change: &FileChange,
+        hunks: &mut [crate::diff::structured::StructuredHunk],
+    ) -> Result<bool> {
+        use crate::diff::funcname_attrs::PatchFuncnameAttrs;
+        use crate::diff::structured::{apply_patch_funcname_to_hunks, side_text_for_diff};
+
+        let config = self.repo.config().snapshot()?;
+        let attrs = PatchFuncnameAttrs::load_for_diff(self.repo)?;
+        let path = crate::repo_relpath::as_utf8_for_matching(&change.path);
+        let Some(matcher) = attrs.matcher_arc_for_path(self.repo, config.as_ref(), &path)? else {
+            return Ok(false);
+        };
+        apply_patch_funcname_to_hunks(
+            hunks,
+            &side_text_for_diff(&change.old_bytes),
+            Some(&matcher),
+        );
+        Ok(true)
     }
 
     /// Patch-style rows from tree diff entries with `.gitattributes` funcname context.

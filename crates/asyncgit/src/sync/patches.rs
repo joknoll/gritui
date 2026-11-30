@@ -1,4 +1,4 @@
-use super::diff::{get_diff_raw, DiffOptions, HunkHeader};
+use super::diff::{get_exact_diff_raw, DiffOptions, HunkHeader};
 use crate::error::{Error, Result};
 use git2::{Diff, DiffLine, Patch, Repository};
 
@@ -13,7 +13,7 @@ pub fn get_file_diff_patch<'a>(
     is_staged: bool,
     reverse: bool,
 ) -> Result<Patch<'a>> {
-    let diff = get_diff_raw(
+    let diff = get_exact_diff_raw(
         repo,
         file,
         is_staged,
