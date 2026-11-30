@@ -135,20 +135,20 @@ impl Default for DiffOptions {
     }
 }
 
-pub(crate) fn get_diff_raw<'a>(
-    repo: &'a Repository,
-    p: &str,
+pub(crate) fn get_diff_raw(
+    repo: &Repository,
+    p: impl git2::IntoCString,
     stage: bool,
     reverse: bool,
     options: Option<DiffOptions>,
-) -> Result<Diff<'a>> {
+) -> Result<Diff<'_>> {
     let mut opt = git2::DiffOptions::new();
     if let Some(options) = options {
         opt.context_lines(options.context);
         opt.ignore_whitespace(options.ignore_whitespace);
         opt.interhunk_lines(options.interhunk_lines);
     }
-    opt.pathspec(p);
+    opt.disable_pathspec_match(true).pathspec(p);
     opt.reverse(reverse);
 
     let diff = if stage {
@@ -170,10 +170,10 @@ pub(crate) fn get_diff_raw<'a>(
     Ok(diff)
 }
 
-/// returns diff of a specific file either in `stage` or workdir
+/// Returns the diff of a literal file path, either staged or in the worktree.
 pub fn get_diff(
     repo_path: &RepoPath,
-    p: &str,
+    p: impl git2::IntoCString,
     stage: bool,
     options: Option<DiffOptions>,
 ) -> Result<FileDiff> {

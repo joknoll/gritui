@@ -96,11 +96,18 @@ impl App {
         let focused = self.view == View::History && self.history.focus == HistoryFocus::Diff
             || self.view == View::Status && self.status.focus == Focus::Diff;
         let path = if self.view == View::History {
-            self.history.diff.as_ref().map(|(_, path)| path.as_str())
+            self.history
+                .diff
+                .as_ref()
+                .map(|(_, path)| std::borrow::Cow::Borrowed(path.as_str()))
         } else {
-            self.diff_key.as_ref().map(|key| key.path.as_str())
+            self.diff_key
+                .as_ref()
+                .map(|key| crate::repository::status_path_label(&key.path))
         };
-        let title = path.map_or_else(|| " Diff ".into(), |path| format!(" Diff · {path} "));
+        let title = path
+            .as_deref()
+            .map_or_else(|| " Diff ".into(), |path| format!(" Diff · {path} "));
         let block = Block::default()
             .title(title)
             .borders(Borders::ALL)

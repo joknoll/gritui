@@ -13,6 +13,7 @@ use grit_lib::{
         DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
         structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
     },
+    index::IndexLoadOptions,
     objects::ObjectId,
     repo::Repository,
     repo_relpath::{storage_bytes, storage_string},
@@ -22,6 +23,41 @@ use rootcause::prelude::ResultExt;
 
 use super::{RepositoryError, RepositoryResult, discover};
 use crate::repository::HistoryFile;
+
+pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult<FileDiff> {
+    let repo =
+        discover(root).context(RepositoryError::Operation("opening staged diff repository"))?;
+    let index = repo
+        .index()
+        .load(&IndexLoadOptions::default())
+        .context(RepositoryError::Operation("reading staged diff index"))?;
+    let head = repo
+        .references()
+        .head()
+        .and_then(|head| head.tree(repo.odb()))
+        .context(RepositoryError::Operation("reading staged diff base tree"))?;
+    let diff = repo.diff();
+    // A rename destination is displayed as an addition, as in the legacy single-path diff.
+    let Some(entry) = diff
+        .index_to_tree_path(&index, head.as_ref(), &storage_bytes(path))
+        .context(RepositoryError::Operation("looking up staged file"))?
+    else {
+        return Ok(FileDiff::default());
+    };
+    let files = diff
+        .structured(vec![entry], &diff_options())
+        .context(RepositoryError::Operation("loading staged diff"))?;
+    let mut out = FileDiff::default();
+    for file in files {
+        append_file(
+            &mut out,
+            file.old_size,
+            file.new_size,
+            file.structured.hunks,
+        )?;
+    }
+    Ok(out)
+}
 
 pub(in crate::repository) fn changed_files(
     repo: &Repository,
@@ -74,10 +110,7 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
         [format!(":(top,literal){stored_path}")],
         PathspecGlobalFlags::default(),
     );
-    let options = DiffOptions::default()
-        .with_renames(RenameDetection::Off)
-        .with_indent_heuristic(false)
-        .with_word_level_inline(false);
+    let options = diff_options();
     let diff = repo.diff();
     let mut files = diff
         .files(&DiffTarget::Commit(id), &pathspec, &options)
@@ -101,20 +134,37 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
 
     let mut out = FileDiff::default();
     for file in files.into_iter().filter(|file| file.path == stored_path) {
-        out.sizes = (file.old_size, file.new_size);
-        out.size_delta = i64::try_from(file.new_size)
-            .unwrap_or(i64::MAX)
-            .saturating_sub(i64::try_from(file.old_size).unwrap_or(i64::MAX));
-        for hunk in file.hunks {
-            let hunk = history_hunk(hunk)?;
-            out.lines += hunk.lines.len();
-            out.hunks.push(hunk);
-        }
+        append_file(&mut out, file.old_size, file.new_size, file.hunks)?;
     }
     Ok(out)
 }
 
-fn history_hunk(hunk: StructuredHunk) -> RepositoryResult<Hunk> {
+fn diff_options() -> DiffOptions {
+    DiffOptions::default()
+        .with_renames(RenameDetection::Off)
+        .with_indent_heuristic(false)
+        .with_word_level_inline(false)
+}
+
+fn append_file(
+    out: &mut FileDiff,
+    old_size: u64,
+    new_size: u64,
+    hunks: Vec<StructuredHunk>,
+) -> RepositoryResult<()> {
+    out.sizes = (old_size, new_size);
+    out.size_delta = i64::try_from(new_size)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::try_from(old_size).unwrap_or(i64::MAX));
+    for hunk in hunks {
+        let hunk = display_hunk(hunk)?;
+        out.lines += hunk.lines.len();
+        out.hunks.push(hunk);
+    }
+    Ok(())
+}
+
+fn display_hunk(hunk: StructuredHunk) -> RepositoryResult<Hunk> {
     let number = |value: usize| {
         u32::try_from(value).context(RepositoryError::Operation("reading diff coordinates"))
     };

@@ -3871,23 +3871,23 @@ fn diff_index_to_tree_flatten(
 
     // Check index entries against tree
     for ie in &index.entries {
-        let path = String::from_utf8_lossy(&ie.path).to_string();
+        let path = crate::repo_relpath::storage_string(&ie.path);
         if ie.stage() == 0 && ie.intent_to_add() {
             // Intent-to-add entries are not "staged" for diff-index / status
             // (matches Git: `git diff --cached` is empty for `-N` paths).
             continue;
         }
         if ie.stage() == 0 && ie.is_sparse_directory_placeholder() {
-            let dir = path.strip_suffix('/').unwrap_or(path.as_str());
-            let index_flat = flatten_tree(odb, &ie.oid, dir)?;
+            let dir = crate::repo_relpath::stored_directory_marker_parent(&path);
+            let index_flat = flatten_tree(odb, &ie.oid, &dir)?;
             let head_flat = match tree_oid {
                 None => Vec::new(),
-                Some(head_root) => match subtree_oid_at_path(odb, head_root, dir)? {
+                Some(head_root) => match subtree_oid_at_path(odb, head_root, &dir)? {
                     None => Vec::new(),
                     Some(head_sub) if head_sub == ie.oid => {
                         continue;
                     }
-                    Some(head_sub) => flatten_tree(odb, &head_sub, dir)?,
+                    Some(head_sub) => flatten_tree(odb, &head_sub, &dir)?,
                 },
             };
             diff_flattened_subtrees(
@@ -4040,7 +4040,7 @@ fn diff_index_to_tree_with_cache_tree(
     while idx_cursor < index.entries.len() {
         let ie = &index.entries[idx_cursor];
         idx_cursor += 1;
-        let path = String::from_utf8_lossy(&ie.path).to_string();
+        let path = crate::repo_relpath::storage_string(&ie.path);
         if ie.stage() == 0 && ie.intent_to_add() {
             continue;
         }
@@ -4215,9 +4215,9 @@ fn diff_index_tree_at(
                 *walk.idx_cursor += 1;
                 return Ok(());
             }
-            let dir = String::from_utf8_lossy(dir_prefix);
-            let head_flat = flatten_tree(walk.odb, tree_oid, dir.as_ref())?;
-            let index_flat = flatten_tree(walk.odb, &entry.oid, dir.as_ref())?;
+            let dir = crate::repo_relpath::storage_string(dir_prefix);
+            let head_flat = flatten_tree(walk.odb, tree_oid, &dir)?;
+            let index_flat = flatten_tree(walk.odb, &entry.oid, &dir)?;
             let mut stage0_paths = std::collections::BTreeSet::new();
             let mut tree_map = std::collections::BTreeMap::new();
             diff_flattened_subtrees(
@@ -4307,7 +4307,7 @@ fn diff_index_tree_at(
                                 || crate::index::canon_mode(t_entry.mode)
                                     != crate::index::canon_mode(ie.mode)
                             {
-                                let path = String::from_utf8_lossy(&ie.path).into_owned();
+                                let path = crate::repo_relpath::storage_string(&ie.path);
                                 let tree_mode = crate::index::canon_mode(t_entry.mode);
                                 let index_mode = crate::index::canon_mode(ie.mode);
                                 walk.result.push(DiffEntry {
@@ -4378,7 +4378,7 @@ fn emit_index_tree_deleted(
     if ignore_submodules && entry.mode == 0o160000 {
         return Ok(());
     }
-    let path = String::from_utf8_lossy(&join_index_path(dir_prefix, &entry.name)).into_owned();
+    let path = crate::repo_relpath::storage_string(&join_index_path(dir_prefix, &entry.name));
     if is_tree_mode(entry.mode) {
         for fe in flatten_tree(odb, &entry.oid, &path)? {
             if ignore_submodules && fe.mode == 0o160000 {
@@ -4424,7 +4424,7 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
     })?;
     match ie_kind {
         IndexLevelKind::Blob { entry: ie, .. } => {
-            let path = String::from_utf8_lossy(&ie.path).into_owned();
+            let path = crate::repo_relpath::storage_string(&ie.path);
             *walk.idx_cursor += 1;
             walk.result.push(DiffEntry {
                 status: DiffStatus::Added,
@@ -4446,15 +4446,11 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
                     entry.path == path_slash && entry.is_sparse_directory_placeholder()
                 })
             {
-                let dir = String::from_utf8_lossy(if dir_prefix.is_empty() {
-                    name
-                } else {
-                    &full_path
-                });
+                let dir = crate::repo_relpath::storage_string(&full_path);
                 emit_flattened_subtree_as_added(
                     walk.odb,
                     &entry.oid,
-                    dir.as_ref(),
+                    &dir,
                     walk.ignore_submodules,
                     walk.result,
                 )?;
@@ -4470,7 +4466,7 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
                 if walk.ignore_submodules && ie.mode == 0o160000 {
                     continue;
                 }
-                let path = String::from_utf8_lossy(&ie.path).into_owned();
+                let path = crate::repo_relpath::storage_string(&ie.path);
                 walk.result.push(DiffEntry {
                     status: DiffStatus::Added,
                     old_path: None,
@@ -11210,11 +11206,12 @@ fn sparse_index_skips_tree_descent(index: &Index, dir_path: &str, tree_oid: &Obj
 /// Tree OID at `path` (slash-separated, no trailing slash) under `root`, if every component is a tree.
 fn subtree_oid_at_path(odb: &Odb, root: &ObjectId, path: &str) -> Result<Option<ObjectId>> {
     let mut oid = *root;
-    for component in path.split('/').filter(|c| !c.is_empty()) {
+    let raw = crate::repo_relpath::storage_bytes(path);
+    for component in raw.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
         let entries = read_tree(odb, &oid)?;
         let Some(entry) = entries
             .iter()
-            .find(|e| e.name.as_slice() == component.as_bytes())
+            .find(|e| e.name.as_slice() == component)
         else {
             return Ok(None);
         };

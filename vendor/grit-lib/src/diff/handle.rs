@@ -170,6 +170,20 @@ impl<'repo> Diff<'repo> {
         self.pair_with_tree_sources(entries, tree, None, None, options)
     }
 
+    /// Compare one exact repo-relative byte path in an expanded index to a tree.
+    /// The result does not pair renames or interpret pathspec magic.
+    ///
+    /// # Errors
+    /// Propagates tree and object database read errors.
+    pub fn index_to_tree_path(
+        &self,
+        index: &Index,
+        tree: Option<&ObjectId>,
+        path: &[u8],
+    ) -> Result<Option<DiffEntry>> {
+        crate::diff::targets::diff_index_to_tree_path(self.repo, index, tree, path)
+    }
+
     /// Diff the working tree against the index (Git `diff-files`).
     ///
     /// Entries whose stat data matches the index are not read; a changed file's work-tree

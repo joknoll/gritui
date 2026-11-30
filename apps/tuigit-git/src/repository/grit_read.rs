@@ -2,9 +2,9 @@ pub(super) mod branch_edit;
 pub(super) mod commit_diff;
 pub(super) mod reword;
 
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
-use asyncgit::{StatusItem, StatusItemType};
+use asyncgit::{StatusItem, StatusItemType, sync::RepoPath};
 use grit_lib::{
     config::environment::RepositoryOptions,
     diff::{DiffEntry, DiffStatus},
@@ -14,7 +14,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{Completion, RepositoryError, RepositoryResult};
+use super::{Completion, Mutation, RepositoryError, RepositoryResult};
 
 pub(crate) fn target_override() -> Option<&'static str> {
     [
@@ -32,6 +32,98 @@ pub(crate) fn target_override() -> Option<&'static str> {
 
 pub(crate) fn discover(path: &Path) -> grit_lib::error::Result<Repository> {
     Repository::discover(Some(path), &RepositoryOptions::from_process())
+}
+
+fn legacy_status_path(path: &str) -> RepositoryResult<Cow<'_, str>> {
+    let decoded = match grit_lib::repo_relpath::storage_bytes(path) {
+        Cow::Borrowed(bytes) => std::str::from_utf8(bytes).map(Cow::Borrowed),
+        Cow::Owned(bytes) => std::str::from_utf8(&bytes).map(|text| Cow::Owned(text.to_owned())),
+    };
+    decoded
+        .context(RepositoryError::Operation(
+            "this action cannot use a non-UTF-8 path yet",
+        ))
+        .attach_with(|| path.to_owned())
+}
+
+pub(super) fn legacy_status_edit(
+    repo: &RepoPath,
+    mut mutation: Mutation,
+) -> RepositoryResult<Mutation> {
+    if let Mutation::UnstageHunk { key, .. } | Mutation::UnstageLine { key, .. } = &mutation {
+        let path = legacy_status_path(&key.path)?;
+        let shown = commit_diff::staged(repo.gitpath(), &key.path)?;
+        let legacy = asyncgit::sync::get_diff(repo, path.as_ref(), true, None)
+            .context(RepositoryError::Operation("checking staged selection"))?;
+        // Legacy writes interpret coordinates against their own patch. Do not apply them
+        // when the engines align the same lines differently. Only body rows are actionable.
+        if shown.hunks.len() != legacy.hunks.len()
+            || !shown.hunks.iter().zip(&legacy.hunks).all(|(a, b)| {
+                a.header_hash == b.header_hash && hunk_coordinates(a).eq(hunk_coordinates(b))
+            })
+        {
+            return Err(
+                rootcause::Report::<RepositoryError>::new(RepositoryError::Operation(
+                    "cannot unstage part of this file: diff coordinates do not match",
+                ))
+                .attach(key.path.clone()),
+            );
+        }
+    }
+    match &mut mutation {
+        Mutation::StageFile { path, .. }
+        | Mutation::UnstageFile { path }
+        | Mutation::StageDirectory { path }
+        | Mutation::UnstageDirectory { path }
+        | Mutation::RevertFile { path }
+        | Mutation::StageHunk {
+            key: super::DiffKey { path, .. },
+            ..
+        }
+        | Mutation::UnstageHunk {
+            key: super::DiffKey { path, .. },
+            ..
+        }
+        | Mutation::StageLine {
+            key: super::DiffKey { path, .. },
+            ..
+        }
+        | Mutation::UnstageLine {
+            key: super::DiffKey { path, .. },
+            ..
+        }
+        | Mutation::RevertHunk {
+            key: super::DiffKey { path, .. },
+            ..
+        }
+        | Mutation::RevertLine {
+            key: super::DiffKey { path, .. },
+            ..
+        } => {
+            if let Cow::Owned(decoded) = legacy_status_path(path)? {
+                *path = decoded;
+            }
+        }
+        _ => {}
+    }
+    Ok(mutation)
+}
+
+fn hunk_coordinates(
+    hunk: &asyncgit::sync::diff::Hunk,
+) -> impl Iterator<
+    Item = (
+        asyncgit::sync::diff::DiffLinePosition,
+        asyncgit::sync::diff::DiffLineType,
+        &str,
+    ),
+> {
+    use asyncgit::sync::diff::DiffLineType;
+
+    hunk.lines
+        .iter()
+        .filter(|line| line.line_type != DiffLineType::Header)
+        .map(|line| (line.position, line.line_type, line.content.as_ref()))
 }
 
 pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
@@ -117,7 +209,7 @@ pub(super) fn status(path: &Path, generation: u64) -> RepositoryResult<Completio
         status: StatusItemType::Conflicted,
     }));
     unstaged.extend(model.untracked.into_iter().map(|path| StatusItem {
-        path: path.trim_end_matches('/').to_owned(),
+        path: grit_lib::repo_relpath::stored_directory_marker_parent(&path),
         status: StatusItemType::New,
     }));
     for rows in [&mut staged, &mut unstaged] {

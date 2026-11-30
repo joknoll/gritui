@@ -17,6 +17,7 @@ use asyncgit::{
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TrySendError, bounded};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
+    borrow::Cow,
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
@@ -37,6 +38,25 @@ const COMPLETION_CAPACITY: usize = 64;
 pub struct DiffKey {
     pub path: String,
     pub staged: bool,
+}
+
+pub(crate) fn status_path_label(path: &str) -> Cow<'_, str> {
+    #[cfg(feature = "grit-read")]
+    if let Cow::Owned(bytes) = grit_lib::repo_relpath::storage_bytes(path) {
+        return Cow::Owned(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|_| grit_lib::repo_relpath::display(path, true)),
+        );
+    }
+    Cow::Borrowed(path)
+}
+
+pub(crate) fn status_worktree_path(root: &Path, path: &str) -> (PathBuf, String) {
+    #[cfg(feature = "grit-read")]
+    let absolute = grit_lib::repo_relpath::worktree_abs(root, path);
+    #[cfg(not(feature = "grit-read"))]
+    let absolute = root.join(path);
+    (absolute, status_path_label(path).into_owned())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -582,7 +602,7 @@ fn run_worker(
                     {
                         break;
                     }
-                    let path = key.path.clone();
+                    let path = status_path_label(&key.path).into_owned();
                     submit_highlight(
                         highlight_jobs,
                         highlight_rx,
@@ -1036,7 +1056,18 @@ fn prepare_revert(repo: &RepoPath, id: &str) -> asyncgit::Result<String> {
 }
 
 fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<FileDiff> {
-    sync::get_diff(repo, &key.path, key.staged, None)
+    #[cfg(feature = "grit-read")]
+    if key.staged {
+        return grit_read::commit_diff::staged(repo.gitpath(), &key.path)
+            .attach_with(|| key.path.clone());
+    }
+    #[cfg(feature = "grit-read")]
+    let stored = grit_lib::repo_relpath::storage_bytes(&key.path);
+    #[cfg(feature = "grit-read")]
+    let path: &[u8] = &stored;
+    #[cfg(not(feature = "grit-read"))]
+    let path = key.path.as_bytes();
+    sync::get_diff(repo, path, key.staged, None)
         .context(RepositoryError::Operation("diff failed"))
         .attach_with(|| key.path.clone())
 }
@@ -1077,6 +1108,8 @@ fn highlight_diff(
 }
 
 fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
+    #[cfg(feature = "grit-read")]
+    let mutation = grit_read::legacy_status_edit(repo, mutation)?;
     let at = |result: asyncgit::Result<()>, operation, target| {
         result
             .context(RepositoryError::Operation(operation))

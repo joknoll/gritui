@@ -74,6 +74,11 @@ impl App {
                 let info = entry.info();
                 let indent = "  ".repeat(info.indent() as usize);
                 let active = self.status.focus == focus && selected;
+                let label = if info.full_path_str() == info.path_str() {
+                    crate::repository::status_path_label(info.path_str())
+                } else {
+                    std::borrow::Cow::Borrowed(info.path_str())
+                };
                 let status = (!entry.kind().is_path()).then(|| {
                     items
                         .iter()
@@ -94,10 +99,10 @@ impl App {
                             } else {
                                 '▾'
                             },
-                            info.path_str()
+                            label
                         )
                     },
-                    |status| format!("{} {indent}{}", status_marker(status), info.path_str()),
+                    |status| format!("{} {indent}{label}", status_marker(status)),
                 );
                 text = chrome::fit(&text, width);
                 if active {
