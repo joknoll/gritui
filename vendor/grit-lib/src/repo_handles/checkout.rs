@@ -13,7 +13,7 @@ use crate::porcelain::paths::{
     move_path, move_paths, remove_paths, MoveOptions, MoveOutcome, RemoveOptions, RemoveOutcome,
 };
 use crate::porcelain::reset::{
-    preview_reset, reset_to_commit, ResetOptions, ResetOutcome, ResetPreview,
+    preview_reset, reset_to_commit, soft_reset_guarded, ResetOptions, ResetOutcome, ResetPreview,
 };
 use crate::porcelain::restore::{
     conflict_style_from_config, restore_paths, RestoreOptions, RestoreOutcome,
@@ -154,6 +154,27 @@ impl<'repo> Checkout<'repo> {
         cancel: &CancelToken,
     ) -> Result<ResetOutcome> {
         reset_to_commit(self.repo, opts, progress, cancel)
+    }
+
+    /// Rewind the approved local branch to a strict ancestor of its observed tip.
+    /// `HEAD` must still directly name `branch_ref`, which must still store `observed_tip`
+    /// without dereferencing any alias. Ref locks protect both checks through publication.
+    /// The index and working files are not changed. Only the branch and its reflog (when
+    /// enabled) are updated; `ORIG_HEAD` and the `HEAD` reflog are left alone. No hooks run.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a stale or locked ref, an invalid target, an unmerged or locked index, an
+    /// active repository operation, or an unsupported ref backend. On a publication error,
+    /// inspect the current branch and its reflog before retrying: a late I/O error can
+    /// occur after either has been written.
+    pub fn soft_reset_guarded(
+        &self,
+        branch_ref: &str,
+        observed_tip: ObjectId,
+        target: ObjectId,
+    ) -> Result<()> {
+        soft_reset_guarded(self.repo, branch_ref, observed_tip, target)
     }
 
     /// Restore paths from the index or another tree into the worktree.

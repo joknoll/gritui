@@ -44,6 +44,14 @@ pub enum RefError {
     #[error(transparent)]
     Store(crate::refs::store::RefStoreError),
 
+    /// A guarded soft reset failed during branch publication.
+    #[error("could not confirm soft reset publication; check the branch and its reflog before retrying: {source}")]
+    SoftResetPublication {
+        /// The ref backend's publication failure.
+        #[source]
+        source: crate::refs::store::RefStoreError,
+    },
+
     /// Reftable file, stack, or transaction failure.
     #[error(transparent)]
     Reftable(#[from] crate::reftable::ReftableError),
@@ -144,6 +152,7 @@ impl RefError {
             Self::PackedRefsUnexpectedLine { .. } => "packed_refs_unexpected_line",
             Self::Lock(..) => "ref_lock",
             Self::Store(..) => "ref_store",
+            Self::SoftResetPublication { .. } => "soft_reset_publication",
             Self::Reftable(..) => "reftable",
             Self::DetachedHead => "detached_head",
             Self::UnbornHead => "unborn_head",

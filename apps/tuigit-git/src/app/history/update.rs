@@ -576,12 +576,9 @@ impl App {
             });
             return true;
         }
+        let head = self.history.branches.iter().find(|branch| branch.is_head);
         let target = match action {
-            HistoryAction::Undo | HistoryAction::Uncommit => self
-                .history
-                .branches
-                .iter()
-                .find(|branch| branch.is_head)
+            HistoryAction::Undo | HistoryAction::Uncommit => head
                 .and_then(|branch| {
                     self.history
                         .entries
@@ -605,13 +602,31 @@ impl App {
         } else {
             "Keep changes unstaged"
         };
+        let prompt = format!(
+            "Reset the current branch to {}? {label}; working files are preserved.",
+            &target[..8]
+        );
+        let mutation = if soft {
+            #[cfg(feature = "grit-read")]
+            let Some(head) = head.filter(|branch| branch.is_local) else {
+                self.request_branches();
+                self.message = Some("soft reset requires an attached local branch".into());
+                return true;
+            };
+            Mutation::SoftReset {
+                target,
+                #[cfg(feature = "grit-read")]
+                branch: head.reference.clone(),
+                #[cfg(feature = "grit-read")]
+                observed_tip: head.id.clone(),
+            }
+        } else {
+            Mutation::MixedReset { target }
+        };
         self.confirmation = Some(Confirmation {
             title: "Reset branch",
-            prompt: format!(
-                "Reset the current branch to {}? {label}; working files are preserved.",
-                &target[..8]
-            ),
-            action: ConfirmAction::Mutation(Mutation::Reset { target, soft }),
+            prompt,
+            action: ConfirmAction::Mutation(mutation),
         });
         true
     }

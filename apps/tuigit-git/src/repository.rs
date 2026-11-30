@@ -174,9 +174,15 @@ pub enum Mutation {
     DeleteBranch {
         reference: String,
     },
-    Reset {
+    SoftReset {
         target: String,
-        soft: bool,
+        #[cfg(feature = "grit-read")]
+        branch: String,
+        #[cfg(feature = "grit-read")]
+        observed_tip: String,
+    },
+    MixedReset {
+        target: String,
     },
     AbortRevert,
 }
@@ -1308,9 +1314,23 @@ fn mutate(
             "deleting branch",
             reference,
         ),
-        Mutation::Reset { target, soft } => {
-            at(reset(repo, &target, soft), "resetting to commit", target)
-        }
+        #[cfg(feature = "grit-read")]
+        Mutation::SoftReset {
+            target,
+            branch,
+            observed_tip,
+        } => grit_read::branch_edit::soft_reset(repo.gitpath(), &branch, &observed_tip, &target),
+        #[cfg(not(feature = "grit-read"))]
+        Mutation::SoftReset { target } => at(
+            legacy_reset(repo, &target, git2::ResetType::Soft),
+            "resetting to commit",
+            target,
+        ),
+        Mutation::MixedReset { target } => at(
+            legacy_reset(repo, &target, git2::ResetType::Mixed),
+            "resetting to commit",
+            target,
+        ),
         Mutation::AbortRevert => {
             abort_revert(repo).context(RepositoryError::Operation("aborting revert"))
         }
@@ -1407,7 +1427,7 @@ fn delete_branch(repo: &RepoPath, reference: &str) -> asyncgit::Result<()> {
     sync::delete_branch(repo, reference)
 }
 
-fn reset(repo: &RepoPath, target: &str, soft: bool) -> asyncgit::Result<()> {
+fn legacy_reset(repo: &RepoPath, target: &str, mode: git2::ResetType) -> asyncgit::Result<()> {
     if sync::repo_state(repo)? != sync::RepoState::Clean {
         return Err(asyncgit::Error::Generic(
             "finish the current repository operation before resetting".into(),
@@ -1427,15 +1447,7 @@ fn reset(repo: &RepoPath, target: &str, soft: bool) -> asyncgit::Result<()> {
             "reset target must be an earlier commit on the current branch".into(),
         ));
     }
-    sync::reset_repo(
-        repo,
-        CommitId::new(target),
-        if soft {
-            git2::ResetType::Soft
-        } else {
-            git2::ResetType::Mixed
-        },
-    )
+    sync::reset_repo(repo, CommitId::new(target), mode)
 }
 
 fn abort_revert(repo: &RepoPath) -> asyncgit::Result<()> {

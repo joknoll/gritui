@@ -5,17 +5,21 @@ use crate::error::ObjectError;
 use crate::error::RefError;
 use crate::error::{Error, Result};
 use crate::ident::Signature;
-use crate::index::IndexError;
+use crate::index::{IndexError, IndexLoadOptions, SparseIndexLoad};
+use crate::merge_base::is_ancestor;
 use crate::objects::{parse_commit, ObjectId, ObjectKind};
 use crate::porcelain::checkout::checkout_hard_to_tree_from_head_tree;
 use crate::porcelain::index_from_tree::index_from_tree_with_owned_seed_worktree_stats;
+use crate::porcelain::merge_error::MergeError;
 use crate::porcelain::orphans::compute_orphan_info;
 use crate::porcelain::switch::{
     checkout_tree_transition_allow_local_reset, keep_style_transition_would_block_paths_for_preview,
 };
 use crate::porcelain::worktree_guard::{load_worktree_snapshot, local_change_diffs};
 use crate::refs;
-use crate::refs::store::{Expected, RawRef};
+use crate::refs::store::{
+    Expected, RawRef, RefName, RefStore, RefTransaction, RefUpdate, RefUpdateFlags, ReflogUpdate,
+};
 use crate::repo::Repository;
 use crate::state::{
     clear_merge_state, clear_replay_state, resolve_head_for_repository, write_orig_head, HeadState,
@@ -284,6 +288,123 @@ pub(crate) fn reset_to_commit_with_head_reflog_mirror(
         orphaned_total: preview.orphaned_total,
         orphaned_truncated: preview.orphaned_truncated,
     })
+}
+
+pub(crate) fn soft_reset_guarded(
+    repo: &Repository,
+    branch_ref: &str,
+    observed_tip: ObjectId,
+    target: ObjectId,
+) -> Result<()> {
+    if !branch_ref.starts_with("refs/heads/") {
+        return Err(RefError::Invalid {
+            detail: "soft reset requires a full local branch ref".into(),
+        }
+        .into());
+    }
+    let branch = RefName::new(branch_ref)?;
+    if !repo.refs_on_disk() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "guarded soft reset requires the files or reftable ref store",
+        )
+        .into());
+    }
+
+    refuse_active_reset(repo)?;
+    // Serialize the conflict check with index writers and worktree transitions.
+    let index_lock = repo.lock_index()?;
+    let index = repo.index().load(
+        &IndexLoadOptions::default()
+            .with_path(&index_lock.index_path)
+            .with_sparse(SparseIndexLoad::Preserve)
+            .without_shared_index_freshening(),
+    )?;
+    if index.has_unmerged_entries() {
+        return Err(IndexError::unmerged().into());
+    }
+    if target == observed_tip {
+        return Err(not_earlier_commit());
+    }
+    commit_tree_oid(repo, &observed_tip)?;
+    commit_tree_oid(repo, &target)?;
+    if !is_ancestor(repo, target, observed_tip)? {
+        return Err(not_earlier_commit());
+    }
+
+    // Publish only the branch and its recovery log. No follow-up writes to the
+    // HEAD log or ORIG_HEAD can fail after moving the branch.
+    let store = repo.ref_store_without_transaction_hooks();
+    let config = repo.config().snapshot()?;
+    let reflog = if refs::reflog_wanted(&store, &config, branch_ref)? {
+        let identity = crate::ident_resolve::resolve_loose_committer_identity_with(
+            repo.environment(),
+            &config,
+            repo.identity_now(),
+        );
+        Some(ReflogUpdate::new(
+            identity,
+            format!("reset: moving to {target}"),
+            time::OffsetDateTime::UNIX_EPOCH,
+        ))
+    } else {
+        None
+    };
+    let publication = store.prepare(
+        RefTransaction::new()
+            .update(RefUpdate::verify_raw(
+                RefName::from_trusted("HEAD"),
+                Expected::Symref(branch.clone()),
+            ))?
+            .update(
+                RefUpdate::new(branch, Some(RawRef::Direct(target)))
+                    .with_expected(Expected::Oid(observed_tip))
+                    .with_flags(RefUpdateFlags::default().with_no_deref(true))
+                    .with_reflog(reflog),
+            )?,
+    )?;
+    if let Some(files) = store.as_files() {
+        if !files.guarded_ref_has_exact_spelling(branch_ref)? {
+            return Err(RefError::Invalid {
+                detail: format!("branch '{branch_ref}' does not exist with that exact spelling"),
+            }
+            .into());
+        }
+    }
+    // Recheck after taking both ref locks. An operation that started while planning
+    // must not be reset or cleaned up. Nothing in this path erases operation state.
+    refuse_active_reset(repo)?;
+    publication
+        .commit()
+        .map_err(|source| RefError::SoftResetPublication { source })?;
+    Ok(())
+}
+
+fn refuse_active_reset(repo: &Repository) -> Result<()> {
+    if let Some(operation) = repo.operation().in_progress().into_iter().next() {
+        return Err(MergeError::OperationInProgress(operation).into());
+    }
+    // A linked worktree can have its own BISECT_LOG. A paused sequencer may
+    // have no CHERRY_PICK_HEAD or REVERT_HEAD yet.
+    if repo.git_dir().join("BISECT_LOG").try_exists()? {
+        return Err(
+            MergeError::OperationInProgress(crate::state::InProgressOperation::Bisect).into(),
+        );
+    }
+    if repo.git_dir().join("sequencer").try_exists()? {
+        return Err(std::io::Error::other(
+            "finish the current sequencer operation before resetting",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn not_earlier_commit() -> Error {
+    RefError::Invalid {
+        detail: "reset target must be an earlier commit on the current branch".into(),
+    }
+    .into()
 }
 
 /// Resolve the reset endpoints and orphan summary.

@@ -223,6 +223,16 @@ With `grit-read`, Grit records Normal and Amend from the index. The editor keeps
 
 A real terminal run verified an SSH-signed staged-only commit and amend using a `~/` key, live hook output, hook order and message edits, no PATH Git, exact index bytes, preserved dirty and untracked files, and terminal restoration. C Git verified both signatures outside the app. Locked default/all-feature builds and tests, formatting, all-target Clippy and 36 normalized walkthroughs passed. The isolated adapter probes also verified OpenPGP and X.509, stale amend during signing, files and reftable refs, linked worktrees and sparse/split index preservation. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/commit/` and `/var/tmp/tuigit-grit-dev/commit-060.fWSWh4/parity-*.log`.
 
+### Guarded checkout, soft reset, and line unstage
+
+The opt-in app switches only to the exact local ref and tip selected in the picker. It refuses paused operations or branches occupied elsewhere, and leaves a new branch in place if its follow-up checkout fails. It runs neither `post-checkout` nor `post-index-change`; native Grit switch still runs both. HEAD is published after the index and worktree, so a late ref error may leave the checkout partially applied. The app reports that boundary rather than retrying.
+
+Soft reset and Undo now bind the approved branch and tip, require a strict ancestor, and hold the HEAD, branch, and index locks through publication. They update only the branch and its reflog when enabled, leaving both `ORIG_HEAD` and the HEAD reflog alone. The index and working files are preserved. An active operation, stale selection, detached HEAD, or unmerged or locked index is refused. Mixed reset does not use this path yet.
+
+Single-line unstage uses the exact raw path and staged diff row. It rechecks the HEAD tree, selected index entry, and diff before publishing under the index lock. It changes neither the worktree nor neighboring hunks. Whole-hunk operations are separate.
+
+All three slices passed locked default and all-feature build/test, format, strict all-target Clippy and 36 normalized screens. Disposable PTYs and exact disk checks covered raw path collisions, files and linked reftable refs, split index, dirty worktrees, cancellation, and stale or locked selection. Direct soft reset probes exercised a competing HEAD move, sequencer creation during a ref lock wait, and a late reflog permission error. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/{checkout-index-hook,soft-reset,unstage-line}/`.
+
 ## Implementation
 
 | Area | Legacy path | Grit opportunity and limits |

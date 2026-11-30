@@ -45,6 +45,29 @@ fn checkout_exact(
     )
 }
 
+pub(in crate::repository) fn soft_reset(
+    root: &Path,
+    branch: &str,
+    observed_tip: &str,
+    target: &str,
+) -> RepositoryResult<()> {
+    let repo = discover(root).context(RepositoryError::Operation("opening reset repository"))?;
+    let observed_tip = observed_tip
+        .parse::<ObjectId>()
+        .context(RepositoryError::Operation("reading observed branch tip"))
+        .attach_with(|| observed_tip.to_owned())?;
+    let target = target
+        .parse::<ObjectId>()
+        .context(RepositoryError::Operation("reading reset target"))
+        .attach_with(|| target.to_owned())?;
+    // TODO(grit): Drop the vendored guard when upstream reset can hold the
+    // approved raw HEAD and branch tip through publication without clearing operation state.
+    repo.checkout()
+        .soft_reset_guarded(branch, observed_tip, target)
+        .context(RepositoryError::Operation("soft resetting branch"))
+        .attach_with(|| format!("{branch} from {observed_tip} to {target}"))
+}
+
 pub(in crate::repository) fn create(
     root: &Path,
     name: &str,

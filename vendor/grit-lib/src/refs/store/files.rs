@@ -915,7 +915,7 @@ impl FilesRefStore {
     // Opening a loose ref on a case-insensitive filesystem can succeed for a different
     // spelling. Check the directory entries too, while the ref slot is locked. Packed
     // lookup already compares names literally.
-    fn guarded_ref_has_exact_spelling(&self, name: &str) -> io::Result<bool> {
+    pub(crate) fn guarded_ref_has_exact_spelling(&self, name: &str) -> io::Result<bool> {
         let route = self.route(name);
         match fs::symlink_metadata(route.storage_dir.join(&route.storage_name)) {
             Ok(_) => {}
