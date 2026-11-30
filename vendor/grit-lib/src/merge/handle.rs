@@ -16,7 +16,9 @@ use crate::porcelain::replay_sequence::{
     skip_replay_step, start_replay_sequence, ReplayAbortOutcome, ReplaySequenceRequest,
     SequenceOutcome, SequencePrediction,
 };
-use crate::porcelain::revert::commits_to_revert;
+use crate::porcelain::revert::{
+    commits_to_revert, prepare_revert, PrepareRevertOutcome, PreparedRevert,
+};
 use crate::progress::{CancelToken, ProgressSink};
 use crate::repo::Repository;
 use crate::state::{resolve_head_for_repository, HeadState};
@@ -267,6 +269,22 @@ impl<'repo> Merge<'repo> {
     ) -> crate::error::Result<ReplayOutcome> {
         req.direction = ReplayDirection::Revert;
         replay_commit(self.repo, &req, progress, cancel)
+    }
+
+    /// Prepare a single non-merge revert on the approved HEAD without committing.
+    ///
+    /// Requires a clean index and worktree (including no untracked files), an existing
+    /// HEAD, and no active operation. Refuses obstructed or unsupported worktree paths.
+    /// Returns ownership of the prepared operation, including when there are conflicts
+    /// or the inverse is empty. Does not run hooks, update refs, or start a sequencer.
+    pub fn prepare_revert(
+        &self,
+        oid: ObjectId,
+        head: &HeadState,
+        progress: &mut dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> crate::error::Result<(PreparedRevert, PrepareRevertOutcome)> {
+        prepare_revert(self.repo, oid, head, progress, cancel)
     }
 
     /// Resolve revision specs to commits for a pick sequence (oldest-first apply order).

@@ -153,6 +153,8 @@ impl App {
                 staged,
                 renames,
                 skipped_clean_filters,
+                #[cfg(feature = "grit-read")]
+                revert,
             } if generation == self.generation => {
                 self.review.reconcile_renames(&renames);
                 let unstaged_paths = unstaged
@@ -171,7 +173,27 @@ impl App {
                 self.status.unstaged = unstaged;
                 self.status.staged = staged;
                 self.status.skipped_clean_filters = skipped_clean_filters;
-                self.busy = false;
+                #[cfg(feature = "grit-read")]
+                {
+                    self.busy = self.grit_revert_request;
+                    self.grit_revert = revert;
+                    if revert != crate::repository::RevertStatus::Unmanaged
+                        && self.message.as_deref() == Some(crate::repository::UNMANAGED_REVERT)
+                    {
+                        self.message = None;
+                    }
+                    if self.editor.as_ref().is_some_and(|editor| {
+                        matches!(editor.kind, CommitKind::PreparedRevert { operation, .. }
+                            if revert != crate::repository::RevertStatus::Owned(operation))
+                    }) {
+                        self.editor = None;
+                        self.commit_editor_hidden = false;
+                    }
+                }
+                #[cfg(not(feature = "grit-read"))]
+                {
+                    self.busy = false;
+                }
                 self.status_refresh_in_flight = false;
                 if let Err(error) = tree_result {
                     self.message = Some(format!("failed to build status tree: {error}"));
@@ -238,6 +260,9 @@ impl App {
                 }
                 Err(error) => self.message = Some(crate::errors::concise(&error)),
             },
+            #[cfg(feature = "grit-read")]
+            Completion::Revert(event) => self.complete_revert(event),
+            #[cfg(not(feature = "grit-read"))]
             Completion::RevertPrepared { result } => {
                 self.busy = false;
                 match result {
@@ -497,6 +522,12 @@ impl App {
                         self.message = Some(crate::errors::concise(error));
                     }
                     if kind == OperationKind::Commit && result.is_ok() {
+                        #[cfg(feature = "grit-read")]
+                        if self.editor.as_ref().is_some_and(|editor| {
+                            matches!(editor.kind, CommitKind::PreparedRevert { .. })
+                        }) {
+                            self.grit_revert = crate::repository::RevertStatus::None;
+                        }
                         self.editor = None;
                     }
                 }
@@ -515,7 +546,14 @@ impl App {
                 }
             }
             Completion::RefreshFailed { generation, error } if generation == self.generation => {
-                self.busy = false;
+                #[cfg(feature = "grit-read")]
+                {
+                    self.busy = self.grit_revert_request;
+                }
+                #[cfg(not(feature = "grit-read"))]
+                {
+                    self.busy = false;
+                }
                 self.status_refresh_in_flight = false;
                 self.message = Some(crate::errors::concise(&error));
                 self.flush_external_refresh();
@@ -527,6 +565,82 @@ impl App {
             | Completion::RefreshFailed { .. } => return false,
         }
         true
+    }
+
+    #[cfg(feature = "grit-read")]
+    fn complete_revert(&mut self, event: crate::repository::RevertEvent) {
+        use crate::repository::{RevertEvent, RevertStatus};
+        if let RevertEvent::Warning(warning) = event {
+            self.append_operation_output(format!("{warning}\n").as_bytes());
+            self.message = Some(warning);
+            return;
+        }
+        self.grit_revert_request = false;
+        self.busy = self.status_refresh_in_flight;
+        if let Some(operation) = &mut self.operation
+            && operation.kind == OperationKind::Commit
+        {
+            operation.active = false;
+        }
+        match event {
+            RevertEvent::Preview(Ok(preview)) => {
+                self.confirmation = Some(Confirmation {
+                    title: preview.title,
+                    prompt: preview.prompt,
+                    action: ConfirmAction::ApproveRevert(preview.id),
+                });
+            }
+            RevertEvent::Prepared(Ok(prepared)) => {
+                self.grit_revert = RevertStatus::Owned(prepared.operation);
+                self.view = View::Status;
+                self.status.focus = Focus::Unstaged;
+                self.diff_fullscreen = false;
+                match prepared.editor {
+                    Some(result) => self.open_revert_editor(result),
+                    None => self.message = Some(
+                        "Revert has conflicts. Resolve and stage each file · c continue · A abort"
+                            .into(),
+                    ),
+                }
+                self.refresh();
+            }
+            RevertEvent::Editor(result) => {
+                self.open_revert_editor(result);
+                self.refresh();
+            }
+            RevertEvent::Aborted(Ok(warning)) => {
+                self.grit_revert = RevertStatus::None;
+                self.editor = None;
+                self.commit_editor_hidden = false;
+                self.message = Some(warning.unwrap_or_else(|| "Revert aborted".into()));
+                self.refresh();
+            }
+            RevertEvent::Prepared(Err(error))
+            | RevertEvent::Preview(Err(error))
+            | RevertEvent::Aborted(Err(error)) => {
+                self.message = Some(crate::errors::concise(&error));
+                self.refresh();
+            }
+            RevertEvent::Warning(_) => (),
+        }
+    }
+
+    #[cfg(feature = "grit-read")]
+    fn open_revert_editor(
+        &mut self,
+        result: crate::repository::RepositoryResult<crate::repository::RevertEditor>,
+    ) {
+        match result {
+            Ok(prepared) => {
+                self.editor = Some(CommitEditor {
+                    kind: prepared.kind,
+                    message: prepared.message,
+                });
+                self.message = prepared.warning;
+                self.commit_editor_hidden = false;
+            }
+            Err(error) => self.message = Some(crate::errors::concise(&error)),
+        }
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
@@ -752,6 +866,20 @@ impl App {
             KeyCode::Char('y') => self.copy_review(),
             KeyCode::Enter => self.stage_selected(),
             KeyCode::Char('r') => self.confirm_revert(),
+            #[cfg(feature = "grit-read")]
+            KeyCode::Char('c') if self.grit_revert != crate::repository::RevertStatus::None => {
+                self.prepare_commit(false)
+            }
+            #[cfg(feature = "grit-read")]
+            KeyCode::Char('A') => match self.grit_revert {
+                crate::repository::RevertStatus::Owned(operation) => self
+                    .request_revert(crate::repository::RevertCommand::PreviewAbort { operation }),
+                crate::repository::RevertStatus::Unmanaged => {
+                    self.message = Some(crate::repository::UNMANAGED_REVERT.into());
+                    true
+                }
+                crate::repository::RevertStatus::None => false,
+            },
             KeyCode::Char('c') if self.status.focus == Focus::Staged => self.prepare_commit(false),
             KeyCode::Char('a') => self.stage_all(),
             KeyCode::Char('f') => self.start_operation(OperationKind::Fetch),

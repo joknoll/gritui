@@ -201,6 +201,10 @@ pub struct App {
     emphasis: Vec<Vec<(usize, usize)>>,
     diff_max_width: usize,
     busy: bool,
+    #[cfg(feature = "grit-read")]
+    grit_revert: crate::repository::RevertStatus,
+    #[cfg(feature = "grit-read")]
+    grit_revert_request: bool,
     message: Option<String>,
     help_open: bool,
     help_scroll: u16,
@@ -260,6 +264,10 @@ impl App {
             emphasis: Vec::new(),
             diff_max_width: 0,
             busy: false,
+            #[cfg(feature = "grit-read")]
+            grit_revert: crate::repository::RevertStatus::None,
+            #[cfg(feature = "grit-read")]
+            grit_revert_request: false,
             message: None,
             help_open: false,
             help_scroll: 0,
@@ -1472,6 +1480,8 @@ mod tests {
             staged: Vec::new(),
             renames: Vec::new(),
             skipped_clean_filters: 0,
+            #[cfg(feature = "grit-read")]
+            revert: crate::repository::RevertStatus::None,
         });
         assert_eq!(
             app.state
@@ -1489,6 +1499,8 @@ mod tests {
             staged: Vec::new(),
             renames: Vec::new(),
             skipped_clean_filters: 0,
+            #[cfg(feature = "grit-read")]
+            revert: crate::repository::RevertStatus::None,
         });
         assert_eq!(
             app.state
@@ -1529,6 +1541,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "grit-read"))]
     fn revert_editor_app() -> (tempfile::TempDir, TestApp) {
         let temp = tempfile::tempdir().expect("temporary repository");
         let repository = git2::Repository::init(temp.path()).expect("repository");
@@ -1578,6 +1591,7 @@ mod tests {
         (temp, app)
     }
 
+    #[cfg(not(feature = "grit-read"))]
     #[test]
     fn revert_editor_escape_requires_confirmation_and_cancel_preserves_edits() {
         for cancel in [KeyCode::Esc, KeyCode::Char('n')] {
@@ -1607,6 +1621,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "grit-read"))]
     #[test]
     fn revert_editor_confirmed_abort_restores_head_and_clears_state() {
         let (temp, mut app) = revert_editor_app();
@@ -1638,6 +1653,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "grit-read"))]
     #[test]
     fn revert_editor_cannot_abort_while_mutation_or_operation_is_active() {
         let (temp, mut app) = revert_editor_app();

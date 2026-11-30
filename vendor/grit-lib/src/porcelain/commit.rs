@@ -58,9 +58,11 @@ use crate::porcelain::merge::squash_conflict_merge_in_progress;
 use crate::porcelain::merge_error::MergeError;
 use crate::porcelain::pathspec_match::KnownPathspecChecker;
 use crate::porcelain::replay_sequence::finish_replay_commit_state;
+use crate::porcelain::revert::{guard_plain_edited_commit, lock_markers, RevertCommit};
 use crate::progress::{poll_cancel, CancelToken, ProgressSink};
 use crate::refs::store::{
-    Expected, RawRef, RefName, RefNameRef, RefStoreError, RefUpdate, RefUpdateFlags, ReflogUpdate,
+    Expected, RawRef, RefName, RefNameRef, RefStore, RefStoreError, RefTransaction, RefUpdate,
+    RefUpdateFlags, ReflogUpdate,
 };
 use crate::refs::{
     commit_ref_update_on_store_with_wait, reflog_wanted, update_branch_for_commit_on_store,
@@ -1050,6 +1052,8 @@ pub enum EditorCommitHook<'a> {
         /// Commit being amended, or `None` for the `message` source.
         amend: Option<ObjectId>,
     },
+    /// Run before opening a revert editor, with the `merge` message source.
+    PrepareRevertMessage(&'a mut String),
     /// Run before processing the submitted message. May change the real index.
     PreCommit,
     /// Validate or edit the processed message before recording it.
@@ -1063,7 +1067,9 @@ impl EditorCommitHook<'_> {
     #[must_use]
     pub const fn name(&self) -> HookName {
         match self {
-            Self::PrepareMessage { .. } => HookName::PrepareCommitMsg,
+            Self::PrepareMessage { .. } | Self::PrepareRevertMessage(_) => {
+                HookName::PrepareCommitMsg
+            }
             Self::PreCommit => HookName::PreCommit,
             Self::CommitMessage(_) => HookName::CommitMsg,
             Self::PostCommit => HookName::PostCommit,
@@ -1097,6 +1103,10 @@ pub fn run_editor_commit_hook(
             } else {
                 args.push(OsStr::new("message"));
             }
+            Some(message)
+        }
+        EditorCommitHook::PrepareRevertMessage(message) => {
+            args.extend([path_arg.as_os_str(), OsStr::new("merge")]);
             Some(message)
         }
         EditorCommitHook::CommitMessage(message) => {
@@ -1149,14 +1159,70 @@ pub fn record_edited_staged_commit(
     expected_amend: Option<ObjectId>,
     ref_hooks: EditedCommitRefHooks,
 ) -> Result<ObjectId> {
+    let expected = expected_amend.map_or(
+        EditedCommitExpectation::Normal,
+        EditedCommitExpectation::Amend,
+    );
+    record_edited_index(repo, message, expected, ref_hooks).map(|result| result.oid)
+}
+
+/// The recorded revert and any marker cleanup error after successful publication.
+pub struct EditedRevertOutcome {
+    /// The new revert commit, already published.
+    pub oid: ObjectId,
+    /// Failure to remove the operation markers. Do not retry publication.
+    pub cleanup_error: Option<Error>,
+}
+
+/// Publish only the staged tree approved by the revert editor, then remove its markers.
+/// No staging, message cleanup, or editor hooks are run by this writer.
+pub fn record_edited_revert(
+    repo: &Repository,
+    message: &str,
+    expected: RevertCommit<'_>,
+) -> Result<EditedRevertOutcome> {
+    record_edited_index(
+        repo,
+        message,
+        EditedCommitExpectation::Revert(expected),
+        EditedCommitRefHooks::Skip,
+    )
+}
+
+enum EditedCommitExpectation<'a> {
+    Normal,
+    Amend(ObjectId),
+    Revert(RevertCommit<'a>),
+}
+
+fn record_edited_index(
+    repo: &Repository,
+    message: &str,
+    expected: EditedCommitExpectation<'_>,
+    ref_hooks: EditedCommitRefHooks,
+) -> Result<EditedRevertOutcome> {
     guard_incomplete_rewrite_apply(repo)?;
-    if message.contains('\0') {
+    let (expected_amend, revert) = match expected {
+        EditedCommitExpectation::Normal => (None, None),
+        EditedCommitExpectation::Amend(oid) => (Some(oid), None),
+        EditedCommitExpectation::Revert(revert) => (None, Some(revert)),
+    };
+    if message.contains('\0') || (revert.is_some() && message.trim().is_empty()) {
         return Err(CommitError::InvalidCommitMessage.into());
     }
+    let _markers_lock = revert
+        .as_ref()
+        .map(|_| lock_markers(repo.git_dir()))
+        .transpose()?;
     let index_lock = repo.lock_index()?;
     let head = resolve_head_for_repository(repo)?;
     if head == HeadState::Invalid {
         return Err(RefError::InvalidHead.into());
+    }
+    if let Some(expected) = &revert {
+        expected.operation.validate_head(repo, &head)?;
+    } else {
+        guard_plain_edited_commit(repo)?;
     }
     let tip = head.oid().copied();
     if let Some(expected) = expected_amend {
@@ -1177,7 +1243,14 @@ pub fn record_edited_staged_commit(
     if index.has_unmerged_entries() {
         return Err(IndexError::unmerged().into());
     }
-    let tree = write_tree_update_index(repo.odb(), &mut index, "", WriteTreeFlags::silent())?;
+    let tree = if let Some(expected) = &revert {
+        expected
+            .operation
+            .verify_tree(repo, &mut index, expected.tree)?;
+        expected.tree
+    } else {
+        write_tree_update_index(repo.odb(), &mut index, "", WriteTreeFlags::silent())?
+    };
     let config = repo.config().snapshot()?;
     let name = config
         .value("user.name")
@@ -1259,6 +1332,8 @@ pub fn record_edited_staged_commit(
     repo.odb().flush_for_publish()?;
     let action = if expected_amend.is_some() {
         "commit (amend)"
+    } else if revert.is_some() {
+        "revert"
     } else if tip.is_none() {
         "commit (initial)"
     } else {
@@ -1273,7 +1348,24 @@ pub fn record_edited_staged_commit(
             &hookless_store
         }
     };
+    if revert.is_none() {
+        guard_plain_edited_commit(repo)?;
+    }
     // Use the same ref (and compare against the same tip) that supplied the parent or amend.
+    if let Some(expected) = &revert {
+        let log = ReflogUpdate {
+            identity: committer,
+            message: reflog,
+            time: signature.time,
+            old_oid: tip,
+            new_oid: Some(oid),
+        };
+        publish_edited_revert(repo, store, &config, expected, head, oid, log)?;
+        return Ok(EditedRevertOutcome {
+            oid,
+            cleanup_error: expected.operation.clear_markers().err(),
+        });
+    }
     match head {
         HeadState::Branch { refname, .. } => update_branch_for_commit_on_store(
             store,
@@ -1310,7 +1402,65 @@ pub fn record_edited_staged_commit(
         }
         HeadState::Invalid => return Err(RefError::InvalidHead.into()),
     }
-    Ok(oid)
+    Ok(EditedRevertOutcome {
+        oid,
+        cleanup_error: None,
+    })
+}
+
+fn publish_edited_revert(
+    repo: &Repository,
+    store: &dyn RefStore,
+    config: &ConfigSet,
+    expected: &RevertCommit<'_>,
+    head: HeadState,
+    oid: ObjectId,
+    log: ReflogUpdate,
+) -> Result<()> {
+    let head_name = RefName::from_trusted("HEAD");
+    let head_log = reflog_wanted(store, config, "HEAD")?.then_some(log.clone());
+    let no_deref = RefUpdateFlags::default().with_no_deref(true);
+    let txn = match head {
+        HeadState::Branch {
+            refname,
+            oid: Some(old),
+            ..
+        } => {
+            let branch = RefName::from_trusted(&refname);
+            // Lock symbolic HEAD and the approved tip in the same transaction.
+            let branch_log = reflog_wanted(store, config, &refname)?.then_some(log);
+            RefTransaction::new()
+                .update(
+                    RefUpdate::new(head_name, Some(RawRef::Symbolic(refname)))
+                        .with_expected(Expected::Symref(branch.clone()))
+                        .with_flags(no_deref)
+                        .with_reflog(head_log)
+                )?
+                .update(
+                    RefUpdate::new(branch, Some(RawRef::Direct(oid)))
+                        .with_expected(Expected::Oid(old))
+                        .with_flags(no_deref)
+                        .with_reflog(branch_log)
+                )?
+        }
+        HeadState::Detached { oid: old } => RefTransaction::new().update(
+            RefUpdate::new(head_name, Some(RawRef::Direct(oid)))
+                .with_expected(Expected::Oid(old))
+                .with_flags(no_deref)
+                .with_reflog(head_log),
+        )?,
+        _ => return Err(RefError::InvalidHead.into()),
+    };
+    let publication =
+        crate::refs::prepare_with_lock_wait(store, txn, LockWait::files_ref_lock(Some(config)))?;
+    expected.operation.validate(repo)?;
+    publication.commit().map_err(|source| {
+        RefError::RevertCommitPublication {
+            target: oid,
+            source: Box::new(source),
+        }
+        .into()
+    })
 }
 
 fn sign_edited_staged_commit_ssh(

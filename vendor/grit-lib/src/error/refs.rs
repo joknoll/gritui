@@ -76,6 +76,16 @@ pub enum RefError {
         source: Box<crate::error::Error>,
     },
 
+    /// The edited revert's ref transaction failed during publication.
+    #[error("revert commit may have been published; check HEAD and its reflog before retrying ({target}): {source}")]
+    RevertCommitPublication {
+        /// Object ID this transaction was publishing.
+        target: crate::objects::ObjectId,
+        /// The ref backend's publication failure.
+        #[source]
+        source: Box<crate::refs::store::RefStoreError>,
+    },
+
     /// Reftable file, stack, or transaction failure.
     #[error(transparent)]
     Reftable(#[from] crate::reftable::ReftableError),
@@ -179,6 +189,7 @@ impl RefError {
             Self::SoftResetPublication { .. } => "soft_reset_publication",
             Self::MixedResetRefPublication { .. } => "mixed_reset_ref_publication",
             Self::MixedResetIndexPublication { .. } => "mixed_reset_index_publication",
+            Self::RevertCommitPublication { .. } => "revert_commit_publication",
             Self::Reftable(..) => "reftable",
             Self::DetachedHead => "detached_head",
             Self::UnbornHead => "unborn_head",

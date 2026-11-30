@@ -384,8 +384,20 @@ impl FileEditTargets {
                 };
                 // TODO(grit): Drop the vendored primitive when upstream stages a single
                 // raw path with compatible built-in conversion under the caller's lock.
-                stage_exact_worktree_file(&repo, &mut index, &path, *mode)
-                    .context(RepositoryError::Operation("staging exact file contents"))?;
+                if matches!(
+                    worktree_target.map(|target| &target.index),
+                    Some(SelectedIndex::Unmerged(_))
+                ) {
+                    grit_lib::porcelain::staging::stage_exact_conflict_resolution(
+                        &repo, &mut index, &path,
+                    )
+                    .context(RepositoryError::Operation(
+                        "staging exact conflict resolution",
+                    ))?;
+                } else {
+                    stage_exact_worktree_file(&repo, &mut index, &path, *mode)
+                        .context(RepositoryError::Operation("staging exact file contents"))?;
+                }
             }
             FileIndexAction::StageDeletion => {
                 let Some(entry) = current else {

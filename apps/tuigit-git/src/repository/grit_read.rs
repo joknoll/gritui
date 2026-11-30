@@ -3,6 +3,7 @@ pub(super) mod commit;
 pub(super) mod commit_diff;
 pub(super) mod file_edit;
 pub(super) mod history;
+pub(super) mod revert;
 pub(super) mod reword;
 mod stage_partial;
 mod unstage_line;
@@ -365,6 +366,7 @@ pub(crate) fn commit_subject_pretty(message: &str) -> String {
 pub(super) fn status(
     path: &Path,
     generation: u64,
+    revert: &mut revert::RevertWorker,
 ) -> RepositoryResult<(Completion, StatusTargets)> {
     // Reopen on refresh so config edits made outside Tuigit are visible.
     let repo = discover(path).context(RepositoryError::Operation("opening status repository"))?;
@@ -430,6 +432,7 @@ pub(super) fn status(
             staged,
             renames,
             skipped_clean_filters: model.skipped_clean_filter_paths.len(),
+            revert: revert.status(&repo, model.state.revert_in_progress),
         },
         targets,
     ))

@@ -17,8 +17,7 @@ use crate::diff::{
 };
 use crate::error::Result;
 use crate::index::{
-    entry_from_metadata, index_file_mtime, worktree_path_from_index_rel, Index,
-    WorktreeModePolicy,
+    entry_from_metadata, index_file_mtime, worktree_path_from_index_rel, Index, WorktreeModePolicy,
 };
 use crate::objects::{FileMode, ObjectKind};
 use crate::path_icase::{paths_equal_with_options, worktree_path_collision_options};
@@ -157,6 +156,33 @@ pub fn stage_exact_worktree_file(
     }
     index.stage_file(entry);
     Ok(())
+}
+
+/// Stage a selected unmerged file's contents, or resolve it by deletion when it is absent.
+/// The caller must verify the selected conflict stages under the index lock before calling this.
+pub fn stage_exact_conflict_resolution(
+    repo: &Repository,
+    index: &mut Index,
+    path: &[u8],
+) -> Result<()> {
+    let stored = storage_string(path);
+    if index.get(path, 0).is_some() || !(1..=3).any(|stage| index.get(path, stage).is_some()) {
+        return Err(exact_path_error(
+            &stored,
+            "the selected path is not conflicted",
+        ));
+    }
+    let worktree = repo.work_tree().ok_or(RepositoryError::RequiresWorkTree)?;
+    let config = repo.config().snapshot()?;
+    let abs = exact_worktree_path(worktree, index, path, &config)?;
+    match fs::symlink_metadata(abs) {
+        Ok(_) => stage_exact_worktree_file(repo, index, path, None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            index.remove_path_all_stages(path);
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn exact_stage_mode(meta: &fs::Metadata) -> FileMode {

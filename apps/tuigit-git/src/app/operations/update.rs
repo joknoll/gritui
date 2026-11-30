@@ -1,6 +1,8 @@
+#[cfg(not(feature = "grit-read"))]
+use crate::app::Confirmation;
 use crate::app::{
-    App, Command, CommitKind, ConfirmAction, Confirmation, KeyCode, KeyEvent, KeyModifiers,
-    Mutation, OPERATION_OUTPUT_LIMIT, OperationKind, OperationState,
+    App, Command, CommitKind, ConfirmAction, KeyCode, KeyEvent, KeyModifiers, Mutation,
+    OPERATION_OUTPUT_LIMIT, OperationKind, OperationState,
 };
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
@@ -16,19 +18,39 @@ impl App {
             }
             return true;
         }
-        if self.busy
-            || self
-                .operation
-                .as_ref()
-                .is_some_and(|operation| operation.active)
+        let busy = self.busy;
+        #[cfg(feature = "grit-read")]
+        let busy = if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| matches!(editor.kind, CommitKind::PreparedRevert { .. }))
         {
+            self.revert_controls_blocked()
+        } else {
+            busy
+        };
+        if busy || self.operation.as_ref().is_some_and(|op| op.active) {
             return true;
         }
         if key.code == KeyCode::Esc {
+            #[cfg(feature = "grit-read")]
+            if self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| matches!(editor.kind, CommitKind::PreparedRevert { .. }))
+            {
+                self.commit_editor_hidden = true;
+                self.view = crate::app::View::Status;
+                self.request_selected_diff();
+                self.message = Some("Revert pending · c continue · A abort".into());
+                return true;
+            }
+            #[cfg(not(feature = "grit-read"))]
             let abort_revert = self
                 .editor
                 .as_ref()
                 .is_some_and(|editor| matches!(editor.kind, CommitKind::Revert));
+            #[cfg(not(feature = "grit-read"))]
             if abort_revert {
                 self.confirmation = Some(Confirmation {
                     title: "Abort revert",
@@ -36,6 +58,10 @@ impl App {
                     action: ConfirmAction::AbortRevert,
                 });
             } else {
+                self.editor = None;
+            }
+            #[cfg(feature = "grit-read")]
+            {
                 self.editor = None;
             }
             return true;
@@ -78,16 +104,11 @@ impl App {
     pub(in crate::app) fn handle_confirmation_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => {
-                if self.confirmation.as_ref().is_some_and(|confirmation| {
-                    matches!(
-                        confirmation.action,
-                        ConfirmAction::AbortRevert | ConfirmAction::PrepareRevert(_)
-                    )
-                }) && (self.busy
-                    || self
-                        .operation
-                        .as_ref()
-                        .is_some_and(|operation| operation.active))
+                if self
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|confirmation| confirmation.action.is_revert())
+                    && self.revert_controls_blocked()
                 {
                     self.message = Some(
                         "Wait for the current operation before changing the repository".into(),
@@ -99,12 +120,14 @@ impl App {
                 };
                 match confirmation.action {
                     ConfirmAction::Mutation(mutation) => self.send_mutation(mutation),
+                    #[cfg(not(feature = "grit-read"))]
                     ConfirmAction::AbortRevert => {
                         self.send_mutation(Mutation::AbortRevert);
                         if self.busy {
                             self.editor = None;
                         }
                     }
+                    #[cfg(not(feature = "grit-read"))]
                     ConfirmAction::PrepareRevert(id) => {
                         self.busy = true;
                         if self
@@ -114,6 +137,10 @@ impl App {
                             self.busy = false;
                             self.message = Some("repository operation queue is full".into());
                         }
+                    }
+                    #[cfg(feature = "grit-read")]
+                    ConfirmAction::ApproveRevert(id) => {
+                        self.request_revert(crate::repository::RevertCommand::Approve(id));
                     }
                     ConfirmAction::Reword { preview } => {
                         self.busy = self
@@ -155,7 +182,81 @@ impl App {
         }
     }
 
+    fn revert_controls_blocked(&self) -> bool {
+        let busy = self.busy;
+        #[cfg(feature = "grit-read")]
+        // Refresh is read-only and queued on the same worker. Do not lose a key press to it.
+        let busy = self.grit_revert_request || (busy && !self.status_refresh_in_flight);
+        busy || self.operation.as_ref().is_some_and(|op| op.active)
+    }
+
+    #[cfg(feature = "grit-read")]
+    pub(in crate::app) fn request_revert(
+        &mut self,
+        command: crate::repository::RevertCommand,
+    ) -> bool {
+        if self.grit_revert == crate::repository::RevertStatus::Unmanaged {
+            self.message = Some(crate::repository::UNMANAGED_REVERT.into());
+            return true;
+        }
+        if self.revert_controls_blocked() {
+            return false;
+        }
+        if matches!(
+            command,
+            crate::repository::RevertCommand::PreviewPrepare { .. }
+        ) && self.editor.is_some()
+        {
+            self.message =
+                Some("Close the existing commit editor before preparing a revert".into());
+            return true;
+        }
+        let runs_operation = matches!(
+            command,
+            crate::repository::RevertCommand::Approve(_)
+                | crate::repository::RevertCommand::Continue { .. }
+        );
+        self.grit_revert_request = self.queue_repository(Command::Revert(command)).is_ok();
+        if self.grit_revert_request && runs_operation {
+            self.operation = Some(OperationState {
+                kind: OperationKind::Commit,
+                started: self.now,
+                output: Vec::new(),
+                drawer_open: false,
+                scroll: 0,
+                active: true,
+                ansi_escape: false,
+            });
+        }
+        self.busy = self.grit_revert_request || self.status_refresh_in_flight;
+        self.message =
+            (!self.grit_revert_request).then(|| "repository operation queue is full".into());
+        self.grit_revert_request
+    }
+
     pub(in crate::app) fn prepare_commit(&mut self, amend: bool) -> bool {
+        #[cfg(feature = "grit-read")]
+        match self.grit_revert {
+            crate::repository::RevertStatus::Owned(operation) => {
+                if amend {
+                    self.message = Some("Finish or abort the revert before amending".into());
+                    return true;
+                }
+                let draft = self.editor.as_ref().and_then(|editor| {
+                    matches!(editor.kind, CommitKind::PreparedRevert { operation: id, .. } if id == operation)
+                        .then(|| editor.message.clone())
+                });
+                return self.request_revert(crate::repository::RevertCommand::Continue {
+                    operation,
+                    draft,
+                });
+            }
+            crate::repository::RevertStatus::Unmanaged => {
+                self.message = Some(crate::repository::UNMANAGED_REVERT.into());
+                return true;
+            }
+            crate::repository::RevertStatus::None => (),
+        }
         if self.busy
             || self
                 .operation

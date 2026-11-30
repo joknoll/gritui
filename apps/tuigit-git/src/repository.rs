@@ -1,5 +1,9 @@
 #[cfg(feature = "grit-read")]
 pub(crate) mod grit_read;
+#[cfg(feature = "grit-read")]
+pub use grit_read::revert::{
+    RevertCommand, RevertEditor, RevertEvent, RevertStatus, UNMANAGED_REVERT,
+};
 #[cfg(not(feature = "grit-read"))]
 mod legacy_reword;
 
@@ -11,13 +15,13 @@ use grit_read::{
 #[cfg(not(feature = "grit-read"))]
 use legacy_reword::PendingReword;
 
-#[cfg(not(feature = "grit-read"))]
-use asyncgit::sync::PrepareCommitMsgSource;
 #[cfg(any(not(feature = "grit-read"), test))]
 use asyncgit::sync::StatusType;
+#[cfg(not(feature = "grit-read"))]
+use asyncgit::sync::{CommitId, PrepareCommitMsgSource};
 use asyncgit::{
     FileDiff, StatusItem, StatusItemType,
-    sync::{self, CommitId, HookResult, RepoPath, diff::DiffLinePosition},
+    sync::{self, HookResult, RepoPath, diff::DiffLinePosition},
 };
 #[cfg(feature = "grit-read")]
 use grit_lib::objects::ObjectId as AmendCommitId;
@@ -108,7 +112,13 @@ impl OperationKind {
 pub enum CommitKind {
     Normal,
     Amend(AmendCommitId),
+    #[cfg(not(feature = "grit-read"))]
     Revert,
+    #[cfg(feature = "grit-read")]
+    PreparedRevert {
+        operation: u64,
+        editor: u64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +211,7 @@ pub enum Mutation {
         #[cfg(feature = "grit-read")]
         observed_tip: String,
     },
+    #[cfg(not(feature = "grit-read"))]
     AbortRevert,
 }
 
@@ -271,9 +282,12 @@ pub enum Command {
     Branches {
         generation: u64,
     },
+    #[cfg(not(feature = "grit-read"))]
     PrepareRevert {
         id: String,
     },
+    #[cfg(feature = "grit-read")]
+    Revert(RevertCommand),
     HistoryDiff {
         generation: u64,
         id: String,
@@ -357,6 +371,8 @@ pub enum Completion {
         staged: Vec<StatusItem>,
         renames: Vec<(String, String)>,
         skipped_clean_filters: usize,
+        #[cfg(feature = "grit-read")]
+        revert: RevertStatus,
     },
     History {
         generation: u64,
@@ -372,9 +388,12 @@ pub enum Completion {
         generation: u64,
         entries: RepositoryResult<Vec<BranchEntry>>,
     },
+    #[cfg(not(feature = "grit-read"))]
     RevertPrepared {
         result: RepositoryResult<String>,
     },
+    #[cfg(feature = "grit-read")]
+    Revert(RevertEvent),
     HistoryDiff {
         generation: u64,
         id: String,
@@ -523,6 +542,8 @@ fn run_worker(
     let mut pending_reword = None;
     #[cfg(feature = "grit-read")]
     let mut status_targets = None;
+    #[cfg(feature = "grit-read")]
+    let mut revert = grit_read::revert::RevertWorker::default();
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
             break;
@@ -536,6 +557,8 @@ fn run_worker(
                     generation,
                     #[cfg(feature = "grit-read")]
                     &mut status_targets,
+                    #[cfg(feature = "grit-read")]
+                    &mut revert,
                 )
             }
             Command::History { generation, cursor } => {
@@ -572,6 +595,13 @@ fn run_worker(
                 search_history(repo.gitpath(), generation, query)
             }
             Command::Branches { generation } => load_branches(repo, generation),
+            #[cfg(feature = "grit-read")]
+            Command::Revert(command) => {
+                Completion::Revert(revert.handle(repo.gitpath(), command, &mut |bytes| {
+                    let _ = completions.send(Completion::OperationOutput(bytes));
+                }))
+            }
+            #[cfg(not(feature = "grit-read"))]
             Command::PrepareRevert { id } => Completion::RevertPrepared {
                 result: prepare_revert(repo, &id)
                     .context(RepositoryError::Operation("preparing revert"))
@@ -590,6 +620,16 @@ fn run_worker(
                 Completion::RewordPrepared(result)
             }
             Command::ApplyReword { preview } => {
+                #[cfg(feature = "grit-read")]
+                if revert.active() {
+                    let _ = completions.send(Completion::Mutation {
+                        result: Err(Report::new(RepositoryError::Operation(
+                            "finish the revert before rewriting history",
+                        ))),
+                        reworded: None,
+                    });
+                    continue;
+                }
                 let outcome = pending_reword
                     .take_if(|(id, _)| *id == preview)
                     .ok_or_else(|| Report::new(RepositoryError::ExpiredRewordPreview))
@@ -714,7 +754,27 @@ fn run_worker(
                 mutation: Mutation::Commit { kind, message },
                 ..
             } => {
-                let result = commit(repo, kind, message, Some(completions));
+                #[cfg(feature = "grit-read")]
+                let result = if let CommitKind::PreparedRevert { operation, editor } = kind {
+                    revert
+                        .submit(repo.gitpath(), operation, editor, &message, &mut |bytes| {
+                            let _ = completions.send(Completion::OperationOutput(bytes));
+                        })
+                        .map(|warning| {
+                            if let Some(warning) = warning {
+                                let _ = completions
+                                    .send(Completion::Revert(RevertEvent::Warning(warning)));
+                            }
+                        })
+                } else if revert.active() {
+                    Err(Report::new(RepositoryError::Operation(
+                        "finish or abort the active revert before committing",
+                    )))
+                } else {
+                    commit(repo, kind, &message, Some(completions))
+                };
+                #[cfg(not(feature = "grit-read"))]
+                let result = commit(repo, kind, &message, Some(completions));
                 let _ = completions.send(Completion::OperationFinished {
                     kind: OperationKind::Commit,
                     result,
@@ -725,6 +785,26 @@ fn run_worker(
                 generation,
                 mutation,
             } => {
+                #[cfg(feature = "grit-read")]
+                if revert.active()
+                    && !matches!(
+                        &mutation,
+                        Mutation::StageFile { .. }
+                            | Mutation::StageHunk { .. }
+                            | Mutation::StageLine { .. }
+                            | Mutation::UnstageFile { .. }
+                            | Mutation::UnstageHunk { .. }
+                            | Mutation::UnstageLine { .. }
+                    )
+                {
+                    let _ = completions.send(Completion::Mutation {
+                        result: Err(Report::new(RepositoryError::Operation(
+                            "finish the revert first; only exact staging and unstaging are available",
+                        ))),
+                        reworded: None,
+                    });
+                    continue;
+                }
                 #[cfg(not(feature = "grit-read"))]
                 let _ = generation;
                 Completion::Mutation {
@@ -737,7 +817,20 @@ fn run_worker(
                     reworded: None,
                 }
             }
+            #[cfg(feature = "grit-read")]
+            Command::PrepareCommit { .. } if revert.active() => {
+                Completion::PrepareCommitFailed(Report::new(RepositoryError::Operation(
+                    "finish or abort the active revert before committing",
+                )))
+            }
             Command::PrepareCommit { amend } => prepare_commit(repo, amend, completions),
+            #[cfg(feature = "grit-read")]
+            Command::Operate(kind) if revert.active() => Completion::OperationFinished {
+                kind,
+                result: Err(Report::new(RepositoryError::Operation(
+                    "finish or abort the active revert first",
+                ))),
+            },
             Command::Operate(kind) => {
                 operate(repo, kind, completions);
                 continue;
@@ -789,11 +882,12 @@ fn refresh(
     repo: &RepoPath,
     generation: u64,
     #[cfg(feature = "grit-read")] status_targets: &mut Option<grit_read::StatusTargets>,
+    #[cfg(feature = "grit-read")] revert: &mut grit_read::revert::RevertWorker,
 ) -> Completion {
     #[cfg(feature = "grit-read")]
     let result = {
         *status_targets = None;
-        grit_read::status(repo.gitpath(), generation).map(|(completion, targets)| {
+        grit_read::status(repo.gitpath(), generation, revert).map(|(completion, targets)| {
             *status_targets = Some(targets);
             completion
         })
@@ -1120,6 +1214,7 @@ fn load_branches(repo: &RepoPath, generation: u64) -> Completion {
     }
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn prepare_revert(repo: &RepoPath, id: &str) -> asyncgit::Result<String> {
     let repository = git2::Repository::discover(repo.gitpath())?;
     if !repository
@@ -1305,7 +1400,7 @@ fn mutate(
             "discarding line",
             key.path,
         ),
-        Mutation::Commit { kind, message } => commit(repo, kind, message, None),
+        Mutation::Commit { kind, message } => commit(repo, kind, &message, None),
         #[cfg(feature = "grit-read")]
         Mutation::CheckoutBranch { selection } => {
             grit_read::branch_edit::checkout(repo.gitpath(), &selection)
@@ -1385,6 +1480,7 @@ fn mutate(
             "resetting to commit",
             target,
         ),
+        #[cfg(not(feature = "grit-read"))]
         Mutation::AbortRevert => {
             abort_revert(repo).context(RepositoryError::Operation("aborting revert"))
         }
@@ -1505,6 +1601,7 @@ fn legacy_reset(repo: &RepoPath, target: &str, mode: git2::ResetType) -> asyncgi
     sync::reset_repo(repo, CommitId::new(target), mode)
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn abort_revert(repo: &RepoPath) -> asyncgit::Result<()> {
     let repository = git2::Repository::discover(repo.gitpath())?;
     if !matches!(
@@ -1687,20 +1784,19 @@ fn send_hook_event(completions: &Sender<Completion>, event: sync::HookEvent) {
 fn commit(
     repo: &RepoPath,
     kind: CommitKind,
-    message: String,
+    message: &str,
     completions: Option<&Sender<Completion>>,
 ) -> RepositoryResult<()> {
     let expected_amend = match kind {
         CommitKind::Normal => None,
         CommitKind::Amend(approved) => Some(approved),
-        CommitKind::Revert => {
-            return commit_with_legacy_hooks(repo, message, completions, |message| {
-                sync::commit_revert(repo, message)
-            })
-            .context(RepositoryError::Operation("committing revert"));
+        CommitKind::PreparedRevert { .. } => {
+            return Err(Report::new(RepositoryError::Operation(
+                "revert requires its repository worker",
+            )));
         }
     };
-    grit_read::commit::submit(repo.gitpath(), expected_amend, &message, &mut |bytes| {
+    grit_read::commit::submit(repo.gitpath(), expected_amend, message, &mut |bytes| {
         if let Some(completions) = completions {
             let _ = completions.send(Completion::OperationOutput(bytes));
         }
@@ -1712,7 +1808,7 @@ fn commit(
 fn commit(
     repo: &RepoPath,
     kind: CommitKind,
-    message: String,
+    message: &str,
     completions: Option<&Sender<Completion>>,
 ) -> RepositoryResult<()> {
     commit_with_legacy_hooks(repo, message, completions, |message| match kind {
@@ -1723,9 +1819,10 @@ fn commit(
     .context(RepositoryError::Operation("committing changes"))
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn commit_with_legacy_hooks(
     repo: &RepoPath,
-    message: String,
+    message: &str,
     completions: Option<&Sender<Completion>>,
     publish: impl FnOnce(&str) -> asyncgit::Result<CommitId>,
 ) -> asyncgit::Result<()> {
@@ -1737,7 +1834,7 @@ fn commit_with_legacy_hooks(
     if let HookResult::NotOk(output) = sync::hooks_pre_commit_streaming(repo, &mut event)? {
         return Err(asyncgit::Error::Generic(format!("pre-commit: {output}")));
     }
-    let mut message = sync::commit::commit_message_prettify(repo, message)?;
+    let mut message = sync::commit::commit_message_prettify(repo, message.to_owned())?;
     if let HookResult::NotOk(output) =
         sync::hooks_commit_msg_streaming(repo, &mut message, &mut event)?
     {
@@ -1820,7 +1917,11 @@ mod tests {
 
     #[cfg(feature = "grit-read")]
     fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
-        let (_, targets) = grit_read::status(repo.gitpath(), 0)?;
+        let (_, targets) = grit_read::status(
+            repo.gitpath(),
+            0,
+            &mut grit_read::revert::RevertWorker::default(),
+        )?;
         super::mutate(repo, mutation, Some((0, &targets)))
     }
 
@@ -2296,6 +2397,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "grit-read"))]
     #[test]
     fn abort_revert_rejects_clean_state_without_discarding_edits() {
         let fixture = Fixture::new();
@@ -2364,7 +2466,7 @@ mod tests {
         commit(
             &fixture.path,
             CommitKind::Normal,
-            "subject".into(),
+            "subject",
             Some(&events_tx),
         )
         .expect("commit with hooks");
@@ -2407,7 +2509,7 @@ mod tests {
         );
         let before = fixture.repository.head().expect("head").target();
 
-        let error = commit(&fixture.path, CommitKind::Normal, "subject".into(), None)
+        let error = commit(&fixture.path, CommitKind::Normal, "subject", None)
             .expect_err("hook rejects commit");
 
         assert!(error.to_string().contains("blocked"));

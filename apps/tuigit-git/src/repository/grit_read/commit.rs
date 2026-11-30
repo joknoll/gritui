@@ -3,11 +3,12 @@ use std::path::Path;
 use grit_lib::{
     command_runner::hooks::HookResult,
     objects::ObjectId,
+    porcelain::revert::{PreparedRevert, guard_plain_edited_commit},
     porcelain::{
         CommitError,
         commit::{
-            EditedCommitRefHooks, EditorCommitHook, record_edited_staged_commit,
-            run_editor_commit_hook,
+            EditedCommitRefHooks, EditorCommitHook, record_edited_revert,
+            record_edited_staged_commit, run_editor_commit_hook,
         },
     },
     repo::Repository,
@@ -28,6 +29,9 @@ pub(in crate::repository) fn prepare(
     output: &mut dyn FnMut(Vec<u8>),
 ) -> RepositoryResult<PreparedCommit> {
     let repo = discover(root).context(RepositoryError::Operation("opening commit repository"))?;
+    super::revert::guard_unmanaged_revert(&repo)?;
+    guard_plain_edited_commit(&repo)
+        .context(RepositoryError::Operation("checking operation markers"))?;
     let (expected_amend, mut message) = if amend {
         let oid = repo
             .head_commit()
@@ -67,26 +71,92 @@ pub(in crate::repository) fn submit(
     output: &mut dyn FnMut(Vec<u8>),
 ) -> RepositoryResult<()> {
     let repo = discover(root).context(RepositoryError::Operation("opening commit repository"))?;
+    super::revert::guard_unmanaged_revert(&repo)?;
+    guard_plain_edited_commit(&repo)
+        .context(RepositoryError::Operation("checking operation markers"))?;
     checked_hook(&repo, EditorCommitHook::PreCommit, output)?;
     let mut message = prettify(&repo, message)?;
     checked_hook(&repo, EditorCommitHook::CommitMessage(&mut message), output)?;
     // Legacy commit/amend publish refs without running a reference-transaction hook.
     record_edited_staged_commit(&repo, &message, expected_amend, EditedCommitRefHooks::Skip)
-        .map_err(|err| {
-            let signing_detail = match &err {
-                grit_lib::error::Error::Commit(CommitError::Signing {
-                    program, stderr, ..
-                }) => Some(format!("{program}: {stderr}")),
-                _ => None,
-            };
-            let mut report = Report::<grit_lib::error::Error>::new(err)
-                .context(RepositoryError::Operation("recording staged commit"));
-            if let Some(detail) = signing_detail {
-                report = report.attach(detail);
-            }
-            report
-        })?;
+        .map_err(record_error)?;
     checked_hook(&repo, EditorCommitHook::PostCommit, output)
+}
+
+pub(super) fn prepare_revert_message(
+    repo: &Repository,
+    message: &mut String,
+    output: &mut dyn FnMut(Vec<u8>),
+) -> RepositoryResult<Option<String>> {
+    hook(
+        repo,
+        EditorCommitHook::PrepareRevertMessage(message),
+        output,
+    )
+    .map(|warning| warning.map(|text| format!("prepare-commit-msg: {text}")))
+}
+
+pub(super) fn submit_revert(
+    repo: &Repository,
+    operation: &PreparedRevert,
+    tree: ObjectId,
+    message: &str,
+    output: &mut dyn FnMut(Vec<u8>),
+) -> RepositoryResult<Option<String>> {
+    if operation
+        .staged_tree(repo)
+        .context(RepositoryError::Operation("checking staged revert"))?
+        != tree
+    {
+        return Err(Report::new(RepositoryError::Operation(
+            "staged revert changed; close and reopen the editor to review it",
+        )));
+    }
+    checked_hook(repo, EditorCommitHook::PreCommit, output)?;
+    let mut message = prettify(repo, message)?;
+    checked_hook(repo, EditorCommitHook::CommitMessage(&mut message), output)?;
+    let recorded = record_edited_revert(repo, &message, operation.commit_expectation(tree))
+        .map_err(record_error)?;
+    let cleanup = recorded.cleanup_error.map(|error| {
+        format!(
+            "Revert committed as {}, but marker cleanup failed: {error}",
+            recorded.oid.to_hex()
+        )
+    });
+    let post = checked_hook(repo, EditorCommitHook::PostCommit, output).err();
+    if let Some(error) = &post {
+        output(
+            format!(
+                "Revert committed; post-commit failed: {}\n",
+                crate::errors::concise(error)
+            )
+            .into_bytes(),
+        );
+    }
+    Ok(cleanup.or_else(|| {
+        post.map(|error| {
+            format!(
+                "Revert committed; post-commit failed: {}",
+                crate::errors::concise(&error)
+            )
+        })
+    }))
+}
+
+fn record_error(err: grit_lib::error::Error) -> Report<RepositoryError> {
+    let signing_detail = match &err {
+        grit_lib::error::Error::Commit(CommitError::Signing {
+            program, stderr, ..
+        }) => Some(format!("{program}: {stderr}")),
+        _ => None,
+    };
+    let report = Report::<grit_lib::error::Error>::new(err)
+        .context(RepositoryError::Operation("recording staged commit"));
+    if let Some(detail) = signing_detail {
+        report.attach(detail)
+    } else {
+        report
+    }
 }
 
 fn checked_hook(

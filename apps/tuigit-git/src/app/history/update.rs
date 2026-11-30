@@ -564,6 +564,13 @@ impl App {
         if matches!(action, HistoryAction::Reword) {
             return self.edit_history_message();
         }
+        #[cfg(feature = "grit-read")]
+        if matches!(action, HistoryAction::Revert) {
+            return self.request_revert(crate::repository::RevertCommand::PreviewPrepare {
+                source: entry.id,
+            });
+        }
+        #[cfg(not(feature = "grit-read"))]
         if matches!(action, HistoryAction::Revert) {
             self.confirmation = Some(Confirmation {
                 title: "Revert commit",

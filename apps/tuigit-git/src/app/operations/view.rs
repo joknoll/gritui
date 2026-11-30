@@ -43,7 +43,10 @@ impl App {
         let title = match editor.kind {
             CommitKind::Normal => "Commit",
             CommitKind::Amend(_) => "Amend",
+            #[cfg(not(feature = "grit-read"))]
             CommitKind::Revert => "Revert commit",
+            #[cfg(feature = "grit-read")]
+            CommitKind::PreparedRevert { .. } => "Revert commit",
         };
         let message = if editor.message.is_empty() {
             Text::from(Line::styled(
@@ -127,7 +130,7 @@ impl App {
     }
 
     pub(in crate::app) fn draw_confirmation_prompt(frame: &mut Frame, title: &str, prompt: &str) {
-        let area = centered_size(frame.area(), 56, 7);
+        let area = centered_size(frame.area(), 64, 10);
         let block = Block::default()
             .title(Span::styled(
                 format!(" {title} "),
@@ -138,7 +141,7 @@ impl App {
             .style(Style::default().bg(Color::Rgb(30, 30, 30)));
         let inner = block.inner(area);
         let [message, buttons] =
-            Layout::vertical([Constraint::Length(2), Constraint::Length(2)]).areas(inner);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
         let [yes, no] = Layout::horizontal([Constraint::Length(10), Constraint::Length(10)])
             .flex(ratatui::layout::Flex::Center)
             .areas(buttons);
@@ -147,6 +150,7 @@ impl App {
         frame.render_widget(block, area);
         frame.render_widget(
             Paragraph::new(prompt)
+                .wrap(Wrap { trim: true })
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(Color::White).bg(Color::Rgb(30, 30, 30))),
             message,

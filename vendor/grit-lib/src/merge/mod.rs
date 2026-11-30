@@ -36,6 +36,7 @@ pub use crate::porcelain::replay_sequence::{
     ReplayAbortOutcome, ReplayCreated, ReplayEmptyPolicy, ReplayOptions, ReplaySequenceRequest,
     SequenceOutcome, SequencePrediction,
 };
+pub use crate::porcelain::revert::PrepareRevertOutcome;
 pub mod merge_diff {
     //! Combined diff content for merge commits.
     pub use crate::merge_diff::{
