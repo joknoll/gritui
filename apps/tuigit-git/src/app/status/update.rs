@@ -2,7 +2,7 @@ use crate::app::{
     App, Command, ConfirmAction, Confirmation, DiffKey, DiffLineType, DiffRow, Focus,
     MoveSelection, Mutation, StatusItem,
 };
-use crate::repository::UnstageScope;
+use crate::repository::{BulkScope, UnstageScope};
 
 impl App {
     pub(in crate::app) fn request_selected_diff(&mut self) {
@@ -170,8 +170,11 @@ impl App {
                     self.status
                         .unstaged_tree
                         .selected_item()
-                        .map(|item| Mutation::StageDirectory {
-                            path: item.info().full_path_str().to_owned(),
+                        .filter(|item| item.kind().is_path())
+                        .map(|item| {
+                            Mutation::StageBulk(BulkScope::Directory(
+                                item.info().full_path_str().to_owned(),
+                            ))
                         })
                 },
                 |item| {
@@ -215,7 +218,7 @@ impl App {
         }
         let mutation = match self.status.focus {
             Focus::Unstaged if !self.status.unstaged.is_empty() => {
-                Some(Mutation::StageDirectory { path: "*".into() })
+                Some(Mutation::StageBulk(BulkScope::All))
             }
             Focus::Staged if !self.status.staged.is_empty() => {
                 Some(Mutation::UnstageBulk(UnstageScope::AllStaged))

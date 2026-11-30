@@ -400,8 +400,13 @@ impl IgnoreMatcher {
             .is_some_and(|rule| !rule.negative))
     }
 
-    /// Recheck a validated untracked leaf without round-tripping its path through Unicode.
-    pub(crate) fn is_exact_untracked_leaf_ignored(
+    /// Check a validated untracked leaf without round-tripping its path through Unicode.
+    /// Callers must validate the repo-relative path and its leading directories first.
+    ///
+    /// # Errors
+    ///
+    /// Propagates ignore rule lookup errors.
+    pub fn is_exact_untracked_leaf_ignored(
         &mut self,
         repo: &Repository,
         index: &Index,

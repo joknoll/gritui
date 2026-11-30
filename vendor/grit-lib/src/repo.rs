@@ -2335,7 +2335,7 @@ impl Repository {
         index: &mut Index,
     ) -> crate::error::Result<()> {
         let path = lock.index_path.clone();
-        let (skip_hash, cfg) = self.prepare_index_for_disk_write(&path, index)?;
+        let (skip_hash, cfg) = self.prepare_index_for_disk_write(&path, index, false)?;
         self.odb.flush_for_publish()?;
         write_index_file_split(
             &path,
@@ -2358,7 +2358,7 @@ impl Repository {
         index: &mut Index,
     ) -> Result<()> {
         let path = lock.index_path.clone();
-        let (skip_hash, cfg) = self.prepare_index_for_disk_write(&path, index)?;
+        let (skip_hash, cfg) = self.prepare_index_for_disk_write(&path, index, true)?;
         write_index_file_split(
             &path,
             &self.git_dir,
@@ -2651,6 +2651,7 @@ impl Repository {
         &self,
         path: &std::path::Path,
         index: &mut Index,
+        suppress_external_clean: bool,
     ) -> Result<(bool, Arc<ConfigSet>)> {
         test_inject_index_write_fail()?;
         // The on-disk index format (entry OID width and trailing checksum) is
@@ -2659,6 +2660,13 @@ impl Repository {
         // the in-memory `Index` was constructed (e.g. a fresh `Index::new`).
         index.hash_algo = self.odb.hash_algo();
         self.finalize_sparse_index_if_needed(index)?;
+        if !index.sparse_directories && index.has_sparse_directory_placeholders() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "cannot write collapsed index entries without the sparse-index extension",
+            )
+            .into());
+        }
         let prev_index_mtime = crate::index::index_file_mtime(path);
         let cfg = self.config().snapshot()?;
         if let Some(work_tree) = self.work_tree.as_deref() {
@@ -2669,14 +2677,24 @@ impl Repository {
                     cfg.as_ref(),
                 );
                 if !index.skip_racy_smudge_on_write {
-                    crate::diff::smudge_racily_clean_entries(
+                    let guarded_rules = if suppress_external_clean && prev_index_mtime.is_some() {
+                        Some(crate::worktree_rules::WorktreeRules::from_parts_with_config(
+                            self, index, Arc::clone(&cfg),
+                        )?)
+                    } else {
+                        None
+                    };
+                    crate::diff::smudge_racily_clean_entries_with_options(
                         &self.odb,
                         &self.git_dir,
                         index,
                         work_tree,
                         prev_index_mtime,
                         Some(cfg.as_ref()),
-                        Some(self.caches().filters()),
+                        crate::diff::RacyCleanOptions {
+                            filter_process: Some(self.caches().filters()),
+                            guarded_rules: guarded_rules.as_ref(),
+                        },
                     );
                 }
             }
@@ -2696,7 +2714,7 @@ impl Repository {
         existing_lock: Option<&mut crate::index::IndexLock>,
     ) -> Result<()> {
         crate::trace::trace_span!("grit.index.write");
-        let (skip_hash, cfg) = self.prepare_index_for_disk_write(path, index)?;
+        let (skip_hash, cfg) = self.prepare_index_for_disk_write(path, index, false)?;
         self.odb.flush_for_publish()?;
         write_index_file_split(
             path,

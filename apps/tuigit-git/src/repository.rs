@@ -152,6 +152,32 @@ impl UnstageScope {
     }
 }
 
+/// Bulk Grit edits use the current Status snapshot, not pathspecs.
+#[derive(Clone, Debug)]
+pub enum BulkScope {
+    All,
+    /// A stored repo-relative directory; only strict file descendants are in scope.
+    Directory(String),
+}
+
+impl BulkScope {
+    #[cfg(feature = "grit-read")]
+    fn label(&self) -> &str {
+        match self {
+            Self::All => "all status paths",
+            Self::Directory(path) => path,
+        }
+    }
+
+    #[cfg(not(feature = "grit-read"))]
+    fn legacy_pathspec(&self) -> &str {
+        match self {
+            Self::All => "*",
+            Self::Directory(path) => path,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Mutation {
     StageFile {
@@ -161,9 +187,7 @@ pub enum Mutation {
     UnstageFile {
         path: String,
     },
-    StageDirectory {
-        path: String,
-    },
+    StageBulk(BulkScope),
     UnstageBulk(UnstageScope),
     StageHunk {
         key: DiffKey,
@@ -821,6 +845,17 @@ fn run_worker(
                 mutation,
             } => {
                 #[cfg(feature = "grit-read")]
+                let mutation = match mutation {
+                    Mutation::StageFile { ref path, .. }
+                        if status_targets
+                            .as_ref()
+                            .is_some_and(|targets| targets.stage.is_collapsed(path)) =>
+                    {
+                        Mutation::StageBulk(BulkScope::Directory(path.clone()))
+                    }
+                    other => other,
+                };
+                #[cfg(feature = "grit-read")]
                 if revert.active()
                     && !matches!(
                         &mutation,
@@ -1358,8 +1393,6 @@ fn mutate(
             .index
             .apply(repo.gitpath(), generation, path, action);
     }
-    #[cfg(feature = "grit-read")]
-    let mutation = grit_read::legacy_status_edit(mutation)?;
     let at = |result: asyncgit::Result<()>, operation, target| {
         result
             .context(RepositoryError::Operation(operation))
@@ -1396,11 +1429,23 @@ fn mutate(
                 .index
                 .unstage_bulk(repo.gitpath(), generation, &scope)
         }
-        Mutation::StageDirectory { path } => at(
-            sync::stage_add_all(repo, &path, None),
-            "staging directory",
-            path,
-        ),
+        #[cfg(not(feature = "grit-read"))]
+        Mutation::StageBulk(scope) => {
+            let pathspec = scope.legacy_pathspec();
+            at(
+                sync::stage_add_all(repo, pathspec, None),
+                "staging paths",
+                pathspec.to_owned(),
+            )
+        }
+        #[cfg(feature = "grit-read")]
+        Mutation::StageBulk(scope) => {
+            let (generation, targets) = status_targets.ok_or_else(|| {
+                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
+                    .attach(scope.label().to_owned())
+            })?;
+            targets.stage.apply(repo.gitpath(), generation, &scope)
+        }
         #[cfg(not(feature = "grit-read"))]
         Mutation::StageHunk { key, hash, .. } => at(
             sync::stage_hunk(repo, &key.path, hash, None),

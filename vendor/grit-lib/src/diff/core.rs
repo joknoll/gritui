@@ -7123,6 +7123,27 @@ pub(crate) fn entry_is_racy_with_policy(
     }
 }
 
+pub(crate) struct RacyCleanOptions<'a> {
+    pub(crate) filter_process: Option<&'a crate::filter_process::FilterProcessState>,
+    pub(crate) guarded_rules: Option<&'a crate::worktree_rules::WorktreeRules>,
+}
+
+#[cfg(test)]
+fn smudge_racily_clean_entries(
+    odb: &Odb,
+    git_dir: &Path,
+    index: &mut Index,
+    work_tree: &Path,
+    index_mtime: Option<(u32, u32)>,
+    config: Option<&ConfigSet>,
+    filter_process: Option<&crate::filter_process::FilterProcessState>,
+) -> bool {
+    smudge_racily_clean_entries_with_options(
+        odb, git_dir, index, work_tree, index_mtime, config,
+        RacyCleanOptions { filter_process, guarded_rules: None },
+    )
+}
+
 /// Clear racily-clean cache lines on entries whose blob no longer matches the worktree.
 ///
 /// Before Git writes the index, it walks stage-0 file and symlink entries and sets the cached
@@ -7139,14 +7160,14 @@ pub(crate) fn entry_is_racy_with_policy(
 /// so the repository hash algorithm and clean (CRLF/filter) conversion match index OIDs.
 ///
 /// Returns `true` when at least one entry was smudged.
-pub(crate) fn smudge_racily_clean_entries(
+pub(crate) fn smudge_racily_clean_entries_with_options(
     odb: &Odb,
     git_dir: &Path,
     index: &mut Index,
     work_tree: &Path,
     index_mtime: Option<(u32, u32)>,
     config: Option<&ConfigSet>,
-    filter_process: Option<&crate::filter_process::FilterProcessState>,
+    options: RacyCleanOptions<'_>,
 ) -> bool {
     use crate::crlf;
     use crate::objects::FileMode;
@@ -7192,6 +7213,10 @@ pub(crate) fn smudge_racily_clean_entries(
             continue;
         }
         let Ok(path) = std::str::from_utf8(&ie.path) else {
+            if options.guarded_rules.is_some() {
+                ie.size = 0;
+                changed = true;
+            }
             continue;
         };
         let abs = work_tree.join(path);
@@ -7201,12 +7226,26 @@ pub(crate) fn smudge_racily_clean_entries(
         if !stat_matches(ie, &meta) {
             continue;
         }
-        let file_attrs = crlf::get_file_attrs(&attrs, path, false, &config);
+        let (file_attrs, conv, filter_process) = if let Some(rules) = options.guarded_rules {
+            let attrs = crlf::file_attrs_from_attr_map(
+                &rules.exact_file_attribute_values(&ie.path),
+                rules.config(),
+            );
+            if attrs.filter_driver_name.is_some() {
+                // Invalidate only the unverifiable cache line instead of running a filter.
+                ie.size = 0;
+                changed = true;
+                continue;
+            }
+            (attrs, rules.conversion(), None)
+        } else {
+            (crlf::get_file_attrs(&attrs, path, false, &config), &conv, options.filter_process)
+        };
         let content_matches = hash_worktree_file(
             odb,
             &abs,
             &meta,
-            &conv,
+            conv,
             &file_attrs,
             path,
             Some(ie),

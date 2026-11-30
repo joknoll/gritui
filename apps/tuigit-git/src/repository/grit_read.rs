@@ -1,4 +1,5 @@
 pub(super) mod branch_edit;
+mod bulk_stage;
 pub(super) mod commit;
 pub(super) mod commit_diff;
 pub(super) mod discard_partial;
@@ -27,6 +28,7 @@ use file_edit::{FileEditTargets, FileIndexAction};
 
 pub(super) struct StatusTargets {
     pub index: FileEditTargets,
+    pub stage: bulk_stage::BulkStageTargets,
 }
 
 pub(crate) fn target_override() -> Option<&'static str> {
@@ -182,27 +184,6 @@ pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexA
     }
 }
 
-fn legacy_status_path(path: &str) -> RepositoryResult<Cow<'_, str>> {
-    let decoded = match grit_lib::repo_relpath::storage_bytes(path) {
-        Cow::Borrowed(bytes) => std::str::from_utf8(bytes).map(Cow::Borrowed),
-        Cow::Owned(bytes) => std::str::from_utf8(&bytes).map(|text| Cow::Owned(text.to_owned())),
-    };
-    decoded
-        .context(RepositoryError::Operation(
-            "this action cannot use a non-UTF-8 path yet",
-        ))
-        .attach_with(|| path.to_owned())
-}
-
-pub(super) fn legacy_status_edit(mut mutation: Mutation) -> RepositoryResult<Mutation> {
-    if let Mutation::StageDirectory { path } = &mut mutation
-        && let Cow::Owned(decoded) = legacy_status_path(path)?
-    {
-        *path = decoded;
-    }
-    Ok(mutation)
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum PartialSelection {
     Hunk(u64),
@@ -289,13 +270,16 @@ pub(super) fn status(
         // TODO(grit): Drop the vendored policy when upstream Status can retain
         // other rows and report omitted paths after a clean-filter failure.
         .with_skip_failed_clean_filters();
-    let model = repo
+    let mut model = repo
         .status()
         .run(&options, &mut NullProgress, &CancelToken::never())
         .context(RepositoryError::Operation("reading Git status"))?;
 
+    bulk_stage::normalize_directory_markers(&mut model.untracked);
     let index_targets =
         FileEditTargets::from_status(generation, &model, repo.work_tree(), &config, untracked);
+    let stage =
+        bulk_stage::BulkStageTargets::capture(generation, &repo, &mut model, &config, untracked);
     let mut renames = Vec::new();
     let mut staged = status_rows(&model.staged, true, &mut renames);
     let mut unstaged = status_rows(&model.unstaged, false, &mut renames);
@@ -315,6 +299,7 @@ pub(super) fn status(
     renames.dedup();
     let targets = StatusTargets {
         index: index_targets,
+        stage,
     };
     Ok((
         Completion::Status {
