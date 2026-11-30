@@ -2,6 +2,6 @@
 default:
     @just --list
 
-# Install or update the tuigit release binary in Cargo's bin directory.
+# Install or update gritui and its tuigit compatibility alias in Cargo's bin directory.
 install:
-    cargo install --locked --path apps/tuigit-git --bin tuigit --force
+    cargo install --locked --path apps/tuigit-git --bin gritui --bin tuigit --force

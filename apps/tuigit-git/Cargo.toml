@@ -6,10 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "A minimal, review-oriented terminal Git client"
+default-run = "gritui"
+
+[[bin]]
+name = "gritui"
+path = "src/main.rs"
 
 [[bin]]
 name = "tuigit"
-path = "src/main.rs"
+path = "src/tuigit.rs"
+test = false
 
 [features]
 grit-read = ["dep:grit-lib"]

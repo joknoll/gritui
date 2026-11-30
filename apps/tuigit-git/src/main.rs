@@ -20,7 +20,7 @@ use std::process::ExitCode;
 use thiserror::Error;
 
 #[derive(Debug, Parser)]
-#[command(name = "tuigit", version, about)]
+#[command(name = "gritui", bin_name = "gritui", version, about)]
 struct Args {
     /// Repository or path within a repository.
     #[arg(default_value = ".")]
@@ -42,7 +42,7 @@ enum AppError {
     LoadState,
     #[error("saving UI state")]
     SaveState,
-    #[error("running tuigit")]
+    #[error("running gritui")]
     Run,
 }
 
