@@ -79,6 +79,7 @@ impl<'repo> Checkout<'repo> {
     ///
     /// This operation refuses during paused operations and does not create branches. To
     /// keep a newly created branch on a checkout refusal, create it before calling this method.
+    /// Passing `PostOperationHooks::Skip` suppresses both `post-index-change` and `post-checkout`.
     ///
     /// # Errors
     ///

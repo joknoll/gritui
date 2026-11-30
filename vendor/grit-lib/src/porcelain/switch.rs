@@ -581,7 +581,14 @@ pub(crate) fn switch_existing_guarded(
         let signal = crate::progress::CancelSignal::new(cancel);
         let prepared = prepare_switch_transition(repo, index, &head_before, target_oid, &signal)?;
         signal.poll()?;
-        checkout_prepared_tree_transition(repo, prepared, Some(&mut index_lock), progress, cancel)?;
+        checkout_prepared_tree_transition(
+            repo,
+            prepared,
+            Some(&mut index_lock),
+            hooks,
+            progress,
+            cancel,
+        )?;
         publication.commit().map_err(|source| {
             crate::worktree::WorktreeError::CheckoutHeadPublication { source }
         })?;
@@ -773,7 +780,14 @@ fn switch_to_target(
         .with_path_collisions(dry_run_collisions));
     }
     cancel_signal.poll()?;
-    checkout_prepared_tree_transition(repo, prepared, index_lock, progress, cancel)?;
+    checkout_prepared_tree_transition(
+        repo,
+        prepared,
+        index_lock,
+        PostOperationHooks::Run,
+        progress,
+        cancel,
+    )?;
 
     if let Some(from_label) = checkout_reflog_from_label(&head_before) {
         finish_switch_ref_updates(
@@ -1360,7 +1374,14 @@ pub(crate) fn checkout_tree_transition_allow_local_reset(
     let prepared = prepare_tree_transition_allow_local(repo, from_tree, to_tree, &HashSet::new())
         .map_err(map_switch_tree_transition_prepare_error)?;
     verify_prepared_switch_no_untracked_overwrite(&prepared.plan)?;
-    checkout_prepared_tree_transition(repo, prepared, None, progress, cancel)
+    checkout_prepared_tree_transition(
+        repo,
+        prepared,
+        None,
+        PostOperationHooks::Run,
+        progress,
+        cancel,
+    )
 }
 
 /// Like [`checkout_tree_transition_allow_local`], but always keeps worktree bytes on `force_preserve_worktree`.
@@ -1379,7 +1400,14 @@ pub(crate) fn checkout_tree_transition_allow_local_with_preserved(
     let prepared =
         prepare_tree_transition_allow_local(repo, from_tree, to_tree, force_preserve_worktree)
             .map_err(tree_transition_prepare_to_error)?;
-    checkout_prepared_tree_transition(repo, prepared, index_lock, progress, cancel)
+    checkout_prepared_tree_transition(
+        repo,
+        prepared,
+        index_lock,
+        PostOperationHooks::Run,
+        progress,
+        cancel,
+    )
 }
 
 /// Run the checkout half of a prepared allow-local transition (for merge integration).
@@ -1389,7 +1417,14 @@ pub(crate) fn checkout_prepared_tree_transition_for_merge(
     progress: &mut dyn crate::progress::ProgressSink,
     cancel: &crate::progress::CancelToken,
 ) -> Result<()> {
-    checkout_prepared_tree_transition(repo, prepared, None, progress, cancel)
+    checkout_prepared_tree_transition(
+        repo,
+        prepared,
+        None,
+        PostOperationHooks::Run,
+        progress,
+        cancel,
+    )
 }
 
 /// Apply a prepared transition, writing the index through `index_lock` or, when `None`,
@@ -1398,6 +1433,7 @@ fn checkout_prepared_tree_transition(
     repo: &Repository,
     mut prepared: PreparedSwitch,
     index_lock: Option<&mut IndexLock>,
+    post_index_hook: PostOperationHooks,
     progress: &mut dyn crate::progress::ProgressSink,
     cancel: &crate::progress::CancelToken,
 ) -> Result<()> {
@@ -1456,6 +1492,7 @@ fn checkout_prepared_tree_transition(
         progress,
         cancel,
         CheckoutApplyOptions {
+            post_index_hook,
             parallel_prepare_blobs: false,
             checkout_parallel_threshold: None,
             trust_wholesale_dir_removal: prepared.trust_wholesale_dir_removal,

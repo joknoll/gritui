@@ -27,6 +27,7 @@ use crate::crlf::{self, ConversionConfig};
 use crate::diff::{diff_tree_path_change_count, diff_trees, zero_oid, DiffEntry, DiffStatus};
 use crate::error::{Error, Result};
 use crate::filter_process::{DelayedCheckoutError, DelayedProcessCheckout, FilterSmudgeMeta};
+use crate::hooks::PostOperationHooks;
 use crate::index::{entry_from_metadata, entry_from_stat, Index, IndexEntry, IndexLock};
 use crate::objects::FileMode;
 use crate::objects::{Object, ObjectId, TreeEntry};
@@ -857,7 +858,15 @@ fn checkout_populated_tree_journaled(
 
     attach_checkout_result_cache_tree(repo, index_mut, tree_oid)?;
     crate::progress::poll_cancel(progress, cancel)?;
-    write_checkout_index(repo, index_mut, lock, bulk_index_rewrite, None, journal)?;
+    write_checkout_index(
+        repo,
+        index_mut,
+        lock,
+        bulk_index_rewrite,
+        None,
+        PostOperationHooks::Run,
+        journal,
+    )?;
     progress.finish();
     Ok(ignorecase)
 }
@@ -1292,7 +1301,15 @@ fn checkout_hard_to_tree_journaled(
         hard_reset_apply_assume_unchanged_snapshot(&mut index, &assume_unchanged_snapshot);
         let mtime_hint = Some(crate::index::stage0_mtime_max(&index.entries));
         crate::progress::poll_cancel(progress, cancel)?;
-        write_checkout_index(repo, &mut index, lock, true, mtime_hint, journal)?;
+        write_checkout_index(
+            repo,
+            &mut index,
+            lock,
+            true,
+            mtime_hint,
+            PostOperationHooks::Run,
+            journal,
+        )?;
         return Ok(());
     }
 
@@ -1660,7 +1677,15 @@ fn checkout_hard_to_tree_journaled(
     let mtime_hint = Some(crate::index::stage0_mtime_max(&index.entries));
     crate::progress::poll_cancel(progress, cancel)?;
     if trees_differ && !written_by_tree_diff.is_empty() {
-        write_checkout_index(repo, &mut index, lock, false, mtime_hint, journal)?;
+        write_checkout_index(
+            repo,
+            &mut index,
+            lock,
+            false,
+            mtime_hint,
+            PostOperationHooks::Run,
+            journal,
+        )?;
     } else {
         repo.write_index_with_lock(lock, &mut index, false)?;
         journal.commit();
@@ -2569,6 +2594,8 @@ pub(crate) fn checkout_tree_changes_reporting(
 /// Options for [`checkout_tree_changes_with_index_opts`].
 #[derive(Clone, Default)]
 pub(crate) struct CheckoutApplyOptions {
+    /// Whether index publication may run `post-index-change`.
+    pub post_index_hook: PostOperationHooks,
     /// Read blob ODB objects in parallel when preparing write jobs.
     ///
     /// Only set when every OID is known to exist (e.g. tree-to-tree switch); general checkout
@@ -3511,6 +3538,7 @@ fn checkout_commit_index_update(
             lock,
             bulk_index_rewrite,
             index_mtime_hint,
+            apply.post_index_hook,
             journal,
         ),
         CheckoutIndexWrite::Defer(lock) => {
@@ -3568,12 +3596,16 @@ fn write_checkout_index(
     lock: &mut IndexLock,
     bulk_index_rewrite: bool,
     index_mtime_hint: Option<(u32, u32)>,
+    hook: PostOperationHooks,
     journal: &mut CheckoutJournal,
 ) -> Result<()> {
     let index_path = lock.index_path.clone();
     index_mut.suppress_pre_write_index_housekeeping = bulk_index_rewrite;
     index_mut.skip_racy_smudge_on_write = true;
-    let result = repo.write_index_with_lock(lock, index_mut, true);
+    let result = match hook {
+        PostOperationHooks::Run => repo.write_index_with_lock(lock, index_mut, true),
+        PostOperationHooks::Skip => repo.index().commit_update_without_hook(lock, index_mut),
+    };
     index_mut.skip_racy_smudge_on_write = false;
     index_mut.suppress_pre_write_index_housekeeping = false;
     result?;
@@ -4521,7 +4553,15 @@ fn apply_tree_changes_in_chunks(
     }
     if let Some(lock) = commit_lock {
         let bulk_index_rewrite = changes.len() >= BULK_INDEX_REWRITE_MIN;
-        write_checkout_index(repo, index_mut, lock, bulk_index_rewrite, None, journal)?;
+        write_checkout_index(
+            repo,
+            index_mut,
+            lock,
+            bulk_index_rewrite,
+            None,
+            apply.post_index_hook,
+            journal,
+        )?;
     }
     Ok(())
 }
