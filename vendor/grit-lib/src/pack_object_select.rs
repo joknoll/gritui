@@ -12,8 +12,8 @@ use crate::environment::RepositoryOptions;
 use crate::error::{Error, Result};
 use crate::objects::{
     oid_hash_map, oid_hash_set, oid_hash_set_with_capacity, parse_tag, tag_object_line_oid,
-    tree_entry_span, CommitRef, Object, ObjectId, ObjectKind, OidHashMap, OidHashSet, TreeEntryRef,
-    TreeRefIter,
+    tree_entry_span, CommitRef, FileMode, Object, ObjectId, ObjectKind, OidHashMap, OidHashSet,
+    TreeEntryRef, TreeRefIter,
 };
 use crate::odb::store::{CompositeStore, ObjectStore};
 use crate::odb::Odb;
@@ -64,6 +64,7 @@ impl fmt::Debug for PackObjectSelection {
 
 /// How client `haves` bound the want-side object walk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HaveBoundary {
     /// Pre-walk all commits reachable from every `have` before the want walk.
     #[default]
@@ -76,6 +77,7 @@ pub enum HaveBoundary {
 
 /// Parameters for [`enumerate_pack_objects`].
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct PackEnumerateOptions<'a> {
     /// Partial-clone filter applied to the want side (when supported).
     pub filter: Option<&'a ObjectFilter>,
@@ -96,6 +98,81 @@ pub struct PackEnumerateOptions<'a> {
     pub peer_odb: Option<&'a Odb>,
     /// Whether `haves` are expanded to a full commit closure before the want walk.
     pub have_boundary: HaveBoundary,
+}
+
+impl<'a> PackEnumerateOptions<'a> {
+    /// Creates a [`PackEnumerateOptions`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `shallow_grafts`: shallow graft boundaries on the want side: do not walk past these commits when enumerating objects to send.
+    #[must_use]
+    pub fn new(shallow_grafts: &'a HashSet<ObjectId>) -> Self {
+        Self {
+            shallow_grafts,
+            filter: None,
+            have_shallow_grafts: None,
+            use_bitmaps: false,
+            exclude_objects: None,
+            peer_odb: None,
+            have_boundary: Default::default(),
+        }
+    }
+
+    /// Sets [`filter`](Self::filter).
+    #[must_use]
+    pub const fn with_filter(mut self, filter: Option<&'a ObjectFilter>) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Sets [`shallow_grafts`](Self::shallow_grafts).
+    #[must_use]
+    pub const fn with_shallow_grafts(mut self, shallow_grafts: &'a HashSet<ObjectId>) -> Self {
+        self.shallow_grafts = shallow_grafts;
+        self
+    }
+
+    /// Sets [`have_shallow_grafts`](Self::have_shallow_grafts).
+    #[must_use]
+    pub const fn with_have_shallow_grafts(
+        mut self,
+        have_shallow_grafts: Option<&'a HashSet<ObjectId>>,
+    ) -> Self {
+        self.have_shallow_grafts = have_shallow_grafts;
+        self
+    }
+
+    /// Sets [`use_bitmaps`](Self::use_bitmaps).
+    #[must_use]
+    pub const fn with_use_bitmaps(mut self, use_bitmaps: bool) -> Self {
+        self.use_bitmaps = use_bitmaps;
+        self
+    }
+
+    /// Sets [`exclude_objects`](Self::exclude_objects).
+    #[must_use]
+    pub const fn with_exclude_objects(
+        mut self,
+        exclude_objects: Option<&'a HashSet<ObjectId>>,
+    ) -> Self {
+        self.exclude_objects = exclude_objects;
+        self
+    }
+
+    /// Sets [`peer_odb`](Self::peer_odb).
+    #[must_use]
+    pub const fn with_peer_odb(mut self, peer_odb: Option<&'a Odb>) -> Self {
+        self.peer_odb = peer_odb;
+        self
+    }
+
+    /// Sets [`have_boundary`](Self::have_boundary).
+    #[must_use]
+    pub fn with_have_boundary(mut self, have_boundary: HaveBoundary) -> Self {
+        self.have_boundary = have_boundary;
+        self
+    }
 }
 
 impl PackEnumerateOptions<'_> {
@@ -901,10 +978,10 @@ fn objects_in_commit_snapshot(odb: &Odb, commit_oid: ObjectId) -> Result<HashSet
         };
         for entry in TreeRefIter::with_oid_len(&tree_obj.data, oid_len) {
             let entry = entry?;
-            if entry.mode == 0o160000 {
+            if entry.mode == FileMode::GITLINK {
                 continue;
             }
-            if entry.mode & 0o170000 == 0o040000 {
+            if entry.mode.is_tree() {
                 queue.push_back(entry.oid);
             } else {
                 out.insert(entry.oid);
@@ -986,16 +1063,21 @@ fn rev_list_filtered_objects(
         no_object_names: false,
         quiet: true,
         filter: Some(filter.clone()),
-        cancel: Some(crate::progress::CancelToken::from_shared_flag(
-            stop.watch_arc(),
-        )),
         missing_action: match missing_mode {
             MissingBlobMode::Fail => MissingAction::Error,
             MissingBlobMode::Probe => MissingAction::Allow,
         },
         ..Default::default()
     };
-    let result = crate::rev_list::rev_list(&repo, &wants, &haves, &opts)?;
+    let cancel = crate::progress::CancelToken::from_shared_flag(stop.watch_arc());
+    let result = crate::rev_list::rev_list(
+        &repo,
+        &wants,
+        &haves,
+        &opts,
+        &mut crate::progress::NullProgress,
+        &cancel,
+    )?;
     stop.poll()?;
     let mut ordered = Vec::new();
     let mut seen = HashSet::new();
@@ -1609,7 +1691,7 @@ impl<'a> EnumerationWalk<'a> {
                         }
                     }
                     TreeEntryRef {
-                        mode: span.mode,
+                        mode: FileMode::new(span.mode),
                         name: &data[span.name],
                         oid: ObjectId::from_bytes(&data[pos - oid_len..pos])?,
                     }
@@ -1638,7 +1720,7 @@ impl<'a> EnumerationWalk<'a> {
         path_hash: Option<u32>,
         depth: u64,
     ) -> Result<()> {
-        if entry.mode == 0o160000 {
+        if entry.mode == FileMode::GITLINK {
             return Ok(());
         }
         // Only a filter leaves objects unlisted, so without one an object already
@@ -1651,7 +1733,7 @@ impl<'a> EnumerationWalk<'a> {
         // and fails there if it is missing. Any other mode, including directories
         // written with non-canonical permission bits, is read so the object's own
         // kind decides whether it is walked.
-        match entry.mode & 0o170000 {
+        match entry.mode.bits() & 0o170000 {
             0o120000 => self.push_blob(entry.oid, None, tree, depth)?,
             0o100000 => {
                 let name = pack_name_hash_child(path_hash, entry.name);
@@ -1870,7 +1952,7 @@ mod tests {
         let entries: Vec<crate::objects::TreeEntry> = entries
             .iter()
             .map(|&(mode, name, oid)| crate::objects::TreeEntry {
-                mode,
+                mode: crate::objects::FileMode::new(mode),
                 name: name.as_bytes().to_vec(),
                 oid,
             })
@@ -2623,9 +2705,9 @@ mod tests {
                     format!("{path}/{}", String::from_utf8_lossy(entry.name))
                 };
                 match entry.mode {
-                    0o160000 => {}
-                    0o040000 => trees.push((entry.oid, child)),
-                    0o120000 => {
+                    FileMode::GITLINK => {}
+                    FileMode::TREE => trees.push((entry.oid, child)),
+                    FileMode::SYMLINK => {
                         objects.insert(entry.oid);
                     }
                     _ => {

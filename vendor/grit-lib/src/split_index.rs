@@ -493,6 +493,7 @@ fn filetime_set_to_now(_path: &Path) -> io::Result<()> {
 
 /// Request from `update-index` for the next index write.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct WriteSplitIndexRequest {
     /// `Some(true)` / `Some(false)` for `--[no-]split-index`; `None` uses config only.
     pub explicit: Option<bool>,
@@ -516,6 +517,13 @@ impl WriteSplitIndexRequest {
                     || matches!(split_index_config(cfg), SplitIndexConfig::Enabled)
             }
         }
+    }
+
+    /// Sets [`explicit`](Self::explicit).
+    #[must_use]
+    pub const fn with_explicit(mut self, explicit: Option<bool>) -> Self {
+        self.explicit = explicit;
+        self
     }
 }
 
@@ -1043,7 +1051,8 @@ mod tests {
     use super::*;
     use crate::config::ConfigSet;
     use crate::environment::Environment;
-    use crate::index::{Index, IndexEntry, MODE_REGULAR};
+    use crate::index::{Index, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::{HashAlgo, ObjectKind};
     use std::fs;
 
@@ -1055,7 +1064,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 1,
             ino,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 1,
             gid: 1,
             size: 3,

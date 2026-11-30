@@ -36,7 +36,7 @@ use crate::diff::bloom::BloomFilterSettings;
 use crate::environment::Environment;
 use crate::error::{ConfigError, Error, Result};
 use crate::fsck as repo_fsck;
-use crate::gc::{prune_loose_unreachable_with, LazyReachable, PruneStats, S_IFDIR, S_IFMT};
+use crate::gc::{prune_loose_unreachable_with, LazyReachable, PruneStats};
 use crate::git_date::approx::approxidate_careful_at;
 use crate::index_pack::{
     install_pack_bytes_with_progress, install_pack_path_with_progress, IngestPackOptions,
@@ -46,8 +46,8 @@ use crate::midx::{
     MidxBitmapWriteOutcome, WriteMultiPackIndexOptions, WriteMultiPackIndexResult,
 };
 use crate::objects::{
-    oid_hash_map, tag_object_line_oid, CommitRef, FileMode, ObjectId, ObjectKind, OidHashMap,
-    OidHashSet, TreeRefIter,
+    oid_hash_map, tag_object_line_oid, CommitRef, ObjectId, ObjectKind, OidHashMap, OidHashSet,
+    TreeRefIter,
 };
 use crate::odb::UnreachablePackRetention;
 use crate::odb::{Odb, PruneTarget};
@@ -192,6 +192,7 @@ pub struct RepackReport {
 /// Extended counters and paths produced by [`Maintenance::repack_all`](crate::maintenance::Maintenance::repack_all).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct RepackStats {
     /// Loose object files before repack.
     pub loose_before: usize,
@@ -252,6 +253,7 @@ impl CommitGraphOptions {
 /// Result of writing `objects/info/commit-graph`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct CommitGraphWriteReport {
     /// Path to the monolithic commit-graph file.
     pub path: PathBuf,
@@ -273,6 +275,8 @@ pub struct CommitGraphWriteReport {
 /// neither writes nor reads a graph in that state, and `git fsck` rejects one that exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "kebab-case"))]
 pub enum CommitGraphSkipReason {
     /// `.git/shallow` lists boundary commits whose parents are cut off.
     Shallow,
@@ -403,6 +407,7 @@ impl PackRefsOptions {
 /// Result of packing refs (files `packed-refs` or reftable compaction).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct PackRefsReport {
     /// `packed-refs` path or the `reftable/` directory.
     pub path: PathBuf,
@@ -613,6 +618,7 @@ impl BuiltCommitGraph {
 
 /// Outcome of [`Maintenance::build_commit_graph`](crate::maintenance::Maintenance::build_commit_graph).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommitGraphBuild {
     /// The graph of every commit reachable from the repository's refs.
     Built(BuiltCommitGraph),
@@ -644,13 +650,17 @@ pub enum CommitGraphBuild {
 pub(crate) fn build_commit_graph(
     repo: &Repository,
     opts: &CommitGraphOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<CommitGraphBuild> {
+    poll_cancel(progress, cancel)?;
     if let Some(reason) = CommitGraphSkipReason::detect_for_repository(repo)? {
         return Ok(CommitGraphBuild::Skipped(reason));
     }
     let odb = repo.odb();
     let existing = odb.commit_graph_chain();
-    let commits = collect_reachable_commit_infos_for_repository(repo)?;
+    let commits = collect_reachable_commit_infos_for_repository(repo, progress, cancel)?;
+    poll_cancel(progress, cancel)?;
     build_commit_graph_for_commits(
         odb,
         &commits,
@@ -735,7 +745,10 @@ pub(crate) fn build_commit_graph_for_commits(
 pub(crate) fn write_commit_graph(
     repo: &Repository,
     opts: &CommitGraphOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<CommitGraphWriteReport> {
+    poll_cancel(progress, cancel)?;
     let odb = repo.odb();
     odb.primary_store()
         .require_files_primary(FilesOnlyOperation::CommitGraphWrite)?;
@@ -763,7 +776,7 @@ pub(crate) fn write_commit_graph(
         });
     }
 
-    let commits = collect_reachable_commit_infos_for_repository(repo)?;
+    let commits = collect_reachable_commit_infos_for_repository(repo, progress, cancel)?;
     if opts.dry_run {
         return Ok(CommitGraphWriteReport {
             path,
@@ -791,6 +804,7 @@ pub(crate) fn write_commit_graph(
         opts.changed_paths,
         existing.as_ref(),
     )?;
+    poll_cancel(progress, cancel)?;
 
     let written_path = atomic_replace_commit_graph(objects_dir, &built.bytes)?;
     let removed_chain = remove_commit_graph_chain_dir(objects_dir);
@@ -814,7 +828,13 @@ pub(crate) fn write_commit_graph(
 /// Returns [`RepositoryError::UnsupportedObjectStore`] for non-files backends, [`Error::Config`] when
 /// `midx.version` is not an integer, [`crate::error::MidxError::UnknownWriteVersion`] (as
 /// [`crate::error::ObjectError::Midx`]) when the version is not `1` or `2`, or MIDX write failures.
-pub(crate) fn write_midx(repo: &Repository, opts: &MidxOptions) -> Result<MidxWriteReport> {
+pub(crate) fn write_midx(
+    repo: &Repository,
+    opts: &MidxOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<MidxWriteReport> {
+    poll_cancel(progress, cancel)?;
     let odb = repo.odb();
     odb.primary_store()
         .require_files_primary(FilesOnlyOperation::MidxWrite)?;
@@ -851,6 +871,7 @@ pub(crate) fn write_midx(repo: &Repository, opts: &MidxOptions) -> Result<MidxWr
         version,
         ..WriteMultiPackIndexOptions::default()
     };
+    poll_cancel(progress, cancel)?;
     let WriteMultiPackIndexResult { bitmap } = write_multi_pack_index(&pack_dir, &write_opts)?;
     Ok(MidxWriteReport {
         path,
@@ -877,6 +898,7 @@ pub struct PruneOptions {
 /// Wall-clock milliseconds for each phase of [`Maintenance::gc`](crate::maintenance::Maintenance::gc).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct GcPhaseTimings {
     /// [`Maintenance::pack_refs`](crate::maintenance::Maintenance::pack_refs) when run as part of gc.
     pub pack_refs_ms: u64,
@@ -894,6 +916,8 @@ pub struct GcPhaseTimings {
 
 /// Result of [`Maintenance::gc`](crate::maintenance::Maintenance::gc).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct GcStats {
     /// Loose refs packed during gc (`None` when skipped).
     pub pack_refs: Option<PackRefsReport>,
@@ -1334,11 +1358,14 @@ fn repack_detail(
         installed_pack = Some(pack_path);
 
         if opts.write_commit_graph {
+            // The new pack is installed by now: finish the run rather than stop half way.
             write_commit_graph(
                 repo,
                 &CommitGraphOptions::with_changed_paths(existing_commit_graph_has_changed_paths(
                     repo,
                 )),
+                &mut crate::progress::NullProgress,
+                CancelToken::never_ref(),
             )?;
         }
     }
@@ -1348,7 +1375,13 @@ fn repack_detail(
     if !opts.keep_unreachable {
         let keep_newer_than = opts.prune_older_than.map(offset_to_system_time);
         let prune_start = Instant::now();
-        unreachable_loose = prune_loose_unreachable_with(odb, &reachable, keep_newer_than, false)?;
+        unreachable_loose = prune_loose_unreachable_with(
+            odb,
+            &reachable,
+            keep_newer_than,
+            false,
+            CancelToken::never_ref(),
+        )?;
         unreachable_prune_ms = prune_start.elapsed().as_millis() as u64;
         unreachable_prune_ran = true;
     }
@@ -1547,11 +1580,11 @@ fn named_reachable_loose_objects(
             let obj = odb.read(&tree)?;
             for entry in TreeRefIter::with_oid_len(&obj.data, hash_len) {
                 let entry = entry?;
-                if FileMode::new(entry.mode).is_gitlink() || !pending.contains(&entry.oid) {
+                if entry.mode.is_gitlink() || !pending.contains(&entry.oid) {
                     continue;
                 }
                 let hash = pack_name_hash_child(name_hash, entry.name);
-                if entry.mode & S_IFMT == S_IFDIR {
+                if entry.mode.is_tree() {
                     trees.push((entry.oid, Some(hash)));
                 } else {
                     pending.remove(&entry.oid);
@@ -1655,7 +1688,13 @@ fn skipping_repack_would_retain_prunable_packed_objects(
 /// - [`RepositoryError::PreciousObjectsRepository`] (`operation: "prune"`) when
 ///   `extensions.preciousObjects` is set;
 /// - config parse failures, store failures and I/O errors.
-pub(crate) fn prune_loose_objects(repo: &Repository, opts: &PruneOptions) -> Result<PruneStats> {
+pub(crate) fn prune_loose_objects(
+    repo: &Repository,
+    opts: &PruneOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<PruneStats> {
+    poll_cancel(progress, cancel)?;
     let odb = repo.odb();
     let target = odb.prune_target()?;
     let cfg = repo.config().snapshot()?;
@@ -1674,15 +1713,18 @@ pub(crate) fn prune_loose_objects(repo: &Repository, opts: &PruneOptions) -> Res
     };
     let roots = collect_maintenance_object_roots(repo)?;
     let shallow = load_shallow_boundaries(repo.git_dir());
+    poll_cancel(progress, cancel)?;
     let mut stats = prune_loose_unreachable_with(
         odb,
         &LazyReachable::new(odb, &roots, &shallow),
         keep_newer_than,
         opts.dry_run,
+        cancel,
     )?;
     let (PruneTarget::Files, Some(objects_dir)) = (target, odb.files_objects_dir()) else {
         return Ok(stats);
     };
+    poll_cancel(progress, cancel)?;
     let temp =
         prune_stale_temporary_objects_with_cutoff(objects_dir, keep_newer_than, opts.dry_run)?;
     stats.pruned += temp.pruned;
@@ -1885,6 +1927,7 @@ fn gc_store_locked(
         &LazyReachable::new(odb, &roots, &shallow),
         keep_newer_than,
         dry_run,
+        cancel,
     )?;
     stats.prune_ran = !dry_run;
     stats.phase_timings.prune_ms = duration_ms(start.elapsed());
@@ -2090,6 +2133,7 @@ pub struct GcLockHolder {
 /// Outcome of [`Maintenance::try_lock`](crate::maintenance::Maintenance::try_lock).
 #[derive(Debug)]
 #[must_use]
+#[non_exhaustive]
 pub enum GcLockAttempt {
     /// This process now owns `gc.pid`.
     Acquired(GcLock),
@@ -2278,6 +2322,7 @@ fn gc_locked(
             plan,
             dry_run,
             opts.repack.threads,
+            cancel,
         )?);
         stats.phase_timings.drop_large_blobs_ms = duration_ms(start.elapsed());
     }
@@ -2313,6 +2358,8 @@ fn gc_locked(
         stats.commit_graph = Some(write_commit_graph(
             repo,
             &CommitGraphOptions::with_changed_paths(existing_commit_graph_has_changed_paths(repo)),
+            &mut crate::progress::NullProgress,
+            cancel,
         )?);
         stats.phase_timings.commit_graph_ms = duration_ms(start.elapsed());
     }
@@ -4157,15 +4204,19 @@ mod tests {
 
         let linked_path = dir.path().join("linked-wt");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked_path.clone(),
-                branch: Some(WorktreeBranch::Create("linked".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: true,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked_path.clone(),
+                    branch: Some(WorktreeBranch::Create("linked".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: true,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("linked worktree");
         let linked_git = repo
             .worktrees()

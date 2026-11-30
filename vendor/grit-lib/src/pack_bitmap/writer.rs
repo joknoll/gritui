@@ -91,6 +91,7 @@ impl HistorySamplePlan {
 
 /// Options controlling pack bitmap generation (caller-supplied; not read from the environment).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PackBitmapWriteOptions {
     /// Write `BITMAP_OPT_FULL_DAG` (required for Git-compatible readers).
     pub full_dag: bool,
@@ -119,6 +120,56 @@ impl Default for PackBitmapWriteOptions {
             verify_reachability_closure: true,
             reachability_roots: None,
         }
+    }
+}
+
+impl PackBitmapWriteOptions {
+    /// Sets [`full_dag`](Self::full_dag).
+    #[must_use]
+    pub const fn with_full_dag(mut self, full_dag: bool) -> Self {
+        self.full_dag = full_dag;
+        self
+    }
+
+    /// Sets [`hash_cache`](Self::hash_cache).
+    #[must_use]
+    pub const fn with_hash_cache(mut self, hash_cache: bool) -> Self {
+        self.hash_cache = hash_cache;
+        self
+    }
+
+    /// Sets [`lookup_table`](Self::lookup_table).
+    #[must_use]
+    pub const fn with_lookup_table(mut self, lookup_table: bool) -> Self {
+        self.lookup_table = lookup_table;
+        self
+    }
+
+    /// Sets [`prefer_bitmap_tips`](Self::prefer_bitmap_tips).
+    #[must_use]
+    pub fn with_prefer_bitmap_tips(mut self, prefer_bitmap_tips: Vec<String>) -> Self {
+        self.prefer_bitmap_tips = prefer_bitmap_tips;
+        self
+    }
+
+    /// Sets [`verify_reachability_closure`](Self::verify_reachability_closure).
+    #[must_use]
+    pub const fn with_verify_reachability_closure(
+        mut self,
+        verify_reachability_closure: bool,
+    ) -> Self {
+        self.verify_reachability_closure = verify_reachability_closure;
+        self
+    }
+
+    /// Sets [`reachability_roots`](Self::reachability_roots).
+    #[must_use]
+    pub fn with_reachability_roots(
+        mut self,
+        reachability_roots: Option<Vec<crate::objects::ObjectId>>,
+    ) -> Self {
+        self.reachability_roots = reachability_roots;
+        self
     }
 }
 
@@ -173,7 +224,7 @@ impl PackBitmapWriteError {
 }
 
 /// Writes `.bitmap` sidecars for multi-pack-index files (MIDX checksum in header).
-pub struct MidxBitmapWriter;
+pub(crate) struct MidxBitmapWriter;
 
 impl MidxBitmapWriter {
     /// Write a reachability bitmap for a MIDX layer that was just serialized to `midx_bytes`.
@@ -190,39 +241,6 @@ impl MidxBitmapWriter {
                 PackBitmapWriteError::Object {
                     detail: e.to_string(),
                 }
-            })?;
-        write_bitmap_for_order(repo, &order, midx_checksum, bitmap_path, options)
-    }
-
-    /// Write a reachability bitmap for the tip MIDX under `pack_dir`.
-    ///
-    /// The bitmap header checksum must match the MIDX file checksum (`midx_checksum`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PackBitmapWriteError::NotClosed`] when objects reachable from ref
-    /// tips are missing from the MIDX pseudo-pack order.
-    pub fn write(
-        repo: &Repository,
-        _pack_dir: &Path,
-        midx_checksum: &[u8],
-        bitmap_path: &Path,
-        options: &PackBitmapWriteOptions,
-        _now: SystemTime,
-    ) -> Result<PathBuf, PackBitmapWriteError> {
-        if !repo.odb().uses_files_primary() {
-            return Err(PackBitmapWriteError::NotFilesBacked);
-        }
-        let objects_dir = repo
-            .odb()
-            .files_objects_dir()
-            .ok_or(PackBitmapWriteError::NotFilesBacked)?;
-        let order = BitmapOrder::load_midx(objects_dir)
-            .map_err(|e| PackBitmapWriteError::Object {
-                detail: e.to_string(),
-            })?
-            .ok_or_else(|| PackBitmapWriteError::InvalidPackPath {
-                path: "no MIDX loaded".into(),
             })?;
         write_bitmap_for_order(repo, &order, midx_checksum, bitmap_path, options)
     }
@@ -704,15 +722,13 @@ enum TreeChild {
 }
 
 impl TreeChild {
-    const TYPE_MASK: u32 = 0o170000;
-    const TREE: u32 = 0o040000;
-    const GITLINK: u32 = 0o160000;
-
-    fn from_mode(mode: u32) -> Self {
-        match mode & Self::TYPE_MASK {
-            Self::TREE => Self::Tree,
-            Self::GITLINK => Self::Gitlink,
-            _ => Self::Blob,
+    fn from_mode(mode: crate::objects::FileMode) -> Self {
+        if mode.is_tree() {
+            Self::Tree
+        } else if mode.is_gitlink() {
+            Self::Gitlink
+        } else {
+            Self::Blob
         }
     }
 }
@@ -1189,6 +1205,7 @@ fn write_lookup_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objects::FileMode;
 
     #[test]
     fn history_sample_plan_increases_stride_with_rank() {
@@ -1200,9 +1217,10 @@ mod tests {
 
     #[test]
     fn tree_child_kind_comes_from_mode_bits() {
-        assert_eq!(TreeChild::from_mode(0o040000), TreeChild::Tree);
-        assert_eq!(TreeChild::from_mode(0o160000), TreeChild::Gitlink);
+        assert_eq!(TreeChild::from_mode(FileMode::TREE), TreeChild::Tree);
+        assert_eq!(TreeChild::from_mode(FileMode::GITLINK), TreeChild::Gitlink);
         for mode in [0o100644, 0o100755, 0o120000, 0o100664] {
+            let mode = FileMode::new(mode);
             assert_eq!(TreeChild::from_mode(mode), TreeChild::Blob, "{mode:o}");
         }
     }

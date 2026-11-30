@@ -21,19 +21,21 @@ use crate::error::{Error, Result};
 use crate::hash::HashingWriter;
 use crate::objects::{
     empty_object_id_hash_set, oid_hash_map, oid_hash_set, oid_hash_set_from, parse_commit,
-    parse_tag, HashAlgo, ObjectId, ObjectInfo, ObjectKind, OidHashMap, OidHashSet, TreeRefIter,
+    parse_tag, FileMode, HashAlgo, ObjectId, ObjectInfo, ObjectKind, OidHashMap, OidHashSet,
+    TreeRefIter,
 };
 use crate::odb::Odb;
 use crate::pack_object_select::{
     append_included_tags, HaveBoundary, NameTrees, PackObjectSelection, TagCandidate,
 };
 use crate::parallel::{try_par_map_force, ParallelHashError};
-use crate::progress::CancelSignal;
+use crate::progress::{CancelSignal, CancelToken};
 use crate::repo::Repository;
 use crate::rev_list::ObjectFilter;
 
 /// Options controlling pack-objects output (also used by [`build_pack`]).
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct PackBuildOptions {
     /// Build a thin pack: allow deltas whose base is reachable from the `haves`
     /// but **not** emitted in the pack (`REF_DELTA` against a peer-held base).
@@ -189,10 +191,81 @@ impl PackBuildOptions {
             ..Default::default()
         }
     }
+
+    /// Sets [`thin`](Self::thin).
+    #[must_use]
+    pub const fn with_thin(mut self, thin: bool) -> Self {
+        self.thin = thin;
+        self
+    }
+
+    /// Sets [`delta`](Self::delta).
+    #[must_use]
+    pub const fn with_delta(mut self, delta: bool) -> Self {
+        self.delta = delta;
+        self
+    }
+
+    /// Sets [`window`](Self::window).
+    #[must_use]
+    pub const fn with_window(mut self, window: usize) -> Self {
+        self.window = window;
+        self
+    }
+
+    /// Sets [`max_depth`](Self::max_depth).
+    #[must_use]
+    pub const fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    /// Sets [`use_ofs_delta`](Self::use_ofs_delta).
+    #[must_use]
+    pub const fn with_use_ofs_delta(mut self, use_ofs_delta: bool) -> Self {
+        self.use_ofs_delta = use_ofs_delta;
+        self
+    }
+
+    /// Sets [`respect_islands`](Self::respect_islands).
+    #[must_use]
+    pub const fn with_respect_islands(mut self, respect_islands: bool) -> Self {
+        self.respect_islands = respect_islands;
+        self
+    }
+
+    /// Sets [`reuse_deltas`](Self::reuse_deltas).
+    #[must_use]
+    pub const fn with_reuse_deltas(mut self, reuse_deltas: bool) -> Self {
+        self.reuse_deltas = reuse_deltas;
+        self
+    }
+
+    /// Sets [`reuse_objects`](Self::reuse_objects).
+    #[must_use]
+    pub const fn with_reuse_objects(mut self, reuse_objects: bool) -> Self {
+        self.reuse_objects = reuse_objects;
+        self
+    }
+
+    /// Sets [`use_bitmaps`](Self::use_bitmaps).
+    #[must_use]
+    pub const fn with_use_bitmaps(mut self, use_bitmaps: bool) -> Self {
+        self.use_bitmaps = use_bitmaps;
+        self
+    }
+
+    /// Sets [`window_memory`](Self::window_memory).
+    #[must_use]
+    pub const fn with_window_memory(mut self, window_memory: Option<u64>) -> Self {
+        self.window_memory = window_memory;
+        self
+    }
 }
 
 /// Extended options for [`PackObjects`].
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct PackObjectsOptions {
     /// Core pack-objects behaviour flags.
     pub build: PackBuildOptions,
@@ -200,6 +273,29 @@ pub struct PackObjectsOptions {
     pub search_threads: Option<usize>,
     /// Override parallel pack-write workers (`None` = resolve [`crate::parallel::ParallelOp::PackWrite`] / `pack.threads` from the repo config attached to the [`Odb`]).
     pub write_threads: Option<usize>,
+}
+
+impl PackObjectsOptions {
+    /// Sets [`build`](Self::build).
+    #[must_use]
+    pub const fn with_build(mut self, build: PackBuildOptions) -> Self {
+        self.build = build;
+        self
+    }
+
+    /// Sets [`search_threads`](Self::search_threads).
+    #[must_use]
+    pub const fn with_search_threads(mut self, search_threads: Option<usize>) -> Self {
+        self.search_threads = search_threads;
+        self
+    }
+
+    /// Sets [`write_threads`](Self::write_threads).
+    #[must_use]
+    pub const fn with_write_threads(mut self, write_threads: Option<usize>) -> Self {
+        self.write_threads = write_threads;
+        self
+    }
 }
 
 impl From<PackBuildOptions> for PackObjectsOptions {
@@ -213,7 +309,9 @@ impl From<PackBuildOptions> for PackObjectsOptions {
 }
 
 /// Counters reported after a successful pack write.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PackStats {
     /// Number of objects in the pack header.
     pub object_count: u32,
@@ -368,19 +466,25 @@ impl<'a> PackObjects<'a> {
 
     /// Write a PACK v2 stream to `w` and return statistics.
     ///
+    /// Enumeration, compression and writing report through `progress`; `cancel` is polled
+    /// while objects are enumerated and before the pack is written. A build cancelled once
+    /// writing started leaves an incomplete pack in `w`.
+    ///
     /// # Errors
     ///
-    /// Missing wants, corrupt objects, or I/O failures while writing.
+    /// Missing wants, corrupt objects, I/O failures while writing, and [`Error::Cancelled`]
+    /// when `cancel` fires.
     pub fn write_to(
         self,
         w: &mut dyn Write,
         progress: &mut dyn crate::progress::ProgressSink,
+        cancel: &CancelToken,
     ) -> Result<PackStats> {
-        self.write_to_with_cancel(w, progress, &CancelSignal::never())
+        self.write_to_signal(w, progress, &CancelSignal::new(cancel))
     }
 
     /// [`Self::write_to`], stopping with [`Error::Cancelled`] once `stop` fires.
-    pub(crate) fn write_to_with_cancel(
+    pub(crate) fn write_to_signal(
         self,
         w: &mut dyn Write,
         progress: &mut dyn crate::progress::ProgressSink,
@@ -809,16 +913,19 @@ impl<'a> UploadPackStream<'a> {
     /// Write the pack for `repo` to `out`, reporting progress through `progress`.
     ///
     /// The whole build runs in the odb's pack read context, so planning and the pack-write
-    /// workers share one set of pack caches.
+    /// workers share one set of pack caches. `cancel` is polled while objects are
+    /// enumerated; once streaming starts the pack is written to the end.
     ///
     /// # Errors
     ///
-    /// Missing wants, corrupt objects, or I/O failures while writing to `out`.
+    /// Missing wants, corrupt objects, I/O failures while writing to `out`, and
+    /// [`Error::Cancelled`] when `cancel` fires.
     pub fn write(
         &self,
         repo: &Repository,
-        progress: &mut dyn crate::progress::ProgressSink,
         out: &mut dyn Write,
+        progress: &mut dyn crate::progress::ProgressSink,
+        cancel: &CancelToken,
     ) -> Result<PackStats> {
         let none = HashSet::new();
         write_upload_pack_stream_with_cancel(
@@ -832,7 +939,7 @@ impl<'a> UploadPackStream<'a> {
             &self.options,
             progress,
             out,
-            &CancelSignal::never(),
+            &CancelSignal::new(cancel),
         )
     }
 
@@ -1541,7 +1648,7 @@ pub(crate) fn write_pack_for_local_fetch(
         .haves(haves)
         .have_shallow_grafts(have_shallow)
         .source_shallow_grafts(source_shallow)
-        .write_to_with_cancel(w, &mut crate::progress::NullProgress, stop)
+        .write_to_signal(w, &mut crate::progress::NullProgress, stop)
 }
 
 fn collect_reachable_excluding(
@@ -1600,7 +1707,7 @@ fn collect_reachable_excluding(
                     let entry = entry?;
                     // Skip submodule (gitlink) entries: the commit they name
                     // lives in another object store and is not part of this pack.
-                    if entry.mode == 0o160000 {
+                    if entry.mode == FileMode::GITLINK {
                         continue;
                     }
                     enqueue(entry.oid, &mut queue, &mut visited, &mut ordered);
@@ -1716,7 +1823,7 @@ pub(crate) fn write_whole_pack_object_to_odb(
             )?;
             Ok(())
         })?
-        .ok_or_else(|| Error::Object(ObjectError::NotFound { name: oid.to_hex() }))?;
+        .ok_or_else(|| Error::Object(ObjectError::NotFound { oid }))?;
         return Ok(counter.n);
     }
     let obj = odb.read(&oid)?;
@@ -2595,7 +2702,7 @@ pub(crate) mod tests {
                 let entries: Vec<TreeEntry> = entries
                     .iter()
                     .map(|&(name, oid)| TreeEntry {
-                        mode: 0o100644,
+                        mode: crate::objects::FileMode::REGULAR,
                         name: name.as_bytes().to_vec(),
                         oid,
                     })

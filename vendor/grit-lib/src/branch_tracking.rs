@@ -302,6 +302,9 @@ pub(crate) fn upstream_ref_for_merge(
 
 /// Where a `ComparisonBase` came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum BaseSource {
     /// The branch's configured upstream (`branch.<name>.remote` / `branch.<name>.merge`).
     Upstream,
@@ -317,6 +320,8 @@ pub enum BaseSource {
 
 /// A resolved branch that another branch is measured against.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct ComparisonBase {
     /// Short display name: the full ref abbreviated (`origin/main`) for an upstream, or the
     /// candidate as configured or listed in [`DEFAULT_TARGET_CANDIDATES`] for a target.
@@ -338,6 +343,7 @@ pub struct TargetSpec(pub String);
 
 /// Options for `compare_with_target`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TargetComparisonOptions {
     /// When set, compare against this ref or revision instead of discovering a target branch.
     pub target: Option<TargetSpec>,
@@ -347,8 +353,47 @@ pub struct TargetComparisonOptions {
     pub include_behind: bool,
 }
 
+impl TargetComparisonOptions {
+    /// Creates a [`TargetComparisonOptions`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `list_limit`: maximum number of newest ahead commit oids to retain.
+    #[must_use]
+    pub fn new(list_limit: usize) -> Self {
+        Self {
+            list_limit,
+            target: None,
+            include_behind: false,
+        }
+    }
+
+    /// Sets [`target`](Self::target).
+    #[must_use]
+    pub fn with_target(mut self, target: Option<TargetSpec>) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets [`list_limit`](Self::list_limit).
+    #[must_use]
+    pub const fn with_list_limit(mut self, list_limit: usize) -> Self {
+        self.list_limit = list_limit;
+        self
+    }
+
+    /// Sets [`include_behind`](Self::include_behind).
+    #[must_use]
+    pub const fn with_include_behind(mut self, include_behind: bool) -> Self {
+        self.include_behind = include_behind;
+        self
+    }
+}
+
 /// Ahead-of-target view of the current branch (`grit shortlog` / `grit ahead`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct TargetComparison {
     /// Current branch short name.
     pub branch: String,
@@ -741,6 +786,7 @@ pub(crate) fn comparison_base(
 
 /// Options for [`BranchStanding::compute`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StandingOptions {
     /// Maximum number of newest ahead commits to retain on each [`TrackedComparison`].
     pub newest_ahead_limit: usize,
@@ -749,8 +795,40 @@ pub struct StandingOptions {
     pub counts: bool,
 }
 
+impl StandingOptions {
+    /// Creates options that keep up to `newest_ahead_limit` newest ahead commits and compute
+    /// ahead/behind counts ([`counts`](Self::counts) is `true`).
+    ///
+    /// # Parameters
+    ///
+    /// - `newest_ahead_limit`: maximum number of newest ahead commits to retain on each
+    ///   [`TrackedComparison`].
+    #[must_use]
+    pub const fn new(newest_ahead_limit: usize) -> Self {
+        Self {
+            newest_ahead_limit,
+            counts: true,
+        }
+    }
+
+    /// Sets [`newest_ahead_limit`](Self::newest_ahead_limit).
+    #[must_use]
+    pub const fn with_newest_ahead_limit(mut self, newest_ahead_limit: usize) -> Self {
+        self.newest_ahead_limit = newest_ahead_limit;
+        self
+    }
+
+    /// Sets [`counts`](Self::counts).
+    #[must_use]
+    pub const fn with_counts(mut self, counts: bool) -> Self {
+        self.counts = counts;
+        self
+    }
+}
+
 /// Symmetric comparison of the current branch tip against one tracked ref (target or upstream).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrackedComparison {
     /// Short display name (`origin/main`, `main`, …).
     pub name: String,
@@ -768,6 +846,7 @@ pub struct TrackedComparison {
 
 /// How the status header summarizes branch vs target/upstream (before merge/rebase overrides).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StandingHeader {
     /// On a branch that has no commits yet.
     Unborn,
@@ -785,6 +864,7 @@ pub enum StandingHeader {
 
 /// Target and upstream standing for the current HEAD (status header / JSON).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BranchStanding {
     /// Current branch short name, or `None` when HEAD is detached or invalid.
     pub branch: Option<String>,
@@ -798,6 +878,7 @@ pub struct BranchStanding {
 
 /// Status header after branch standing and in-progress operation overrides.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusHeader {
     /// Normal branch vs target/upstream summary.
     Branch(StandingHeader),
@@ -860,7 +941,7 @@ impl StatusHeader {
 
     /// Ref name for a `grit pull` hint: upstream when configured, otherwise target.
     ///
-    /// Prefer [`status_integration_hint`] for status footers; pull is not always the right action.
+    /// Prefer `status_integration_hint` for status footers; pull is not always the right action.
     #[must_use]
     pub fn pull_integration_ref(standing: &BranchStanding) -> Option<&str> {
         if let Some(up) = &standing.upstream {
@@ -881,6 +962,7 @@ impl StatusHeader {
 
 /// Whether status should suggest `grit pull` or `grit merge` to catch up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusIntegrationAction {
     /// Integrate via configured upstream (`grit pull`).
     Pull,
@@ -890,6 +972,7 @@ pub enum StatusIntegrationAction {
 
 /// Footer hint for integrating commits the branch is behind.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StatusIntegrationHint {
     /// Suggested command kind.
     pub action: StatusIntegrationAction,
@@ -1250,6 +1333,7 @@ impl TargetTipLists {
 
 /// Symmetric comparison of a branch tip with a base commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TipComparison {
     /// Commits reachable from the tip but not from the base (full count).
     pub ahead: usize,

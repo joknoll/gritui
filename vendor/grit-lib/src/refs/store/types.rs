@@ -24,6 +24,7 @@ impl RawRef {
 
 /// One ref returned from iteration, optionally with a peeled object id.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RefEntry {
     /// Full ref name.
     pub name: RefName,
@@ -32,6 +33,25 @@ pub struct RefEntry {
     /// Peeled tip when `value` is symbolic and resolves, or when a direct ref's
     /// `packed-refs` record includes a `^` peel line.
     pub peeled: Option<ObjectId>,
+}
+
+impl RefEntry {
+    /// Build an iteration entry with no peeled object id, for example from a custom [`RefStore`](crate::refs::store::RefStore).
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: the full ref name.
+    /// - `value`: the direct or symbolic value.
+    #[must_use]
+    pub fn new(name: RefName, value: RawRef) -> Self {
+        Self {
+            name,
+            value,
+            peeled: None,
+        }
+    }
 }
 
 /// Compare-and-swap expectation for a single ref update.
@@ -52,6 +72,7 @@ pub enum Expected {
 
 /// Metadata appended to a ref update for the reflog.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReflogUpdate {
     /// Author/committer identity (name and email); timestamp is taken from [`Self::time`].
     pub identity: String,
@@ -79,11 +100,71 @@ impl ReflogUpdate {
             new_oid: None,
         }
     }
+
+    /// Creates a [`ReflogUpdate`] from its required fields.
+    ///
+    /// The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `identity`: author/committer identity (name and email); timestamp is taken from [`Self::time`].
+    /// - `message`: reflog message (may be empty).
+    /// - `time`: timestamp recorded in the reflog line.
+    #[must_use]
+    pub fn new(
+        identity: impl Into<String>,
+        message: impl Into<String>,
+        time: time::OffsetDateTime,
+    ) -> Self {
+        Self {
+            identity: identity.into(),
+            message: message.into(),
+            time,
+            old_oid: None,
+            new_oid: None,
+        }
+    }
+
+    /// Sets [`identity`](Self::identity).
+    #[must_use]
+    pub fn with_identity(mut self, identity: String) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: String) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`time`](Self::time).
+    #[must_use]
+    pub fn with_time(mut self, time: time::OffsetDateTime) -> Self {
+        self.time = time;
+        self
+    }
+
+    /// Sets [`old_oid`](Self::old_oid).
+    #[must_use]
+    pub const fn with_old_oid(mut self, old_oid: Option<crate::objects::ObjectId>) -> Self {
+        self.old_oid = old_oid;
+        self
+    }
+
+    /// Sets [`new_oid`](Self::new_oid).
+    #[must_use]
+    pub const fn with_new_oid(mut self, new_oid: Option<crate::objects::ObjectId>) -> Self {
+        self.new_oid = new_oid;
+        self
+    }
 }
 
 /// Per-update flags (Git `REF_NO_DEREF` / `REF_LOG_ONLY` / `REF_SKIP_OID_VERIFICATION`
 /// semantics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct RefUpdateFlags {
     /// Do not dereference symbolic refs when computing reflog old/new oids.
     pub no_deref: bool,
@@ -98,8 +179,32 @@ pub struct RefUpdateFlags {
     pub skip_oid_verification: bool,
 }
 
+impl RefUpdateFlags {
+    /// Sets [`no_deref`](Self::no_deref).
+    #[must_use]
+    pub const fn with_no_deref(mut self, no_deref: bool) -> Self {
+        self.no_deref = no_deref;
+        self
+    }
+
+    /// Sets [`log_only`](Self::log_only).
+    #[must_use]
+    pub const fn with_log_only(mut self, log_only: bool) -> Self {
+        self.log_only = log_only;
+        self
+    }
+
+    /// Sets [`skip_oid_verification`](Self::skip_oid_verification).
+    #[must_use]
+    pub const fn with_skip_oid_verification(mut self, skip_oid_verification: bool) -> Self {
+        self.skip_oid_verification = skip_oid_verification;
+        self
+    }
+}
+
 /// Rename a loose ref when only letter case changes (case-insensitive filesystems).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RefCaseOnlyRename {
     /// Full ref name before rename (for example `refs/heads/topic`).
     pub from: RefName,
@@ -107,8 +212,36 @@ pub struct RefCaseOnlyRename {
     pub to: RefName,
 }
 
+impl RefCaseOnlyRename {
+    /// Creates a [`RefCaseOnlyRename`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `from`: full ref name before rename (for example `refs/heads/topic`).
+    /// - `to`: full ref name after rename (for example `refs/heads/Topic`).
+    #[must_use]
+    pub fn new(from: RefName, to: RefName) -> Self {
+        Self { from, to }
+    }
+
+    /// Sets [`from`](Self::from).
+    #[must_use]
+    pub fn with_from(mut self, from: RefName) -> Self {
+        self.from = from;
+        self
+    }
+
+    /// Sets [`to`](Self::to).
+    #[must_use]
+    pub fn with_to(mut self, to: RefName) -> Self {
+        self.to = to;
+        self
+    }
+}
+
 /// Move a branch reflog to a new ref name and append one entry (branch rename).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RefReflogRename {
     /// Full ref name whose reflog is moved (for example `refs/heads/topic`).
     pub from: RefName,
@@ -118,8 +251,46 @@ pub struct RefReflogRename {
     pub append: ReflogUpdate,
 }
 
+impl RefReflogRename {
+    /// Creates a [`RefReflogRename`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `from`: full ref name whose reflog is moved (for example `refs/heads/topic`).
+    /// - `to`: destination ref name (for example `refs/heads/new`).
+    /// - `append`: rename entry appended as the newest reflog line on `to`.
+    #[must_use]
+    pub fn new(from: RefName, to: RefName, append: ReflogUpdate) -> Self {
+        Self { from, to, append }
+    }
+
+    /// Sets [`from`](Self::from).
+    #[must_use]
+    pub fn with_from(mut self, from: RefName) -> Self {
+        self.from = from;
+        self
+    }
+
+    /// Sets [`to`](Self::to).
+    #[must_use]
+    pub fn with_to(mut self, to: RefName) -> Self {
+        self.to = to;
+        self
+    }
+
+    /// Sets [`append`](Self::append).
+    #[must_use]
+    pub fn with_append(mut self, append: ReflogUpdate) -> Self {
+        self.append = append;
+        self
+    }
+}
+
 /// One ref create, update, delete, or reflog-only touch in a transaction.
+///
+/// Build with [`RefUpdate::new`] and the `with_*` setters.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RefUpdate {
     /// Full ref name.
     pub name: RefName,
@@ -133,6 +304,61 @@ pub struct RefUpdate {
     pub reflog: Option<ReflogUpdate>,
     /// Update modifiers.
     pub flags: RefUpdateFlags,
+}
+
+impl RefUpdate {
+    /// An update that stores `new_value` at `name` (`None` deletes the ref), accepting any
+    /// current value, writing no reflog line and using default [`RefUpdateFlags`].
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: full ref name to update.
+    /// - `new_value`: value to store, or `None` to delete the ref.
+    #[must_use]
+    pub fn new(name: RefName, new_value: Option<RawRef>) -> Self {
+        Self {
+            name,
+            new_value,
+            expected: Expected::Any,
+            reflog: None,
+            flags: RefUpdateFlags::default(),
+        }
+    }
+
+    /// Sets [`name`](Self::name).
+    #[must_use]
+    pub fn with_name(mut self, name: RefName) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets [`new_value`](Self::new_value).
+    #[must_use]
+    pub fn with_new_value(mut self, new_value: Option<RawRef>) -> Self {
+        self.new_value = new_value;
+        self
+    }
+
+    /// Sets [`expected`](Self::expected).
+    #[must_use]
+    pub fn with_expected(mut self, expected: Expected) -> Self {
+        self.expected = expected;
+        self
+    }
+
+    /// Sets [`reflog`](Self::reflog).
+    #[must_use]
+    pub fn with_reflog(mut self, reflog: Option<ReflogUpdate>) -> Self {
+        self.reflog = reflog;
+        self
+    }
+
+    /// Sets [`flags`](Self::flags).
+    #[must_use]
+    pub fn with_flags(mut self, flags: RefUpdateFlags) -> Self {
+        self.flags = flags;
+        self
+    }
 }
 
 /// Which physical backend backs a [`super::RefStore`].

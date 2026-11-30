@@ -6,11 +6,10 @@ use std::{
 use grit_lib::{
     diff::{DiffEntry, DiffStatus},
     index::{
-        Index, IndexEntry, IndexLoadOptions, MODE_EXECUTABLE, MODE_GITLINK, MODE_REGULAR,
-        MODE_SYMLINK, MODE_TREE, SparseIndexLoad, sparse_checkout::SparseCheckout,
+        Index, IndexEntry, IndexLoadOptions, SparseIndexLoad, sparse_checkout::SparseCheckout,
     },
-    objects::{ObjectId, TreeEntry},
-    path_validate::{EntryMode, PathValidationKind, ProtectOptions, validate_path},
+    objects::{FileMode, ObjectId, TreeEntry},
+    path_validate::{PathValidationKind, ProtectOptions, validate_path},
     porcelain::status::StatusModel,
     repo_relpath::storage_bytes,
     state::HeadState,
@@ -43,7 +42,7 @@ enum Target {
 #[derive(PartialEq, Eq)]
 struct FileState {
     oid: ObjectId,
-    mode: u32,
+    mode: FileMode,
     intent_to_add: bool,
 }
 
@@ -153,7 +152,7 @@ impl FileEditTargets {
                 "reading file edit configuration",
             ))?;
         let protect = ProtectOptions::from_config(&config);
-        check_path(&path, MODE_REGULAR, protect)?;
+        check_path(&path, FileMode::REGULAR, protect)?;
 
         match action {
             FileIndexAction::Unstage => {
@@ -170,7 +169,7 @@ impl FileEditTargets {
                         .odb()
                         .tree_entry_at_path(&tree, &path)
                         .context(RepositoryError::Operation("looking up exact HEAD path"))?
-                        .filter(|entry| entry.mode != MODE_TREE),
+                        .filter(|entry| entry.mode != FileMode::TREE),
                     None if head.is_unborn() => None,
                     None => return Err(selection_changed("status did not record a HEAD tree")),
                 };
@@ -268,14 +267,9 @@ fn is_below(path: &[u8], dir: &[u8]) -> bool {
         .is_some_and(|tail| tail.starts_with(b"/"))
 }
 
-fn check_path(path: &[u8], mode: u32, protect: ProtectOptions) -> RepositoryResult<()> {
-    validate_path(
-        path,
-        EntryMode::new(mode),
-        protect,
-        PathValidationKind::Worktree,
-    )
-    .context(RepositoryError::Operation("validating exact index path"))
+fn check_path(path: &[u8], mode: FileMode, protect: ProtectOptions) -> RepositoryResult<()> {
+    validate_path(path, mode, protect, PathValidationKind::Worktree)
+        .context(RepositoryError::Operation("validating exact index path"))
 }
 
 fn from_head(
@@ -285,28 +279,12 @@ fn from_head(
 ) -> RepositoryResult<IndexEntry> {
     if !matches!(
         entry.mode,
-        MODE_REGULAR | MODE_EXECUTABLE | MODE_SYMLINK | MODE_GITLINK
+        FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
     ) {
         return Err(operation("cannot restore an unsupported HEAD file mode"));
     }
     // The worktree may hold different content: don't attach its cached stat data.
-    let mut restored = IndexEntry {
-        ctime_sec: 0,
-        ctime_nsec: 0,
-        mtime_sec: 0,
-        mtime_nsec: 0,
-        dev: 0,
-        ino: 0,
-        mode: entry.mode,
-        uid: 0,
-        gid: 0,
-        size: 0,
-        oid: entry.oid,
-        flags: u16::try_from(path.len()).unwrap_or(u16::MAX).min(0x0fff),
-        flags_extended: None,
-        path,
-        base_index_pos: 0,
-    };
+    let mut restored = IndexEntry::new(path, entry.oid, entry.mode);
     restored.set_skip_worktree(skip_worktree);
     Ok(restored)
 }

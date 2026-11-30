@@ -44,6 +44,7 @@ fn is_not_an_executable(err: &std::io::Error) -> bool {
 /// The library never writes hook output itself: it either hands the bytes back to the caller
 /// or lets the child write straight to this process's standard streams.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HookStdio {
     /// Pipe both streams and return them in [`HookResult`] and [`HookError::Failed`].
     ///
@@ -61,6 +62,7 @@ pub enum HookStdio {
 /// When several hooks run for one event (configured `hook.<name>.*` entries, then the hooks
 /// directory script), their output is appended in run order.
 #[derive(Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HookOutput {
     /// Everything the hooks wrote to stdout.
     pub stdout: Vec<u8>,
@@ -78,6 +80,17 @@ impl std::fmt::Debug for HookOutput {
 }
 
 impl HookOutput {
+    /// Build captured hook output.
+    ///
+    /// # Parameters
+    ///
+    /// - `stdout`: bytes the hooks wrote to stdout.
+    /// - `stderr`: bytes the hooks wrote to stderr.
+    #[must_use]
+    pub fn new(stdout: Vec<u8>, stderr: Vec<u8>) -> Self {
+        Self { stdout, stderr }
+    }
+
     /// Whether no output was captured on either stream.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -153,6 +166,7 @@ fn hook_command_env(git_dir: Option<&Path>, extra_env: &[(String, String)]) -> C
 
 /// Environment for commit-style hooks (`GIT_INDEX_FILE`, `GIT_EDITOR`, `GIT_PREFIX`, and extra pairs).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CommitHookEnv<'a> {
     /// Absolute or cwd-relative index path passed as `GIT_INDEX_FILE`.
     pub index_file: Option<&'a Path>,
@@ -162,6 +176,36 @@ pub struct CommitHookEnv<'a> {
     pub git_prefix: Option<&'a str>,
     /// Additional `KEY=value` pairs for the hook subprocess.
     pub extra_env: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> CommitHookEnv<'a> {
+    /// Sets [`index_file`](Self::index_file).
+    #[must_use]
+    pub const fn with_index_file(mut self, index_file: Option<&'a Path>) -> Self {
+        self.index_file = index_file;
+        self
+    }
+
+    /// Sets [`git_editor`](Self::git_editor).
+    #[must_use]
+    pub const fn with_git_editor(mut self, git_editor: Option<&'a str>) -> Self {
+        self.git_editor = git_editor;
+        self
+    }
+
+    /// Sets [`git_prefix`](Self::git_prefix).
+    #[must_use]
+    pub const fn with_git_prefix(mut self, git_prefix: Option<&'a str>) -> Self {
+        self.git_prefix = git_prefix;
+        self
+    }
+
+    /// Sets [`extra_env`](Self::extra_env).
+    #[must_use]
+    pub const fn with_extra_env(mut self, extra_env: &'a [(&'a str, &'a str)]) -> Self {
+        self.extra_env = extra_env;
+        self
+    }
 }
 
 fn absolute_index_path(index_file: &Path, cwd: &Path) -> PathBuf {
@@ -646,6 +690,7 @@ impl HookSpawnContext<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum HookName {
     /// `.git/hooks/pre-commit` or `hook.pre-commit.*`.
     PreCommit,
@@ -955,6 +1000,7 @@ impl HookResult {
 
 /// Options for [`run_hook_opts`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct RunHookOptions<'a> {
     /// Capture hook output or let hooks write to this process's stderr (see [`HookStdio`]).
     ///
@@ -973,6 +1019,57 @@ pub struct RunHookOptions<'a> {
     pub cwd: Option<&'a Path>,
     /// Commit-style env (`GIT_INDEX_FILE`, `GIT_PREFIX`, author exports, …) merged after `env_vars`.
     pub commit_env: Option<&'a CommitHookEnv<'a>>,
+}
+
+impl<'a> RunHookOptions<'a> {
+    /// Sets [`stdio`](Self::stdio).
+    #[must_use]
+    pub const fn with_stdio(mut self, stdio: HookStdio) -> Self {
+        self.stdio = stdio;
+        self
+    }
+
+    /// Sets [`stdout_to_stderr`](Self::stdout_to_stderr).
+    #[must_use]
+    pub const fn with_stdout_to_stderr(mut self, stdout_to_stderr: bool) -> Self {
+        self.stdout_to_stderr = stdout_to_stderr;
+        self
+    }
+
+    /// Sets [`path_to_stdin`](Self::path_to_stdin).
+    #[must_use]
+    pub const fn with_path_to_stdin(mut self, path_to_stdin: Option<&'a Path>) -> Self {
+        self.path_to_stdin = path_to_stdin;
+        self
+    }
+
+    /// Sets [`stdin_data`](Self::stdin_data).
+    #[must_use]
+    pub const fn with_stdin_data(mut self, stdin_data: Option<&'a [u8]>) -> Self {
+        self.stdin_data = stdin_data;
+        self
+    }
+
+    /// Sets [`env_vars`](Self::env_vars).
+    #[must_use]
+    pub const fn with_env_vars(mut self, env_vars: &'a [(&'a str, &'a str)]) -> Self {
+        self.env_vars = env_vars;
+        self
+    }
+
+    /// Sets [`cwd`](Self::cwd).
+    #[must_use]
+    pub const fn with_cwd(mut self, cwd: Option<&'a Path>) -> Self {
+        self.cwd = cwd;
+        self
+    }
+
+    /// Sets [`commit_env`](Self::commit_env).
+    #[must_use]
+    pub const fn with_commit_env(mut self, commit_env: Option<&'a CommitHookEnv<'a>>) -> Self {
+        self.commit_env = commit_env;
+        self
+    }
 }
 
 /// Run all hooks for `hook_name` in Git order; return first non-zero exit or success.
@@ -1514,6 +1611,7 @@ pub(crate) fn run_hook_in_git_dir_with_cancel(
 
 /// One ref update a push is about to make, as reported to the `pre-push` hook.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PrePushRef {
     /// Local source as named by the push (`refs/heads/main`, `HEAD`, …). `None` when the
     /// source was a bare object id, or for a deletion.
@@ -1545,6 +1643,57 @@ impl PrePushRef {
             self.remote_ref,
             hex(self.remote_oid)
         )
+    }
+
+    /// Creates a [`PrePushRef`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `local_ref`: local source as named by the push (`refs/heads/main`, `HEAD`, …).
+    /// - `local_oid`: object the remote ref will point at; `None` for a deletion.
+    /// - `remote_ref`: destination ref on the remote (`refs/heads/main`).
+    /// - `remote_oid`: current value of [`Self::remote_ref`] on the remote; `None` when it does not exist.
+    #[must_use]
+    pub fn new(
+        local_ref: Option<String>,
+        local_oid: Option<ObjectId>,
+        remote_ref: impl Into<String>,
+        remote_oid: Option<ObjectId>,
+    ) -> Self {
+        Self {
+            local_ref,
+            local_oid,
+            remote_ref: remote_ref.into(),
+            remote_oid,
+        }
+    }
+
+    /// Sets [`local_ref`](Self::local_ref).
+    #[must_use]
+    pub fn with_local_ref(mut self, local_ref: Option<String>) -> Self {
+        self.local_ref = local_ref;
+        self
+    }
+
+    /// Sets [`local_oid`](Self::local_oid).
+    #[must_use]
+    pub const fn with_local_oid(mut self, local_oid: Option<ObjectId>) -> Self {
+        self.local_oid = local_oid;
+        self
+    }
+
+    /// Sets [`remote_ref`](Self::remote_ref).
+    #[must_use]
+    pub fn with_remote_ref(mut self, remote_ref: String) -> Self {
+        self.remote_ref = remote_ref;
+        self
+    }
+
+    /// Sets [`remote_oid`](Self::remote_oid).
+    #[must_use]
+    pub const fn with_remote_oid(mut self, remote_oid: Option<ObjectId>) -> Self {
+        self.remote_oid = remote_oid;
+        self
     }
 }
 

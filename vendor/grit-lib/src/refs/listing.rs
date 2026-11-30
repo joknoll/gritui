@@ -6,7 +6,7 @@
 //! - **Local lists** (`query_refs`, `query_listings_from_pairs`): patterns follow
 //!   `git for-each-ref` / `git branch --list` on the **short** ref name (suffix after
 //!   `refs/heads/`, `refs/tags/`, etc.), and a trailing `/` selects a directory prefix.
-//! - **Remote advertisements** ([`pattern_matches_ls_remote_pattern`]): patterns follow
+//! - **Remote advertisements** (`pattern_matches_ls_remote_pattern`): patterns follow
 //!   `git ls-remote` tail-match rules on the **full** ref name (`main` matches
 //!   `refs/heads/main`; `refs/tags/v1*` also matches `refs/tags/v1^{}`).
 //!
@@ -16,10 +16,7 @@
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let dir = tempfile::tempdir()?;
 //! let (repo, _) = Repository::init(dir.path(), &InitOptions::default())?;
-//! let query = RefQuery {
-//!     namespaces: vec![RefNamespace::Heads],
-//!     ..RefQuery::default()
-//! };
+//! let query = RefQuery::default().with_namespaces(vec![RefNamespace::Heads]);
 //! let _branches = repo.references().query(&query, &RefQueryOptions::default())?;
 //! # Ok(())
 //! # }
@@ -41,6 +38,7 @@ use crate::wildmatch::{wildmatch, WM_CASEFOLD};
 
 /// Which ref namespace to include in a [`RefQuery`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RefNamespace {
     /// `refs/heads/*`
     Heads,
@@ -65,6 +63,7 @@ impl RefNamespace {
 
 /// Primary sort key for [`RefQuery`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SortKey {
     /// Full ref name (`refname`), byte order.
     #[default]
@@ -77,6 +76,7 @@ pub enum SortKey {
 
 /// Sort direction and key for ref listing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RefSort {
     /// Which field to sort by.
     pub key: SortKey,
@@ -93,8 +93,25 @@ impl Default for RefSort {
     }
 }
 
+impl RefSort {
+    /// Sets [`key`](Self::key).
+    #[must_use]
+    pub const fn with_key(mut self, key: SortKey) -> Self {
+        self.key = key;
+        self
+    }
+
+    /// Sets [`reverse`](Self::reverse).
+    #[must_use]
+    pub const fn with_reverse(mut self, reverse: bool) -> Self {
+        self.reverse = reverse;
+        self
+    }
+}
+
 /// Filters and ordering for a ref listing query.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct RefQuery {
     /// Namespaces to scan (union). When empty, defaults to [`RefNamespace::Heads`].
     pub namespaces: Vec<RefNamespace>,
@@ -116,8 +133,76 @@ pub struct RefQuery {
     pub points_at: Vec<ObjectId>,
 }
 
+impl RefQuery {
+    /// Sets [`namespaces`](Self::namespaces).
+    #[must_use]
+    pub fn with_namespaces(mut self, namespaces: Vec<RefNamespace>) -> Self {
+        self.namespaces = namespaces;
+        self
+    }
+
+    /// Sets [`patterns`](Self::patterns).
+    #[must_use]
+    pub fn with_patterns(mut self, patterns: Vec<String>) -> Self {
+        self.patterns = patterns;
+        self
+    }
+
+    /// Sets [`sort`](Self::sort).
+    #[must_use]
+    pub fn with_sort(mut self, sort: RefSort) -> Self {
+        self.sort = sort;
+        self
+    }
+
+    /// Sets [`limit`](Self::limit).
+    #[must_use]
+    pub fn with_limit(mut self, limit: Option<usize>) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Sets [`contains`](Self::contains).
+    #[must_use]
+    pub fn with_contains(mut self, contains: Vec<ObjectId>) -> Self {
+        self.contains = contains;
+        self
+    }
+
+    /// Sets [`no_contains`](Self::no_contains).
+    #[must_use]
+    pub fn with_no_contains(mut self, no_contains: Vec<ObjectId>) -> Self {
+        self.no_contains = no_contains;
+        self
+    }
+
+    /// Sets [`merged`](Self::merged).
+    #[must_use]
+    pub fn with_merged(mut self, merged: Vec<ObjectId>) -> Self {
+        self.merged = merged;
+        self
+    }
+
+    /// Sets [`no_merged`](Self::no_merged).
+    #[must_use]
+    pub fn with_no_merged(mut self, no_merged: Vec<ObjectId>) -> Self {
+        self.no_merged = no_merged;
+        self
+    }
+
+    /// Sets [`points_at`](Self::points_at).
+    #[must_use]
+    pub fn with_points_at(mut self, points_at: Vec<ObjectId>) -> Self {
+        self.points_at = points_at;
+        self
+    }
+}
+
 /// Class of ref for display and JSON (`head`, `remote`, `tag`, …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum RefKind {
     /// Local branch (`refs/heads/`).
     Head,
@@ -132,6 +217,8 @@ pub enum RefKind {
 /// One ref returned from [`References::query`](super::handle::References::query) or
 /// [`query_listings_from_pairs`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RefListing {
     /// Full ref name (for example `refs/tags/v1.0`).
     pub full_name: String,
@@ -147,11 +234,28 @@ pub struct RefListing {
 
 /// Extra inputs for pattern matching and version sort (explicit config, no env reads).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct RefQueryOptions {
     /// `versionsort.suffix` values in priority order (Git multi-valued config).
     pub versionsort_suffixes: Vec<String>,
     /// When true, patterns use [`WM_CASEFOLD`] like `core.ignorecase`.
     pub ignore_case: bool,
+}
+
+impl RefQueryOptions {
+    /// Sets [`versionsort_suffixes`](Self::versionsort_suffixes).
+    #[must_use]
+    pub fn with_versionsort_suffixes(mut self, versionsort_suffixes: Vec<String>) -> Self {
+        self.versionsort_suffixes = versionsort_suffixes;
+        self
+    }
+
+    /// Sets [`ignore_case`](Self::ignore_case).
+    #[must_use]
+    pub const fn with_ignore_case(mut self, ignore_case: bool) -> Self {
+        self.ignore_case = ignore_case;
+        self
+    }
 }
 
 type QueryResult<T> = crate::error::Result<T>;
@@ -192,7 +296,7 @@ pub fn short_name_in_namespace(full_name: &str, namespace: &RefNamespace) -> Str
 
 /// Whether `full_ref_name` matches `pattern` using `git ls-remote` tail-match rules.
 #[must_use]
-pub fn pattern_matches_ls_remote_pattern(full_ref_name: &str, pattern: &str) -> bool {
+pub(crate) fn pattern_matches_ls_remote_pattern(full_ref_name: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
@@ -206,7 +310,7 @@ pub fn pattern_matches_ls_remote_pattern(full_ref_name: &str, pattern: &str) -> 
 /// An empty `patterns` slice means no pattern filter (all ref names pass). An explicit
 /// empty-string pattern (`patterns == [""]`) matches nothing, like `git ls-remote`.
 #[must_use]
-pub fn patterns_match_ls_remote(full_ref_name: &str, patterns: &[String]) -> bool {
+pub(crate) fn patterns_match_ls_remote(full_ref_name: &str, patterns: &[String]) -> bool {
     if patterns.is_empty() {
         return true;
     }

@@ -50,6 +50,7 @@ use crate::index::Index;
 use crate::init_filesystem::{apply_init_filesystem_config, InitFilesystemConfigOptions};
 use crate::objects::{parse_commit, CommitData, HashAlgo, ObjectId, ObjectKind};
 use crate::odb::Odb;
+use crate::progress::{CancelToken, NullProgress};
 use crate::refs::store::{RefName, RefNameRef};
 use crate::repo_caches::RepoCaches;
 use crate::rev_parse::is_inside_work_tree;
@@ -89,6 +90,7 @@ fn read_sparse_checkout_patterns(git_dir: &Path) -> Vec<String> {
 
 /// Provenance flags recorded when a repository is discovered or opened explicitly.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiscoveryInfo {
     /// Opened via `GIT_DIR` or an explicit git directory (not upward discovery).
     pub explicit_git_dir: bool,
@@ -102,6 +104,7 @@ pub struct DiscoveryInfo {
 
 /// Result of [`Repository::init`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InitOutcome {
     /// `true` when an existing repository was reinitialized in place.
     pub reinitialized: bool,
@@ -1125,6 +1128,9 @@ impl Repository {
 
     /// Snapshot-checkout operations for this repository: making and projecting snapshots
     /// on a server, and refreshing and checking in from a checkout.
+    ///
+    /// Only with the `unstable-hosting` feature, which is outside the semver promise.
+    #[cfg(feature = "unstable-hosting")]
     #[must_use]
     pub fn snapshot_checkouts(&self) -> crate::repo_handles::RepositorySnapshotCheckouts<'_> {
         crate::repo_handles::RepositorySnapshotCheckouts::new(self)
@@ -1252,7 +1258,12 @@ impl Repository {
         let mut out = Vec::new();
         for spec in specs {
             let commits = if crate::rev_parse::is_top_level_range(spec) {
-                walk.commits(&[spec], &walk_options)?
+                walk.commits(
+                    &[spec],
+                    &walk_options,
+                    &mut NullProgress,
+                    CancelToken::never_ref(),
+                )?
             } else {
                 vec![crate::rev_parse::resolve_revision_without_index_dwim(
                     self, spec,
@@ -2914,7 +2925,7 @@ pub fn worktree_config_enabled(git_directory: &Path) -> bool {
 }
 
 /// Like [`worktree_config_enabled`] when `config` body is already in memory.
-pub fn worktree_config_enabled_for_text(content: Option<&str>) -> bool {
+pub(crate) fn worktree_config_enabled_for_text(content: Option<&str>) -> bool {
     let Some(content) = content else {
         return false;
     };
@@ -3031,7 +3042,7 @@ pub fn early_config_ignore_repo_reason(git_directory: &Path) -> Option<String> {
 }
 
 /// Like [`early_config_ignore_repo_reason`] when `config` body is already in memory.
-pub fn early_config_ignore_repo_reason_for_text(content: Option<&str>) -> Option<String> {
+pub(crate) fn early_config_ignore_repo_reason_for_text(content: Option<&str>) -> Option<String> {
     const GIT_REPO_VERSION_READ: u32 = 1;
     let content = content?;
     let mut version = 0u32;
@@ -4669,7 +4680,7 @@ pub fn validate_repo_config(config_text: &str) -> std::result::Result<(), Config
 
 /// Per-repository caches shared across open handles.
 pub mod caches {
-    pub use crate::repo_caches::*;
+    pub use crate::repo_caches::RepoCaches;
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -5,18 +5,17 @@ use crate::diff::{
 };
 use crate::error::{Error, ErrorSummary, PathOutsideRepoError, Result};
 use crate::git_path::CanonicalizeExt;
-use crate::index::{index_file_mtime, Index, IndexEntry, MODE_GITLINK, MODE_TREE};
+use crate::index::{index_file_mtime, Index, IndexEntry};
+use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::path_icase::{paths_equal, worktree_filesystem_case_insensitive};
-use crate::path_validate::{validate_path, EntryMode, PathValidationKind, ProtectOptions};
+use crate::path_validate::{validate_path, PathValidationKind, ProtectOptions};
 use crate::pathspec::{
     is_plain_literal_pathspec, literal_spec_for_lookup, matches_pathspec_list_with_context,
     pathspec_is_exclude, PathspecMatchContext,
 };
 use crate::porcelain::checkout::remove_empty_parent_dirs_batch;
-use crate::porcelain::pathspec_match::{
-    index_stage0_path_modes, RepositoryPathspecFilter, REGULAR_FILE_MODE,
-};
+use crate::porcelain::pathspec_match::{index_stage0_path_modes, RepositoryPathspecFilter};
 use crate::progress::{poll_cancel, CancelToken, NullProgress};
 use crate::repo::{Repository, RepositoryError};
 use crate::worktree::WorktreeError;
@@ -27,6 +26,7 @@ use std::sync::{Arc, Mutex};
 
 /// Options for [`remove_paths`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct RemoveOptions {
     /// Resolved pathspec patterns (repository-relative).
     pub pathspecs: Vec<String>,
@@ -57,10 +57,61 @@ impl RemoveOptions {
         self.recursive = infer_remove_recursive(repo, &self.pathspec_sources, &self.pathspecs)?;
         Ok(())
     }
+
+    /// Sets [`pathspecs`](Self::pathspecs).
+    #[must_use]
+    pub fn with_pathspecs(mut self, pathspecs: Vec<String>) -> Self {
+        self.pathspecs = pathspecs;
+        self
+    }
+
+    /// Sets [`pathspec_sources`](Self::pathspec_sources).
+    #[must_use]
+    pub fn with_pathspec_sources(mut self, pathspec_sources: Vec<String>) -> Self {
+        self.pathspec_sources = pathspec_sources;
+        self
+    }
+
+    /// Sets [`cached`](Self::cached).
+    #[must_use]
+    pub const fn with_cached(mut self, cached: bool) -> Self {
+        self.cached = cached;
+        self
+    }
+
+    /// Sets [`force`](Self::force).
+    #[must_use]
+    pub const fn with_force(mut self, force: bool) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Sets [`recursive`](Self::recursive).
+    #[must_use]
+    pub const fn with_recursive(mut self, recursive: bool) -> Self {
+        self.recursive = recursive;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Sets [`ignore_unmatch`](Self::ignore_unmatch).
+    #[must_use]
+    pub const fn with_ignore_unmatch(mut self, ignore_unmatch: bool) -> Self {
+        self.ignore_unmatch = ignore_unmatch;
+        self
+    }
 }
 
 /// Result of [`remove_paths`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RemoveOutcome {
     /// Repository-relative paths removed from the index (and usually the work tree).
     pub removed: Vec<String>,
@@ -68,6 +119,7 @@ pub struct RemoveOutcome {
 
 /// Why [`remove_paths`] refused to remove a path without [`RemoveOptions::force`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RemoveBlockReason {
     /// The index entry differs from `HEAD` (or there is no `HEAD` commit yet) while the work
     /// tree file matches the index. Deleting the file would lose the staged content;
@@ -122,11 +174,28 @@ impl std::fmt::Display for RemoveBlockReason {
 
 /// A path [`remove_paths`] refused to remove, carried by [`crate::worktree::WorktreeError::RemoveBlocked`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlockedRemoval {
     /// Repository-relative path that was not removed.
     pub path: String,
     /// Why removing it would lose content.
     pub reason: RemoveBlockReason,
+}
+
+impl BlockedRemoval {
+    /// Build a refused-removal record.
+    ///
+    /// # Parameters
+    ///
+    /// - `path`: repository-relative path that was not removed.
+    /// - `reason`: why removing it would lose content.
+    #[must_use]
+    pub fn new(path: impl Into<String>, reason: RemoveBlockReason) -> Self {
+        Self {
+            path: path.into(),
+            reason,
+        }
+    }
 }
 
 impl std::fmt::Display for BlockedRemoval {
@@ -137,6 +206,7 @@ impl std::fmt::Display for BlockedRemoval {
 
 /// One tracked path rename performed by [`move_paths`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct PathMove {
     /// Source path before the move.
     pub from: String,
@@ -146,6 +216,7 @@ pub struct PathMove {
 
 /// Options for [`move_paths`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MoveOptions {
     /// Tracked source paths to move (repository-relative).
     pub sources: Vec<String>,
@@ -157,8 +228,56 @@ pub struct MoveOptions {
     pub dry_run: bool,
 }
 
+impl MoveOptions {
+    /// Creates a [`MoveOptions`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `sources`: tracked source paths to move (repository-relative).
+    /// - `destination`: destination path or existing directory.
+    #[must_use]
+    pub fn new(sources: Vec<String>, destination: impl Into<String>) -> Self {
+        Self {
+            sources,
+            destination: destination.into(),
+            force: false,
+            dry_run: false,
+        }
+    }
+
+    /// Sets [`sources`](Self::sources).
+    #[must_use]
+    pub fn with_sources(mut self, sources: Vec<String>) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    /// Sets [`destination`](Self::destination).
+    #[must_use]
+    pub fn with_destination(mut self, destination: String) -> Self {
+        self.destination = destination;
+        self
+    }
+
+    /// Sets [`force`](Self::force).
+    #[must_use]
+    pub const fn with_force(mut self, force: bool) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+}
+
 /// Result of [`move_paths`] and [`move_path`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct MoveOutcome {
     /// Individual renames applied (or that would be applied when `dry_run`).
     pub moves: Vec<PathMove>,
@@ -909,7 +1028,7 @@ fn collect_pathspec_matched_removal(
     filter: &RepositoryPathspecFilter<'_>,
     pathspec_ctx: PathspecMatchContext,
     resolved: &str,
-    path_modes: &std::collections::HashMap<String, u32>,
+    path_modes: &std::collections::HashMap<String, FileMode>,
     opts: &RemoveOptions,
     selected: &mut BTreeSet<String>,
 ) -> Result<bool> {
@@ -925,7 +1044,7 @@ fn collect_pathspec_matched_removal(
         let mode = path_modes
             .get(path.as_ref())
             .copied()
-            .unwrap_or(REGULAR_FILE_MODE);
+            .unwrap_or(FileMode::REGULAR);
         if filter.matches_entry(path.as_ref(), mode) {
             matches.push(path.into_owned());
         }
@@ -1061,9 +1180,9 @@ fn blocked_removals(
 
 /// A tracked file that has vanished from the work tree, or turned into a directory, has
 /// nothing left on disk to lose, so its removal is never refused.
-fn worktree_still_has_file(work_tree: &Path, path: &str, mode: u32) -> bool {
+fn worktree_still_has_file(work_tree: &Path, path: &str, mode: FileMode) -> bool {
     match fs::symlink_metadata(work_tree.join(path)) {
-        Ok(meta) => !meta.is_dir() || mode == MODE_GITLINK,
+        Ok(meta) => !meta.is_dir() || mode == FileMode::GITLINK,
         Err(_) => false,
     }
 }
@@ -1332,7 +1451,7 @@ fn normalize_and_validate_repo_relative(
     let opts = ProtectOptions::from_config(&*repo.config().snapshot()?);
     validate_path(
         rel.as_bytes(),
-        EntryMode::new(0o100644),
+        FileMode::REGULAR,
         opts,
         PathValidationKind::Worktree,
     )
@@ -1374,7 +1493,7 @@ fn resolve_move_destination(
     let src_is_dir = worktree_dentry_is_directory(work_tree, src)
         || index
             .get(src.as_bytes(), 0)
-            .is_some_and(|e| e.mode == MODE_TREE)
+            .is_some_and(|e| e.mode == FileMode::TREE)
         || !index_paths_under(index, src, false).is_empty();
 
     let same_case_directory = src_is_dir
@@ -1389,7 +1508,7 @@ fn resolve_move_destination(
             || index_has_paths_under(index, dst, false)
             || index
                 .get(dst.as_bytes(), 0)
-                .is_some_and(|e| e.mode == MODE_TREE));
+                .is_some_and(|e| e.mode == FileMode::TREE));
 
     if dst_had_trailing_slash && !dst_is_dir {
         if single_source && src_is_dir {
@@ -1781,7 +1900,7 @@ fn entry_with_relpath(mut entry: IndexEntry, path: &str) -> IndexEntry {
 #[cfg(test)]
 mod remove_block_reason_tests {
     use super::{worktree_still_has_file, BlockedRemoval, RemoveBlockReason};
-    use crate::index::{MODE_GITLINK, MODE_REGULAR};
+    use crate::objects::FileMode;
 
     #[test]
     fn classify_without_cached_refuses_any_difference() {
@@ -1845,10 +1964,10 @@ mod remove_block_reason_tests {
         let wt = tmp.path();
         std::fs::write(wt.join("file"), b"x\n").unwrap();
         std::fs::create_dir(wt.join("dir")).unwrap();
-        assert!(worktree_still_has_file(wt, "file", MODE_REGULAR));
-        assert!(!worktree_still_has_file(wt, "missing", MODE_REGULAR));
-        assert!(!worktree_still_has_file(wt, "dir", MODE_REGULAR));
-        assert!(worktree_still_has_file(wt, "dir", MODE_GITLINK));
+        assert!(worktree_still_has_file(wt, "file", FileMode::REGULAR));
+        assert!(!worktree_still_has_file(wt, "missing", FileMode::REGULAR));
+        assert!(!worktree_still_has_file(wt, "dir", FileMode::REGULAR));
+        assert!(worktree_still_has_file(wt, "dir", FileMode::GITLINK));
     }
 }
 
@@ -2199,7 +2318,7 @@ mod index_has_paths_under_tests {
     use super::index_has_paths_under;
 
     use crate::index::{Index, IndexEntry};
-    use crate::objects::ObjectId;
+    use crate::objects::{FileMode, ObjectId};
 
     fn dummy_entry(path: &str) -> IndexEntry {
         IndexEntry {
@@ -2209,7 +2328,7 @@ mod index_has_paths_under_tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: 0o100644,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,
@@ -2265,7 +2384,7 @@ mod destination_exists_tests {
     };
     use crate::index::Index;
     use crate::index::IndexEntry;
-    use crate::objects::ObjectId;
+    use crate::objects::{FileMode, ObjectId};
 
     fn dummy_entry(path: &str) -> IndexEntry {
         IndexEntry {
@@ -2275,7 +2394,7 @@ mod destination_exists_tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: 0o100644,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,

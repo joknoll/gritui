@@ -848,6 +848,7 @@ pub(crate) fn ahead_behind_of_target_commits(
 /// Propagates object read and parse errors from commit traversal.
 /// Committer-date filters applied during bounded reachable walks (Git `--since` / `--until`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReachableWalkCommitterCutoffs {
     /// Exclude commits with committer date strictly before this Unix timestamp (`--since`).
     pub since: Option<i64>,
@@ -855,9 +856,26 @@ pub struct ReachableWalkCommitterCutoffs {
     pub until: Option<i64>,
 }
 
+impl ReachableWalkCommitterCutoffs {
+    /// Sets [`since`](Self::since).
+    #[must_use]
+    pub const fn with_since(mut self, since: Option<i64>) -> Self {
+        self.since = since;
+        self
+    }
+
+    /// Sets [`until`](Self::until).
+    #[must_use]
+    pub const fn with_until(mut self, until: Option<i64>) -> Self {
+        self.until = until;
+        self
+    }
+}
+
 /// How [`RevWalk::reachable_excluding`](crate::revwalk::RevWalk::reachable_excluding) bounds
 /// its output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReachableWalkLimit {
     /// Emit at most `n` commits and stop (rev-list `--max-count`).
     StopAfter(usize),
@@ -1459,6 +1477,7 @@ fn drain_left_behind(
 
 /// Filters applied when counting reachable commits (parent count and committer dates).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReachableCountFilter {
     /// Minimum parent count for a commit to be included.
     pub min_parents: Option<usize>,
@@ -1470,6 +1489,43 @@ pub struct ReachableCountFilter {
     pub since: Option<i64>,
     /// Exclude commits with committer date strictly after this Unix timestamp.
     pub until: Option<i64>,
+}
+
+impl ReachableCountFilter {
+    /// Sets [`min_parents`](Self::min_parents).
+    #[must_use]
+    pub const fn with_min_parents(mut self, min_parents: Option<usize>) -> Self {
+        self.min_parents = min_parents;
+        self
+    }
+
+    /// Sets [`max_parents`](Self::max_parents).
+    #[must_use]
+    pub const fn with_max_parents(mut self, max_parents: Option<usize>) -> Self {
+        self.max_parents = max_parents;
+        self
+    }
+
+    /// Sets [`first_parent_only`](Self::first_parent_only).
+    #[must_use]
+    pub const fn with_first_parent_only(mut self, first_parent_only: bool) -> Self {
+        self.first_parent_only = first_parent_only;
+        self
+    }
+
+    /// Sets [`since`](Self::since).
+    #[must_use]
+    pub const fn with_since(mut self, since: Option<i64>) -> Self {
+        self.since = since;
+        self
+    }
+
+    /// Sets [`until`](Self::until).
+    #[must_use]
+    pub const fn with_until(mut self, until: Option<i64>) -> Self {
+        self.until = until;
+        self
+    }
 }
 
 fn try_count_diff_via_stored_commit_bitmaps(
@@ -2232,8 +2288,8 @@ impl OpenQueueTally {
 fn first_parent_oid(cache: &mut CommitGraphCache<'_>, oid: ObjectId) -> Result<ObjectId> {
     let parents = cache.parents_of(oid)?;
     parents.first().copied().ok_or_else(|| {
-        Error::Object(ObjectError::NotFound {
-            name: format!("{oid} has no parent"),
+        Error::from(crate::rev_parse_error::RevParseError::RevisionOutOfRange {
+            spec: format!("{oid}~1"),
         })
     })
 }
@@ -4774,6 +4830,8 @@ mod tests {
         crate::maintenance::write_commit_graph(
             &repo,
             &crate::maintenance::CommitGraphOptions::default(),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
         )?;
         let mut lookups = Vec::new();
         for low_level in [false, true] {
@@ -4789,12 +4847,16 @@ mod tests {
                         use_commit_graph: true,
                         ..Default::default()
                     },
+                    &mut crate::progress::NullProgress,
+                    crate::progress::CancelToken::never_ref(),
                 )?
                 .commit_count()
             } else {
                 repo.revwalk().count(
                     &["main~20..main"],
-                    &crate::revwalk::RevWalkListOptions::default(),
+                    &RevWalkListOptions::default(),
+                    &mut crate::progress::NullProgress,
+                    crate::progress::CancelToken::never_ref(),
                 )?
             };
             assert_eq!(count, 20);
@@ -4948,6 +5010,8 @@ mod tests {
                 crate::maintenance::write_commit_graph(
                     &repo,
                     &crate::maintenance::CommitGraphOptions::default(),
+                    &mut crate::progress::NullProgress,
+                    &crate::progress::CancelToken::never(),
                 )?;
             }
             for (filter, expected) in cases {
@@ -5558,8 +5622,11 @@ mod tests {
         for (name, oid) in refs {
             crate::refs::write_ref(repo.git_dir(), name, oid)?;
         }
-        repo.maintenance()
-            .write_commit_graph(&crate::maintenance::CommitGraphOptions::default())?;
+        repo.maintenance().write_commit_graph(
+            &crate::maintenance::CommitGraphOptions::default(),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )?;
         drop(repo);
         Repository::open(dir.path(), &RepositoryOptions::empty())
     }
@@ -5671,11 +5738,21 @@ mod tests {
         let token_refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
         let revwalk = repo
             .revwalk()
-            .commits(&token_refs, &RevWalkListOptions::default())
+            .commits(
+                &token_refs,
+                &RevWalkListOptions::default(),
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
+            )
             .expect("revwalk commits");
         let revwalk_count = repo
             .revwalk()
-            .count(&token_refs, &RevWalkListOptions::default())
+            .count(
+                &token_refs,
+                &RevWalkListOptions::default(),
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
+            )
             .expect("revwalk count");
 
         assert!(!listed.contains(&fixture.skewed));

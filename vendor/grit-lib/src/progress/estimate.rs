@@ -20,6 +20,7 @@ use super::{ProgressPhase, ProgressUnit, ReceivedObjects};
 /// Phases already under way are projected from their own measured pace, so
 /// these only shape the estimate until each phase begins.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct PhaseRates {
     /// Objects indexed per second.
     pub indexing: f64,
@@ -41,6 +42,29 @@ impl Default for PhaseRates {
     }
 }
 
+impl PhaseRates {
+    /// Sets [`indexing`](Self::indexing).
+    #[must_use]
+    pub const fn with_indexing(mut self, indexing: f64) -> Self {
+        self.indexing = indexing;
+        self
+    }
+
+    /// Sets [`resolving`](Self::resolving).
+    #[must_use]
+    pub const fn with_resolving(mut self, resolving: f64) -> Self {
+        self.resolving = resolving;
+        self
+    }
+
+    /// Sets [`checkout`](Self::checkout).
+    #[must_use]
+    pub const fn with_checkout(mut self, checkout: f64) -> Self {
+        self.checkout = checkout;
+        self
+    }
+}
+
 /// Share of deltas assumed in a pack whose delta count is not known yet.
 const ASSUMED_DELTA_SHARE: f64 = 0.7;
 /// Work-tree files assumed per pack object before checkout reports its total.
@@ -53,12 +77,29 @@ const MAX_UNFINISHED_FRACTION: f64 = 0.99;
 
 /// A snapshot of overall progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct OverallEstimate {
     /// Share of the whole operation done, from `0.0` to `1.0`. It never goes
     /// down between calls, and stays below `1.0` until every phase finished.
     pub fraction: f64,
     /// Estimated time until the operation finishes.
     pub remaining: Duration,
+}
+
+impl OverallEstimate {
+    /// Build an estimate snapshot.
+    ///
+    /// # Parameters
+    ///
+    /// - `fraction`: share of the operation done, from `0.0` to `1.0`.
+    /// - `remaining`: estimated time until the operation finishes.
+    #[must_use]
+    pub fn new(fraction: f64, remaining: Duration) -> Self {
+        Self {
+            fraction,
+            remaining,
+        }
+    }
 }
 
 /// The phases of a clone, in the order they run.
@@ -93,6 +134,9 @@ impl Stage {
             ProgressPhase::TransferringBundle => None,
             // Not part of a clone.
             ProgressPhase::StagingFiles => None,
+            ProgressPhase::WalkingHistory | ProgressPhase::Blaming | ProgressPhase::Describing => {
+                None
+            }
         }
     }
 }
@@ -120,7 +164,7 @@ struct Active {
 /// let secs = Duration::from_secs;
 /// let mut est = OverallEstimator::new(true);
 /// est.start(ProgressPhase::ReceivingObjects, ProgressUnit::Bytes, None, secs(1));
-/// est.received_objects(ReceivedObjects { received: 500, total: 1_000, deltas: 300 }, secs(3));
+/// est.received_objects(ReceivedObjects::new(500, 1_000, 300), secs(3));
 /// let now = est.estimate(secs(3)).unwrap();
 /// assert!(now.fraction > 0.3 && now.fraction < 0.7);
 /// ```

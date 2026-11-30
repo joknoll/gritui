@@ -30,7 +30,8 @@ use crate::diff::{
 use crate::error::{ConfigError, Result};
 use crate::hash::{try_par_hash_with, ParallelHashError};
 use crate::ignore::IgnoreMatcher;
-use crate::index::{index_file_mtime, Index, MODE_GITLINK, MODE_TREE};
+use crate::index::{index_file_mtime, Index};
+use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::operation::{
     conflict_kind_from_stagemask, conflicts_from_index, Conflict, ConflictKind,
@@ -66,11 +67,38 @@ pub enum IgnoredMode {
 /// Rename/copy detection settings for the status diffs (`status.renames` /
 /// `--find-renames`, `status.renameLimit`, copy detection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RenameDetection {
     /// Rename similarity threshold, as a percentage (e.g. `50` for 50%).
     pub threshold: u32,
     /// Whether to also detect copies (`-C` / `--find-copies`).
     pub copies: bool,
+}
+
+impl Default for RenameDetection {
+    /// Git's status defaults: a 50% similarity threshold and no copy detection.
+    fn default() -> Self {
+        Self {
+            threshold: STATUS_RENAME_DEFAULT_THRESHOLD,
+            copies: false,
+        }
+    }
+}
+
+impl RenameDetection {
+    /// Sets [`threshold`](Self::threshold).
+    #[must_use]
+    pub const fn with_threshold(mut self, threshold: u32) -> Self {
+        self.threshold = threshold;
+        self
+    }
+
+    /// Sets [`copies`](Self::copies).
+    #[must_use]
+    pub const fn with_copies(mut self, copies: bool) -> Self {
+        self.copies = copies;
+        self
+    }
 }
 
 /// Inputs that drive **what** `status` computes.
@@ -81,6 +109,7 @@ pub struct RenameDetection {
 /// colour, column layout, path quoting, `-z` — are deliberately absent; they
 /// belong to the renderer, not the computation.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StatusOptions {
     /// Untracked-file reporting mode.
     pub untracked: UntrackedMode,
@@ -117,7 +146,7 @@ pub struct StatusOptions {
 /// synonyms (since Git 2.45), and integer booleans via [`parse_git_config_maybe_bool`]
 /// (same rules as Git's `parse_untracked_setting_name`).
 /// When the key is missing, returns [`UntrackedMode::Normal`].
-pub fn untracked_mode_from_config(
+pub(crate) fn untracked_mode_from_config(
     config: &ConfigSet,
 ) -> std::result::Result<UntrackedMode, ConfigError> {
     let raw = config.value("status.showUntrackedFiles");
@@ -161,6 +190,84 @@ impl Default for StatusOptions {
             count_stash: false,
             write_index: true,
         }
+    }
+}
+
+impl StatusOptions {
+    /// Sets [`untracked`](Self::untracked).
+    #[must_use]
+    pub fn with_untracked(mut self, untracked: UntrackedMode) -> Self {
+        self.untracked = untracked;
+        self
+    }
+
+    /// Sets [`ignored`](Self::ignored).
+    #[must_use]
+    pub fn with_ignored(mut self, ignored: IgnoredMode) -> Self {
+        self.ignored = ignored;
+        self
+    }
+
+    /// Sets [`renames`](Self::renames).
+    #[must_use]
+    pub fn with_renames(mut self, renames: Option<RenameDetection>) -> Self {
+        self.renames = renames;
+        self
+    }
+
+    /// Sets [`pathspec`](Self::pathspec).
+    #[must_use]
+    pub fn with_pathspec(mut self, pathspec: crate::pathspec::Pathspec) -> Self {
+        self.pathspec = pathspec;
+        self
+    }
+
+    /// Sets [`ahead_behind`](Self::ahead_behind).
+    #[must_use]
+    pub fn with_ahead_behind(mut self, ahead_behind: bool) -> Self {
+        self.ahead_behind = ahead_behind;
+        self
+    }
+
+    /// Sets [`stat_parallel_threads`](Self::stat_parallel_threads).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_stat_parallel_threads(mut self, stat_parallel_threads: Option<usize>) -> Self {
+        self.stat_parallel_threads = stat_parallel_threads;
+        self
+    }
+
+    /// Sets [`fsmonitor_query_boundary`](Self::fsmonitor_query_boundary).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_fsmonitor_query_boundary(
+        mut self,
+        fsmonitor_query_boundary: Option<crate::fsmonitor::FsmonitorQueryBoundary>,
+    ) -> Self {
+        self.fsmonitor_query_boundary = fsmonitor_query_boundary;
+        self
+    }
+
+    /// Sets [`now_unix_seconds`](Self::now_unix_seconds).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_now_unix_seconds(mut self, now_unix_seconds: Option<i64>) -> Self {
+        self.now_unix_seconds = now_unix_seconds;
+        self
+    }
+
+    /// Sets [`count_stash`](Self::count_stash).
+    #[must_use]
+    pub fn with_count_stash(mut self, count_stash: bool) -> Self {
+        self.count_stash = count_stash;
+        self
+    }
+
+    /// Sets [`write_index`](Self::write_index).
+    #[must_use]
+    pub fn with_write_index(mut self, write_index: bool) -> Self {
+        self.write_index = write_index;
+        self
     }
 }
 
@@ -215,15 +322,6 @@ fn parse_status_renames_config_value(raw: &str) -> Option<RenameDetection> {
     })
 }
 
-/// Whether a diff entry's primary path matches a pathspec list (pre-rename-detection filter).
-#[must_use]
-pub fn status_diff_entry_matches_pathspec(entry: &DiffEntry, pathspecs: &[String]) -> bool {
-    if pathspecs.is_empty() {
-        return true;
-    }
-    status_path_matches(entry.path(), pathspecs)
-}
-
 /// Whether a diff entry matches `pathspec` using typed pathspec evaluation (rename-aware).
 ///
 /// # Errors
@@ -256,6 +354,7 @@ fn config_for_status_rename_detection(config: &ConfigSet) -> ConfigSet {
 /// A renderer is a pure function of this model plus the chosen output format.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct StatusModel {
     /// The resolved HEAD (branch, detached, or unborn).
     pub head: HeadState,
@@ -289,10 +388,6 @@ pub struct StatusModel {
     pub operation: Option<Operation>,
     /// Number of stash entries (for the optional stash footer / `--show-stash`).
     pub stash_count: usize,
-    /// Whether the on-disk index used the sparse-directory format.
-    pub index_sparse_on_disk: bool,
-    /// Sparse-directory prefixes present in the on-disk index, if any.
-    pub sparse_directory_prefixes: Vec<Vec<u8>>,
     /// What [`status`] did about a rewrite apply (rebase, history edit) that was killed after
     /// moving refs, or `None` when none was pending.
     pub interrupted_rewrite: Option<InterruptedRewrite>,
@@ -303,6 +398,7 @@ pub struct StatusModel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum InterruptedRewrite {
     /// Refs had already moved; the work-tree checkout was completed and the rewrite stands.
     FinishedCheckout,
@@ -324,6 +420,7 @@ impl From<crate::history::RewriteApplyRecovery> for InterruptedRewrite {
 
 /// Unmerged paths that share one [`ConflictKind`], from [`StatusModel::conflict_groups`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConflictGroup {
     /// How the two sides collided for every path in [`Self::paths`].
     pub kind: ConflictKind,
@@ -331,13 +428,28 @@ pub struct ConflictGroup {
     pub paths: Vec<String>,
 }
 
+impl ConflictGroup {
+    /// Build a group of unmerged paths sharing one conflict kind.
+    ///
+    /// # Parameters
+    ///
+    /// - `kind`: the shared conflict kind.
+    /// - `paths`: the paths, sorted.
+    #[must_use]
+    pub fn new(kind: ConflictKind, paths: Vec<String>) -> Self {
+        Self { kind, paths }
+    }
+}
+
 /// What to do next with the repository, from [`StatusModel::guidance`].
 ///
 /// The variants are ordered by precedence: a paused operation with runnable steps wins, then
 /// unresolved conflicts, then an unfinished merge, then everyday actions.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusGuidance {
     /// A paused operation that grit (or `git`) can advance.
+    #[non_exhaustive]
     Operation {
         /// Ordered follow-ups. Every step has a [`NextStep::command`].
         steps: Vec<NextStep>,
@@ -357,6 +469,7 @@ pub enum StatusGuidance {
 
 /// An everyday follow-up suggested by [`StatusGuidance::Actions`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusAction {
     /// Unstaged worktree changes exist and can be discarded.
     DiscardWorktreeChanges,
@@ -540,6 +653,14 @@ pub(crate) fn collect_untracked_and_ignored_with_cache(
     .map(|(untracked, ignored, _)| (untracked, ignored))
 }
 
+fn diff_entry_worktree_status_path(entry: &DiffEntry) -> Option<&str> {
+    entry
+        .new_path
+        .as_deref()
+        .or(entry.old_path.as_deref())
+        .map(str::as_ref)
+}
+
 /// Count unstaged (index vs work tree) and untracked paths for an index that already matches `HEAD`.
 ///
 /// Used when an index-only commit is refused so callers can tell a clean tree from dirty worktree
@@ -566,9 +687,15 @@ pub(crate) fn count_unstaged_and_untracked_paths(
     };
     let (unstaged, _) =
         diff_index_to_worktree_with_options(repo.odb(), index, work_tree, diff_opts)?;
+    let collision_paths = crate::status::worktree_case_collision_paths(
+        &crate::status::worktree_case_collision_groups(repo, index)?,
+    );
     let unstaged_count = unstaged
         .iter()
         .filter(|e| e.status != DiffStatus::Unmerged)
+        .filter(|e| {
+            diff_entry_worktree_status_path(e).is_none_or(|path| !collision_paths.contains(path))
+        })
         .count();
     let untracked_count = if matches!(
         untracked_mode_from_config(repo.config().snapshot()?.as_ref())?,
@@ -760,6 +887,7 @@ pub(crate) fn collect_untracked_and_ignored_inner(
                     config.as_ref(),
                     &mut uc,
                     show_all,
+                    crate::windows_dir_listing::listing_cache_ref(&listing_cache),
                 )? {
                     index.untracked_cache = Some(uc);
                     return Ok((untracked, Vec::new(), UntrackedCollectMeta::default()));
@@ -967,7 +1095,7 @@ fn stage0_gitlink_paths(index: &Index) -> HashSet<String> {
     index
         .entries
         .iter()
-        .filter(|e| e.mode == MODE_GITLINK)
+        .filter(|e| e.mode == FileMode::GITLINK)
         .map(|e| crate::repo_relpath::storage_string(&e.path))
         .collect()
 }
@@ -1384,7 +1512,7 @@ fn visit_untracked_dir_entry(
         let skip = !is_dir
             || index
                 .get(&child_bytes, 0)
-                .is_some_and(|e| e.mode == MODE_TREE || e.mode == MODE_GITLINK);
+                .is_some_and(|e| e.mode == FileMode::TREE || e.mode == FileMode::GITLINK);
         if skip {
             return Ok(UntrackedWalkStep::Continue);
         }
@@ -2225,20 +2353,20 @@ pub(crate) fn status_path_matches_worktree_with_rules_and_globals(
     crate::pathspec::matches_pathspec_list_for_object(normalized, mode, &attrs, pathspecs)
 }
 
-fn worktree_path_mode(path: &Path) -> u32 {
+fn worktree_path_mode(path: &Path) -> FileMode {
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
+        return FileMode::ABSENT;
     };
     if meta.file_type().is_symlink() {
-        return 0o120000;
+        return FileMode::SYMLINK;
     }
     if meta.is_dir() {
-        return MODE_TREE;
+        return FileMode::TREE;
     }
     if is_executable_file(&meta) {
-        0o100755
+        FileMode::EXECUTABLE
     } else {
-        0o100644
+        FileMode::REGULAR
     }
 }
 
@@ -2338,7 +2466,7 @@ fn named_entries_sorted(entries: ReadDir) -> Vec<(Vec<u8>, DirEntry)> {
 ///
 /// Each conflict path appears once under staged as [`DiffStatus::Unmerged`]; redundant
 /// unstaged rows (duplicate unmerged or worktree modified) are dropped.
-pub fn normalize_status_conflicts(
+pub(crate) fn normalize_status_conflicts(
     staged: &mut Vec<DiffEntry>,
     unstaged: &mut Vec<DiffEntry>,
     conflicts: &[String],
@@ -2449,14 +2577,6 @@ pub(crate) fn status(
         persist_index_to_disk,
     )?;
     let index_mtime = index.source_mtime;
-    let sparse_directory_prefixes: Vec<Vec<u8>> = index
-        .entries
-        .iter()
-        .filter(|e| e.is_sparse_directory_placeholder())
-        .map(|e| e.path.clone())
-        .collect();
-    let index_sparse_on_disk =
-        index.sparse_directories || index.has_sparse_directory_placeholders();
     if !opts.pathspec.is_entire_tree() {
         crate::porcelain::index_from_tree::expand_sparse_for_pathspecs(
             repo,
@@ -2509,7 +2629,7 @@ pub(crate) fn status(
         .now_unix_seconds
         .unwrap_or_else(crate::environment::wall_clock_unix_timestamp_seconds);
     let rewrite_clears_racy_entries = index.entries.iter().any(|e| {
-        e.mode != crate::index::MODE_GITLINK
+        e.mode != crate::objects::FileMode::GITLINK
             && crate::diff::entry_is_racy_with_policy(e, diff_index_mtime, stat_policy)
             && i64::from(e.mtime_sec) < now_unix_seconds
     });
@@ -2657,8 +2777,6 @@ pub(crate) fn status(
         conflict_details,
         operation,
         stash_count,
-        index_sparse_on_disk,
-        sparse_directory_prefixes,
         interrupted_rewrite,
     })
 }
@@ -2861,6 +2979,7 @@ pub fn format_porcelain_v2(
 
 /// Path half of a [`StatusShortLine`] (single path or rename/copy endpoints).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusShortPath {
     /// One repository-relative path.
     Single(String),
@@ -2891,6 +3010,7 @@ impl StatusShortPath {
 
 /// One line of compact status output before terminal path quoting.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusShortLine {
     /// Ordinary tracked change (`XY path`).
     Tracked {
@@ -3155,8 +3275,6 @@ mod guidance_tests {
             conflict_details: Vec::new(),
             operation: None,
             stash_count: 0,
-            index_sparse_on_disk: false,
-            sparse_directory_prefixes: Vec::new(),
             interrupted_rewrite: None,
         }
     }
@@ -3690,7 +3808,8 @@ mod status_op_tests {
 
     #[test]
     fn unmerged_gitlink_is_conflict_not_untracked() {
-        use crate::index::{Index, IndexEntry, MODE_GITLINK};
+        use crate::index::{Index, IndexEntry};
+        use crate::objects::FileMode;
         use crate::objects::ObjectKind;
 
         let tmp = TempDir::new().unwrap();
@@ -3738,7 +3857,7 @@ mod status_op_tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: MODE_GITLINK,
+                mode: FileMode::GITLINK,
                 uid: 0,
                 gid: 0,
                 size: 0,
@@ -3846,7 +3965,7 @@ mod status_op_tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: crate::index::MODE_REGULAR,
+            mode: crate::objects::FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,
@@ -3872,10 +3991,28 @@ mod status_op_tests {
     fn untracked_listing_drops_only_tracked_files() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("sub");
-        for name in ["z.txt", "a.txt", "both.txt", "new.txt", "A.TXT"] {
+        // `A.TXT` must be a separate entry from the tracked `a.txt`; a case-insensitive
+        // volume (default APFS) cannot hold both, so the case-variant check is skipped there.
+        let case_variant = !crate::test_support::fs_probe::is_case_insensitive(tmp.path());
+        if !case_variant {
+            eprintln!("skipping A.TXT case-variant entry: case-insensitive filesystem");
+        }
+        let names: &[&str] = if case_variant {
+            &["z.txt", "a.txt", "both.txt", "new.txt", "A.TXT"]
+        } else {
+            &["z.txt", "a.txt", "both.txt", "new.txt"]
+        };
+        for name in names {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(name), name).unwrap();
         }
+        let with_variant = |names: &[&'static str]| -> Vec<&'static str> {
+            names
+                .iter()
+                .copied()
+                .filter(|name| case_variant || *name != "A.TXT")
+                .collect()
+        };
         fs::create_dir_all(dir.join("tracked-dir")).unwrap();
         fs::create_dir_all(dir.join(".git")).unwrap();
         let mut index = Index::new();
@@ -3894,7 +4031,7 @@ mod status_op_tests {
             untracked_candidates_sorted(fs::read_dir(&dir).unwrap(), &index, "sub", false);
         assert_eq!(
             listing_names(&listing),
-            vec![".git", "A.TXT", "new.txt", "tracked-dir"],
+            with_variant(&[".git", "A.TXT", "new.txt", "tracked-dir"]),
             "tracked files (any stage) are dropped; directories, case variants and \
              untracked files stay, ordered by name bytes"
         );
@@ -3905,7 +4042,7 @@ mod status_op_tests {
             untracked_candidates_sorted(fs::read_dir(&dir).unwrap(), &index, "sub", false);
         assert_eq!(
             listing_names(&unsorted),
-            vec![
+            with_variant(&[
                 ".git",
                 "A.TXT",
                 "a.txt",
@@ -3913,7 +4050,7 @@ mod status_op_tests {
                 "new.txt",
                 "tracked-dir",
                 "z.txt"
-            ],
+            ]),
             "an index not known to be sorted keeps every entry for the full check"
         );
     }
@@ -3924,6 +4061,10 @@ mod status_op_tests {
         use std::os::unix::ffi::OsStrExt;
 
         let tmp = TempDir::new().unwrap();
+        if !crate::test_support::fs_probe::accepts_non_utf8_names(tmp.path()) {
+            eprintln!("skipping: filesystem rejects non-UTF-8 file names");
+            return;
+        }
         let raw_dir: &[u8] = b"raw-\xff";
         let dir = tmp.path().join(std::ffi::OsStr::from_bytes(raw_dir));
         fs::create_dir_all(&dir).unwrap();
@@ -4240,6 +4381,83 @@ mod status_op_tests {
             "status scan metadata calls {calls} exceeded budget {} (tracked {tracked}, dirs {dir_count})",
             tracked + dir_count + 5
         );
+    }
+
+    #[cfg_attr(
+        not(feature = "full-tests"),
+        ignore = "starts system git or is heavy; run with --features full-tests"
+    )]
+    #[test]
+    fn status_mono_tree_metadata_probes_scale_with_directories() {
+        use crate::test_support::counters::{
+            reset_worktree_metadata_probe, worktree_metadata_probe_count,
+        };
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        init_min_repo(root);
+        grit_test_support::git(root, &["config", "core.untrackedCache", "true"]);
+        const PACKAGES: usize = 20;
+        const MODULES: usize = 10;
+        const FILES: usize = 5;
+        for t in 0..PACKAGES {
+            for m in 0..MODULES {
+                for f in 0..FILES {
+                    let rel = format!("src/pkg{t:03}/mod{m:02}/file{f:02}.rs");
+                    let path = root.join(&rel);
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).unwrap();
+                    }
+                    fs::write(&path, format!("// {rel}\n")).unwrap();
+                }
+            }
+        }
+        grit_test_support::git(root, &["add", "-A"]);
+        grit_test_support::git(root, &["commit", "-qm", "import"]);
+
+        let tracked = PACKAGES * MODULES * FILES;
+        let dir_count = PACKAGES * MODULES + PACKAGES + 1;
+
+        let repo = Repository::open(
+            &root.join(".git"),
+            &RepositoryOptions::empty().with_work_tree(root),
+        )
+        .unwrap();
+        let _ = status(
+            &repo,
+            &StatusOptions::default(),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .unwrap();
+        let _probe = reset_worktree_metadata_probe(root);
+        let _ = status(
+            &repo,
+            &StatusOptions::default(),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .unwrap();
+        let calls = worktree_metadata_probe_count();
+        #[cfg(windows)]
+        {
+            // Listing-backed UNTR validation and status scan must stay O(directories), not O(files).
+            let metadata_budget = dir_count + 64;
+            assert!(
+                calls <= metadata_budget,
+                "warm mono-tree status metadata calls {calls} exceeded directory budget {metadata_budget} (tracked {tracked}, dirs {dir_count})"
+            );
+            use crate::test_support::counters::worktree_path_resolve_probe_count;
+            let path_probes = worktree_path_resolve_probe_count();
+            assert!(
+                path_probes <= dir_count + 32,
+                "ignorecase path-resolve probes {path_probes} exceeded directory budget (dirs {dir_count})"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (tracked, calls);
+        }
     }
 
     #[cfg_attr(
@@ -4948,6 +5166,63 @@ mod status_op_tests {
         assert_eq!(e.path(), "a");
         assert_eq!(e.old_oid, index_oid);
         assert_eq!(e.new_oid, crate::diff::zero_oid());
+    }
+
+    #[cfg_attr(
+        not(feature = "full-tests"),
+        ignore = "starts system git or is heavy; run with --features full-tests"
+    )]
+    #[test]
+    fn status_autocrlf_append_size_drift_matches_git_without_content_reads() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        grit_test_support::git(root, &["init", "-q", "-b", "main", "."]);
+        grit_test_support::git(root, &["config", "user.email", "t@example.com"]);
+        grit_test_support::git(root, &["config", "user.name", "Test"]);
+        grit_test_support::git(root, &["config", "core.autocrlf", "true"]);
+        fs::write(root.join("n.txt"), b"one\ntwo\n").unwrap();
+        grit_test_support::git(root, &["add", "n.txt"]);
+        grit_test_support::git(root, &["commit", "-qm", "c"]);
+        let mut content = fs::read(root.join("n.txt")).unwrap();
+        content.extend_from_slice(b"three\n");
+        fs::write(root.join("n.txt"), content).unwrap();
+
+        let git_porcelain = grit_test_support::git(root, &["status", "--porcelain"]);
+        assert!(
+            git_porcelain
+                .lines()
+                .any(|l| l.ends_with(" n.txt") && l.contains('M')),
+            "git must list appended file as modified: {git_porcelain:?}"
+        );
+
+        let repo = Repository::open(
+            &root.join(".git"),
+            &RepositoryOptions::empty().with_work_tree(root),
+        )
+        .unwrap();
+        let metrics = repo.odb().hot_path_metrics();
+        metrics.reset_blob_content_reads();
+        metrics.set_blob_counting(true);
+        let model = status(
+            &repo,
+            &StatusOptions::default(),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .unwrap();
+        metrics.set_blob_counting(false);
+        assert_eq!(
+            model.unstaged.len(),
+            1,
+            "grit must match git's unstaged modified count"
+        );
+        assert_eq!(model.unstaged[0].path(), "n.txt");
+        assert_eq!(model.unstaged[0].new_oid, crate::diff::zero_oid());
+        assert_eq!(
+            metrics.blob_content_reads(),
+            0,
+            "append size drift must not open the worktree file"
+        );
     }
 
     #[cfg_attr(

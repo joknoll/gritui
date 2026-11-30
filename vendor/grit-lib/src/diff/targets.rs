@@ -12,6 +12,7 @@ use crate::diff::changes::{
     unstaged_entries_in, worktree_entries_in, FileChange, WorktreeSide,
 };
 use crate::diff::detail::LineStat;
+use crate::diff::funcname_attrs::PatchFuncnameAttrs;
 use crate::diff::structured::StructuredHunk;
 use crate::diff::{
     apply_diff_filter, sort_entries_by_path, tree_diff_structured_parallel, DiffEntry, DiffOptions,
@@ -19,7 +20,6 @@ use crate::diff::{
 };
 use crate::error::{DiffError, Error, PathspecResolveError, Result};
 use crate::index::Index;
-use crate::index::MODE_TREE;
 use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::parallel::{par_map, ParallelOp, ThreadPolicy};
@@ -71,6 +71,8 @@ pub enum DiffTarget {
 /// from [`Diff::files_for_entries`](crate::diff::Diff::files_for_entries), use [`ListedFileDiff`](crate::diff::ListedFileDiff)
 /// instead (structured hunks and line counts are optional there).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct FileDiff {
     /// Display path (new path, or old path for a deletion).
     pub path: String,
@@ -106,6 +108,7 @@ pub struct FileDiff {
 
 /// Resolved diff mode and normalized pathspecs.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DiffArguments {
     /// What to diff.
     pub target: DiffTarget,
@@ -117,6 +120,7 @@ pub struct DiffArguments {
 ///
 /// [`Diff::resolve_request`](crate::diff::Diff::resolve_request) turns this into a [`DiffArguments`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiffRequest {
     /// Compare the index with `HEAD` (`--staged`).
     pub staged: bool,
@@ -133,6 +137,50 @@ pub struct DiffRequest {
     /// `Some` means a file was supplied, even when it held no entries: the combined pathspec
     /// list must then be non-empty.
     pub pathspec_file: Option<Vec<String>>,
+}
+
+impl DiffRequest {
+    /// Sets [`staged`](Self::staged).
+    #[must_use]
+    pub const fn with_staged(mut self, staged: bool) -> Self {
+        self.staged = staged;
+        self
+    }
+
+    /// Sets [`unstaged`](Self::unstaged).
+    #[must_use]
+    pub const fn with_unstaged(mut self, unstaged: bool) -> Self {
+        self.unstaged = unstaged;
+        self
+    }
+
+    /// Sets [`against`](Self::against).
+    #[must_use]
+    pub fn with_against(mut self, against: Option<String>) -> Self {
+        self.against = against;
+        self
+    }
+
+    /// Sets [`positionals`](Self::positionals).
+    #[must_use]
+    pub fn with_positionals(mut self, positionals: Vec<String>) -> Self {
+        self.positionals = positionals;
+        self
+    }
+
+    /// Sets [`paths`](Self::paths).
+    #[must_use]
+    pub fn with_paths(mut self, paths: Vec<String>) -> Self {
+        self.paths = paths;
+        self
+    }
+
+    /// Sets [`pathspec_file`](Self::pathspec_file).
+    #[must_use]
+    pub fn with_pathspec_file(mut self, pathspec_file: Option<Vec<String>>) -> Self {
+        self.pathspec_file = pathspec_file;
+        self
+    }
 }
 
 /// Invalid `grit diff` argument combinations or revision parsing failures.
@@ -411,7 +459,7 @@ pub(crate) fn collect_files_for_target(
                 repo,
                 pathspecs,
             )?;
-            file_diffs_from_worktree_changes(changes, &config, &thread_policy, opts.clone())?
+            file_diffs_from_worktree_changes(repo, &changes, &config, &thread_policy, opts.clone())?
         }
         DiffTarget::WorktreeVsTree(tree) => {
             let changes = filter_file_changes(
@@ -419,7 +467,7 @@ pub(crate) fn collect_files_for_target(
                 repo,
                 pathspecs,
             )?;
-            file_diffs_from_worktree_changes(changes, &config, &thread_policy, opts.clone())?
+            file_diffs_from_worktree_changes(repo, &changes, &config, &thread_policy, opts.clone())?
         }
         DiffTarget::IndexVsHead => {
             let index = repo.load_index()?;
@@ -431,7 +479,7 @@ pub(crate) fn collect_files_for_target(
                 repo,
                 pathspecs,
             )?;
-            file_diffs_from_worktree_changes(changes, &config, &thread_policy, opts.clone())?
+            file_diffs_from_worktree_changes(repo, &changes, &config, &thread_policy, opts.clone())?
         }
         DiffTarget::WorktreeVsIndex => {
             let changes = filter_file_changes(
@@ -439,7 +487,7 @@ pub(crate) fn collect_files_for_target(
                 repo,
                 pathspecs,
             )?;
-            file_diffs_from_worktree_changes(changes, &config, &thread_policy, opts.clone())?
+            file_diffs_from_worktree_changes(repo, &changes, &config, &thread_policy, opts.clone())?
         }
         DiffTarget::Commit(oid) => {
             let items = commit_changes(
@@ -562,60 +610,146 @@ fn filter_and_map_tree_structured(
     pathspecs: &[String],
     opts: DiffOptions,
 ) -> Result<Vec<FileDiff>> {
+    let config = repo.config().snapshot()?;
+    let funcname_attrs = PatchFuncnameAttrs::load_for_diff(repo)?;
     Ok(filter_tree_diff(items, repo, pathspecs)?
         .into_iter()
-        .map(file_diff_from_tree_structured)
+        .map(|t| file_diff_from_tree_structured(repo, config.as_ref(), &funcname_attrs, t))
         .filter(|f| include_file_in_diff(f, &opts))
         .collect())
 }
 
-fn file_diff_from_tree_structured(t: TreeDiffStructured) -> FileDiff {
-    let e = t.entry;
+pub(crate) fn file_diff_from_tree_structured(
+    repo: &Repository,
+    config: &ConfigSet,
+    funcname_attrs: &PatchFuncnameAttrs,
+    t: TreeDiffStructured,
+) -> FileDiff {
+    let e = &t.entry;
     let path = e
         .new_path
         .clone()
         .or_else(|| e.old_path.clone())
         .unwrap_or_default();
-    let old_path = e.old_path.filter(|op| *op != path);
+    let old_path = e.old_path.clone().filter(|op| *op != path);
+    let mut structured = t.structured;
+    if !t.binary && !structured.hunks.is_empty() {
+        if let Ok(Some(matcher)) = funcname_attrs.matcher_arc_for_path(repo, config, &path) {
+            if let Ok((old_bytes, _)) = super::tree_content::load_old_side(repo.odb(), e) {
+                crate::diff::structured::apply_patch_funcname_to_hunks(
+                    &mut structured.hunks,
+                    &crate::diff::structured::side_text_for_diff(&old_bytes),
+                    Some(&matcher),
+                );
+            }
+        }
+    }
     FileDiff {
         path,
         old_path,
         status: e.status,
-        old_mode: t.structured.old_mode,
-        new_mode: t.structured.new_mode,
+        old_mode: structured.old_mode,
+        new_mode: structured.new_mode,
         old_oid: e.old_oid,
         new_oid: e.new_oid,
         binary: t.binary,
         old_size: t.old_size,
         new_size: t.new_size,
         content_changed: e.old_oid != e.new_oid,
-        old_encoding_lossy: t.structured.old_encoding_lossy,
-        new_encoding_lossy: t.structured.new_encoding_lossy,
-        hunks: t.structured.hunks,
+        old_encoding_lossy: structured.old_encoding_lossy,
+        new_encoding_lossy: structured.new_encoding_lossy,
+        hunks: structured.hunks,
         line_stat: None,
     }
 }
 
+/// Patch-style [`FileDiff`] rows from loaded work-tree or index [`FileChange`] values.
+///
+/// Applies `.gitattributes` `diff` drivers to each hunk's `context`, matching `git diff`.
+///
+/// # Errors
+///
+/// Propagates config and attribute load failures.
+pub(crate) fn file_diffs_from_changes(
+    repo: &Repository,
+    changes: &[FileChange],
+    opts: DiffOptions,
+) -> Result<Vec<FileDiff>> {
+    let config = repo.config().snapshot()?;
+    let thread_policy = repo.thread_policy();
+    file_diffs_from_worktree_changes(repo, changes, &config, &thread_policy, opts)
+}
+
+/// Patch-style [`FileDiff`] rows from tree diff entries.
+///
+/// Applies `.gitattributes` `diff` drivers to each hunk's `context`, matching `git diff`.
+///
+/// # Errors
+///
+/// Propagates object database and attribute load failures.
+pub(crate) fn file_diffs_from_entries(
+    repo: &Repository,
+    entries: Vec<DiffEntry>,
+    opts: DiffOptions,
+) -> Result<Vec<FileDiff>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let config = repo.config().snapshot()?;
+    let thread_policy = repo.thread_policy();
+    let opts = opts.cap_word_level_inline_for_changed_files(entries.len());
+    let structured = tree_diff_structured_parallel(
+        repo.odb(),
+        entries,
+        config.as_ref(),
+        &thread_policy,
+        opts.clone(),
+    )?;
+    let funcname_attrs = PatchFuncnameAttrs::load_for_diff(repo)?;
+    Ok(structured
+        .into_iter()
+        .map(|t| file_diff_from_tree_structured(repo, config.as_ref(), &funcname_attrs, t))
+        .filter(|f| include_file_in_diff(f, &opts))
+        .collect())
+}
+
 fn file_diffs_from_worktree_changes(
-    changes: Vec<FileChange>,
+    repo: &Repository,
+    changes: &[FileChange],
     config: &ConfigSet,
     thread_policy: &ThreadPolicy,
     opts: DiffOptions,
 ) -> Result<Vec<FileDiff>> {
     let opts = opts.cap_word_level_inline_for_changed_files(changes.len());
+    let funcname_attrs = PatchFuncnameAttrs::load_for_diff(repo)?;
     let mut par_opts = thread_policy.resolve(ParallelOp::DiffContent, config);
     par_opts.min_items = 0;
     let est_bytes = changes.len().saturating_mul(8192);
-    Ok(par_map(&changes, par_opts, est_bytes, |fc| {
-        build_file_diff(fc, opts.clone())
+    Ok(par_map(changes, par_opts, est_bytes, |fc| {
+        build_file_diff(repo, config, &funcname_attrs, fc, opts.clone())
     })
     .into_iter()
     .filter(|f| include_file_in_diff(f, &opts))
     .collect())
 }
 
-fn build_file_diff(fc: &FileChange, diff_options: DiffOptions) -> FileDiff {
-    let structured = fc.structured(diff_options);
+fn build_file_diff(
+    repo: &Repository,
+    config: &ConfigSet,
+    funcname_attrs: &PatchFuncnameAttrs,
+    fc: &FileChange,
+    diff_options: DiffOptions,
+) -> FileDiff {
+    let mut structured = fc.structured(diff_options.clone());
+    if !fc.binary && !structured.hunks.is_empty() {
+        if let Ok(Some(matcher)) = funcname_attrs.matcher_arc_for_path(repo, config, &fc.path) {
+            crate::diff::structured::apply_patch_funcname_to_hunks(
+                &mut structured.hunks,
+                &crate::diff::structured::side_text_for_diff(&fc.old_bytes),
+                Some(&matcher),
+            );
+        }
+    }
     FileDiff {
         path: fc.path.clone(),
         old_path: fc.old_path.clone(),
@@ -866,25 +1000,25 @@ pub(super) fn diff_index_to_tree_path(
         Some(tree) => repo
             .odb()
             .tree_entry_at_path(tree, path)?
-            .filter(|e| e.mode != MODE_TREE),
+            .filter(|e| e.mode != FileMode::TREE),
         None => None,
     };
-    let (new_oid, new_mode) = index_entry.map_or((ObjectId::zero(), 0), |e| (e.oid, e.mode));
-    let (old_oid, old_mode) = tree_side.map_or((ObjectId::zero(), 0), |e| (e.oid, e.mode));
+    let (new_oid, new_mode) = index_entry.map_or((ObjectId::zero(), FileMode::ABSENT), |e| (e.oid, e.mode));
+    let (old_oid, old_mode) = tree_side.map_or((ObjectId::zero(), FileMode::ABSENT), |e| (e.oid, e.mode));
     let status = match (old_mode, new_mode) {
-        (0, 0) => return Ok(None),
-        (0, _) => DiffStatus::Added,
-        (_, 0) => DiffStatus::Deleted,
+        (FileMode::ABSENT, FileMode::ABSENT) => return Ok(None),
+        (FileMode::ABSENT, _) => DiffStatus::Added,
+        (_, FileMode::ABSENT) => DiffStatus::Deleted,
         _ if new_oid == old_oid && new_mode == old_mode => return Ok(None),
         _ => DiffStatus::for_content_change(old_mode, new_mode),
     };
     let stored = crate::repo_relpath::storage_string(path);
     Ok(Some(DiffEntry {
         status,
-        old_path: (old_mode != 0).then(|| stored.clone()),
-        new_path: (new_mode != 0).then_some(stored),
-        old_mode: FileMode::new(old_mode),
-        new_mode: FileMode::new(new_mode),
+        old_path: (old_mode != FileMode::ABSENT).then(|| stored.clone()),
+        new_path: (new_mode != FileMode::ABSENT).then_some(stored),
+        old_mode,
+        new_mode,
         old_oid,
         new_oid,
         score: None,
@@ -1248,7 +1382,7 @@ fn path_is_exact_tracked_file(
 ) -> Result<bool> {
     let path_bytes = path.as_bytes();
     if let Some(entry) = index.get(path_bytes, 0) {
-        return Ok(entry.mode != MODE_TREE);
+        return Ok(entry.mode != FileMode::TREE);
     }
     match head_tree {
         Some(tree) => Ok(repo.odb().tree_entry_at_path(&tree, path_bytes)?.is_some()),
@@ -1321,11 +1455,12 @@ pub(crate) fn unstaged_file_diffs_with_peer_hunks(
         repo,
         pathspecs,
     )?;
-    let files = file_diffs_from_worktree_changes(unstaged, &config, &thread_policy, opts)?;
+    let files = file_diffs_from_worktree_changes(repo, &unstaged, &config, &thread_policy, opts)?;
     Ok((files, peer_hunks))
 }
 
 /// Staged and unstaged file diffs for hunk id assignment (one staged scan per call).
+#[non_exhaustive]
 pub struct HunkDiffBundle {
     /// Unstaged side file rows.
     pub unstaged: Vec<FileDiff>,
@@ -1350,7 +1485,8 @@ pub(crate) fn hunk_diff_bundle(
     let thread_policy = repo.thread_policy();
     let (unstaged_fc, peer_hunks) =
         unstaged_raw_changes_with_peer_hunks(repo, pathspec.specs(), opts.clone())?;
-    let unstaged = file_diffs_from_worktree_changes(unstaged_fc, &config, &thread_policy, opts)?;
+    let unstaged =
+        file_diffs_from_worktree_changes(repo, &unstaged_fc, &config, &thread_policy, opts)?;
     Ok(HunkDiffBundle {
         unstaged,
         peer_hunks,

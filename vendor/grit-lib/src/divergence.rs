@@ -1,7 +1,8 @@
 //! What happened when two heads of one shared branch diverged.
 //!
 //! On a grit hosting server, every member of a shared branch has their own
-//! head of it ([`crate::remote::grit_server_share`]). When two heads have
+//! head of it (`remote::grit_server_share`, with the `unstable-hosting`
+//! feature). When two heads have
 //! each moved on from the last version both had (their **base**), this
 //! module works out, commit by commit, what each side did, and names the
 //! situation with one of a fixed set of [`Scenario`]s, so a person or an
@@ -50,6 +51,7 @@ const MAX_COMMITS: usize = 500;
 /// What two diverged heads add up to. The codes are stable: scripts and
 /// agents match on them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum Scenario {
     // Not diverged.
     /// The same commit.
@@ -254,6 +256,7 @@ impl Scenario {
 
 /// What one side did to one commit since the base.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Did {
     /// Left it as it was.
     Unchanged,
@@ -315,6 +318,7 @@ impl Did {
 
 /// One commit, as both sides have it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Change {
     /// The change id, or `patch:<patch id>` for a commit without one.
     pub key: String,
@@ -334,6 +338,7 @@ pub struct Change {
 
 /// Two diverged heads, explained.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Divergence {
     /// What it adds up to: the first scenario that needs a decision, else
     /// the main resolvable one.
@@ -1352,6 +1357,7 @@ pub(crate) fn classify(
 
 /// A way of putting two diverged heads back together. The ids are stable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Choice {
     /// Every change from both sides, combined commit by commit: their
     /// commits kept as they are where possible, yours replayed on top.
@@ -1426,6 +1432,7 @@ impl Choice {
 
 /// One way out of a divergence, as offered for its scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolveOption {
     /// What it does.
     pub choice: Choice,
@@ -1515,6 +1522,7 @@ impl Divergence {
 
 /// What putting two heads together made.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Combined {
     /// The new head, when it worked.
     pub head: Option<ObjectId>,
@@ -1968,6 +1976,7 @@ fn tree_conflicts_with_result(
 
 /// One commit of a head, by the key it's matched on.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Keyed {
     /// The change id, or `patch:<patch id>` for a commit without one.
     pub key: String,
@@ -2026,6 +2035,7 @@ pub(crate) fn missing_from(
 
 /// Outcome of [`RevWalk::replay_onto`]: either a new tip commit or a conflict list with repository paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplayOntoOutcome {
     /// Replay finished; `tip` is the resulting commit.
     Ok {

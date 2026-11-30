@@ -39,7 +39,6 @@ use crate::porcelain::stash::{
 use crate::porcelain::switch::checkout_tree_transition_allow_local_reset;
 use crate::porcelain::worktree_guard::prepare_tree_checkout;
 use crate::progress::{CancelToken, ProgressSink};
-use crate::remote::fetch::Progress;
 use crate::remote::transfer::{resolve_fetch_prune, FetchOptions, TagMode, TransferStats};
 use crate::remote::HttpClientFactory;
 use crate::repo::Repository;
@@ -62,6 +61,7 @@ struct PullIntegration {
 
 /// How [`pull`] integrates upstream commits when a fast-forward is not possible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PullMode {
     /// Refuse when diverged history would require a merge commit.
     FfOnly,
@@ -74,6 +74,7 @@ pub enum PullMode {
 
 /// Options for [`pull`].
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct PullOptions {
     /// Remote name override; when `None`, uses [`configured_remote_for_pull`].
     pub remote: Option<String>,
@@ -104,6 +105,7 @@ pub struct PullOptions {
 
 /// An upstream commit [`pull`] integrates without fetching ([`PullOptions::upstream`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FetchedUpstream {
     /// What to call it in results and reflog messages, such as `origin/main`.
     pub label: String,
@@ -126,6 +128,8 @@ pub struct FetchedUpstream {
 
 /// Dry-run result for [`PullOptions::check`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PullCheck {
     /// Commits on the current branch not reachable from the upstream tip.
     pub ahead: usize,
@@ -139,6 +143,9 @@ pub struct PullCheck {
 
 /// High-level result of a successful [`pull`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum PullResult {
     /// The branch already contained the upstream tip.
     UpToDate,
@@ -179,6 +186,8 @@ pub enum PullResult {
 
 /// Structured outcome of [`pull`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PullOutcome {
     /// Integration result.
     pub result: PullResult,
@@ -382,6 +391,69 @@ impl PullOptions {
             stop_on_conflict: false,
         })
     }
+
+    /// Sets [`remote`](Self::remote).
+    #[must_use]
+    pub fn with_remote(mut self, remote: Option<String>) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    /// Sets [`branch`](Self::branch).
+    #[must_use]
+    pub fn with_branch(mut self, branch: Option<String>) -> Self {
+        self.branch = branch;
+        self
+    }
+
+    /// Sets [`explicit_fetch`](Self::explicit_fetch).
+    #[must_use]
+    pub fn with_explicit_fetch(mut self, explicit_fetch: bool) -> Self {
+        self.explicit_fetch = explicit_fetch;
+        self
+    }
+
+    /// Sets [`autostash`](Self::autostash).
+    #[must_use]
+    pub fn with_autostash(mut self, autostash: bool) -> Self {
+        self.autostash = autostash;
+        self
+    }
+
+    /// Sets [`check`](Self::check).
+    #[must_use]
+    pub fn with_check(mut self, check: bool) -> Self {
+        self.check = check;
+        self
+    }
+
+    /// Sets [`mode`](Self::mode).
+    #[must_use]
+    pub fn with_mode(mut self, mode: Option<PullMode>) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets [`fetch`](Self::fetch).
+    #[must_use]
+    pub fn with_fetch(mut self, fetch: FetchOptions) -> Self {
+        self.fetch = fetch;
+        self
+    }
+
+    /// Sets [`upstream`](Self::upstream).
+    #[must_use]
+    pub fn with_upstream(mut self, upstream: Option<FetchedUpstream>) -> Self {
+        self.upstream = upstream;
+        self
+    }
+
+    /// Sets [`stop_on_conflict`](Self::stop_on_conflict).
+    #[must_use]
+    pub fn with_stop_on_conflict(mut self, stop_on_conflict: bool) -> Self {
+        self.stop_on_conflict = stop_on_conflict;
+        self
+    }
 }
 
 fn pull_rebase_enabled(config: &ConfigSet, branch: Option<&str>) -> crate::error::Result<bool> {
@@ -434,16 +506,13 @@ fn parse_pull_rebase_config(raw: &str) -> crate::error::Result<bool> {
 ///
 /// Returns [`PullError`] for detached HEAD, missing upstream, interactive rebase config,
 /// or transport/repository failures.
-pub fn pull<P>(
+pub fn pull(
     repo: &Repository,
     options: &PullOptions,
-    progress: &mut P,
+    progress: &mut dyn ProgressSink,
     cancel: &crate::progress::CancelToken,
     http_factory: Option<&dyn HttpClientFactory>,
-) -> crate::error::Result<PullOutcome>
-where
-    P: Progress,
-{
+) -> crate::error::Result<PullOutcome> {
     if let Some(op) = crate::state::operation_blocking_switch(repo.git_dir())? {
         return Err(Error::from(MergeError::OperationInProgress(op)));
     }
@@ -1068,7 +1137,7 @@ mod tests {
     use crate::config::environment::RepositoryOptions;
     use crate::config::ConfigSet;
     use crate::environment::Environment;
-    use crate::remote::fetch::NoProgress;
+    use crate::progress::NullProgress;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
     use tempfile::TempDir;
@@ -1226,7 +1295,7 @@ mod tests {
         let err = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1268,7 +1337,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1297,7 +1366,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1322,7 +1391,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1335,7 +1404,7 @@ mod tests {
         let again = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1364,7 +1433,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1399,7 +1468,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &options,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1437,7 +1506,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1476,7 +1545,7 @@ mod tests {
         let err = pull(
             &repo,
             &options,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1525,7 +1594,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &options,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1579,7 +1648,7 @@ mod tests {
         let plain = pull(
             &repo,
             &rebase_options(&repo, upstream, false),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1592,7 +1661,7 @@ mod tests {
         let stopped = pull(
             &repo,
             &rebase_options(&repo, upstream, true),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1629,7 +1698,7 @@ mod tests {
         let refused = pull(
             &repo,
             &rebase_options(&repo, upstream, true),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         );
@@ -1666,7 +1735,7 @@ mod tests {
         let err = pull(
             &repo,
             &pull_options(&repo),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1724,7 +1793,7 @@ mod tests {
         let replayed = pull(
             &repo,
             &rebase_options(&repo, upstream, false),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1737,15 +1806,21 @@ mod tests {
         std::fs::write(clone.join("draft.txt"), "not committed\n").expect("write");
         let mut check = landed_options(&repo, upstream, tip, false);
         check.check = true;
-        let predicted =
-            pull(&repo, &check, &mut NoProgress, &CancelToken::never(), None).expect("check");
+        let predicted = pull(
+            &repo,
+            &check,
+            &mut NullProgress,
+            &CancelToken::never(),
+            None,
+        )
+        .expect("check");
         assert_eq!(predicted.check.map(|c| c.would), Some(PullResult::Landed));
 
         git(&clone, &["update-ref", "-d", "ORIG_HEAD"]);
         let landed = pull(
             &repo,
             &landed_options(&repo, upstream, tip, true),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1781,7 +1856,7 @@ mod tests {
         let err = pull(
             &repo,
             &landed_options(&repo, upstream, tip, true),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1810,7 +1885,7 @@ mod tests {
         let outcome = pull(
             &repo,
             &landed_options(&repo, upstream, landed, true),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1831,7 +1906,7 @@ mod tests {
         let stopped = pull(
             &repo,
             &landed_options(&repo, upstream, landed, true),
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
             None,
         )

@@ -15,6 +15,7 @@ const TRAILER_ARG_PLACEHOLDER: &str = "$ARG";
 
 /// Placement of a new trailer relative to an anchor trailer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum TrailerWhere {
     #[default]
     /// `Default` variant.
@@ -31,6 +32,7 @@ pub enum TrailerWhere {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 /// `TrailerIfExists` enum.
+#[non_exhaustive]
 pub enum TrailerIfExists {
     #[default]
     /// `Default` variant.
@@ -49,6 +51,7 @@ pub enum TrailerIfExists {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 /// `TrailerIfMissing` enum.
+#[non_exhaustive]
 pub enum TrailerIfMissing {
     #[default]
     /// `Default` variant.
@@ -61,6 +64,7 @@ pub enum TrailerIfMissing {
 
 #[derive(Debug, Clone, Default)]
 /// `ProcessTrailerOptions` struct.
+#[non_exhaustive]
 pub struct ProcessTrailerOptions {
     /// `trim_empty` field.
     pub trim_empty: bool,
@@ -74,17 +78,105 @@ pub struct ProcessTrailerOptions {
     pub no_divider: bool,
 }
 
+impl ProcessTrailerOptions {
+    /// Sets [`trim_empty`](Self::trim_empty).
+    #[must_use]
+    pub const fn with_trim_empty(mut self, trim_empty: bool) -> Self {
+        self.trim_empty = trim_empty;
+        self
+    }
+
+    /// Sets [`only_trailers`](Self::only_trailers).
+    #[must_use]
+    pub const fn with_only_trailers(mut self, only_trailers: bool) -> Self {
+        self.only_trailers = only_trailers;
+        self
+    }
+
+    /// Sets [`only_input`](Self::only_input).
+    #[must_use]
+    pub const fn with_only_input(mut self, only_input: bool) -> Self {
+        self.only_input = only_input;
+        self
+    }
+
+    /// Sets [`unfold`](Self::unfold).
+    #[must_use]
+    pub const fn with_unfold(mut self, unfold: bool) -> Self {
+        self.unfold = unfold;
+        self
+    }
+
+    /// Sets [`no_divider`](Self::no_divider).
+    #[must_use]
+    pub const fn with_no_divider(mut self, no_divider: bool) -> Self {
+        self.no_divider = no_divider;
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
-/// `NewTrailerArg` struct.
+/// One trailer to add (a `--trailer` argument) and how to place it.
+///
+/// Build it with [`NewTrailerArg::new`] and the `with_` setters.
+#[non_exhaustive]
 pub struct NewTrailerArg {
-    /// `text` field.
+    /// Trailer text as given to `--trailer` (`token: value` or `token=value`).
     pub text: String,
-    /// `where_` field.
+    /// Where to put the trailer (`--where`); `Default` uses the trailer config.
     pub where_: TrailerWhere,
-    /// `if_exists` field.
+    /// What to do when a trailer with the same token exists (`--if-exists`).
     pub if_exists: TrailerIfExists,
-    /// `if_missing` field.
+    /// What to do when no trailer with the same token exists (`--if-missing`).
     pub if_missing: TrailerIfMissing,
+}
+
+impl NewTrailerArg {
+    /// Creates a [`NewTrailerArg`] from its required fields.
+    ///
+    /// The placement and policy fields start at their `Default` variants (use the trailer
+    /// config); set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `text`: the trailer text as given to `--trailer` (`token: value` or `token=value`).
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            where_: Default::default(),
+            if_exists: Default::default(),
+            if_missing: Default::default(),
+        }
+    }
+
+    /// Sets [`text`](Self::text).
+    #[must_use]
+    pub fn with_text(mut self, text: String) -> Self {
+        self.text = text;
+        self
+    }
+
+    /// Sets [`where_`](Self::where_).
+    #[must_use]
+    pub fn with_where_(mut self, where_: TrailerWhere) -> Self {
+        self.where_ = where_;
+        self
+    }
+
+    /// Sets [`if_exists`](Self::if_exists).
+    #[must_use]
+    pub fn with_if_exists(mut self, if_exists: TrailerIfExists) -> Self {
+        self.if_exists = if_exists;
+        self
+    }
+
+    /// Sets [`if_missing`](Self::if_missing).
+    #[must_use]
+    pub fn with_if_missing(mut self, if_missing: TrailerIfMissing) -> Self {
+        self.if_missing = if_missing;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -25,19 +25,15 @@ use crate::diff::{
     DiffStat, DiffStatus, FileStat,
 };
 use crate::error::{ApplyError, Error, Result};
-use crate::index::{
-    index_file_mtime, Index, IndexEntry, IndexLock, MODE_GITLINK, MODE_SYMLINK, MODE_TREE,
-};
+use crate::index::{index_file_mtime, Index, IndexEntry, IndexLock};
 use crate::objects::FileMode;
 use crate::porcelain::stash_error::{CorruptStashReason, StashError, StashPushValidationError};
 use crate::worktree::{map_worktree_io, WorktreePathOperation};
-// `MODE_EXECUTABLE` only drives the Unix executable-bit application below.
+// `FileMode::EXECUTABLE` only drives the Unix executable-bit application below.
 use crate::apply::{apply_patch_to_index, IndexApplyOptions};
 use crate::check_ref_format::{RefName, RefNameRef};
 use crate::diff::HunkId;
 use crate::ident::Signature;
-#[cfg(unix)]
-use crate::index::MODE_EXECUTABLE;
 use crate::merge_file::MergeFavor;
 use crate::merge_trees::{
     merge_trees_three_way, DirectoryRenameMode, TreeMergeConflictPresentation,
@@ -68,7 +64,7 @@ use crate::porcelain::index_from_tree::{
 use crate::porcelain::pathspec_match::{
     diff_entry_path_mode, index_stage0_mode_or_regular, pathspec_entries_from_paths,
     positive_pathspec_matches_any_path, positive_spec_matches_any_entries, PathspecMatchEntry,
-    RepositoryPathspecFilter, REGULAR_FILE_MODE,
+    RepositoryPathspecFilter,
 };
 use crate::porcelain::restore::{restore_paths_with_lock, RestoreOptions, RestoreSource};
 use crate::porcelain::status::{
@@ -112,7 +108,7 @@ pub struct FlatTreeEntry {
     /// `grit+pathhex:` names use the same reversible encoding as the index).
     pub path: String,
     /// Git tree entry mode (file, symlink, gitlink, …).
-    pub mode: u32,
+    pub mode: FileMode,
     /// Blob or subtree object id for this path.
     pub oid: ObjectId,
 }
@@ -135,7 +131,7 @@ pub fn flatten_tree_full(
             entry.mode,
             protect,
         )?;
-        if entry.mode == 0o40000 {
+        if entry.mode == FileMode::TREE {
             let sub = flatten_tree_full(odb, &entry.oid, &full_path, protect)?;
             result.extend(sub);
         } else {
@@ -169,7 +165,7 @@ pub fn flat_tree_lookup<'a>(entries: &'a [FlatTreeEntry], path: &str) -> Option<
 /// Blob entry from a recursively flattened tree, with raw Git path bytes.
 struct RawFlatTreeEntry {
     path: Vec<u8>,
-    mode: u32,
+    mode: FileMode,
     oid: ObjectId,
 }
 
@@ -189,7 +185,7 @@ fn flatten_tree_full_raw(
             crate::repo_relpath::join_rel(prefix, &entry.name)
         };
         crate::path_population::validate_tree_walk_entry(prefix, &entry.name, entry.mode, protect)?;
-        if entry.mode == 0o40000 {
+        if entry.mode == FileMode::TREE {
             let sub = flatten_tree_full_raw(odb, &entry.oid, &full_path, protect)?;
             result.extend(sub);
         } else {
@@ -225,7 +221,7 @@ fn raw_flat_tree_lookup<'a>(
 #[derive(Clone)]
 struct StashTreeEntry {
     path: Vec<u8>,
-    mode: u32,
+    mode: FileMode,
     oid: ObjectId,
 }
 
@@ -253,7 +249,6 @@ impl StashTreeDelta {
         for change in diff_trees(repo.odb(), Some(base), Some(other), "")? {
             let entry = |path: String, mode: FileMode, oid| -> Result<StashTreeEntry> {
                 let path = crate::repo_relpath::storage_bytes(&path).into_owned();
-                let mode = mode.bits();
                 crate::path_population::validate_worktree_path(&path, mode, protect)?;
                 Ok(StashTreeEntry { path, mode, oid })
             };
@@ -290,7 +285,7 @@ fn stash_tree_entry_at_path(
     Ok(repo
         .odb()
         .tree_entry_at_path(&tree, path)?
-        .filter(|entry| entry.mode != MODE_TREE)
+        .filter(|entry| entry.mode != FileMode::TREE)
         .map(|entry| StashTreeEntry {
             path: path.to_owned(),
             mode: entry.mode,
@@ -312,7 +307,7 @@ fn load_stash_index(repo: &Repository) -> Result<Index> {
 }
 
 /// Push a conflict (non-zero) stage entry for `path` into `index`.
-pub fn add_stage_entry(index: &mut Index, path: &[u8], oid: &ObjectId, mode: u32, stage: u16) {
+pub fn add_stage_entry(index: &mut Index, path: &[u8], oid: &ObjectId, mode: FileMode, stage: u16) {
     let name_len = path.len().min(0xFFF) as u16;
     let flags = (stage << 12) | name_len;
     index.push_entry_unsorted(IndexEntry {
@@ -336,7 +331,7 @@ pub fn add_stage_entry(index: &mut Index, path: &[u8], oid: &ObjectId, mode: u32
 
 /// Read the worktree bytes for `path`, honoring a symlink index mode (returns
 /// the link target rather than following it).
-pub fn worktree_bytes_for_index_mode(path: &Path, mode: u32) -> io::Result<Vec<u8>> {
+pub fn worktree_bytes_for_index_mode(path: &Path, mode: FileMode) -> io::Result<Vec<u8>> {
     crate::diff::read_worktree_bytes_for_mode(path, mode)
 }
 
@@ -391,6 +386,7 @@ pub fn remove_empty_dirs(
 
 /// Which local changes a stash push saves and how the worktree/index are left afterward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum StashMode {
     /// Stash staged and unstaged tracked changes (default).
     #[default]
@@ -404,6 +400,7 @@ pub enum StashMode {
 /// Paths that would be recorded by
 /// [`RepositoryStash::preview`](crate::repo_handles::RepositoryStash::preview).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StashPreview {
     /// Repository-relative paths with tracked changes that would be stashed.
     pub paths: Vec<String>,
@@ -421,6 +418,7 @@ pub struct StashPreview {
 /// [`RepositoryStash::create`](crate::repo_handles::RepositoryStash::create), and
 /// [`RepositoryStash::preview`](crate::repo_handles::RepositoryStash::preview).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StashPushOptions {
     /// Reflog/stash message override; when set, the W commit message is `On <branch>: <msg>`.
     pub message: Option<String>,
@@ -513,11 +511,61 @@ impl StashPushOptions {
         }
         Ok(())
     }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: Option<String>) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`include_untracked`](Self::include_untracked).
+    #[must_use]
+    pub const fn with_include_untracked(mut self, include_untracked: bool) -> Self {
+        self.include_untracked = include_untracked;
+        self
+    }
+
+    /// Sets [`identity`](Self::identity).
+    #[must_use]
+    pub fn with_identity(mut self, identity: Signature) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// Sets [`selection`](Self::selection).
+    #[must_use]
+    pub fn with_selection(mut self, selection: Option<HunkSelection>) -> Self {
+        self.selection = selection;
+        self
+    }
+
+    /// Sets [`pathspecs`](Self::pathspecs).
+    #[must_use]
+    pub fn with_pathspecs(mut self, pathspecs: Vec<String>) -> Self {
+        self.pathspecs = pathspecs;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Sets [`mode`](Self::mode).
+    #[must_use]
+    pub fn with_mode(mut self, mode: StashMode) -> Self {
+        self.mode = mode;
+        self
+    }
 }
 
 /// Options for [`RepositoryStash::apply`](crate::repo_handles::RepositoryStash::apply) and
 /// [`RepositoryStash::pop`](crate::repo_handles::RepositoryStash::pop).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StashApplyOptions {
     /// Restore the stashed index parent instead of keeping the current index at touched paths.
     ///
@@ -529,15 +577,45 @@ pub struct StashApplyOptions {
     pub overwrite_identical_untracked: bool,
 }
 
+impl StashApplyOptions {
+    /// Sets [`restore_index`](Self::restore_index).
+    #[must_use]
+    pub const fn with_restore_index(mut self, restore_index: bool) -> Self {
+        self.restore_index = restore_index;
+        self
+    }
+
+    /// Sets [`overwrite_identical_untracked`](Self::overwrite_identical_untracked).
+    #[must_use]
+    pub const fn with_overwrite_identical_untracked(
+        mut self,
+        overwrite_identical_untracked: bool,
+    ) -> Self {
+        self.overwrite_identical_untracked = overwrite_identical_untracked;
+        self
+    }
+}
+
 /// Options for [`RepositoryStash::diff`](crate::repo_handles::RepositoryStash::diff).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StashDiffOptions {
     /// Include untracked files from the stash U parent (same as `git stash show -u`).
     pub include_untracked: bool,
 }
 
+impl StashDiffOptions {
+    /// Sets [`include_untracked`](Self::include_untracked).
+    #[must_use]
+    pub const fn with_include_untracked(mut self, include_untracked: bool) -> Self {
+        self.include_untracked = include_untracked;
+        self
+    }
+}
+
 /// Result of [`RepositoryStash::branch`](crate::repo_handles::RepositoryStash::branch).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StashBranchOutcome {
     /// Short name of the branch created at the stash base commit.
     pub branch: String,
@@ -557,6 +635,7 @@ pub struct StashBranchOutcome {
 /// (`stash@{{index}}` in newest-first order).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct StashEntry {
     /// Index matching `stash@{{index}}` (0 is newest).
     pub index: usize,
@@ -566,8 +645,27 @@ pub struct StashEntry {
     pub message: String,
 }
 
+impl StashEntry {
+    /// Build a stash entry.
+    ///
+    /// # Parameters
+    ///
+    /// - `index`: newest-first index (`stash@{{index}}`).
+    /// - `oid`: the W commit id.
+    /// - `message`: the reflog message.
+    #[must_use]
+    pub fn new(index: usize, oid: ObjectId, message: impl Into<String>) -> Self {
+        Self {
+            index,
+            oid,
+            message: message.into(),
+        }
+    }
+}
+
 /// How to address a stash entry or a stash-shaped commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StashReference {
     /// Newest-first reflog index (`stash@{{n}}`).
     Index(usize),
@@ -707,7 +805,7 @@ fn filter_paths_by_pathspecs(
             let mode = index
                 .as_ref()
                 .map(|idx| index_stage0_mode_or_regular(idx, path))
-                .unwrap_or(REGULAR_FILE_MODE);
+                .unwrap_or(FileMode::REGULAR);
             filter.matches_entry(path, mode)
         })
         .collect())
@@ -739,7 +837,7 @@ enum StashableChanges {
 fn index_is_plain_for_stash(index: &Index) -> bool {
     index.entries.iter().all(|e| {
         e.stage() == 0
-            && e.mode != MODE_TREE
+            && e.mode != FileMode::TREE
             && !e.skip_worktree()
             && !e.assume_unchanged()
             && !e.intent_to_add()
@@ -991,7 +1089,7 @@ fn stage_untracked_path_for_stash(
     let recorded_mode = index.get(&index_path_bytes, 0).map(|e| e.mode);
     let mode = crate::index::WorktreeModePolicy::from_config(rules.config())
         .index_mode_for_worktree(mode_from_metadata(&meta), recorded_mode);
-    if mode == MODE_TREE {
+    if mode == FileMode::TREE {
         return Ok(());
     }
 
@@ -1124,7 +1222,7 @@ fn refresh_index_stat_from_worktree(
     work_tree: &Path,
     path: &str,
     oid: ObjectId,
-    mode: u32,
+    mode: FileMode,
 ) -> Result<()> {
     let path_bytes = crate::repo_relpath::storage_bytes(path);
     let abs = crate::repo_relpath::worktree_abs(work_tree, path);
@@ -1760,7 +1858,12 @@ pub(crate) fn store_stash(
     let old_oid = repo
         .resolve_ref_oid(STASH_REF)
         .unwrap_or_else(|_| ObjectId::zero());
-    update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), STASH_REF, &oid)?;
+    update_direct_ref_on_store(
+        repo.ref_store(),
+        repo.git_dir(),
+        crate::refs::store::RefNameRef::from_trusted(STASH_REF),
+        &oid,
+    )?;
     append_reflog_on_store(
         repo.ref_store(),
         STASH_REF,
@@ -1775,6 +1878,8 @@ pub(crate) fn store_stash(
 
 /// Result of a successful [`RepositoryStash::push`](crate::repo_handles::RepositoryStash::push).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct StashPushResult {
     /// The W commit object id stored on `refs/stash`.
     pub oid: ObjectId,
@@ -1989,7 +2094,12 @@ pub(crate) fn drop_stash(repo: &Repository, n: usize) -> crate::error::Result<Ob
     delete_reflog_entries_rechain_on_store(store, STASH_REF, &[n])?;
     let remaining = read_reflog_on_store(store, STASH_REF)?;
     if let Some(top_entry) = remaining.last() {
-        update_direct_ref_on_store(store, repo.git_dir(), STASH_REF, &top_entry.new_oid)?;
+        update_direct_ref_on_store(
+            store,
+            repo.git_dir(),
+            crate::refs::store::RefNameRef::from_trusted(STASH_REF),
+            &top_entry.new_oid,
+        )?;
     } else {
         delete_ref_on_store(store, STASH_REF)?;
     }
@@ -2070,7 +2180,7 @@ fn append_stash_untracked_show_entries(
                 let (old_oid, old_mode, status) = if let Some(h) = head_entry {
                     (
                         h.oid,
-                        FileMode::new(h.mode),
+                        h.mode,
                         DiffStatus::for_content_change(h.mode, entry.mode),
                     )
                 } else {
@@ -2081,7 +2191,7 @@ fn append_stash_untracked_show_entries(
                     old_path: Some(entry.path.clone()),
                     new_path: Some(entry.path.clone()),
                     old_mode,
-                    new_mode: FileMode::new(entry.mode),
+                    new_mode: entry.mode,
                     old_oid,
                     new_oid: entry.oid,
                     score: None,
@@ -2094,7 +2204,7 @@ fn append_stash_untracked_show_entries(
             old_path: None,
             new_path: Some(entry.path.clone()),
             old_mode: FileMode::ABSENT,
-            new_mode: FileMode::new(entry.mode),
+            new_mode: entry.mode,
             old_oid: zero_oid(),
             new_oid: entry.oid,
             score: None,
@@ -2313,7 +2423,7 @@ pub(crate) fn clear_stashes(repo: &Repository) -> crate::error::Result<usize> {
 /// One filter-free regular file applied from a stash tree blob via bulk checkout.
 struct StashCheckoutJob<'a> {
     rel_path: &'a str,
-    mode: u32,
+    mode: FileMode,
     oid: ObjectId,
 }
 
@@ -2323,7 +2433,7 @@ fn write_smudged_regular_file_replacing_symlink(
     rules: &WorktreeRules,
     rel_path: &str,
     file_path: &Path,
-    mode: u32,
+    mode: FileMode,
     blob: &[u8],
     oid: &ObjectId,
 ) -> Result<()> {
@@ -2332,7 +2442,7 @@ fn write_smudged_regular_file_replacing_symlink(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if mode == MODE_EXECUTABLE {
+        if mode == FileMode::EXECUTABLE {
             let perms = fs::Permissions::from_mode(0o755);
             fs::set_permissions(file_path, perms)?;
         }
@@ -2363,13 +2473,13 @@ fn materialize_raw_flat_entry_in_worktree(
         fs::create_dir_all(parent)
             .map_err(|source| map_worktree_io(&stored, WorktreePathOperation::Create, source))?;
     }
-    if entry.mode == MODE_GITLINK {
+    if entry.mode == FileMode::GITLINK {
         fs::create_dir_all(&file_path)
             .map_err(|source| map_worktree_io(&stored, WorktreePathOperation::Create, source))?;
         return Ok(());
     }
     let blob = repo.odb().read(&entry.oid)?;
-    if entry.mode == MODE_SYMLINK {
+    if entry.mode == FileMode::SYMLINK {
         let target = String::from_utf8(blob.data).map_err(|_| StashError::SymlinkNotUtf8)?;
         if file_path.exists() || file_path.symlink_metadata().is_ok() {
             let _ = fs::remove_file(&file_path);
@@ -2397,7 +2507,7 @@ fn index_entry_stat_clean(
     stat_policy: crate::index::StatMatchPolicy,
     trust_filemode: bool,
 ) -> bool {
-    if ie.stat_cache_unset() || ie.mode == MODE_GITLINK {
+    if ie.stat_cache_unset() || ie.mode == FileMode::GITLINK {
         return false;
     }
     let Ok(rel) = std::str::from_utf8(&ie.path) else {
@@ -2406,7 +2516,7 @@ fn index_entry_stat_clean(
     let Ok(meta) = fs::symlink_metadata(work_tree.join(rel)) else {
         return false;
     };
-    if meta.is_dir() || meta.file_type().is_symlink() != (ie.mode == MODE_SYMLINK) {
+    if meta.is_dir() || meta.file_type().is_symlink() != (ie.mode == FileMode::SYMLINK) {
         return false;
     }
     if trust_filemode && crate::diff::mode_from_metadata(&meta) != ie.mode {
@@ -2454,7 +2564,7 @@ fn check_stash_local_changes<'a>(
         let Some(idx_entry) = current_index.get(path, 0) else {
             continue;
         };
-        if idx_entry.mode == MODE_GITLINK {
+        if idx_entry.mode == FileMode::GITLINK {
             continue;
         }
         if index_entry_stat_clean(
@@ -2543,7 +2653,7 @@ fn untracked_stash_restore_collisions(
 ) -> Vec<Vec<u8>> {
     let mut collisions = Vec::new();
     for entry in ut_entries {
-        if entry.mode == MODE_GITLINK || entry.mode == MODE_TREE {
+        if entry.mode == FileMode::GITLINK || entry.mode == FileMode::TREE {
             continue;
         }
         let added = entry.path.as_slice();
@@ -2585,7 +2695,7 @@ fn check_stash_untracked_restore(
     }
     let ut_file_paths: HashSet<&[u8]> = ut_entries
         .iter()
-        .filter(|e| e.mode != MODE_GITLINK && e.mode != MODE_TREE)
+        .filter(|e| e.mode != FileMode::GITLINK && e.mode != FileMode::TREE)
         .map(|e| e.path.as_slice())
         .collect();
     let existing_paths: Vec<Vec<u8>> =
@@ -2628,7 +2738,7 @@ fn untracked_on_disk_matches_stash(
     let Some(entry) = ut_entries.iter().find(|e| storage_string(&e.path) == path) else {
         return Ok(false);
     };
-    if entry.mode == MODE_GITLINK || entry.mode == MODE_TREE {
+    if entry.mode == FileMode::GITLINK || entry.mode == FileMode::TREE {
         return Ok(false);
     }
     let abs = crate::index::worktree_path_from_index_rel(work_tree, &entry.path);
@@ -2684,6 +2794,7 @@ pub(crate) fn apply_stash_oid(
 /// [`RepositoryStash::pop`](crate::repo_handles::RepositoryStash::pop).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct StashApplyOutcome {
     /// Paths left with conflict stages (1–3) in the index, in index order, each with the
     /// [`ConflictKind`](crate::operation::ConflictKind) `status` reports for it.
@@ -2765,7 +2876,7 @@ fn apply_stash_commit(
         .filter(|entry| entry.stage() == 0 && entry.skip_worktree())
         .map(|entry| entry.path.clone())
         .collect();
-    let assume_unchanged_before: BTreeMap<Vec<u8>, (ObjectId, u32)> = new_index
+    let assume_unchanged_before: BTreeMap<Vec<u8>, (ObjectId, FileMode)> = new_index
         .entries
         .iter()
         .filter(|entry| entry.stage() == 0 && entry.assume_unchanged())
@@ -2893,9 +3004,6 @@ fn apply_stash_commit(
                 })?;
             } else {
                 checkout_journal.spool_remove(&rel)?;
-                fs::remove_file(&file_path).map_err(|source| {
-                    stash_worktree_io(&rel, WorktreePathOperation::Remove, source)
-                })?;
             }
             if let Some(parent) = file_path.parent() {
                 remove_empty_dirs(parent, work_tree, repo.environment());
@@ -2929,13 +3037,6 @@ fn apply_stash_commit(
                                     );
                                     checkout_journal.spool_remove(&rel_s)?;
                                 }
-                                fs::remove_file(&cur).map_err(|source| {
-                                    stash_worktree_io(
-                                        &storage_string(path),
-                                        WorktreePathOperation::Remove,
-                                        source,
-                                    )
-                                })?;
                             }
                         }
                     }
@@ -2946,7 +3047,7 @@ fn apply_stash_commit(
                     prepared_dirs.insert(parent.to_path_buf());
                 }
             }
-            if entry.mode == MODE_GITLINK {
+            if entry.mode == FileMode::GITLINK {
                 let rel_display = storage_string(path);
                 checkout_journal.spool_remove(&rel_display)?;
                 if file_path.is_file() || file_path.is_symlink() {
@@ -2969,7 +3070,7 @@ fn apply_stash_commit(
                 continue;
             }
 
-            if !head_moved && entry.mode != MODE_SYMLINK {
+            if !head_moved && entry.mode != FileMode::SYMLINK {
                 let file_attrs = worktree_rules.file_attrs(&String::from_utf8_lossy(path), false);
                 // The bulk driver matches attributes against its stored path strings. Keep
                 // encoded names on this writer, which matches against the original name.
@@ -2992,7 +3093,7 @@ fn apply_stash_commit(
             let rel_display = storage_string(path);
             checkout_journal.preserve_before_write(&rel_display)?;
 
-            if entry.mode == MODE_SYMLINK {
+            if entry.mode == FileMode::SYMLINK {
                 let target =
                     String::from_utf8(stash_blob.data).map_err(|_| StashError::SymlinkNotUtf8)?;
                 if file_path.exists() || file_path.symlink_metadata().is_ok() {
@@ -3089,7 +3190,7 @@ fn apply_stash_commit(
                         let original_mode = new_index
                             .get(path_bytes, 0)
                             .map(|e| e.mode)
-                            .unwrap_or(crate::index::MODE_REGULAR);
+                            .unwrap_or(crate::objects::FileMode::REGULAR);
                         // Remove existing stage-0 entry
                         new_index
                             .entries
@@ -3162,10 +3263,8 @@ fn apply_stash_commit(
                         new_path: Some(crate::repo_relpath::storage_string(
                             job.rel_path.as_bytes(),
                         )),
-                        old_mode: FileMode::new(
-                            base.map(|e| e.mode).unwrap_or(crate::index::MODE_REGULAR),
-                        ),
-                        new_mode: FileMode::new(job.mode),
+                        old_mode: base.map(|e| e.mode).unwrap_or(FileMode::REGULAR),
+                        new_mode: job.mode,
                         old_oid: base.map(|e| e.oid).unwrap_or_else(zero_oid),
                         new_oid: job.oid,
                         score: None,
@@ -3269,7 +3368,7 @@ fn apply_stash_commit(
             for path in &touched {
                 if let Some(te) = StashTreeEntry::lookup(current_head_entries, path) {
                     let path_bytes = path.as_slice();
-                    let size = if te.mode == MODE_SYMLINK || te.mode == MODE_GITLINK {
+                    let size = if te.mode == FileMode::SYMLINK || te.mode == FileMode::GITLINK {
                         0u32
                     } else {
                         repo.odb().read_info(&te.oid)?.size as u32
@@ -3307,11 +3406,12 @@ fn apply_stash_commit(
                             None => true,
                         };
                         if had_staged {
-                            let size = if ie.mode == MODE_SYMLINK || ie.mode == MODE_GITLINK {
-                                0u32
-                            } else {
-                                repo.odb().read_info(&ie.oid)?.size as u32
-                            };
+                            let size =
+                                if ie.mode == FileMode::SYMLINK || ie.mode == FileMode::GITLINK {
+                                    0u32
+                                } else {
+                                    repo.odb().read_info(&ie.oid)?.size as u32
+                                };
                             new_index.stage_file(IndexEntry {
                                 ctime_sec: 0,
                                 ctime_nsec: 0,
@@ -3479,7 +3579,7 @@ pub(crate) fn drop_stash_commit(repo: &Repository, stash_oid: &ObjectId) -> Resu
             return Ok(false);
         }
         let mut new_tip = None;
-        match store.rewrite_reflog_str(RefNameRef::from_trusted(STASH_REF), &mut |mut entries| {
+        match store.rewrite_reflog(RefNameRef::from_trusted(STASH_REF), &mut |mut entries| {
             if entries.last().is_none_or(|tip| tip.new_oid != *stash_oid) {
                 return Err(crate::error::Error::Ref(RefError::Store(
                     crate::refs::store::RefStoreError::ReflogRewriteStale {
@@ -3680,7 +3780,8 @@ mod coverage_tests {
 
     use super::*;
     use crate::environment::RepositoryOptions;
-    use crate::index::{entry_from_stat, MODE_REGULAR};
+    use crate::index::entry_from_stat;
+    use crate::objects::FileMode;
     use crate::refs;
     use std::fs;
     use std::path::Path;
@@ -3702,7 +3803,7 @@ mod coverage_tests {
         fs::write(&wt, b"base\n").unwrap();
         let mut index = repo.load_index().unwrap();
         let oid = repo.odb().write(ObjectKind::Blob, b"base\n").unwrap();
-        index.add_or_replace(entry_from_stat(&wt, b"f", oid, MODE_REGULAR).unwrap());
+        index.add_or_replace(entry_from_stat(&wt, b"f", oid, FileMode::REGULAR).unwrap());
         index.sort();
         repo.write_index(&mut index).unwrap();
         let tree = write_stash_tree_from_index(&repo, &mut index).unwrap();
@@ -3765,8 +3866,13 @@ mod coverage_tests {
         for (path, bytes) in [("f", b"base\n" as &[u8]), ("g", b"also\n")] {
             let oid = repo.odb().write(ObjectKind::Blob, bytes).unwrap();
             index.add_or_replace(
-                entry_from_stat(&tmp.path().join(path), path.as_bytes(), oid, MODE_REGULAR)
-                    .unwrap(),
+                entry_from_stat(
+                    &tmp.path().join(path),
+                    path.as_bytes(),
+                    oid,
+                    FileMode::REGULAR,
+                )
+                .unwrap(),
             );
         }
         index.sort();
@@ -3927,18 +4033,18 @@ mod coverage_tests {
         };
         let stable = tree(
             (0..20_000)
-                .map(|i| leaf(&format!("f{i:05}"), MODE_REGULAR, blob))
+                .map(|i| leaf(&format!("f{i:05}"), FileMode::REGULAR, blob))
                 .collect(),
         );
         let base = tree(vec![
-            leaf("edited", MODE_REGULAR, blob),
-            leaf("removed", MODE_REGULAR, blob),
-            leaf("stable", MODE_TREE, stable),
+            leaf("edited", FileMode::REGULAR, blob),
+            leaf("removed", FileMode::REGULAR, blob),
+            leaf("stable", FileMode::TREE, stable),
         ]);
         let other = tree(vec![
-            leaf("added", MODE_REGULAR, changed),
-            leaf("edited", 0o100755, changed),
-            leaf("stable", MODE_TREE, stable),
+            leaf("added", FileMode::REGULAR, changed),
+            leaf("edited", FileMode::EXECUTABLE, changed),
+            leaf("stable", FileMode::TREE, stable),
         ]);
         let delta = StashTreeDelta::read(&repo, &base, &other).unwrap();
         assert_eq!(delta.base.len(), 2);
@@ -3950,7 +4056,10 @@ mod coverage_tests {
                 .collect::<Vec<_>>(),
             [b"added".as_slice(), b"edited", b"removed"]
         );
-        assert_eq!(delta.changes[1].1.as_ref().unwrap().mode, 0o100755);
+        assert_eq!(
+            delta.changes[1].1.as_ref().unwrap().mode,
+            FileMode::EXECUTABLE
+        );
         assert!(delta.changes[2].1.is_none());
         assert!(stash_tree_entry_at_path(&repo, base, b"removed/child")
             .unwrap()
@@ -3965,13 +4074,12 @@ mod coverage_tests {
                 .oid,
             blob
         );
-        let bad = tree(vec![leaf(".git", MODE_REGULAR, changed)]);
+        let bad = tree(vec![leaf(".git", FileMode::REGULAR, changed)]);
         assert!(StashTreeDelta::read(&repo, &base, &bad).is_err());
     }
 
     #[test]
     fn stash_delta_decodes_paths_before_validation_and_lookup() {
-        use crate::index::MODE_REGULAR;
         use crate::objects::{serialize_tree, TreeEntry};
 
         let tmp = TempDir::new().unwrap();
@@ -3991,7 +4099,7 @@ mod coverage_tests {
         };
         let empty = repo.odb().write(ObjectKind::Tree, b"").unwrap();
         for path in [b"grit+pathhex:6162".as_slice(), b"non-utf8-\xff"] {
-            let other = tree(path, MODE_REGULAR, blob);
+            let other = tree(path, FileMode::REGULAR, blob);
             let delta = StashTreeDelta::read(&repo, &empty, &other).unwrap();
             assert_eq!(delta.changes[0].0, path);
             assert_eq!(
@@ -4002,8 +4110,8 @@ mod coverage_tests {
                 blob
             );
         }
-        let unsafe_child = tree(b".git", MODE_REGULAR, blob);
-        let other = tree(b"non-utf8-\xff", MODE_TREE, unsafe_child);
+        let unsafe_child = tree(b".git", FileMode::REGULAR, blob);
+        let other = tree(b"non-utf8-\xff", FileMode::TREE, unsafe_child);
         assert!(StashTreeDelta::read(&repo, &empty, &other).is_err());
     }
 

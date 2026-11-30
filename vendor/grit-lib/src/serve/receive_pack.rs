@@ -118,7 +118,7 @@ impl ReceivePackIngest {
                     }
                     let Some(obj) = overlay.read(oid)? else {
                         return Err(crate::error::Error::Object(ObjectError::NotFound {
-                            name: oid.to_hex(),
+                            oid: *oid,
                         }));
                     };
                     primary.write(obj.kind, &obj.data, WriteOptions::default())?;
@@ -168,6 +168,7 @@ impl DenyCurrentBranch {
 
 /// Which pushed objects and ref updates the server refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReceivePolicy {
     /// Refuse branch (`refs/heads/*`) updates that would discard commits
     /// (`receive.denyNonFastForwards`). Other refs are not checked.
@@ -271,6 +272,48 @@ impl ReceivePolicy {
             shallow_update: flag("receive.shallowUpdate"),
         }
     }
+
+    /// Sets [`deny_non_fast_forwards`](Self::deny_non_fast_forwards).
+    #[must_use]
+    pub fn with_deny_non_fast_forwards(mut self, deny_non_fast_forwards: bool) -> Self {
+        self.deny_non_fast_forwards = deny_non_fast_forwards;
+        self
+    }
+
+    /// Sets [`deny_deletes`](Self::deny_deletes).
+    #[must_use]
+    pub fn with_deny_deletes(mut self, deny_deletes: bool) -> Self {
+        self.deny_deletes = deny_deletes;
+        self
+    }
+
+    /// Sets [`deny_current_branch`](Self::deny_current_branch).
+    #[must_use]
+    pub fn with_deny_current_branch(mut self, deny_current_branch: DenyCurrentBranch) -> Self {
+        self.deny_current_branch = deny_current_branch;
+        self
+    }
+
+    /// Sets [`deny_delete_current`](Self::deny_delete_current).
+    #[must_use]
+    pub fn with_deny_delete_current(mut self, deny_delete_current: bool) -> Self {
+        self.deny_delete_current = deny_delete_current;
+        self
+    }
+
+    /// Sets [`fsck_objects`](Self::fsck_objects).
+    #[must_use]
+    pub fn with_fsck_objects(mut self, fsck_objects: Option<ObjectFsckPolicy>) -> Self {
+        self.fsck_objects = fsck_objects;
+        self
+    }
+
+    /// Sets [`shallow_update`](Self::shallow_update).
+    #[must_use]
+    pub fn with_shallow_update(mut self, shallow_update: bool) -> Self {
+        self.shallow_update = shallow_update;
+        self
+    }
 }
 
 /// A pushed object refused by [`ReceivePolicy::fsck_objects`].
@@ -334,6 +377,8 @@ impl RefCommand {
 /// the rejected ref.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
 pub enum RefUpdateRefusal {
     /// The ref name is outside `refs/` or not a valid ref name.
     #[error("funny refname")]
@@ -438,6 +483,8 @@ pub enum RefUpdateRefusal {
 
 /// The result of one requested ref update.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RefUpdateResult {
     /// Full name of the ref the client asked to change.
     pub refname: String,
@@ -447,6 +494,27 @@ pub struct RefUpdateResult {
     pub new: Option<ObjectId>,
     /// Why the update was refused, or `None` when it was applied.
     pub error: Option<RefUpdateRefusal>,
+}
+
+impl RefUpdateResult {
+    /// Build the result of one requested ref update, with no refusal.
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `refname`: the ref the client asked to update.
+    /// - `old`: its value before the push, if it existed.
+    /// - `new`: its requested new value (`None` for a deletion).
+    #[must_use]
+    pub fn new(refname: impl Into<String>, old: Option<ObjectId>, new: Option<ObjectId>) -> Self {
+        Self {
+            refname: refname.into(),
+            old,
+            new,
+            error: None,
+        }
+    }
 }
 
 /// Why a pushed pack could not be stored.
@@ -497,6 +565,78 @@ impl From<crate::error::Error> for UnpackError {
     }
 }
 
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for UnpackError {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let kind = match self {
+            Self::Truncated => "truncated",
+            Self::TooLarge { .. } => "too_large",
+            Self::Malformed(_) => "malformed",
+            Self::Ingest(_) => "ingest",
+            Self::Rejected(_) => "rejected",
+            Self::FsckSkipList(_) => "fsck_skip_list",
+            Self::Io(_) => "io",
+            Self::Cancelled => "cancelled",
+        };
+        let message = self.to_string();
+        let mut fields = 3;
+        let extra_too_large = matches!(self, Self::TooLarge { .. });
+        let extra_malformed = matches!(self, Self::Malformed(_));
+        let extra_ingest = matches!(self, Self::Ingest(_));
+        let extra_rejected = matches!(self, Self::Rejected(_));
+        if extra_too_large {
+            fields += 1;
+        }
+        if extra_malformed {
+            fields += 1;
+        }
+        if extra_ingest {
+            fields += 1;
+        }
+        if extra_rejected {
+            fields += 1;
+        }
+        let mut out = serializer.serialize_struct("UnpackError", fields)?;
+        out.serialize_field("kind", &kind)?;
+        out.serialize_field("message", &message)?;
+        match self {
+            Self::TooLarge { limit } => out.serialize_field("limit", limit)?,
+            Self::Malformed(err) => out.serialize_field("detail", &err.to_string())?,
+            Self::Ingest(summary) => out.serialize_field("ingest", summary)?,
+            Self::Rejected(obj) => {
+                out.serialize_field("rejected", &RejectedObjectSerde::from(obj))?
+            }
+            Self::FsckSkipList(err) => out.serialize_field("detail", &err.to_string())?,
+            _ => {}
+        }
+        out.end()
+    }
+}
+
+#[cfg(feature = "serde-models")]
+#[derive(serde::Serialize)]
+struct RejectedObjectSerde {
+    oid: crate::objects::ObjectId,
+    kind: crate::objects::ObjectKind,
+    error: String,
+}
+
+#[cfg(feature = "serde-models")]
+impl From<&RejectedObject> for RejectedObjectSerde {
+    fn from(obj: &RejectedObject) -> Self {
+        Self {
+            oid: obj.oid,
+            kind: obj.kind,
+            error: obj.error.report_line().to_string(),
+        }
+    }
+}
+
 /// In-process checks an embedding server runs on every push.
 ///
 /// These run in addition to [`ReceivePolicy`] and the repository's hook scripts,
@@ -511,7 +651,10 @@ impl From<crate::error::Error> for UnpackError {
 /// Push options from the client are passed in [`ReceiveHookContext`] to
 /// [`Self::pre_receive_ctx`] and [`Self::update_ctx`]; the default methods ignore
 /// them and call [`Self::pre_receive`] and [`Self::update`].
-pub trait ReceiveHook {
+///
+/// Hooks are `Send + Sync` so a server can share one hook across connection threads;
+/// keep mutable state behind a `Mutex` or atomics.
+pub trait ReceiveHook: Send + Sync {
     /// Inspect the whole push before any ref changes, like a `pre-receive` hook.
     ///
     /// Runs before the `pre-receive` script, while the pushed objects are still
@@ -629,16 +772,26 @@ pub trait ReceiveHook {
 
 /// Push options and other session context for [`ReceiveHook`].
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct ReceiveHookContext<'a> {
     /// Values the client sent after the command list (`push-options` capability).
     pub push_options: &'a [String],
+}
+
+impl<'a> ReceiveHookContext<'a> {
+    /// Sets [`push_options`](Self::push_options).
+    #[must_use]
+    pub const fn with_push_options(mut self, push_options: &'a [String]) -> Self {
+        self.push_options = push_options;
+        self
+    }
 }
 
 impl ReceiveHook for () {}
 
 impl<F> ReceiveHook for F
 where
-    F: Fn(&RefCommand, &Odb) -> std::result::Result<(), RefUpdateRefusal>,
+    F: Fn(&RefCommand, &Odb) -> std::result::Result<(), RefUpdateRefusal> + Send + Sync,
 {
     fn update(&self, command: &RefCommand, odb: &Odb) -> std::result::Result<(), RefUpdateRefusal> {
         self(command, odb)
@@ -647,6 +800,7 @@ where
 
 /// One server-side hook invocation during receive-pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct HookRunRecord {
     /// Hook name (`pre-receive`, `update`, `post-receive`, or `post-update`).
     pub name: String,
@@ -658,6 +812,8 @@ pub struct HookRunRecord {
 
 /// What a push session did.
 #[derive(Debug, Default)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct ReceiveOutcome {
     /// Why the pushed pack could not be stored, when it could not.
     pub unpack_error: Option<UnpackError>,

@@ -26,7 +26,7 @@ pub fn resolve_commit_filter_target(
 ) -> crate::error::Result<ObjectId> {
     match repo.odb().read_info(&oid) {
         Err(Error::Object(ObjectError::NotFound { .. })) => {
-            Err(ObjectError::NotFound { name: oid.to_hex() }.into())
+            Err(ObjectError::NotFound { oid }.into())
         }
         Err(e) => Err(e),
         Ok(info) => match info.kind {
@@ -78,7 +78,7 @@ pub fn ref_points_at(
 }
 
 /// Whether `ref_oid` matches any oid in `points_at` ([`ref_points_at`]).
-pub fn ref_points_at_any(
+pub(crate) fn ref_points_at_any(
     odb: &Odb,
     ref_oid: ObjectId,
     points_at: &[ObjectId],

@@ -25,11 +25,38 @@ pub enum ObjectError {
         oid: crate::objects::ObjectId,
     },
 
-    /// The requested object does not exist in the object store.
-    #[error("object not found: {name}")]
+    /// The object `oid` is not in the object database (loose objects, packs, alternates).
+    ///
+    /// Returned only for a concrete object id: a read, peel or walk needed `oid` and the store
+    /// does not have it. A revision expression that names nothing (an unknown branch, an
+    /// abbreviated id that matches no object, `:/<text>` with no match) is
+    /// [`RevisionError::NotFound`] instead; the parser also reports
+    /// [`RevParseError::InvalidObjectName`] for an unresolvable `<rev>` in `<rev>:<path>` and
+    /// [`RevParseError::RevisionOutOfRange`] for `~`/`^` navigation past a root commit.
+    /// A partial-clone object a promisor remote should supply is [`Self::PromisedMissing`].
+    ///
+    /// [`RevParseError::InvalidObjectName`]: crate::revwalk::rev_parse_error::RevParseError::InvalidObjectName
+    /// [`RevParseError::RevisionOutOfRange`]: crate::revwalk::rev_parse_error::RevParseError::RevisionOutOfRange
+    /// [`RevisionError::NotFound`]: crate::error::RevisionError::NotFound
+    #[error("object not found: {oid}")]
     NotFound {
-        /// Object id (hex) or the name that was looked up.
-        name: String,
+        /// The missing object.
+        oid: crate::objects::ObjectId,
+    },
+
+    /// Writing a tree from the index needs the object an index entry points at, and the object
+    /// database does not have it (missing objects were not allowed for this write).
+    ///
+    /// Carries the entry so a report can name the path; a bare missing object is
+    /// [`Self::NotFound`].
+    #[error("object not found: {:o} {oid} at {path}", .mode.bits())]
+    MissingTreeMember {
+        /// Repository-relative path of the index entry (UTF-8 lossy).
+        path: String,
+        /// Mode the entry would have in the tree.
+        mode: crate::objects::FileMode,
+        /// The missing object.
+        oid: crate::objects::ObjectId,
     },
 
     /// A partial-clone promisor object is not present locally and no fetcher ran.
@@ -288,6 +315,7 @@ impl ObjectError {
             Self::InvalidId { .. } => "invalid_object_id",
             Self::HashCollision { .. } => "hash_collision",
             Self::NotFound { .. } => "object_not_found",
+            Self::MissingTreeMember { .. } => "missing_tree_member",
             Self::PromisedMissing { .. } => "promised_object_missing",
             Self::PromisorFetchFailed { .. } => "promisor_fetch_failed",
             Self::PromisorFetchTooDeep { .. } => "promisor_fetch_too_deep",

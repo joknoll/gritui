@@ -21,6 +21,7 @@ use crate::repo::Repository;
 
 /// Where a traditional hook script was discovered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HookSource {
     /// Default `.git/hooks` (or worktree commondir hooks).
     HooksDir,
@@ -30,6 +31,7 @@ pub enum HookSource {
 
 /// One hook script on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HookInfo {
     /// Basename of the hook (e.g. `pre-commit`).
     pub name: String,

@@ -12,12 +12,10 @@ use crate::merge_trees::{
     merge_one_path, merge_rename_rename, renamed_file_content, PathMergeContext,
     RenameRenameConflict, TreeMergeConflictPresentation, TreeMergeOutput, WhitespaceMergeOptions,
 };
-use crate::objects::{serialize_tree, ObjectId, ObjectKind, TreeEntry};
+use crate::objects::{serialize_tree, FileMode, ObjectId, ObjectKind, TreeEntry};
 use crate::odb::Odb;
 use crate::repo::Repository;
 use crate::write_tree::is_empty_tree_oid;
-
-const MODE_DIR: u32 = 0o040000;
 
 /// Index over a set of paths answering "is anything at or under `prefix`" and
 /// "is anything strictly under `prefix/`" with hash lookups instead of scans.
@@ -102,7 +100,10 @@ fn file_entry_at_path(
     tree_oid: &ObjectId,
     path: &[u8],
 ) -> crate::error::Result<Option<IndexEntry>> {
-    Ok(lookup_index_entry_at_path(cache, odb, tree_oid, path)?.filter(|e| e.mode != MODE_DIR))
+    Ok(
+        lookup_index_entry_at_path(cache, odb, tree_oid, path)?
+            .filter(|e| e.mode != FileMode::TREE),
+    )
 }
 
 type SparseSideMaps = (
@@ -182,28 +183,28 @@ fn fill_sparse_maps_walk(
 
         if touched.contains(&fp) {
             if let Some(te) = b_te {
-                if te.mode != MODE_DIR {
+                if te.mode != FileMode::TREE {
                     base.insert(fp.clone(), tree_entry_to_index(&fp, te));
                     cache.note_file_path(MergeTreeSide::Base, &fp);
                 }
             }
             if let Some(te) = o_te {
-                if te.mode != MODE_DIR {
+                if te.mode != FileMode::TREE {
                     ours.insert(fp.clone(), tree_entry_to_index(&fp, te));
                     cache.note_file_path(MergeTreeSide::Ours, &fp);
                 }
             }
             if let Some(te) = t_te {
-                if te.mode != MODE_DIR {
+                if te.mode != FileMode::TREE {
                     theirs.insert(fp.clone(), tree_entry_to_index(&fp, te));
                     cache.note_file_path(MergeTreeSide::Theirs, &fp);
                 }
             }
         }
 
-        let b_sub = b_te.filter(|e| e.mode == MODE_DIR).map(|e| e.oid);
-        let o_sub = o_te.filter(|e| e.mode == MODE_DIR).map(|e| e.oid);
-        let t_sub = t_te.filter(|e| e.mode == MODE_DIR).map(|e| e.oid);
+        let b_sub = b_te.filter(|e| e.mode == FileMode::TREE).map(|e| e.oid);
+        let o_sub = o_te.filter(|e| e.mode == FileMode::TREE).map(|e| e.oid);
+        let t_sub = t_te.filter(|e| e.mode == FileMode::TREE).map(|e| e.oid);
         if !touched.subtree_touched(&fp) {
             continue;
         }
@@ -320,7 +321,7 @@ pub(crate) fn compose_merged_tree_oid(
 
         if !touched.subtree_touched(&fp) {
             if let Some(te) = o_te {
-                if te.mode == MODE_DIR && is_empty_tree_oid(odb, &te.oid) {
+                if te.mode == FileMode::TREE && is_empty_tree_oid(odb, &te.oid) {
                     continue;
                 }
                 out_entries.push(te.clone());
@@ -340,21 +341,24 @@ pub(crate) fn compose_merged_tree_oid(
         // Merged rows under `fp/` make it a directory, whatever ours has there: a side that
         // turned a file into a directory wins over a side that left the file alone.
         let mode = if has_rows_under(stage0_by_path, &fp) {
-            MODE_DIR
+            FileMode::TREE
         } else {
-            o_te.or(t_te).or(b_te).map(|e| e.mode).unwrap_or(MODE_DIR)
+            o_te.or(t_te)
+                .or(b_te)
+                .map(|e| e.mode)
+                .unwrap_or(FileMode::TREE)
         };
-        if mode == MODE_DIR {
+        if mode == FileMode::TREE {
             let b_sub = b_te
-                .filter(|e| e.mode == MODE_DIR)
+                .filter(|e| e.mode == FileMode::TREE)
                 .map(|e| e.oid)
                 .unwrap_or(*empty_tree);
             let o_sub = o_te
-                .filter(|e| e.mode == MODE_DIR)
+                .filter(|e| e.mode == FileMode::TREE)
                 .map(|e| e.oid)
                 .unwrap_or(*empty_tree);
             let t_sub = t_te
-                .filter(|e| e.mode == MODE_DIR)
+                .filter(|e| e.mode == FileMode::TREE)
                 .map(|e| e.oid)
                 .unwrap_or(*empty_tree);
             let sub = compose_merged_tree_oid(
@@ -373,7 +377,7 @@ pub(crate) fn compose_merged_tree_oid(
                 continue;
             }
             out_entries.push(TreeEntry {
-                mode: MODE_DIR,
+                mode: FileMode::TREE,
                 name,
                 oid: sub,
             });
@@ -396,7 +400,12 @@ pub(crate) fn compose_merged_tree_oid(
     }
 
     out_entries.sort_by(|a, b| {
-        crate::objects::tree_name_cmp(&a.name, a.mode == MODE_DIR, &b.name, b.mode == MODE_DIR)
+        crate::objects::tree_name_cmp(
+            &a.name,
+            a.mode == FileMode::TREE,
+            &b.name,
+            b.mode == FileMode::TREE,
+        )
     });
 
     if out_entries.is_empty() {

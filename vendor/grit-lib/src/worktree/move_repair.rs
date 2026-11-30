@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::git_path::{absolute_path_for_gitfile_stored_path, path_for_disk_compare};
-use crate::index::{Index, MODE_GITLINK};
+use crate::index::Index;
 use crate::lockfile::{LockError, LockFile, LockWait};
+use crate::objects::FileMode;
 use crate::repo::Repository;
 
 use super::core::{common_git_dir, find_linked_worktree, list_worktrees, WorktreeEntry};
@@ -15,6 +16,7 @@ use super::error::{LinkedWorktreeError, LinkedWorktreeOperation};
 
 /// Options for [`move_linked_worktree`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct MoveWorktreeOptions {
     /// Allow move when the worktree is locked (Git requires `-f` twice; grit uses one `--force`).
     pub force: bool,
@@ -22,8 +24,25 @@ pub struct MoveWorktreeOptions {
     pub dry_run: bool,
 }
 
+impl MoveWorktreeOptions {
+    /// Sets [`force`](Self::force).
+    #[must_use]
+    pub const fn with_force(mut self, force: bool) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+}
+
 /// What [`repair_worktrees`] fixed for one worktree path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WorktreeRepairKind {
     /// The worktree `.git` gitfile pointed at the wrong admin directory.
     GitFileAdminDir,
@@ -37,6 +56,7 @@ pub enum WorktreeRepairKind {
 
 /// One repair action recorded by [`repair_worktrees`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WorktreeRepair {
     /// Working tree root that was repaired.
     pub path: PathBuf,
@@ -51,13 +71,17 @@ pub struct WorktreeRepair {
 /// Returns [`LinkedWorktreeError::NotRegistered`] for an unknown `from`,
 /// [`LinkedWorktreeError::MainWorktree`] for the main worktree, [`LinkedWorktreeError::Locked`] unless
 /// [`MoveWorktreeOptions::force`] is set, [`LinkedWorktreeError::PathExists`] for an existing
-/// destination, [`LinkedWorktreeError::HasSubmodules`] for populated submodules, and I/O failures.
+/// destination, [`LinkedWorktreeError::HasSubmodules`] for populated submodules, I/O failures,
+/// and [`crate::error::Error::Cancelled`] when `cancel` fires before the move starts.
 pub(crate) fn move_linked_worktree(
     repo: &Repository,
     from: &Path,
     to: &Path,
     options: &MoveWorktreeOptions,
+    progress: &mut dyn crate::progress::ProgressSink,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<()> {
+    crate::progress::poll_cancel(progress, cancel)?;
     let entry = find_linked_worktree(repo, from, LinkedWorktreeOperation::Move)?;
     if entry.is_locked && !options.force {
         return Err(LinkedWorktreeError::Locked {
@@ -79,6 +103,7 @@ pub(crate) fn move_linked_worktree(
         return Ok(());
     }
 
+    crate::progress::poll_cancel(progress, cancel)?;
     rename_worktree_directory(&entry.path, &dest)?;
 
     let dotgit = dest.join(".git");
@@ -311,7 +336,7 @@ fn worktree_has_blocking_submodules(entry: &WorktreeEntry) -> Result<bool> {
     }
     let index = Index::load(&index_path)?;
     for idx_entry in index.entries() {
-        if idx_entry.mode != MODE_GITLINK {
+        if idx_entry.mode != FileMode::GITLINK {
             continue;
         }
         let name = std::str::from_utf8(&idx_entry.path).map_err(|_| {

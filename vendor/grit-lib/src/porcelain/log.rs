@@ -30,6 +30,7 @@ use crate::state::{resolve_head_for_repository, HeadState};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum DecorationKind {
     /// Local branch (`refs/heads/*`).
     Branch,
@@ -52,6 +53,7 @@ pub enum DecorationKind {
 
 /// One ref (or synthetic label) attached to a commit for `--decorate` / `%d`.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct DecorationItem {
     /// Full ref name when this came from a real ref (used for `HEAD -> branch` folding).
     pub refname: Option<String>,
@@ -61,12 +63,31 @@ pub struct DecorationItem {
     pub kind: DecorationKind,
 }
 
+impl DecorationItem {
+    /// Build a decoration item.
+    ///
+    /// # Parameters
+    ///
+    /// - `refname`: full ref name, or `None` for a synthetic label.
+    /// - `display`: the text shown for it.
+    /// - `kind`: what kind of ref it is.
+    #[must_use]
+    pub fn new(refname: Option<String>, display: impl Into<String>, kind: DecorationKind) -> Self {
+        Self {
+            refname,
+            display: display.into(),
+            kind,
+        }
+    }
+}
+
 /// Per-commit-hex decoration lists, keyed by 40-char commit hex.
 pub type DecorationMap = HashMap<String, Vec<DecorationItem>>;
 
 /// One ref label attached to a commit for structured log/show JSON.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct CommitRefDecoration {
     /// Display name (short branch/tag label or full ref when `--decorate=full`).
     pub name: String,
@@ -74,9 +95,26 @@ pub struct CommitRefDecoration {
     pub kind: DecorationKind,
 }
 
+impl CommitRefDecoration {
+    /// Build a ref label.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: the label text.
+    /// - `kind`: what kind of ref it is.
+    #[must_use]
+    pub fn new(name: impl Into<String>, kind: DecorationKind) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+        }
+    }
+}
+
 /// Commit metadata loaded once per oid for porcelain JSON (`log`, `show`, `revs`, …).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct LoadedCommit {
     /// Commit object id.
     pub oid: ObjectId,
@@ -101,6 +139,7 @@ pub struct LoadedCommit {
 /// ref filter. The CLI builds this from clap args + config (`build_decoration_filter`);
 /// the library only applies it.
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct DecorationFilter {
     /// Ref patterns from `--decorate-refs` (must match to decorate).
     pub include: Vec<String>,
@@ -141,6 +180,27 @@ impl DecorationFilter {
             }
         }
         true
+    }
+
+    /// Sets [`include`](Self::include).
+    #[must_use]
+    pub fn with_include(mut self, include: Vec<String>) -> Self {
+        self.include = include;
+        self
+    }
+
+    /// Sets [`exclude`](Self::exclude).
+    #[must_use]
+    pub fn with_exclude(mut self, exclude: Vec<String>) -> Self {
+        self.exclude = exclude;
+        self
+    }
+
+    /// Sets [`exclude_config`](Self::exclude_config).
+    #[must_use]
+    pub fn with_exclude_config(mut self, exclude_config: Vec<String>) -> Self {
+        self.exclude_config = exclude_config;
+        self
     }
 }
 

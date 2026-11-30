@@ -93,6 +93,7 @@ fn per_entry_parallel_options(
 
 /// Tree diff entry with structured line hunks ready for CLI rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeDiffStructured {
     /// Tree diff metadata (paths, modes, oids, status).
     pub entry: DiffEntry,
@@ -217,8 +218,8 @@ pub(crate) fn tree_diff_stat_parallel(
                 None
             } else {
                 Some(line_stat_for_options(
-                    &String::from_utf8_lossy(&old_bytes.data),
-                    &String::from_utf8_lossy(&new_bytes.data),
+                    &crate::diff::structured::side_text_for_diff(&old_bytes),
+                    &crate::diff::structured::side_text_for_diff(&new_bytes),
                     &line_diff_opts,
                 ))
             };
@@ -236,7 +237,7 @@ pub(crate) fn tree_diff_stat_parallel(
 /// # Errors
 ///
 /// Propagates object database read failures.
-pub fn tree_diff_structured_entry(
+pub(crate) fn tree_diff_structured_entry(
     odb: &Odb,
     entry: &DiffEntry,
     diff_options: &DiffOptions,
@@ -492,7 +493,7 @@ pub(crate) fn side_bytes_after_blob_read(
 /// # Errors
 ///
 /// Propagates object database and config errors.
-pub fn load_odb_blob_side_for_diff(
+pub(crate) fn load_odb_blob_side_for_diff(
     odb: &Odb,
     oid: &ObjectId,
     path: Option<&str>,
@@ -514,17 +515,6 @@ pub fn load_odb_blob_side_for_diff(
     odb.hot_path_metrics().record_blob_content_read();
     let data = odb.read(oid)?.data;
     Ok(side_bytes_after_blob_read(data, force_read_content))
-}
-
-/// Classify raw blob bytes for line diffs (NUL in the first 8 KiB ⇒ binary).
-#[must_use]
-pub fn bytes_for_diff(data: Vec<u8>) -> (SideBytes, bool) {
-    let size = data.len() as u64;
-    if crate::crlf::is_binary(&data) {
-        (SideBytes::unread(size), true)
-    } else {
-        (SideBytes::from_bytes(data), false)
-    }
 }
 
 #[cfg(test)]
@@ -559,7 +549,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"file-a".to_vec(),
                     oid: a,
                 }]),
@@ -569,7 +559,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"file-b".to_vec(),
                     oid: b,
                 }]),
@@ -582,14 +572,14 @@ mod tests {
             odb,
             raw.clone(),
             &config,
-            &ThreadPolicy::with_threads_override(Some(1)),
+            &ThreadPolicy::default().with_threads_override(Some(1)),
         )
         .expect("serial load");
         let parallel = tree_diff_contents_parallel(
             odb,
             raw,
             &config,
-            &ThreadPolicy::with_threads_override(Some(4)),
+            &ThreadPolicy::default().with_threads_override(Some(4)),
         )
         .expect("parallel load");
         assert_eq!(serial, parallel);
@@ -611,7 +601,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"f.txt".to_vec(),
                     oid: a,
                 }]),
@@ -621,7 +611,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"f.txt".to_vec(),
                     oid: b,
                 }]),
@@ -648,7 +638,7 @@ mod tests {
     #[test]
     fn small_entry_counts_run_serially_without_consulting_the_policy() {
         let config = ConfigSet::new();
-        let policy = ThreadPolicy::with_threads_override(Some(4));
+        let policy = ThreadPolicy::default().with_threads_override(Some(4));
         for count in [0, 1, 2, PER_ENTRY_POOL_MIN_ITEMS - 1] {
             let opts = per_entry_parallel_options(&policy, &config, count);
             assert_eq!(opts.threads, NonZeroUsize::MIN, "{count} entries");
@@ -667,10 +657,13 @@ mod tests {
     #[test]
     fn min_items_override_moves_the_pool_threshold() {
         let config = ConfigSet::new();
-        let threads = ThreadPolicy::with_threads_override(Some(4))
+        let threads = ThreadPolicy::default()
+            .with_threads_override(Some(4))
             .resolve(ParallelOp::DiffContent, &config)
             .threads;
-        let forced = ThreadPolicy::with_threads_override(Some(4)).min_items_override(Some(0));
+        let forced = ThreadPolicy::default()
+            .with_threads_override(Some(4))
+            .with_min_items_override(Some(0));
         assert_eq!(
             per_entry_parallel_options(&forced, &config, 1).threads,
             NonZeroUsize::MIN
@@ -679,7 +672,9 @@ mod tests {
             per_entry_parallel_options(&forced, &config, 2).threads,
             threads
         );
-        let raised = ThreadPolicy::with_threads_override(Some(4)).min_items_override(Some(100));
+        let raised = ThreadPolicy::default()
+            .with_threads_override(Some(4))
+            .with_min_items_override(Some(100));
         assert_eq!(
             per_entry_parallel_options(&raised, &config, 99).threads,
             NonZeroUsize::MIN
@@ -697,7 +692,7 @@ mod tests {
         let tree_of = |version: &str, files: usize| {
             let entries: Vec<TreeEntry> = (0..files)
                 .map(|i| TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: format!("f{i:03}.txt").into_bytes(),
                     oid: odb
                         .write(
@@ -720,7 +715,7 @@ mod tests {
                     odb,
                     entries.clone(),
                     &config,
-                    &ThreadPolicy::with_threads_override(Some(threads)),
+                    &ThreadPolicy::default().with_threads_override(Some(threads)),
                     DiffOptions::default(),
                 )
                 .expect("structured diff")
@@ -748,7 +743,7 @@ mod tests {
         let tree_old = odb.write(
             ObjectKind::Tree,
             &serialize_tree(&[TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: b"a.bin".to_vec(),
                 oid: old_oid,
             }]),
@@ -756,7 +751,7 @@ mod tests {
         let tree_new = odb.write(
             ObjectKind::Tree,
             &serialize_tree(&[TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: b"a.bin".to_vec(),
                 oid: new_oid,
             }]),
@@ -798,7 +793,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"f.bin".to_vec(),
                     oid: big_a,
                 }]),
@@ -808,7 +803,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"f.bin".to_vec(),
                     oid: big_b,
                 }]),
@@ -844,7 +839,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"g.bin".to_vec(),
                     oid: other,
                 }]),
@@ -854,7 +849,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"g.bin".to_vec(),
                     oid: at_threshold,
                 }]),
@@ -890,7 +885,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"h.bin".to_vec(),
                     oid: other,
                 }]),
@@ -900,7 +895,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"h.bin".to_vec(),
                     oid: under,
                 }]),
@@ -935,7 +930,7 @@ mod tests {
             odb.write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"f.txt".to_vec(),
                     oid,
                 }]),
@@ -951,7 +946,7 @@ mod tests {
                 odb,
                 entries.clone(),
                 &config,
-                &ThreadPolicy::with_threads_override(Some(threads)),
+                &ThreadPolicy::default().with_threads_override(Some(threads)),
                 DiffOptions::default(),
             )
             .expect("structured diff")

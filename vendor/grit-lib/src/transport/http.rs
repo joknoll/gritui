@@ -33,10 +33,10 @@ use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
 use crate::error::{Error, RemoteUnreadableReason, Result};
-use crate::fetch::Progress;
 use crate::objects::ObjectId;
 use crate::pkt_line;
 use crate::progress::CancelToken;
+use crate::progress::ProgressSink;
 use crate::remote::RemoteError;
 use crate::transfer::{FetchOptions, FetchOutcome};
 use crate::transport::pending_http::PendingHttp;
@@ -45,6 +45,17 @@ use crate::transport::{ConnectOptions, Connection, Service, Transport};
 
 #[cfg(feature = "http-ureq")]
 pub mod ureq_client;
+
+#[cfg(feature = "http-ureq")]
+pub(crate) mod auth;
+#[cfg(feature = "http-ureq")]
+pub(crate) mod auth_exchange;
+#[cfg(feature = "http-ureq")]
+pub(crate) mod negotiate;
+#[cfg(feature = "http-ureq")]
+pub(crate) mod ntlm;
+#[cfg(feature = "http-ureq")]
+pub(crate) mod pinned;
 
 /// The minimal HTTP surface the smart-HTTP transport needs.
 ///
@@ -215,6 +226,7 @@ pub trait HttpClient: Send + Sync {
 
 /// Method of an [`HttpRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HttpMethod {
     /// `GET`.
     Get,
@@ -247,6 +259,7 @@ impl HttpMethod {
 
 /// A request for [`HttpClient::send`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HttpRequest<'a> {
     /// Request method.
     pub method: HttpMethod,
@@ -281,22 +294,44 @@ impl<'a> HttpRequest<'a> {
         self
     }
 
-    /// Set the body.
+    /// Sets [`method`](Self::method).
     #[must_use]
-    pub fn body(mut self, body: &'a [u8]) -> Self {
+    pub fn with_method(mut self, method: HttpMethod) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Sets [`url`](Self::url).
+    #[must_use]
+    pub const fn with_url(mut self, url: &'a str) -> Self {
+        self.url = url;
+        self
+    }
+
+    /// Sets [`headers`](Self::headers).
+    #[must_use]
+    pub fn with_headers(mut self, headers: Vec<(&'static str, String)>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    /// Sets [`body`](Self::body).
+    #[must_use]
+    pub const fn with_body(mut self, body: &'a [u8]) -> Self {
         self.body = body;
         self
     }
 
-    /// Mark the request as a long transfer (see [`Self::long_running`]).
+    /// Sets [`long_running`](Self::long_running).
     #[must_use]
-    pub fn long_running(mut self) -> Self {
-        self.long_running = true;
+    pub const fn with_long_running(mut self, long_running: bool) -> Self {
+        self.long_running = long_running;
         self
     }
 }
 
 /// A response from [`HttpClient::send`].
+#[non_exhaustive]
 pub struct HttpResponse {
     /// Status code.
     pub status: u16,
@@ -1164,7 +1199,7 @@ pub(crate) fn http_fetch(
     local: &crate::repo::Repository,
     repo_url: &str,
     opts: &mut FetchOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<FetchOutcome> {
     use crate::transport::Transport;

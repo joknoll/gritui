@@ -4,7 +4,8 @@
 
 use crate::config::environment::{Environment, RepositoryOptions};
 use crate::git_path::CanonicalizeExt;
-use crate::index::{IndexEntry, MODE_REGULAR};
+use crate::index::IndexEntry;
+use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::objects::ObjectKind;
 use crate::parallel::ThreadPolicy;
@@ -29,7 +30,7 @@ fn index_entry(path: &str, oid: crate::objects::ObjectId) -> IndexEntry {
         mtime_nsec: 0,
         dev: 0,
         ino: 0,
-        mode: MODE_REGULAR,
+        mode: FileMode::REGULAR,
         uid: 0,
         gid: 0,
         size: 0,
@@ -255,7 +256,8 @@ fn discover_honors_git_dir_and_ceiling_env() -> crate::error::Result<()> {
     let mut opts = RepositoryOptions::empty();
     opts.environment = env.clone();
     let explicit = Repository::discover(None, &opts)?;
-    assert_eq!(explicit.git_dir(), git_dir);
+    // The opener canonicalizes the git dir (e.g. `/var` -> `/private/var` on macOS).
+    assert_eq!(canonical(explicit.git_dir()), canonical(&git_dir));
 
     let mut env_wt = env.clone();
     env_wt.git_work_tree = Some(dir.path().to_string_lossy().into_owned());

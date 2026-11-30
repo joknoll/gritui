@@ -17,7 +17,7 @@
 //!
 //! ```rust
 //! use grit_lib::revwalk::history::{
-//!     CommitEdit, HistoryEdits, RefScope, RewriteOptions, EmptyPolicy,
+//!     CommitEdit, CommitRewrite, HistoryEdits, RefScope, RewriteOptions, EmptyPolicy,
 //! };
 //! use grit_lib::objects::ObjectId;
 //! use grit_lib::repo::Repository;
@@ -26,20 +26,11 @@
 //! let mut edits = HistoryEdits::new();
 //! edits.insert(
 //!     oldest,
-//!     CommitEdit::Rewrite {
-//!         tree: None,
-//!         message: Some("Reworded subject\n".into()),
-//!         author: None,
-//!         parents: None,
-//!     },
+//!     CommitEdit::rewrite(CommitRewrite::default().with_message("Reworded subject\n")),
 //! );
-//! let opts = RewriteOptions {
-//!     scope: RefScope::Branches,
-//!     empty: EmptyPolicy::Drop,
-//!     committer: "Rewriter <r@example.com> 1 +0000".parse()?,
-//!     preserve_committer: false,
-//!     sign: true,
-//! };
+//! let opts = RewriteOptions::new("Rewriter <r@example.com> 1 +0000".parse()?)
+//!     .with_scope(RefScope::Branches)
+//!     .with_empty(EmptyPolicy::Drop);
 //! let _plan = repo.history().plan_rewrite(&edits, &opts)?;
 //! # Ok(())
 //! # }
@@ -72,7 +63,7 @@ mod undo_work;
 
 pub use absorb::{
     format_hunk_range_header, AbsorbExcludedRef, AbsorbOptions, AbsorbPlan, HunkAssignment,
-    HunkRange, UnassignedHunk, UnassignedReason, DEFAULT_ABSORB_STACK_LIMIT,
+    HunkRange, UnassignedHunk, UnassignedReason,
 };
 pub use apply::RewriteApplyRecovery;
 pub(crate) use apply::{
@@ -88,20 +79,16 @@ pub use last::HistoryLastRecord;
 pub use planning_error::PlanningError;
 pub use r#move::Placement;
 pub(crate) use rebase::{plan_rebase_check, rebase_request_after_fetch};
-pub use rebase::{
-    resolve_rebase_use_fork_point, PreRebase, RebaseCheckPlan, RebaseOntoOptions, RebasePlan,
-    RebaseRequest,
-};
+pub use rebase::{PreRebase, RebaseCheckPlan, RebaseOntoOptions, RebasePlan, RebaseRequest};
 pub(crate) use rebase_session::{persist_rebase_stopped_head_if_missing, start_rebase};
 pub use rebase_session::{
     RebaseAbort, RebaseOutcome, RebaseSessionError, RebaseStop, StartRebaseOptions,
 };
 pub use reword::{normalize_rewrite_message, RewordOptions};
 pub use squash::{SquashMessage, SquashOptions};
-pub use subject::commit_message_subject_line;
 pub use types::{
-    AppliedRewrite, ApplyOptions, CommitEdit, EmptyPolicy, HeadEffect, HistoryEdits, NewCommit,
-    Pathspec, PlannedRefUpdate, RefScope, RewriteOptions, RewritePlan, RewrittenCommit,
+    AppliedRewrite, ApplyOptions, CommitEdit, CommitRewrite, EmptyPolicy, HeadEffect, HistoryEdits,
+    NewCommit, Pathspec, PlannedRefUpdate, RefScope, RewriteOptions, RewritePlan, RewrittenCommit,
     SplitOptions, UndoMode, UndoOutcome,
 };
 

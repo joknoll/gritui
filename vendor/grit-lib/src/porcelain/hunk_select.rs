@@ -26,7 +26,7 @@ use crate::diff::{
 };
 use crate::diff::{hunk_ids, DiffSide, HunkId};
 use crate::error::{ApplyError, Error};
-use crate::index::{Index, IndexLock, MODE_EXECUTABLE, MODE_GITLINK, MODE_REGULAR};
+use crate::index::{Index, IndexLock};
 use crate::objects::FileMode;
 use crate::objects::ObjectKind;
 use crate::porcelain::checkout::{
@@ -43,6 +43,7 @@ use crate::worktree_rules::WorktreeRules;
 ///
 /// Line numbers match `grit diff --json` `lines[].new` on the unstaged side.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LineRange {
     /// Repository-relative path.
     pub path: String,
@@ -52,13 +53,69 @@ pub struct LineRange {
     pub end: usize,
 }
 
+impl LineRange {
+    /// Creates a [`LineRange`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `path`: repository-relative path.
+    /// - `start`: first new-side line number in the range (1-based).
+    /// - `end`: last new-side line number in the range (1-based, inclusive).
+    #[must_use]
+    pub fn new(path: impl Into<String>, start: usize, end: usize) -> Self {
+        Self {
+            path: path.into(),
+            start,
+            end,
+        }
+    }
+
+    /// Sets [`path`](Self::path).
+    #[must_use]
+    pub fn with_path(mut self, path: String) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets [`start`](Self::start).
+    #[must_use]
+    pub const fn with_start(mut self, start: usize) -> Self {
+        self.start = start;
+        self
+    }
+
+    /// Sets [`end`](Self::end).
+    #[must_use]
+    pub const fn with_end(mut self, end: usize) -> Self {
+        self.end = end;
+        self
+    }
+}
+
 /// Selected hunks by stable id and/or new-side line ranges.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HunkSelection {
     /// Stable hunk ids from `grit diff --json` (`hunks[].id`).
     pub ids: Vec<HunkId>,
     /// Partial selections by new-side line number (`diff --json` `lines[].new`).
     pub ranges: Vec<LineRange>,
+}
+
+impl HunkSelection {
+    /// Sets [`ids`](Self::ids).
+    #[must_use]
+    pub fn with_ids(mut self, ids: Vec<HunkId>) -> Self {
+        self.ids = ids;
+        self
+    }
+
+    /// Sets [`ranges`](Self::ranges).
+    #[must_use]
+    pub fn with_ranges(mut self, ranges: Vec<LineRange>) -> Self {
+        self.ranges = ranges;
+        self
+    }
 }
 
 /// Failure while resolving or staging hunk ids.
@@ -148,6 +205,7 @@ pub enum HunkSelectError {
 
 /// Result of [`stage_hunks`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StageHunksOutcome {
     /// Whether this was a dry run.
     pub dry_run: bool,
@@ -797,7 +855,6 @@ fn file_patch_from_hunks(
         binary_patch: None,
         is_binary: false,
         hunks: apply_hunks,
-        ws_rule: 0,
         is_toplevel_relative: true,
     })
 }
@@ -1104,6 +1161,7 @@ fn structured_hunk_to_apply_hunk(hunk: &StructuredHunk, first_body_line: usize) 
 
 /// Outcome of [`restore_hunks`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct RestoreHunksOutcome {
     /// Whether this was a dry run.
     pub dry_run: bool,
@@ -1234,7 +1292,7 @@ fn push_restored_path(restored: &mut Vec<String>, path: &str) {
 struct WorktreeReversePlan {
     path: String,
     clean_bytes: Vec<u8>,
-    mode: u32,
+    mode: FileMode,
     /// Whether the restored file can match its index entry again, which is the only case where
     /// refreshing the entry's stat data changes anything. A file that keeps some unstaged hunk
     /// stays different from the index, and leaving its stat data alone is what `git apply` does.
@@ -1266,8 +1324,8 @@ fn plan_worktree_reverse(
             return Err(HunkSelectError::Gitlink { path }.into());
         }
         let entry = index.get(path.as_bytes(), 0);
-        let mode = entry.map(|e| e.mode).unwrap_or(MODE_REGULAR);
-        if mode != MODE_REGULAR && mode != MODE_EXECUTABLE {
+        let mode = entry.map(|e| e.mode).unwrap_or(FileMode::REGULAR);
+        if mode != FileMode::REGULAR && mode != FileMode::EXECUTABLE {
             return Err(HunkSelectError::Binary { path: path.clone() }.into());
         }
         let abs = crate::repo_relpath::worktree_abs(work_tree, &path);
@@ -1367,7 +1425,7 @@ fn commit_worktree_reverse(
 
 /// Options for [`reverse_apply_patches_to_worktree`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WorktreeReverseApplyOptions {
+pub(crate) struct WorktreeReverseApplyOptions {
     /// When true, validate patches without writing the worktree or new blobs.
     pub dry_run: bool,
 }
@@ -1430,7 +1488,7 @@ pub(crate) fn reverse_apply_patches_to_worktree(
             let Some(entry) = index.get(path.as_bytes(), 0) else {
                 return Err(ApplyError::NotInIndex { path: path.clone() });
             };
-            if entry.mode == MODE_GITLINK {
+            if entry.mode == FileMode::GITLINK {
                 continue;
             }
             if !opts.dry_run {
@@ -1466,8 +1524,8 @@ pub(crate) fn reverse_apply_patches_to_worktree(
         let mode = index
             .get(path.as_bytes(), 0)
             .map(|e| e.mode)
-            .unwrap_or(MODE_REGULAR);
-        if mode == MODE_GITLINK {
+            .unwrap_or(FileMode::REGULAR);
+        if mode == FileMode::GITLINK {
             continue;
         }
         let index_entry = index.get(path.as_bytes(), 0);

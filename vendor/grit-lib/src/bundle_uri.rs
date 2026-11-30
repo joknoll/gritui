@@ -26,7 +26,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-use crate::fetch::Progress;
 use crate::objects::ObjectId;
 use crate::pkt_line::{self, Packet};
 use crate::progress::{CancelToken, ProgressPhase, ProgressSink, ProgressUnit};
@@ -75,6 +74,7 @@ pub struct BundleListEntry {
 
 /// A bundle list as the `bundle-uri` command returns it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct BundleList {
     /// `bundle.mode`.
     pub mode: BundleListMode,
@@ -83,6 +83,17 @@ pub struct BundleList {
 }
 
 impl BundleList {
+    /// Build a bundle list, for example to advertise from a server.
+    ///
+    /// # Parameters
+    ///
+    /// - `mode`: the `bundle.mode` value.
+    /// - `bundles`: the bundles, in advertisement order.
+    #[must_use]
+    pub fn new(mode: BundleListMode, bundles: Vec<BundleListEntry>) -> Self {
+        Self { mode, bundles }
+    }
+
     /// Parse `key=value` lines. Unknown keys are ignored; bundles without a
     /// `uri` are dropped.
     ///
@@ -247,6 +258,7 @@ pub(crate) fn fetch_bundle_list(
 
 /// What [`seed_from_bundle_uri`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BundleSeed {
     /// The server offers no bundle; the clone fetches everything.
     NotOffered,
@@ -254,6 +266,7 @@ pub enum BundleSeed {
     Seeded(SeededBundle),
     /// The bundle could not be used; the clone fetches everything. A partial
     /// download is kept so the next clone resumes it.
+    #[non_exhaustive]
     Failed {
         /// The bundle URL, when the failure came after the list was read.
         uri: Option<String>,
@@ -314,7 +327,7 @@ pub(crate) fn seed_from_bundle_uri(
     client: Arc<dyn HttpClient>,
     repo_url: &str,
     cache_dir: &Path,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> BundleSeed {
     if cancel.is_cancelled() {
@@ -357,7 +370,7 @@ fn seed_from(
     client: &dyn HttpClient,
     uri: &str,
     cache_dir: &Path,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<SeededBundle> {
     let shared_dest = bundle_cache_path(cache_dir, uri);
@@ -402,7 +415,12 @@ fn seed_from(
         {
             continue;
         }
-        crate::refs::update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), &name, &tip.oid)?;
+        crate::refs::update_direct_ref_on_store(
+            repo.ref_store(),
+            repo.git_dir(),
+            crate::refs::store::RefNameRef::from_trusted(&name),
+            &tip.oid,
+        )?;
         refs.push((name, tip.oid));
     }
     discard_download(&dest)?;
@@ -417,7 +435,7 @@ fn seed_from(
 
 /// Forwards progress except the [`ProgressPhase::ReceivingObjects`] phase.
 struct WithoutReceiving<'a> {
-    inner: &'a mut dyn Progress,
+    inner: &'a mut dyn ProgressSink,
     muted: bool,
 }
 
@@ -551,7 +569,7 @@ mod tests {
         use std::path::PathBuf;
 
         use crate::config::environment::RepositoryOptions;
-        use crate::fetch::NoProgress;
+        use crate::progress::NullProgress;
         use crate::repo::{InitOptions, Repository};
         use crate::transport::http::{HttpClient, HttpRequest, HttpResponse};
 
@@ -611,7 +629,7 @@ mod tests {
             url: url.clone(),
             data,
         };
-        let mut progress = NoProgress;
+        let mut progress = NullProgress;
         let seeded = seed_from(
             &repo,
             &client,

@@ -7,6 +7,7 @@ use crate::merge_base::{
     count_commits_reachable_excluding_ancestors_of, merge_bases_all, ReachableCountFilter,
 };
 use crate::objects::ObjectId;
+use crate::progress::{CancelToken, ProgressSink};
 use crate::refs::{list_refs_for_repository, list_refs_glob_for_repository};
 use crate::repo::Repository;
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use super::RevWalk;
 
 /// Parent-count filter for commit lists (Git `--merges` / `--no-merges`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MergeFilter {
     /// Include commits with any parent count.
     #[default]
@@ -44,6 +46,7 @@ pub enum MergeFilter {
 /// replace any implicit default tip (for example `HEAD`); they do not add to it. If a selection
 /// matches nothing, the walk is empty (count `0`, no commits), not an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RefSelection {
     /// All refs, including `HEAD` when it points at a commit (`--all`).
     All,
@@ -69,6 +72,7 @@ pub struct LeftRightCounts {
 /// For token lists, ref selections, path limits, or symmetric diff markers, use
 /// [`RevWalkListOptions`] with [`RevWalk::commits`] or [`RevWalk::rev_list_result`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct RevWalkCommitIterOptions {
     /// Skip this many matching commits before yielding.
     pub skip: usize,
@@ -82,6 +86,43 @@ pub struct RevWalkCommitIterOptions {
     pub first_parent: bool,
 }
 
+impl RevWalkCommitIterOptions {
+    /// Sets [`skip`](Self::skip).
+    #[must_use]
+    pub const fn with_skip(mut self, skip: usize) -> Self {
+        self.skip = skip;
+        self
+    }
+
+    /// Sets [`limit`](Self::limit).
+    #[must_use]
+    pub const fn with_limit(mut self, limit: Option<usize>) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Sets [`since`](Self::since).
+    #[must_use]
+    pub const fn with_since(mut self, since: Option<i64>) -> Self {
+        self.since = since;
+        self
+    }
+
+    /// Sets [`until`](Self::until).
+    #[must_use]
+    pub const fn with_until(mut self, until: Option<i64>) -> Self {
+        self.until = until;
+        self
+    }
+
+    /// Sets [`first_parent`](Self::first_parent).
+    #[must_use]
+    pub const fn with_first_parent(mut self, first_parent: bool) -> Self {
+        self.first_parent = first_parent;
+        self
+    }
+}
+
 /// Options for listing or counting commits through [`RevWalk`].
 ///
 /// This is the high-level, token-based API: pass these to [`RevWalk::commits`],
@@ -90,6 +131,7 @@ pub struct RevWalkCommitIterOptions {
 /// ([`Self::pathspec`]) live here rather than in the tokens. The low-level engine options are
 /// [`RevListOptions`], used by [`crate::rev_list::rev_list`] and [`RevWalk::walk`] (one spec string).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RevWalkListOptions {
     /// Maximum number of commits to return (matches `rev-list --max-count` / `-n`).
     pub limit: Option<usize>,
@@ -162,12 +204,141 @@ impl Default for RevWalkListOptions {
     }
 }
 
+impl RevWalkListOptions {
+    /// Sets [`limit`](Self::limit).
+    #[must_use]
+    pub fn with_limit(mut self, limit: Option<usize>) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Sets [`skip`](Self::skip).
+    #[must_use]
+    pub fn with_skip(mut self, skip: usize) -> Self {
+        self.skip = skip;
+        self
+    }
+
+    /// Sets [`since`](Self::since).
+    #[must_use]
+    pub fn with_since(mut self, since: Option<i64>) -> Self {
+        self.since = since;
+        self
+    }
+
+    /// Sets [`until`](Self::until).
+    #[must_use]
+    pub fn with_until(mut self, until: Option<i64>) -> Self {
+        self.until = until;
+        self
+    }
+
+    /// Sets [`merges`](Self::merges).
+    #[must_use]
+    pub fn with_merges(mut self, merges: MergeFilter) -> Self {
+        self.merges = merges;
+        self
+    }
+
+    /// Sets [`reverse`](Self::reverse).
+    #[must_use]
+    pub fn with_reverse(mut self, reverse: bool) -> Self {
+        self.reverse = reverse;
+        self
+    }
+
+    /// Sets [`refs`](Self::refs).
+    #[must_use]
+    pub fn with_refs(mut self, refs: Vec<RefSelection>) -> Self {
+        self.refs = refs;
+        self
+    }
+
+    /// Sets [`first_parent`](Self::first_parent).
+    #[must_use]
+    pub fn with_first_parent(mut self, first_parent: bool) -> Self {
+        self.first_parent = first_parent;
+        self
+    }
+
+    /// Sets [`pathspec`](Self::pathspec).
+    #[must_use]
+    pub fn with_pathspec(mut self, pathspec: Pathspec) -> Self {
+        self.pathspec = pathspec;
+        self
+    }
+
+    /// Sets [`follow`](Self::follow).
+    #[must_use]
+    pub fn with_follow(mut self, follow: bool) -> Self {
+        self.follow = follow;
+        self
+    }
+
+    /// Sets [`full_history`](Self::full_history).
+    #[must_use]
+    pub fn with_full_history(mut self, full_history: bool) -> Self {
+        self.full_history = full_history;
+        self
+    }
+
+    /// Sets [`commit_filter`](Self::commit_filter).
+    #[must_use]
+    pub fn with_commit_filter(mut self, commit_filter: Option<Arc<CommitFilter>>) -> Self {
+        self.commit_filter = commit_filter;
+        self
+    }
+
+    /// Sets [`pickaxe`](Self::pickaxe).
+    #[must_use]
+    pub fn with_pickaxe(mut self, pickaxe: Option<Arc<crate::diff::Pickaxe>>) -> Self {
+        self.pickaxe = pickaxe;
+        self
+    }
+
+    /// Sets [`graph`](Self::graph).
+    #[must_use]
+    pub fn with_graph(mut self, graph: bool) -> Self {
+        self.graph = graph;
+        self
+    }
+
+    /// Sets [`retain_commit_data`](Self::retain_commit_data).
+    #[must_use]
+    pub fn with_retain_commit_data(mut self, retain_commit_data: bool) -> Self {
+        self.retain_commit_data = retain_commit_data;
+        self
+    }
+
+    /// Sets [`retained_commit_extent`](Self::retained_commit_extent).
+    #[must_use]
+    pub fn with_retained_commit_extent(mut self, retained_commit_extent: CommitExtent) -> Self {
+        self.retained_commit_extent = retained_commit_extent;
+        self
+    }
+
+    /// Sets [`left_right`](Self::left_right).
+    #[must_use]
+    pub fn with_left_right(mut self, left_right: bool) -> Self {
+        self.left_right = left_right;
+        self
+    }
+
+    /// Sets [`cherry_mark`](Self::cherry_mark).
+    #[must_use]
+    pub fn with_cherry_mark(mut self, cherry_mark: bool) -> Self {
+        self.cherry_mark = cherry_mark;
+        self
+    }
+}
+
 /// Positive and negative revision specs produced by [`parse_rev_walk_tokens`].
 ///
 /// Feed `positive` / `negative` to [`crate::rev_list::rev_list`] and copy `symmetric_left` / `symmetric_right`
 /// into the matching [`RevListOptions`] fields. [`RevWalk::commits`] and [`RevWalk::walk`] do
 /// this for you.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RevWalkParsedSpecs {
     /// Tips and ranges to include.
     pub positive: Vec<String>,
@@ -401,6 +572,8 @@ pub(crate) fn rev_list_commits_for_author_group(
     repo: &Repository,
     tokens: &[&str],
     walk: &RevWalkListOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<Vec<ObjectId>> {
     if ref_walk_is_empty_ref_selection(repo, tokens, walk)? {
         return Ok(Vec::new());
@@ -408,7 +581,15 @@ pub(crate) fn rev_list_commits_for_author_group(
     let (parsed, positive, all_refs) = positive_specs_for_walk(repo, tokens, walk)?;
     let (mut opts, context) = rev_list_options_from_walk(repo, walk, &parsed, all_refs, false)?;
     opts.use_bitmap_index = true;
-    let result = rev_list_with_context(repo, &positive, &parsed.negative, &opts, context)?;
+    let result = rev_list_with_context(
+        repo,
+        &positive,
+        &parsed.negative,
+        &opts,
+        context,
+        progress,
+        cancel,
+    )?;
     Ok(result.commits)
 }
 
@@ -475,7 +656,10 @@ fn try_single_positive_bounded_page(
     repo: &Repository,
     tokens: &[&str],
     walk: &RevWalkListOptions,
+    progress: &mut dyn ProgressSink,
+    _cancel: &CancelToken,
 ) -> Result<Option<RevListResult>> {
+    let _ = progress;
     if !walk_list_is_single_positive_bounded_page(walk) || tokens.len() != 1 {
         return Ok(None);
     }
@@ -531,6 +715,7 @@ pub fn rev_walk_list_supports_stream(walk: &RevWalkListOptions) -> bool {
 
 /// One commit from [`RevWalk::commits_stream`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RevWalkCommitStreamItem {
     /// Listed commit id.
     pub oid: ObjectId,
@@ -569,6 +754,8 @@ impl<'repo> RevWalk<'repo> {
         &self,
         tokens: &[&str],
         walk: &RevWalkListOptions,
+        progress: &mut dyn ProgressSink,
+        cancel: &CancelToken,
     ) -> Result<Option<RevWalkCommitStream<'repo>>> {
         if !rev_walk_list_supports_stream(walk) {
             return Ok(None);
@@ -588,6 +775,8 @@ impl<'repo> RevWalk<'repo> {
                 &[],
                 &[],
                 &params,
+                progress,
+                cancel,
             )?)));
         }
         let (tips, hide) = resolve_log_walk_tips_and_hide(self.repository(), tokens, walk)?;
@@ -605,6 +794,8 @@ impl<'repo> RevWalk<'repo> {
             &tips,
             &hide,
             &params,
+            progress,
+            cancel,
         )?)))
     }
 
@@ -618,8 +809,16 @@ impl<'repo> RevWalk<'repo> {
     /// # Errors
     ///
     /// Propagates rev-parse and rev-list errors.
-    pub fn commits(&self, tokens: &[&str], options: &RevWalkListOptions) -> Result<Vec<ObjectId>> {
-        Ok(self.rev_list_result(tokens, options)?.commits)
+    pub fn commits(
+        &self,
+        tokens: &[&str],
+        options: &RevWalkListOptions,
+        progress: &mut dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> Result<Vec<ObjectId>> {
+        Ok(self
+            .rev_list_result(tokens, options, progress, cancel)?
+            .commits)
     }
 
     /// Like [`Self::commits`], but retains bounded `--graph` linkage when available, and the
@@ -635,11 +834,15 @@ impl<'repo> RevWalk<'repo> {
         &self,
         tokens: &[&str],
         options: &RevWalkListOptions,
+        progress: &mut dyn ProgressSink,
+        cancel: &CancelToken,
     ) -> Result<crate::rev_list::RevListResult> {
         let repo = self.repository();
         let sides = options.left_right || options.cherry_mark;
         if !sides {
-            if let Some(result) = try_single_positive_bounded_page(repo, tokens, options)? {
+            if let Some(result) =
+                try_single_positive_bounded_page(repo, tokens, options, progress, cancel)?
+            {
                 return Ok(result);
             }
         }
@@ -651,7 +854,15 @@ impl<'repo> RevWalk<'repo> {
             single_symmetric_range(tokens, &parsed)?;
         }
         let (opts, context) = rev_list_options_from_walk(repo, options, &parsed, all_refs, false)?;
-        rev_list_with_context(repo, &positive, &parsed.negative, &opts, context)
+        rev_list_with_context(
+            repo,
+            &positive,
+            &parsed.negative,
+            &opts,
+            context,
+            progress,
+            cancel,
+        )
     }
 
     /// Count reachable commits without collecting them, using the commit-graph when loaded.
@@ -663,7 +874,13 @@ impl<'repo> RevWalk<'repo> {
     /// # Errors
     ///
     /// Propagates rev-parse and rev-list errors.
-    pub fn count(&self, tokens: &[&str], options: &RevWalkListOptions) -> Result<usize> {
+    pub fn count(
+        &self,
+        tokens: &[&str],
+        options: &RevWalkListOptions,
+        progress: &mut dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> Result<usize> {
         let repo = self.repository();
         if ref_walk_is_empty_ref_selection(repo, tokens, options)? {
             return Ok(0);
@@ -726,7 +943,15 @@ impl<'repo> RevWalk<'repo> {
             );
         }
         let (opts, context) = rev_list_options_from_walk(repo, options, &parsed, all_refs, true)?;
-        let result = rev_list_with_context(repo, &positive, &parsed.negative, &opts, context)?;
+        let result = rev_list_with_context(
+            repo,
+            &positive,
+            &parsed.negative,
+            &opts,
+            context,
+            progress,
+            cancel,
+        )?;
         commit_count_from_result(result)
     }
 
@@ -762,6 +987,8 @@ impl<'repo> RevWalk<'repo> {
         &self,
         tokens: &[&str],
         options: &RevWalkListOptions,
+        progress: &mut dyn ProgressSink,
+        cancel: &CancelToken,
     ) -> Result<LeftRightCounts> {
         let repo = self.repository();
         let (parsed, positive, all_refs) = positive_specs_for_walk(repo, tokens, options)?;
@@ -804,14 +1031,29 @@ impl<'repo> RevWalk<'repo> {
         let left_count = {
             let mut left_opts = opts.clone();
             left_opts.left_only = true;
-            rev_list_with_context(repo, &positive, &parsed.negative, &left_opts, ctx)?
-                .commit_count()
+            rev_list_with_context(
+                repo,
+                &positive,
+                &parsed.negative,
+                &left_opts,
+                ctx,
+                progress,
+                cancel,
+            )?
+            .commit_count()
         };
         let mut right_opts = opts;
         right_opts.right_only = true;
-        let right_count =
-            rev_list_with_context(repo, &positive, &parsed.negative, &right_opts, ctx)?
-                .commit_count();
+        let right_count = rev_list_with_context(
+            repo,
+            &positive,
+            &parsed.negative,
+            &right_opts,
+            ctx,
+            progress,
+            cancel,
+        )?
+        .commit_count();
         Ok(LeftRightCounts {
             left: left_count,
             right: right_count,
@@ -838,6 +1080,7 @@ impl<'repo> RevWalk<'repo> {
 mod tests {
     use super::*;
     use crate::error::RefError;
+    use crate::progress::{CancelToken, NullProgress};
 
     #[test]
     fn split_double_dot_token_without_repo() {
@@ -862,7 +1105,10 @@ mod tests {
     fn count_with_empty_tokens_and_no_ref_selection_still_errors() {
         let (_dir, repo) = repo_with_commits(1);
         let walk = RevWalkListOptions::default();
-        let err = repo.revwalk().count(&[], &walk).expect_err("no revisions");
+        let err = repo
+            .revwalk()
+            .count(&[], &walk, &mut NullProgress, &CancelToken::never())
+            .expect_err("no revisions");
         assert!(
             matches!(err, Error::Ref(RefError::Invalid { detail: ref m }) if m == "no revisions specified"),
             "{err:?}"
@@ -898,12 +1144,12 @@ mod tests {
         let tokens = ["HEAD"];
         let listed = repo
             .revwalk()
-            .rev_list_result(&tokens, &walk)
+            .rev_list_result(&tokens, &walk, &mut NullProgress, &CancelToken::never())
             .expect("list")
             .commits;
         let streamed: Vec<_> = repo
             .revwalk()
-            .commits_stream(&tokens, &walk)
+            .commits_stream(&tokens, &walk, &mut NullProgress, &CancelToken::never())
             .expect("stream")
             .expect("some")
             .map(|item| item.expect("walk").oid)
@@ -936,7 +1182,7 @@ mod tests {
                 ..RevWalkListOptions::default()
             };
             repo.revwalk()
-                .commits_stream(&["HEAD"], &walk)
+                .commits_stream(&["HEAD"], &walk, &mut NullProgress, &CancelToken::never())
                 .expect("stream")
                 .expect("some")
                 .map(|item| {
@@ -973,7 +1219,7 @@ mod tests {
         };
         let mut stream = repo
             .revwalk()
-            .commits_stream(&["HEAD"], &walk)
+            .commits_stream(&["HEAD"], &walk, &mut NullProgress, &CancelToken::never())
             .expect("stream")
             .expect("some");
         let collected: Vec<_> = stream.by_ref().take(2).map(|r| r.unwrap().oid).collect();
@@ -981,7 +1227,12 @@ mod tests {
         drop(stream);
         let all = repo
             .revwalk()
-            .rev_list_result(&["HEAD"], &RevWalkListOptions::default())
+            .rev_list_result(
+                &["HEAD"],
+                &RevWalkListOptions::default(),
+                &mut NullProgress,
+                &CancelToken::never(),
+            )
             .expect("list")
             .commits;
         assert_eq!(all.len(), 5);

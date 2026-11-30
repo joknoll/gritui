@@ -394,6 +394,7 @@ pub(crate) fn log_record_is_deletion(record: &LogRecord) -> bool {
 
 /// Write options for reftable creation.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WriteOptions {
     /// Block size in bytes. 0 means use the default.
     pub block_size: u32,
@@ -460,6 +461,64 @@ impl Default for WriteOptions {
     }
 }
 
+impl WriteOptions {
+    /// Sets [`block_size`](Self::block_size).
+    #[must_use]
+    pub const fn with_block_size(mut self, block_size: u32) -> Self {
+        self.block_size = block_size;
+        self
+    }
+
+    /// Sets [`restart_interval`](Self::restart_interval).
+    #[must_use]
+    pub const fn with_restart_interval(mut self, restart_interval: usize) -> Self {
+        self.restart_interval = restart_interval;
+        self
+    }
+
+    /// Sets [`write_log`](Self::write_log).
+    #[must_use]
+    pub const fn with_write_log(mut self, write_log: bool) -> Self {
+        self.write_log = write_log;
+        self
+    }
+
+    /// Sets [`skip_index_objects`](Self::skip_index_objects).
+    #[must_use]
+    pub const fn with_skip_index_objects(mut self, skip_index_objects: bool) -> Self {
+        self.skip_index_objects = skip_index_objects;
+        self
+    }
+
+    /// Sets [`unpadded`](Self::unpadded).
+    #[must_use]
+    pub const fn with_unpadded(mut self, unpadded: bool) -> Self {
+        self.unpadded = unpadded;
+        self
+    }
+
+    /// Sets [`hash_size`](Self::hash_size).
+    #[must_use]
+    pub const fn with_hash_size(mut self, hash_size: usize) -> Self {
+        self.hash_size = hash_size;
+        self
+    }
+
+    /// Sets [`auto_compaction_factor`](Self::auto_compaction_factor).
+    #[must_use]
+    pub const fn with_auto_compaction_factor(mut self, auto_compaction_factor: u8) -> Self {
+        self.auto_compaction_factor = auto_compaction_factor;
+        self
+    }
+
+    /// Sets [`autocompaction_enabled`](Self::autocompaction_enabled).
+    #[must_use]
+    pub const fn with_autocompaction_enabled(mut self, autocompaction_enabled: bool) -> Self {
+        self.autocompaction_enabled = autocompaction_enabled;
+        self
+    }
+}
+
 /// A ref update that should be written to a reftable transaction.
 ///
 /// The `refname` must already be the backend storage refname (for example a
@@ -467,6 +526,7 @@ impl Default for WriteOptions {
 /// one transaction are written with the same update index, matching Git's
 /// reftable backend for `update-ref --stdin` batches.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ReftableTransactionUpdate {
     /// Full storage refname to update.
     pub refname: String,
@@ -477,6 +537,53 @@ pub struct ReftableTransactionUpdate {
     /// When set, the ref's current oid must match before the update is applied (checked
     /// while the stack lock is held).
     pub expected_old: Option<ObjectId>,
+}
+
+impl ReftableTransactionUpdate {
+    /// Creates a [`ReftableTransactionUpdate`] from its required fields.
+    ///
+    /// The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `refname`: full storage refname to update.
+    #[must_use]
+    pub fn new(refname: impl Into<String>) -> Self {
+        Self {
+            refname: refname.into(),
+            value: None,
+            log: None,
+            expected_old: None,
+        }
+    }
+
+    /// Sets [`refname`](Self::refname).
+    #[must_use]
+    pub fn with_refname(mut self, refname: String) -> Self {
+        self.refname = refname;
+        self
+    }
+
+    /// Sets [`value`](Self::value).
+    #[must_use]
+    pub fn with_value(mut self, value: Option<RefValue>) -> Self {
+        self.value = value;
+        self
+    }
+
+    /// Sets [`log`](Self::log).
+    #[must_use]
+    pub fn with_log(mut self, log: Option<LogRecord>) -> Self {
+        self.log = log;
+        self
+    }
+
+    /// Sets [`expected_old`](Self::expected_old).
+    #[must_use]
+    pub const fn with_expected_old(mut self, expected_old: Option<ObjectId>) -> Self {
+        self.expected_old = expected_old;
+        self
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3823,10 +3930,12 @@ pub(crate) fn reftable_list_refs(git_dir: &Path, prefix: &str) -> Result<Vec<(St
 /// (system/global/local), so a global `logAllRefUpdates=false` is honoured.
 fn reftable_should_write_log(git_dir: &Path, storage_refname: &str) -> bool {
     let mode = crate::refs::effective_log_refs_config(git_dir);
-    crate::refs::should_autocreate_reflog_for_mode(storage_refname, mode)
-        || crate::refs::store::ReftableRefStore::open(git_dir.to_path_buf())
-            .and_then(|store| store.reflog_exists(RefNameRef::from_trusted(storage_refname)))
-            .unwrap_or(false)
+    crate::refs::should_autocreate_reflog_for_mode(
+        crate::refs::store::RefNameRef::from_trusted(storage_refname),
+        mode,
+    ) || crate::refs::store::ReftableRefStore::open(git_dir.to_path_buf())
+        .and_then(|store| store.reflog_exists(RefNameRef::from_trusted(storage_refname)))
+        .unwrap_or(false)
 }
 
 /// Append a reflog entry for a reftable repo.

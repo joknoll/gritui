@@ -22,6 +22,7 @@ pub(crate) use line_engine::{
 
 /// Bytes of one file side prepared for diffing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SideBytes {
     /// Raw file contents.
     pub data: Vec<u8>,
@@ -70,6 +71,8 @@ impl SideBytes {
 
 /// One run of text within a line, with optional intra-line emphasis.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct StructuredSegment {
     /// Visible characters for this run (may be a substring of the line).
     pub text: String,
@@ -79,6 +82,8 @@ pub struct StructuredSegment {
 
 /// Kind of line in a structured hunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
 pub enum StructuredLineKind {
     /// Unchanged context line present on both sides.
     Context,
@@ -90,6 +95,8 @@ pub enum StructuredLineKind {
 
 /// One rendered line in a structured hunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct StructuredLine {
     /// Whether this line is context, an addition, or a deletion.
     pub kind: StructuredLineKind,
@@ -105,6 +112,8 @@ pub struct StructuredLine {
 
 /// A contiguous run of changes plus surrounding context.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct StructuredHunk {
     /// 1-based starting line on the old side (unified hunk header).
     pub old_start: usize,
@@ -122,6 +131,7 @@ pub struct StructuredHunk {
 
 /// Line-level diff of two text sides (no file metadata).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StructuredTextDiff {
     /// Line hunks between two text sides (no paths or modes).
     pub hunks: Vec<StructuredHunk>,
@@ -129,6 +139,7 @@ pub struct StructuredTextDiff {
 
 /// File metadata plus a structured line diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StructuredFileDiff {
     /// Old git mode (octal string), when present.
     pub old_mode: Option<String>,
@@ -168,6 +179,11 @@ pub(crate) fn text_bytes_for_diff(data: &[u8]) -> Cow<'_, str> {
     }
 }
 
+/// Decode side bytes as UTF-8 when valid to avoid an extra allocation on the hot path.
+pub(crate) fn side_text_for_diff(side: &SideBytes) -> Cow<'_, str> {
+    text_bytes_for_diff(&side.data)
+}
+
 /// Lossless comparison text for the line engine. Escape literal NUL too so input cannot
 /// contain an escape sequence that collides with an invalid byte. Keep LF and CR unchanged.
 fn escape_invalid_bytes(data: &[u8]) -> String {
@@ -203,13 +219,14 @@ fn structured_lossy_hunks(
         &escape_invalid_bytes(&new.data),
         options,
         false,
+        None,
     );
     let old_lines = TextLines::from_text(old_text);
     let new_lines = TextLines::from_text(new_text);
     pin_canonical_line_text(&mut hunks, &old_lines.lines, &new_lines.lines);
     if options.function_context {
         for hunk in &mut hunks {
-            hunk.context = hunk_function_context(&old_lines.lines, &hunk.lines);
+            hunk.context = hunk_function_context(&old_lines.lines, &hunk.lines, None);
         }
     }
     if options.word_level_inline {
@@ -225,7 +242,8 @@ pub fn structured_text_diff(
     new_text: &str,
     options: DiffOptions,
 ) -> StructuredTextDiff {
-    let mut hunks = line_engine::line_hunks(old_text, new_text, &options, options.function_context);
+    let mut hunks =
+        line_engine::line_hunks(old_text, new_text, &options, options.function_context, None);
     if options.word_level_inline {
         apply_word_level_inline(&mut hunks, old_text, new_text);
     }
@@ -411,24 +429,37 @@ pub(crate) fn old_line_bodies_for_context(text: &str) -> Vec<&str> {
 pub(crate) fn enclosing_function_context(
     lines: &[&str],
     old_start_1based: usize,
+    funcname_matcher: Option<&crate::userdiff::FuncnameMatcher>,
 ) -> Option<String> {
     if old_start_1based == 0 {
         return None;
     }
-    function_context(lines, old_start_1based.saturating_sub(1))
+    function_context(lines, old_start_1based.saturating_sub(1), funcname_matcher)
 }
 
-fn hunk_function_context(old_lines: &[&str], hunk_lines: &[StructuredLine]) -> Option<String> {
+pub(crate) fn hunk_function_context(
+    old_lines: &[&str],
+    hunk_lines: &[StructuredLine],
+    funcname_matcher: Option<&crate::userdiff::FuncnameMatcher>,
+) -> Option<String> {
     hunk_lines
         .iter()
         .filter(|line| line.kind == StructuredLineKind::Del)
         .filter_map(|line| line.old)
         .min()
         .or_else(|| hunk_lines.iter().filter_map(|line| line.old).min())
-        .and_then(|number| enclosing_function_context(old_lines, number))
+        .and_then(|number| enclosing_function_context(old_lines, number, funcname_matcher))
 }
 
-fn function_context(lines: &[&str], start_0based: usize) -> Option<String> {
+fn function_context(
+    lines: &[&str],
+    start_0based: usize,
+    funcname_matcher: Option<&crate::userdiff::FuncnameMatcher>,
+) -> Option<String> {
+    if let Some(matcher) = funcname_matcher {
+        let header = format!("@@ -{},1 +0,0 @@", start_0based.saturating_add(1));
+        return crate::diff::core::extract_function_context(&header, lines, Some(matcher), None);
+    }
     lines[..start_0based.min(lines.len())]
         .iter()
         .rev()
@@ -436,6 +467,29 @@ fn function_context(lines: &[&str], start_0based: usize) -> Option<String> {
             let first = line.chars().next()?;
             (first.is_alphabetic() || first == '_').then(|| line.trim_end().to_owned())
         })
+}
+
+/// Fill [`StructuredHunk::context`] from a path's diff driver when not already set (`-W`).
+pub(crate) fn apply_patch_funcname_to_hunks(
+    hunks: &mut [StructuredHunk],
+    old_text: &str,
+    funcname_matcher: Option<&crate::userdiff::FuncnameMatcher>,
+) {
+    let Some(matcher) = funcname_matcher else {
+        return;
+    };
+    let old_lines = old_line_bodies_for_context(old_text);
+    for hunk in hunks.iter_mut() {
+        if hunk.context.is_some() {
+            continue;
+        }
+        let header = format!(
+            "@@ -{},{} +{},{} @@",
+            hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+        );
+        hunk.context =
+            crate::diff::core::extract_function_context(&header, &old_lines, Some(matcher), None);
+    }
 }
 
 fn reconcile_segments_with_line(segments: &mut Vec<StructuredSegment>, full_line: &str) {

@@ -105,10 +105,8 @@ impl<'repo> RepositoryBundles<'repo> {
     /// # use std::path::Path;
     /// # fn demo() -> Result<(), Box<dyn std::error::Error>> {
     /// let repo = Repository::discover(Some(Path::new(".")), &grit_lib::config::environment::RepositoryOptions::empty())?;
-    /// let spec = BundleSpec {
-    ///     include: vec![(ObjectId::zero(), "refs/heads/main".into())],
-    ///     ..Default::default()
-    /// };
+    /// let spec = BundleSpec::default()
+    ///     .with_include(vec![(ObjectId::zero(), "refs/heads/main".into())]);
     /// let _ = repo.bundles().write(
     ///     &spec,
     ///     Path::new("/tmp/x.bundle"),
@@ -258,8 +256,8 @@ impl<'repo> RepositoryBundles<'repo> {
 
 fn lib_error_to_bundle_error(err: crate::error::Error) -> BundleError {
     match err {
-        crate::error::Error::Object(ObjectError::NotFound { name: id }) => {
-            BundleError::ObjectNotFound { name: id }
+        crate::error::Error::Object(ObjectError::NotFound { oid }) => {
+            BundleError::ObjectNotFound { oid }
         }
         other => BundleError::Io {
             detail: other.to_string(),
@@ -280,7 +278,6 @@ impl From<UnbundledRef> for BundleHead {
 mod tests {
     use super::*;
     use crate::config::environment::RepositoryOptions;
-    use crate::fetch::NoProgress;
     use crate::progress::NullProgress;
     use crate::transfer::TagMode;
     use std::process::Command;
@@ -453,14 +450,14 @@ mod tests {
         let incomplete = repo.bundles().fetch(
             &incremental,
             &options,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
         );
         assert!(incomplete.is_err(), "the prerequisite is missing");
 
         let fetched = repo
             .bundles()
-            .fetch(&full, &options, &mut NoProgress, &CancelToken::never())
+            .fetch(&full, &options, &mut NullProgress, &CancelToken::never())
             .expect("fetch full");
         assert!(fetched.changed_ref_count() >= 1);
         assert_eq!(
@@ -473,7 +470,7 @@ mod tests {
             .fetch(
                 &incremental,
                 &options,
-                &mut NoProgress,
+                &mut NullProgress,
                 &CancelToken::never(),
             )
             .expect("fetch incremental");

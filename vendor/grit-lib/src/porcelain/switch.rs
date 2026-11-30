@@ -10,7 +10,8 @@ use crate::check_ref_format::RefName;
 use crate::diff::{DiffEntry, DiffStatus};
 use crate::error::{Error, OverwriteReason, Result};
 use crate::hooks::{run_post_checkout, HookName, PostOperationHooks};
-use crate::index::{Index, IndexLock, MODE_GITLINK};
+use crate::index::{Index, IndexLock};
+use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::porcelain::branch::resolve_create_tracking;
 use crate::porcelain::branch_error::{BranchError, TrackMode};
@@ -44,6 +45,7 @@ use crate::state::{resolve_head_for_repository, HeadState};
 
 /// Resolved switch target after DWIM and revision parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SwitchMode {
     /// Check out an existing local branch.
     Existing {
@@ -74,6 +76,7 @@ pub enum SwitchMode {
 
 /// Inputs for [`switch_repository`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SwitchOptions {
     /// Resolved target branch, create, or detach mode.
     pub mode: SwitchMode,
@@ -84,9 +87,48 @@ pub struct SwitchOptions {
     pub hooks: PostOperationHooks,
 }
 
+impl SwitchOptions {
+    /// Options that switch to `mode`, writing refs, the index and the worktree and running
+    /// `post-checkout` ([`PostOperationHooks::Run`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `mode`: the resolved target branch, branch to create, or commit to detach at.
+    #[must_use]
+    pub fn new(mode: SwitchMode) -> Self {
+        Self {
+            mode,
+            dry_run: false,
+            hooks: PostOperationHooks::Run,
+        }
+    }
+
+    /// Sets [`mode`](Self::mode).
+    #[must_use]
+    pub fn with_mode(mut self, mode: SwitchMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Sets [`hooks`](Self::hooks).
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: PostOperationHooks) -> Self {
+        self.hooks = hooks;
+        self
+    }
+}
+
 /// Result of [`switch_repository`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct SwitchOutcome {
     /// Short name of the branch `HEAD` is on after the switch, or `None` when `HEAD` is detached.
     pub branch: Option<String>,
@@ -160,24 +202,35 @@ impl SwitchOutcome {
 }
 
 fn switch_path_collisions(repo: &Repository, index: &Index) -> Result<Vec<String>> {
-    Ok(if ignores_case(repo)? {
-        crate::path_icase::icase_checkout_collision_paths(index, true)
+    let opts = worktree_path_collision_options(repo)?;
+    Ok(if opts.active() {
+        crate::path_icase::icase_checkout_collision_paths(index, opts)
     } else {
         Vec::new()
     })
 }
 
-/// [`switch_path_collisions`] of the index on disk, read (and sparse-expanded) only when the
-/// repository ignores case.
+/// [`switch_path_collisions`] of the index on disk, read only when the repository uses
+/// worktree path collision rules.
+///
+/// Sparse-directory placeholders stay collapsed: everything under them is skip-worktree and
+/// has no worktree slot to collide in, and expanding them would read trees the sparse
+/// checkout never needs (and may not have, e.g. in a partial clone).
 fn switch_path_collisions_on_disk(repo: &Repository) -> Result<Vec<String>> {
-    if !ignores_case(repo)? {
+    if !worktree_path_collision_options(repo)?.active() {
         return Ok(Vec::new());
     }
-    switch_path_collisions(repo, &repo.load_index()?)
+    switch_path_collisions(repo, &repo.load_index_preserving_sparse()?)
 }
 
-fn ignores_case(repo: &Repository) -> Result<bool> {
-    Ok(repo.config().snapshot()?.ignore_case())
+fn worktree_path_collision_options(
+    repo: &Repository,
+) -> Result<crate::path_icase::WorktreePathCollisionOptions> {
+    let cfg = repo.config().snapshot()?;
+    Ok(crate::path_icase::worktree_path_collision_options(
+        cfg.ignore_case(),
+        cfg.precompose_unicode(),
+    ))
 }
 
 pub(crate) struct PreparedSwitch {
@@ -421,6 +474,7 @@ pub(crate) fn resolve_revision_spec(repo: &Repository, spec: &str) -> Result<Obj
 fn map_revision_spec_error(spec: &str, err: Error) -> Error {
     match err {
         Error::Object(ObjectError::NotFound { .. })
+        | Error::Revision(RevisionError::NotFound { .. })
         | Error::Revision(RevisionError::Parse(
             RevParseError::InvalidObjectName { .. }
             | RevParseError::RevisionOutOfRange { .. }
@@ -553,7 +607,8 @@ fn switch_without_hooks(
         && is_already_on_branch(repo, &branch_ref, target_oid)?
         && repo.index_path_for_env()?.try_exists()?
     {
-        let index = repo.load_index()?;
+        // Only collision detection reads this index; see `switch_path_collisions_on_disk`.
+        let index = repo.load_index_preserving_sparse()?;
         if opts.dry_run {
             let collisions = switch_path_collisions(repo, &index)?;
             return Ok(
@@ -579,7 +634,8 @@ fn switch_without_hooks(
         && is_already_detached_at(repo, target_oid)?
         && repo.index_path_for_env()?.try_exists()?
     {
-        let index = repo.load_index()?;
+        // Only collision detection reads this index; see `switch_path_collisions_on_disk`.
+        let index = repo.load_index_preserving_sparse()?;
         let collisions = switch_path_collisions(repo, &index)?;
         return Ok(SwitchOutcome::new(
             &branch_label,
@@ -727,7 +783,7 @@ fn switch_to_target(
             refs::update_direct_ref_on_store(
                 repo.ref_store(),
                 repo.git_dir(),
-                "HEAD",
+                crate::refs::store::RefNameRef::from_trusted("HEAD"),
                 &target_oid,
             )?;
         } else {
@@ -990,8 +1046,8 @@ fn plan_allow_local_tree_transition_core(
         .filter(|c| c.status == DiffStatus::Deleted)
         .filter_map(|c| {
             let path = c.old_path.as_ref()?;
-            let mode = c.old_mode.bits();
-            (mode == MODE_GITLINK).then(|| path.clone())
+            let mode = c.old_mode;
+            (mode == FileMode::GITLINK).then(|| path.clone())
         })
         .collect();
     let (preverified_wholesale_dirs, wholesale_safety_precomputed) = if delete_paths.is_empty() {
@@ -1107,7 +1163,7 @@ fn path_from_diff(entry: &DiffEntry) -> Option<&str> {
 #[derive(Clone, Copy)]
 struct TargetTreeEntry {
     oid: ObjectId,
-    mode: u32,
+    mode: FileMode,
 }
 
 fn target_tree_entry_from_diff(change: &DiffEntry) -> Option<(&str, TargetTreeEntry)> {
@@ -1115,7 +1171,7 @@ fn target_tree_entry_from_diff(change: &DiffEntry) -> Option<(&str, TargetTreeEn
     if change.status == DiffStatus::Deleted {
         return None;
     }
-    let mode = change.new_mode.bits();
+    let mode = change.new_mode;
     Some((
         path,
         TargetTreeEntry {
@@ -1145,10 +1201,10 @@ fn index_matches_target_tree_entry(
 /// Like Git, such drift is not a local edit the transition would overwrite: the index gitlink
 /// still advances to the target commit, and checkout leaves the directory as it is.
 fn gitlink_drift_survives_gitlink_target(entry: &DiffEntry, target: TargetTreeEntry) -> bool {
-    target.mode == MODE_GITLINK
+    target.mode == FileMode::GITLINK
         && entry.status == DiffStatus::Modified
-        && entry.old_mode.bits() == MODE_GITLINK
-        && entry.new_mode.bits() == MODE_GITLINK
+        && entry.old_mode == FileMode::GITLINK
+        && entry.new_mode == FileMode::GITLINK
 }
 
 /// Failure while verifying a tree transition without overwriting local edits.
@@ -1558,7 +1614,7 @@ mod tests {
                     &abs,
                     rel.as_bytes(),
                     oid,
-                    crate::index::MODE_REGULAR,
+                    crate::objects::FileMode::REGULAR,
                 )
                 .expect("entry"),
             );
@@ -1646,7 +1702,7 @@ mod tests {
                     &abs,
                     rel.as_bytes(),
                     oid,
-                    crate::index::MODE_REGULAR,
+                    crate::objects::FileMode::REGULAR,
                 )
                 .expect("entry"),
             );
@@ -1706,7 +1762,7 @@ mod tests {
             &wt.join(path),
             path.as_bytes(),
             oid,
-            crate::index::MODE_REGULAR,
+            crate::objects::FileMode::REGULAR,
         )
         .expect("entry");
         index.add_or_replace(entry);
@@ -1742,7 +1798,7 @@ mod tests {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
 
-        fn commit_x_sh(repo: &Repository, mode: u32, parent: Option<ObjectId>) -> ObjectId {
+        fn commit_x_sh(repo: &Repository, mode: FileMode, parent: Option<ObjectId>) -> ObjectId {
             let wt = repo.work_tree().expect("wt");
             std::fs::write(wt.join("x.sh"), "#!/bin/sh\n").expect("write");
             #[cfg(unix)]
@@ -1750,7 +1806,7 @@ mod tests {
                 let mut perms = std::fs::metadata(wt.join("x.sh"))
                     .expect("meta")
                     .permissions();
-                perms.set_mode(if mode == crate::index::MODE_EXECUTABLE {
+                perms.set_mode(if mode == crate::objects::FileMode::EXECUTABLE {
                     0o100755
                 } else {
                     0o100644
@@ -1789,9 +1845,9 @@ mod tests {
 
         let (_dir, repo) = init_repo();
         let wt = repo.work_tree().expect("wt");
-        let c1 = commit_x_sh(&repo, crate::index::MODE_EXECUTABLE, None);
+        let c1 = commit_x_sh(&repo, crate::objects::FileMode::EXECUTABLE, None);
         refs::write_ref(&repo.git_dir(), "refs/heads/main", &c1).expect("branch");
-        let c2 = commit_x_sh(&repo, crate::index::MODE_REGULAR, Some(c1));
+        let c2 = commit_x_sh(&repo, crate::objects::FileMode::REGULAR, Some(c1));
         refs::write_ref(&repo.git_dir(), "refs/heads/main", &c2).expect("branch");
 
         std::fs::OpenOptions::new()
@@ -1836,8 +1892,13 @@ mod tests {
         let mut index = repo.load_index().expect("index");
         let oid = repo.odb().write(ObjectKind::Blob, b"two\n").expect("blob");
         index.add_or_replace(
-            crate::index::entry_from_stat(&wt.join("f"), b"f", oid, crate::index::MODE_REGULAR)
-                .expect("entry"),
+            crate::index::entry_from_stat(
+                &wt.join("f"),
+                b"f",
+                oid,
+                crate::objects::FileMode::REGULAR,
+            )
+            .expect("entry"),
         );
         repo.write_index(&mut index).expect("write index");
         std::fs::write(wt.join("f"), "precious\n").expect("unstaged");
@@ -1883,8 +1944,13 @@ mod tests {
             .write(ObjectKind::Blob, b"three\n")
             .expect("blob");
         index.add_or_replace(
-            crate::index::entry_from_stat(&wt.join("f"), b"f", oid, crate::index::MODE_REGULAR)
-                .expect("entry"),
+            crate::index::entry_from_stat(
+                &wt.join("f"),
+                b"f",
+                oid,
+                crate::objects::FileMode::REGULAR,
+            )
+            .expect("entry"),
         );
         repo.write_index(&mut index).expect("write index");
 
@@ -2259,8 +2325,13 @@ mod tests {
     /// Commit on top of `parent` with `HEAD` detached at the new commit and no ref holding it.
     fn commit_on_detached_head(repo: &Repository, contents: &str, parent: ObjectId) -> ObjectId {
         let oid = commit_on_branch(repo, "scratch", "f", contents, Some(parent));
-        refs::update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", &oid)
-            .expect("detach");
+        refs::update_direct_ref_on_store(
+            repo.ref_store(),
+            repo.git_dir(),
+            crate::refs::store::RefNameRef::new("HEAD").expect("valid ref name"),
+            &oid,
+        )
+        .expect("detach");
         refs::delete_ref(repo.git_dir(), "refs/heads/scratch").expect("drop scratch");
         oid
     }
@@ -2408,8 +2479,13 @@ mod tests {
             filler = commit_dated(&repo, tree, filler, 500 + i);
         }
         refs::write_ref(repo.git_dir(), "refs/heads/filler", &filler).expect("ref");
-        refs::update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", &old_tip)
-            .expect("detach");
+        refs::update_direct_ref_on_store(
+            repo.ref_store(),
+            repo.git_dir(),
+            crate::refs::store::RefNameRef::new("HEAD").expect("valid ref name"),
+            &old_tip,
+        )
+        .expect("detach");
 
         let outcome = switch_to(
             &repo,

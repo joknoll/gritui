@@ -6,10 +6,11 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::error::{Error, Result};
-use crate::index::{Index, IndexEntry, MODE_REGULAR};
+use crate::index::{Index, IndexEntry};
 use crate::objects::pack_write::{
     install_pack_stream, whole_pack_uncompressed_size, InstallPackOptions,
 };
+use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::objects::{serialize_commit, serialize_tag, CommitData, ObjectKind, TagData};
 use crate::odb::Odb;
@@ -518,7 +519,7 @@ fn install_refs(repo: &Repository, records: &[PackedRefRecord], storage: RefStor
                 crate::refs::update_direct_ref_on_store(
                     repo.ref_store(),
                     repo.git_dir(),
-                    &record.refname,
+                    crate::refs::store::RefNameRef::from_trusted(&record.refname),
                     &record.oid,
                 )?;
             }
@@ -609,10 +610,9 @@ fn materialize_loose_tip_objects(repo: &Repository, head: ObjectId, count: usize
 }
 
 fn collect_blob_oids(odb: &Odb, tree_oid: &ObjectId, out: &mut Vec<ObjectId>) -> Result<()> {
-    use crate::index::MODE_TREE;
     let tree_obj = odb.read(tree_oid)?;
     for entry in crate::objects::parse_tree(&tree_obj.data)? {
-        if entry.mode == MODE_TREE {
+        if entry.mode == crate::objects::FileMode::TREE {
             collect_blob_oids(odb, &entry.oid, out)?;
         } else {
             out.push(entry.oid);
@@ -629,7 +629,7 @@ fn synth_index_entry(path: &[u8], oid: ObjectId, size: usize) -> IndexEntry {
         mtime_nsec: 0,
         dev: 0,
         ino: 0,
-        mode: MODE_REGULAR,
+        mode: FileMode::REGULAR,
         uid: 0,
         gid: 0,
         size: size as u32,

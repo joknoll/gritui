@@ -9,7 +9,7 @@ use std::collections::{BinaryHeap, HashSet, VecDeque};
 use crate::error::Error;
 use crate::ewah_bitmap::Bitmap;
 use crate::objects::{
-    empty_oid_set, oid_hash_set, parse_tag, CommitRef, ObjectId, ObjectKind, OidHashSet,
+    empty_oid_set, oid_hash_set, parse_tag, CommitRef, FileMode, ObjectId, ObjectKind, OidHashSet,
     TreeRefIter,
 };
 use crate::pack::read_object_info_from_packs;
@@ -19,6 +19,7 @@ use crate::rev_list::{shallow_boundary_oids, FilterObjectKind, MissingAction, Ob
 
 /// Query parameters for a bitmap reachability walk.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct ReachabilityQuery<'a> {
     /// Tips whose reachable objects are included in the result (after subtracting [`Self::haves`]).
     pub wants: &'a [ObjectId],
@@ -26,6 +27,44 @@ pub struct ReachabilityQuery<'a> {
     pub haves: &'a [ObjectId],
     /// Optional object filter (see [`ObjectFilter`]); unsupported specs yield [`BitmapWalkError::Unsupported`].
     pub filter: Option<&'a ObjectFilter>,
+}
+
+impl<'a> ReachabilityQuery<'a> {
+    /// Creates a [`ReachabilityQuery`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `wants`: tips whose reachable objects are included in the result (after subtracting [`Self::haves`]).
+    /// - `haves`: tips whose reachable objects are excluded from the result.
+    #[must_use]
+    pub const fn new(wants: &'a [ObjectId], haves: &'a [ObjectId]) -> Self {
+        Self {
+            wants,
+            haves,
+            filter: None,
+        }
+    }
+
+    /// Sets [`wants`](Self::wants).
+    #[must_use]
+    pub const fn with_wants(mut self, wants: &'a [ObjectId]) -> Self {
+        self.wants = wants;
+        self
+    }
+
+    /// Sets [`haves`](Self::haves).
+    #[must_use]
+    pub const fn with_haves(mut self, haves: &'a [ObjectId]) -> Self {
+        self.haves = haves;
+        self
+    }
+
+    /// Sets [`filter`](Self::filter).
+    #[must_use]
+    pub const fn with_filter(mut self, filter: Option<&'a ObjectFilter>) -> Self {
+        self.filter = filter;
+        self
+    }
 }
 
 /// Bitmap walk could not run (unsupported filter or shallow repo); use a non-bitmap walk instead.
@@ -656,10 +695,10 @@ fn walk_tree(
     for entry in TreeRefIter::with_oid_len(&object.data, oid_len) {
         let entry = entry?;
         // Submodule gitlinks name commits in another object store; do not walk them.
-        if entry.mode == 0o160000 {
+        if entry.mode == FileMode::GITLINK {
             continue;
         }
-        if entry.mode == 0o040000 {
+        if entry.mode == FileMode::TREE {
             walk_tree(
                 repo,
                 index,

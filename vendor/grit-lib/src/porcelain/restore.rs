@@ -13,9 +13,10 @@ use crate::diff::{
 };
 use crate::environment::RepositoryOptions;
 use crate::error::{Error, FilterError, Result, SubmoduleError};
-use crate::index::{Index, IndexEntry, IndexLock, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK};
+use crate::index::{Index, IndexEntry, IndexLock};
 use crate::index_name_hash_lazy::memihash;
 use crate::merge_file::{is_binary, merge, ConflictStyle, MergeFavor, MergeInput};
+use crate::objects::FileMode;
 use crate::objects::ObjectKind;
 use crate::objects::{parse_commit, ObjectId};
 use crate::path_icase::{paths_equal, IcaseIndexCollisionGroups};
@@ -49,6 +50,7 @@ pub enum ConflictSide {
 
 /// Where explicit `--source` content comes from; default targets use the index or `HEAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RestoreSource {
     /// Restore the working tree from the index (default when `--source` is omitted).
     Index,
@@ -58,6 +60,7 @@ pub enum RestoreSource {
 
 /// Options for [`restore_paths`], translated from the `grit restore` CLI.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RestoreOptions {
     /// Resolved pathspec patterns (may differ from user input after cwd-relative resolution).
     pub pathspecs: Vec<String>,
@@ -75,13 +78,89 @@ pub struct RestoreOptions {
     pub remerge: Option<ConflictStyle>,
 }
 
+impl RestoreOptions {
+    /// Options that restore the working tree from the index for `pathspecs`, as plain
+    /// `git restore <pathspec>…` does: [`RestoreSource::Index`], not staged, worktree on, no
+    /// conflict-side checkout or re-merge, and errors reported against `pathspecs` themselves
+    /// (empty [`Self::pathspec_sources`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `pathspecs`: resolved pathspec patterns to restore.
+    #[must_use]
+    pub fn new(pathspecs: Vec<String>) -> Self {
+        Self {
+            pathspecs,
+            pathspec_sources: Vec::new(),
+            source: RestoreSource::Index,
+            staged: false,
+            worktree: true,
+            stage: None,
+            remerge: None,
+        }
+    }
+
+    /// Sets [`pathspecs`](Self::pathspecs).
+    #[must_use]
+    pub fn with_pathspecs(mut self, pathspecs: Vec<String>) -> Self {
+        self.pathspecs = pathspecs;
+        self
+    }
+
+    /// Sets [`pathspec_sources`](Self::pathspec_sources).
+    #[must_use]
+    pub fn with_pathspec_sources(mut self, pathspec_sources: Vec<String>) -> Self {
+        self.pathspec_sources = pathspec_sources;
+        self
+    }
+
+    /// Sets [`source`](Self::source).
+    #[must_use]
+    pub fn with_source(mut self, source: RestoreSource) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// Sets [`staged`](Self::staged).
+    #[must_use]
+    pub fn with_staged(mut self, staged: bool) -> Self {
+        self.staged = staged;
+        self
+    }
+
+    /// Sets [`worktree`](Self::worktree).
+    #[must_use]
+    pub fn with_worktree(mut self, worktree: bool) -> Self {
+        self.worktree = worktree;
+        self
+    }
+
+    /// Sets [`stage`](Self::stage).
+    #[must_use]
+    pub fn with_stage(mut self, stage: Option<ConflictSide>) -> Self {
+        self.stage = stage;
+        self
+    }
+
+    /// Sets [`remerge`](Self::remerge).
+    #[must_use]
+    pub fn with_remerge(mut self, remerge: Option<ConflictStyle>) -> Self {
+        self.remerge = remerge;
+        self
+    }
+}
+
 /// Outcome of a restore operation: paths written and paths removed in each target.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RestoreOutcome {
     /// Paths whose working tree file was created or updated.
     pub restored: Vec<String>,
     /// Paths removed from the working tree because the source had no entry.
     pub removed: Vec<String>,
+    /// Index paths that share one dentry on a case-insensitive work tree (informational).
+    pub path_collisions: Vec<String>,
 }
 
 /// Restore paths matching `opts.pathspecs` in the index and/or working tree.
@@ -268,6 +347,10 @@ pub(crate) fn restore_paths_with_lock(
         outcome.removed.sort();
         outcome.removed.dedup();
     }
+    if !outcome.path_collisions.is_empty() {
+        outcome.path_collisions.sort();
+        outcome.path_collisions.dedup();
+    }
     Ok(outcome)
 }
 
@@ -433,7 +516,7 @@ fn restore_conflict_side(
             }),
         });
     };
-    if entry.mode == MODE_GITLINK {
+    if entry.mode == FileMode::GITLINK {
         checkout_submodule_worktree_to_commit(
             &crate::repo_relpath::worktree_abs(work_tree, path),
             entry.oid,
@@ -507,12 +590,12 @@ fn restore_conflict_remerge(
             path: path.to_string(),
         }));
     };
-    if ours.mode == MODE_GITLINK || theirs.mode == MODE_GITLINK {
+    if ours.mode == FileMode::GITLINK || theirs.mode == FileMode::GITLINK {
         return Ok(());
     }
     if index
         .get(path_bytes.as_ref(), 1)
-        .is_some_and(|e| e.mode == MODE_GITLINK)
+        .is_some_and(|e| e.mode == FileMode::GITLINK)
     {
         return Ok(());
     }
@@ -562,12 +645,12 @@ fn path_has_unmerged(index: &Index, path: &[u8]) -> bool {
         .any(|e| e.path == path && e.stage() != 0)
 }
 
-fn conflict_worktree_mode(ours_mode: u32, theirs_mode: u32) -> u32 {
+fn conflict_worktree_mode(ours_mode: FileMode, theirs_mode: FileMode) -> FileMode {
+    let regular = |mode| matches!(mode, FileMode::REGULAR | FileMode::EXECUTABLE);
     if ours_mode == theirs_mode {
         ours_mode
-    } else if matches!(ours_mode, 0o100644 | 0o100755) && matches!(theirs_mode, 0o100644 | 0o100755)
-    {
-        0o100644
+    } else if regular(ours_mode) && regular(theirs_mode) {
+        FileMode::REGULAR
     } else {
         ours_mode
     }
@@ -804,22 +887,30 @@ fn index_stage0_paths_under(index: &Index, prefix: &str) -> Vec<String> {
         .collect()
 }
 
+struct WorktreeWriteFromIndex {
+    path: String,
+    oid: ObjectId,
+    mode: FileMode,
+}
+
 fn build_restore_icase_collision_plan(
     work_tree: &Path,
     index: &Index,
-    ignorecase: bool,
+    collision_opts: crate::path_icase::WorktreePathCollisionOptions,
     write_destinations: &[String],
 ) -> RestoreIcaseCollisionPlan {
     let mut plan = RestoreIcaseCollisionPlan::default();
-    if !ignorecase || write_destinations.is_empty() {
+    if !collision_opts.active() || write_destinations.is_empty() {
         return plan;
     }
-    if !crate::path_icase::worktree_filesystem_case_insensitive(work_tree) {
+    if collision_opts.ignorecase
+        && !crate::path_icase::worktree_filesystem_case_insensitive(work_tree)
+    {
         return plan;
     }
     plan.enabled = true;
     let dest_lookup = RestoreDestinationFoldLookup::new(write_destinations);
-    let groups = IcaseIndexCollisionGroups::from_index(index, true);
+    let groups = IcaseIndexCollisionGroups::from_index(index, collision_opts);
     let mut to_remove = BTreeSet::new();
     for dest in write_destinations {
         for member in groups.collision_sibling_paths_except(dest) {
@@ -848,6 +939,9 @@ fn build_restore_icase_collision_plan(
             continue;
         };
         if old_dir == new_dir {
+            continue;
+        }
+        if !old.contains('/') && !dest.contains('/') {
             continue;
         }
         dir_pairs
@@ -898,8 +992,131 @@ fn build_restore_icase_collision_plan(
     plan.file_removals = to_remove
         .into_iter()
         .filter(|path| !dir_renamed_paths.contains(path))
+        .filter(|path| path.contains('/'))
         .collect();
+    if plan.directory_renames.is_empty() && plan.file_removals.is_empty() {
+        plan.enabled = false;
+    }
     plan
+}
+
+#[cfg(test)]
+fn build_restore_icase_collision_plan_with_volume(
+    index: &Index,
+    ignorecase: bool,
+    icase_volume: bool,
+    write_destinations: &[String],
+) -> RestoreIcaseCollisionPlan {
+    let collision_opts = crate::path_icase::WorktreePathCollisionOptions {
+        ignorecase,
+        precompose_unicode: false,
+    };
+    if !collision_opts.active() || write_destinations.is_empty() || !icase_volume {
+        return RestoreIcaseCollisionPlan::default();
+    }
+    let mut plan = RestoreIcaseCollisionPlan::default();
+    plan.enabled = true;
+    let dest_lookup = RestoreDestinationFoldLookup::new(write_destinations);
+    let groups = IcaseIndexCollisionGroups::from_index(index, collision_opts);
+    let mut to_remove = BTreeSet::new();
+    for dest in write_destinations {
+        for member in groups.collision_sibling_paths_except(dest) {
+            to_remove.insert(member);
+        }
+    }
+    for entry in index.entries.iter().filter(|e| e.stage() == 0) {
+        if dest_lookup.is_colliding_index_spelling(&entry.path) {
+            to_remove.insert(String::from_utf8_lossy(&entry.path).into_owned());
+        }
+    }
+    if to_remove.is_empty() {
+        plan.enabled = false;
+        return plan;
+    }
+    let mut dir_pairs: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for old in &to_remove {
+        let Some(old_dir) = old.split('/').next() else {
+            continue;
+        };
+        let Some(dest) = dest_lookup.icase_match(old.as_bytes()) else {
+            continue;
+        };
+        let Some(new_dir) = dest.split('/').next() else {
+            continue;
+        };
+        if old_dir == new_dir {
+            continue;
+        }
+        if !old.contains('/') && !dest.contains('/') {
+            continue;
+        }
+        dir_pairs
+            .entry((old_dir.to_owned(), new_dir.to_owned()))
+            .or_default()
+            .insert(old.clone());
+    }
+    let mut dir_renamed_paths = BTreeSet::new();
+    for ((old_dir, new_dir), paired_old_paths) in dir_pairs {
+        if !paths_equal(old_dir.as_bytes(), new_dir.as_bytes(), true) {
+            continue;
+        }
+        let indexed_under_old = index_stage0_paths_under(index, &old_dir);
+        if indexed_under_old.is_empty()
+            || !indexed_under_old
+                .iter()
+                .all(|path| to_remove.contains(path))
+            || paired_old_paths.len() != indexed_under_old.len()
+        {
+            continue;
+        }
+        let expected_dests: BTreeSet<String> = indexed_under_old
+            .iter()
+            .filter_map(|old_path| {
+                dest_lookup
+                    .icase_match(old_path.as_bytes())
+                    .map(str::to_owned)
+            })
+            .collect();
+        if expected_dests.len() != indexed_under_old.len()
+            || !expected_dests
+                .iter()
+                .all(|dest| dest.starts_with(&format!("{new_dir}/")) || dest == &new_dir)
+        {
+            continue;
+        }
+        plan.directory_renames.push((old_dir, new_dir));
+        dir_renamed_paths.extend(indexed_under_old);
+    }
+    plan.file_removals = to_remove
+        .into_iter()
+        .filter(|path| !dir_renamed_paths.contains(path))
+        .filter(|path| path.contains('/'))
+        .collect();
+    if plan.directory_renames.is_empty() && plan.file_removals.is_empty() {
+        plan.enabled = false;
+    }
+    plan
+}
+
+fn rewrite_index_stage0_dir_spelling(index_out: &mut Index, old_dir: &str, new_dir: &str) {
+    let plen = old_dir.len();
+    let paths = index_stage0_paths_under(index_out, old_dir);
+    for path in paths {
+        let new_path = if path == old_dir {
+            new_dir.to_string()
+        } else if path.len() > plen && path.starts_with(old_dir) && path.as_bytes()[plen] == b'/' {
+            format!("{new_dir}{}", &path[plen..])
+        } else {
+            continue;
+        };
+        let path_bytes = crate::repo_relpath::storage_bytes(&path);
+        let Some(mut entry) = index_out.get(path_bytes.as_ref(), 0).cloned() else {
+            continue;
+        };
+        index_out.remove(path_bytes.as_ref());
+        entry.path = crate::repo_relpath::storage_bytes(&new_path).into_owned();
+        index_out.add_or_replace(entry);
+    }
 }
 
 fn apply_restore_icase_collision_plan(
@@ -919,11 +1136,8 @@ fn apply_restore_icase_collision_plan(
         if from.is_dir() {
             case_only_worktree_rename(&from, &to).map_err(Error::Io)?;
         }
-        for path in index_stage0_paths_under(index_out, old_dir) {
-            index_out.remove_path_all_stages(path.as_bytes());
-            *index_dirty = true;
-            outcome.removed.push(path);
-        }
+        rewrite_index_stage0_dir_spelling(index_out, old_dir, new_dir);
+        *index_dirty = true;
     }
     let mut removed_abs: Vec<PathBuf> = Vec::with_capacity(plan.file_removals.len());
     for path in &plan.file_removals {
@@ -964,15 +1178,18 @@ fn apply_worktree_restore_inner(
         cancel,
     } = ctx;
     let config = repo.config().snapshot()?;
-    let ignorecase = config.ignore_case();
+    let collision_opts = crate::path_icase::worktree_path_collision_options(
+        config.ignore_case(),
+        config.precompose_unicode(),
+    );
     let mut dir_cache = LeadingDirCache::for_config(config.as_ref());
 
     if !worktree_from_tree {
         let attr_index = index_out.gitattributes_snapshot();
         let rules = WorktreeRules::from_parts_with_config(repo, &attr_index, Arc::clone(&config))?;
         let index_mtime = index_mtime_for_diff(index_out, None);
-        let mut to_write: Vec<usize> = Vec::new();
-        for (pos, entry) in index_out.entries.iter().enumerate() {
+        let mut to_write: Vec<WorktreeWriteFromIndex> = Vec::new();
+        for entry in index_out.entries.iter() {
             if entry.stage() != 0 || entry.skip_worktree() {
                 continue;
             }
@@ -980,47 +1197,39 @@ fn apply_worktree_restore_inner(
             if !pathspec_filter.matches_entry(&path, entry.mode) {
                 continue;
             }
-            if entry.mode == MODE_GITLINK {
+            if entry.mode == FileMode::GITLINK {
                 continue;
             }
             if worktree_index_entry_up_to_date(repo, work_tree, entry, &path, index_mtime, &rules)?
             {
                 continue;
             }
-            to_write.push(pos);
+            to_write.push(WorktreeWriteFromIndex {
+                path,
+                oid: entry.oid,
+                mode: entry.mode,
+            });
         }
-        let write_destinations: Vec<String> = to_write
-            .iter()
-            .map(|&pos| crate::repo_relpath::storage_string(&index_out.entries[pos].path))
-            .collect();
-        let icase_plan = build_restore_icase_collision_plan(
-            work_tree,
-            index_out,
-            ignorecase,
-            &write_destinations,
-        );
-        apply_restore_icase_collision_plan(
-            work_tree,
-            index_out,
-            &icase_plan,
-            journal,
-            outcome,
-            index_dirty,
-        )?;
+        if collision_opts.ignorecase
+            && crate::path_icase::worktree_filesystem_case_insensitive(work_tree)
+        {
+            outcome.path_collisions =
+                crate::path_icase::icase_checkout_collision_paths(index_out, collision_opts);
+        }
         if !to_write.is_empty() {
             outcome.restored.reserve(to_write.len());
         }
         progress.start(ProgressPhase::CheckingOutFiles, Some(to_write.len() as u64));
-        for pos in to_write {
+        for item in &to_write {
             poll_cancel(progress, cancel)?;
             progress.inc(1);
-            let path = crate::repo_relpath::storage_string(&index_out.entries[pos].path);
-            let oid = index_out.entries[pos].oid;
-            let mode = index_out.entries[pos].mode;
+            let path = &item.path;
+            let oid = item.oid;
+            let mode = item.mode;
             restore_worktree_blob_from_index(
                 repo,
                 work_tree,
-                &path,
+                path,
                 oid,
                 mode,
                 &rules,
@@ -1068,8 +1277,12 @@ fn apply_worktree_restore_inner(
         })
         .cloned()
         .collect();
-    let icase_plan =
-        build_restore_icase_collision_plan(work_tree, index_out, ignorecase, &write_destinations);
+    let icase_plan = build_restore_icase_collision_plan(
+        work_tree,
+        index_out,
+        collision_opts,
+        &write_destinations,
+    );
     apply_restore_icase_collision_plan(
         work_tree,
         index_out,
@@ -1078,6 +1291,12 @@ fn apply_worktree_restore_inner(
         outcome,
         index_dirty,
     )?;
+    if collision_opts.ignorecase
+        && crate::path_icase::worktree_filesystem_case_insensitive(work_tree)
+    {
+        outcome.path_collisions =
+            crate::path_icase::icase_checkout_collision_paths(index_out, collision_opts);
+    }
     progress.start(ProgressPhase::CheckingOutFiles, Some(matched.len() as u64));
     for path in matched {
         poll_cancel(progress, cancel)?;
@@ -1153,7 +1372,7 @@ fn worktree_index_entry_up_to_date(
     index_mtime: Option<(u32, u32)>,
     rules: &WorktreeRules,
 ) -> Result<bool> {
-    if entry.mode != crate::index::MODE_REGULAR && entry.mode != MODE_EXECUTABLE {
+    if entry.mode != crate::objects::FileMode::REGULAR && entry.mode != FileMode::EXECUTABLE {
         return Ok(false);
     }
     let abs_path = crate::repo_relpath::worktree_abs(work_tree, path);
@@ -1192,7 +1411,7 @@ fn restore_blob_to_worktree(
     work_tree: &Path,
     path: &str,
     oid: &ObjectId,
-    mode: u32,
+    mode: FileMode,
     dir_cache: &mut LeadingDirCache,
 ) -> Result<fs::Metadata> {
     write_blob_to_worktree(repo, rules, work_tree, path, oid, mode, dir_cache)?.ok_or_else(|| {
@@ -1208,7 +1427,7 @@ fn restore_worktree_blob_from_index(
     work_tree: &Path,
     path: &str,
     oid: ObjectId,
-    mode: u32,
+    mode: FileMode,
     rules: &WorktreeRules,
     dir_cache: &mut LeadingDirCache,
     journal: &mut CheckoutJournal,
@@ -1216,7 +1435,7 @@ fn restore_worktree_blob_from_index(
     outcome: &mut RestoreOutcome,
     index_dirty: &mut bool,
 ) -> Result<()> {
-    if mode == MODE_GITLINK {
+    if mode == FileMode::GITLINK {
         return Ok(());
     }
     journal.preserve_before_write(path)?;
@@ -1250,7 +1469,7 @@ fn restore_worktree_entry(
     outcome: &mut RestoreOutcome,
     index_dirty: &mut bool,
 ) -> Result<()> {
-    if entry.mode == MODE_GITLINK {
+    if entry.mode == FileMode::GITLINK {
         return Ok(());
     }
     journal.preserve_before_write(path)?;
@@ -1284,8 +1503,12 @@ fn restore_worktree_entry(
     Ok(())
 }
 
-fn symlink_target_byte_len(repo: &Repository, oid: &ObjectId, mode: u32) -> Result<Option<usize>> {
-    if mode != MODE_SYMLINK {
+fn symlink_target_byte_len(
+    repo: &Repository,
+    oid: &ObjectId,
+    mode: FileMode,
+) -> Result<Option<usize>> {
+    if mode != FileMode::SYMLINK {
         return Ok(None);
     }
     Ok(Some(repo.odb().read(oid)?.data.len()))
@@ -1326,7 +1549,7 @@ fn refresh_restored_index_stats(
 }
 
 fn blob_index_size(repo: &Repository, entry: &FlatTreeEntry) -> Result<u32> {
-    if entry.mode == MODE_GITLINK {
+    if entry.mode == FileMode::GITLINK {
         return Ok(0);
     }
     let obj = repo.odb().read(&entry.oid)?;
@@ -1351,6 +1574,135 @@ mod tests {
         (dir, repo)
     }
 
+    fn index_blob_entry(repo: &Repository, path: &str, data: &[u8]) -> IndexEntry {
+        let oid = repo.odb().write(ObjectKind::Blob, data).expect("blob");
+        let mut entry = staged_entry(repo, path, data, 0);
+        entry.oid = oid;
+        entry
+    }
+
+    #[test]
+    fn restore_from_index_does_not_drop_icase_collision_sibling() {
+        let (_dir, repo) = init_repo();
+        let wt = repo.work_tree().expect("wt");
+        std::fs::write(wt.join("Readme.TXT"), "on disk\n").expect("write upper");
+        std::fs::write(wt.join("readme.txt"), "other\n").expect("write lower");
+        std::fs::write(wt.join("base.txt"), "base\n").expect("write base");
+        let mut index = repo.load_index().expect("index");
+        index
+            .entries
+            .push(index_blob_entry(&repo, "Readme.TXT", b"upper\n"));
+        index
+            .entries
+            .push(index_blob_entry(&repo, "readme.txt", b"lower\n"));
+        index
+            .entries
+            .push(index_blob_entry(&repo, "base.txt", b"base\n"));
+        index.sort();
+        repo.write_index(&mut index).expect("write index");
+
+        let outcome = restore_paths(
+            &repo,
+            &RestoreOptions {
+                pathspecs: vec!["Readme.TXT".into()],
+                pathspec_sources: vec!["Readme.TXT".into()],
+                source: RestoreSource::Index,
+                staged: false,
+                worktree: true,
+                stage: None,
+                remerge: None,
+            },
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .expect("restore");
+        assert!(
+            !outcome
+                .removed
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("readme.txt")),
+            "must not remove collision sibling from work tree outcome: {:?}",
+            outcome.removed
+        );
+        let index = repo.load_index().expect("index");
+        assert!(index.get(b"readme.txt", 0).is_some());
+        assert!(index.get(b"Readme.TXT", 0).is_some());
+        assert_eq!(
+            std::fs::read(wt.join("Readme.TXT")).expect("read"),
+            b"upper\n"
+        );
+    }
+
+    #[test]
+    fn restore_dot_with_icase_index_paths_does_not_panic() {
+        let (_dir, repo) = init_repo();
+        let wt = repo.work_tree().expect("wt");
+        std::fs::write(wt.join("Readme.TXT"), "dirty\n").expect("write upper");
+        std::fs::write(wt.join("readme.txt"), "dirty\n").expect("write lower");
+        std::fs::write(wt.join("base.txt"), "dirty base\n").expect("write base");
+        let upper_oid = repo
+            .odb()
+            .write(ObjectKind::Blob, b"upper\n")
+            .expect("blob");
+        let lower_oid = repo
+            .odb()
+            .write(ObjectKind::Blob, b"lower\n")
+            .expect("blob");
+        let base_oid = repo.odb().write(ObjectKind::Blob, b"base\n").expect("blob");
+        let mut index = repo.load_index().expect("index");
+        let mut upper = staged_entry(&repo, "Readme.TXT", b"upper\n", 0);
+        upper.oid = upper_oid;
+        let mut lower = staged_entry(&repo, "readme.txt", b"lower\n", 0);
+        lower.oid = lower_oid;
+        let mut base = staged_entry(&repo, "base.txt", b"base\n", 0);
+        base.oid = base_oid;
+        index.entries.extend([upper, lower, base]);
+        index.sort();
+        repo.write_index(&mut index).expect("write index");
+
+        restore_paths(&repo, &opts("."), &mut NullProgress, &CancelToken::never())
+            .expect("restore dot");
+        let index = repo.load_index().expect("index");
+        assert_eq!(index.get(b"Readme.TXT", 0).unwrap().oid, upper_oid);
+        assert_eq!(index.get(b"readme.txt", 0).unwrap().oid, lower_oid);
+        assert_eq!(index.get(b"base.txt", 0).unwrap().oid, base_oid);
+        assert_eq!(std::fs::read(wt.join("base.txt")).expect("read"), b"base\n");
+    }
+
+    #[test]
+    fn build_icase_collision_plan_skips_file_only_collisions() {
+        let (_dir, repo) = init_repo();
+        let mut index = repo.load_index().expect("index");
+        index
+            .entries
+            .push(index_blob_entry(&repo, "Readme.TXT", b"a\n"));
+        index
+            .entries
+            .push(index_blob_entry(&repo, "readme.txt", b"b\n"));
+        index.sort();
+        let plan = build_restore_icase_collision_plan_with_volume(
+            &index,
+            true,
+            true,
+            &[
+                "Readme.TXT".to_string(),
+                "readme.txt".to_string(),
+                "base.txt".to_string(),
+            ],
+        );
+        assert!(
+            plan.directory_renames.is_empty(),
+            "file basename collisions are not directory renames: {:?}",
+            plan.directory_renames
+        );
+        assert!(
+            plan.file_removals.is_empty(),
+            "basename collisions must not be staged for index removal: {:?}",
+            plan.file_removals
+        );
+        assert!(!plan.enabled);
+    }
+
     #[test]
     fn restore_destination_fold_lookup_detects_colliding_spelling() {
         let dests = vec!["foo/a.txt".to_string(), "foo/b.txt".to_string()];
@@ -1371,9 +1723,13 @@ mod tests {
         std::fs::write(wt.join("f"), "data\n").expect("write");
         let mut index = repo.load_index().expect("index");
         let oid = repo.odb().write(ObjectKind::Blob, b"data\n").expect("blob");
-        let entry =
-            crate::index::entry_from_stat(&wt.join("f"), b"f", oid, crate::index::MODE_REGULAR)
-                .expect("entry");
+        let entry = crate::index::entry_from_stat(
+            &wt.join("f"),
+            b"f",
+            oid,
+            crate::objects::FileMode::REGULAR,
+        )
+        .expect("entry");
         index.add_or_replace(entry);
         index.sort();
         let tree = write_tree_update_index(&repo.odb(), &mut index, "", WriteTreeFlags::silent())
@@ -1446,7 +1802,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: crate::index::MODE_REGULAR,
+            mode: crate::objects::FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: data.len() as u32,
@@ -1605,7 +1961,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_GITLINK,
+            mode: FileMode::GITLINK,
             uid: 0,
             gid: 0,
             size: 0,
@@ -1734,17 +2090,17 @@ mod tests {
         let source = vec![
             FlatTreeEntry {
                 path: "conflict.txt".into(),
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 oid: blob_f,
             },
             FlatTreeEntry {
                 path: "replace.txt".into(),
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 oid: blob_b,
             },
             FlatTreeEntry {
                 path: "same.txt".into(),
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 oid: blob_a,
             },
         ];

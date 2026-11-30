@@ -575,8 +575,26 @@ impl FromStr for ObjectId {
 /// assert_eq!(FileMode::ABSENT.to_string(), "000000");
 /// assert_eq!(FileMode::new(0o120000), FileMode::SYMLINK);
 /// assert!(FileMode::SYMLINK.is_symlink());
+///
+/// // The type predicates look only at the object-type bits, so they also
+/// // classify legacy modes found in old trees (`100664`, `040755`).
+/// assert!(FileMode::TREE.is_tree());
+/// assert!(FileMode::new(0o040755).is_tree());
+/// assert!(FileMode::REGULAR.is_regular());
+/// assert!(FileMode::EXECUTABLE.is_regular());
+/// assert!(FileMode::EXECUTABLE.is_executable());
+/// assert!(!FileMode::REGULAR.is_executable());
+/// assert!(!FileMode::SYMLINK.is_regular());
+/// assert!(FileMode::GITLINK.is_gitlink());
+/// assert!(!FileMode::ABSENT.is_regular() && !FileMode::ABSENT.is_tree());
+///
+/// // `u32` conversions are free: `FileMode` is a transparent wrapper.
+/// assert_eq!(u32::from(FileMode::REGULAR), 0o100644);
+/// assert_eq!(FileMode::from(0o100755), FileMode::EXECUTABLE);
+/// assert_eq!(FileMode::GITLINK.bits(), 0o160000);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[repr(transparent)]
 pub struct FileMode(u32);
 
 impl FileMode {
@@ -617,16 +635,48 @@ impl FileMode {
         (!self.is_absent()).then(|| self.to_string())
     }
 
+    /// Mask selecting the object-type bits (`S_IFMT`).
+    const TYPE_MASK: u32 = 0o170000;
+    /// Object-type bits of a regular file (`S_IFREG`), executable or not.
+    const TYPE_REGULAR: u32 = 0o100000;
+
     /// Whether the object-type bits name a symbolic link.
     #[must_use]
     pub const fn is_symlink(self) -> bool {
-        self.0 & 0o170000 == 0o120000
+        self.0 & Self::TYPE_MASK == Self::SYMLINK.0
     }
 
     /// Whether the object-type bits name a gitlink (submodule commit).
     #[must_use]
     pub const fn is_gitlink(self) -> bool {
-        self.0 & 0o170000 == 0o160000
+        self.0 & Self::TYPE_MASK == Self::GITLINK.0
+    }
+
+    /// Whether the object-type bits name a tree (directory).
+    ///
+    /// Only the type bits are checked, so legacy tree modes such as `040755` also count.
+    #[must_use]
+    pub const fn is_tree(self) -> bool {
+        self.0 & Self::TYPE_MASK == Self::TREE.0
+    }
+
+    /// Whether the object-type bits name a regular file (blob), executable or not.
+    ///
+    /// Both [`Self::REGULAR`] (`100644`) and [`Self::EXECUTABLE`] (`100755`) are regular
+    /// files, as are legacy blob modes such as `100664`; use [`Self::is_executable`] to
+    /// tell them apart. Symlinks, gitlinks, trees and [`Self::ABSENT`] are not.
+    #[must_use]
+    pub const fn is_regular(self) -> bool {
+        self.0 & Self::TYPE_MASK == Self::TYPE_REGULAR
+    }
+
+    /// Whether this is a regular file with any execute bit set.
+    ///
+    /// True for [`Self::EXECUTABLE`] and legacy executable blob modes such as `100775`;
+    /// false for every non-regular mode, so a symlink or tree is never "executable".
+    #[must_use]
+    pub const fn is_executable(self) -> bool {
+        self.is_regular() && self.0 & 0o111 != 0
     }
 }
 
@@ -645,6 +695,21 @@ impl From<FileMode> for u32 {
 impl fmt::Display for FileMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:06o}", self.0)
+    }
+}
+
+/// Formats the raw mode bits in octal, honoring width and fill flags, so `{:o}` prints the
+/// minimal digits tree objects use (`40000`) and `{:06o}` the padded form (`040000`).
+///
+/// ```
+/// use grit_lib::objects::FileMode;
+///
+/// assert_eq!(format!("{:o}", FileMode::TREE), "40000");
+/// assert_eq!(format!("{:06o}", FileMode::TREE), "040000");
+/// ```
+impl fmt::Octal for FileMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Octal::fmt(&self.0, f)
     }
 }
 
@@ -910,6 +975,8 @@ impl FromStr for ObjectKind {
 
 /// Kind and uncompressed size of a Git object without loading its payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct ObjectInfo {
     /// Object type after resolving any pack delta chain.
     pub kind: ObjectKind,
@@ -917,8 +984,23 @@ pub struct ObjectInfo {
     pub size: u64,
 }
 
+impl ObjectInfo {
+    /// Build object metadata, typically from a custom
+    /// [`ObjectStore::read_info`](crate::odb::store::ObjectStore::read_info) implementation.
+    ///
+    /// # Parameters
+    ///
+    /// - `kind`: object type after resolving any delta chain.
+    /// - `size`: uncompressed payload length in bytes (excluding the header).
+    #[must_use]
+    pub fn new(kind: ObjectKind, size: u64) -> Self {
+        Self { kind, size }
+    }
+}
+
 /// A decompressed, header-stripped Git object.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Object {
     /// The type of this object.
     pub kind: ObjectKind,
@@ -965,36 +1047,91 @@ impl Object {
 }
 
 /// A single entry in a Git tree object.
+///
+/// Build one with [`TreeEntry::new`]; [`parse_tree`] returns them for a stored tree.
+/// `mode` is a [`FileMode`], which holds any mode a tree can contain, including legacy
+/// modes such as `100664` that `git fsck` reports; [`Objects::write_tree`] rejects those.
+///
+/// [`Objects::write_tree`]: crate::objects::Objects::write_tree
+///
+/// # Examples
+///
+/// ```
+/// use grit_lib::objects::{serialize_tree, FileMode, ObjectId, TreeEntry};
+///
+/// let blob = ObjectId::from_hex("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")?;
+/// let entry = TreeEntry::new("README", FileMode::REGULAR, blob);
+/// assert_eq!(entry.mode_str(), "100644");
+/// assert!(serialize_tree(&[entry]).starts_with(b"100644 README\0"));
+/// # Ok::<(), grit_lib::error::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeEntry {
-    /// Unix file mode (e.g. `0o100644` for a regular file, `0o040000` for a tree).
-    pub mode: u32,
+    /// Entry mode (e.g. [`FileMode::REGULAR`] for a file, [`FileMode::TREE`] for a subtree).
+    pub mode: FileMode,
     /// Entry name (file or directory name only, no path separators).
     pub name: Vec<u8>,
     /// The object ID of the blob or sub-tree.
     pub oid: ObjectId,
 }
 
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for TreeEntry {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let mut out = serializer.serialize_struct("TreeEntry", 3)?;
+        out.serialize_field("mode", &self.mode_str())?;
+        out.serialize_field(
+            "name",
+            &crate::serde_format::path_bytes_for_json(&self.name),
+        )?;
+        out.serialize_field("oid", &self.oid)?;
+        out.end()
+    }
+}
+
 impl TreeEntry {
+    /// An entry named `name` with `mode`, pointing at `oid`.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: one path component (no `/`); tree names need not be UTF-8.
+    /// - `mode`: the entry mode ([`FileMode::REGULAR`], [`FileMode::TREE`], …).
+    /// - `oid`: the blob, subtree or (for a gitlink) commit the entry names.
+    #[must_use]
+    pub fn new(name: impl Into<Vec<u8>>, mode: FileMode, oid: ObjectId) -> Self {
+        Self {
+            mode,
+            name: name.into(),
+            oid,
+        }
+    }
+
+    /// Whether the entry is a subtree ([`FileMode::TREE`]).
+    #[must_use]
+    pub const fn is_tree(&self) -> bool {
+        self.mode.bits() == FileMode::TREE.bits()
+    }
+
     /// Format the mode as Git does: no leading zero, minimal digits.
     ///
     /// Git uses `"40000"` for trees (not `"040000"`), and `"100644"` for blobs.
     #[must_use]
     pub fn mode_str(&self) -> String {
-        // Git omits the leading zero for tree mode
-        if self.mode == 0o040000 {
-            "40000".to_owned()
-        } else {
-            format!("{:o}", self.mode)
-        }
+        format!("{:o}", self.mode.bits())
     }
 }
 
 /// A single tree entry borrowing name bytes from the tree object payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreeEntryRef<'a> {
-    /// Unix file mode (e.g. `0o100644` for a regular file, `0o040000` for a tree).
-    pub mode: u32,
+    /// Entry mode (e.g. [`FileMode::REGULAR`] for a file, [`FileMode::TREE`] for a subtree).
+    pub mode: FileMode,
     /// Entry name (file or directory name only, no path separators).
     pub name: &'a [u8],
     /// The object ID of the blob or sub-tree.
@@ -1164,7 +1301,11 @@ fn parse_tree_entry_at<'a>(
     let oid = ObjectId::from_bytes(&data[*pos..*pos + oid_len])?;
     *pos += oid_len;
 
-    Ok(Some(TreeEntryRef { mode, name, oid }))
+    Ok(Some(TreeEntryRef {
+        mode: FileMode::new(mode),
+        name,
+        oid,
+    }))
 }
 
 impl<'a> Iterator for TreeRefIter<'a> {
@@ -1251,7 +1392,7 @@ pub fn serialize_tree(entries: &[TreeEntry]) -> Vec<u8> {
         .sum();
     let mut out = Vec::with_capacity(len);
     for e in entries {
-        push_tree_mode(&mut out, e.mode);
+        push_tree_mode(&mut out, e.mode.bits());
         out.push(b' ');
         out.extend_from_slice(&e.name);
         out.push(0);
@@ -1290,11 +1431,16 @@ fn push_tree_mode(out: &mut Vec<u8>, mode: u32) {
 #[inline]
 pub fn tree_entry_cmp(
     a_name: &[u8],
-    a_mode: u32,
+    a_mode: FileMode,
     b_name: &[u8],
-    b_mode: u32,
+    b_mode: FileMode,
 ) -> std::cmp::Ordering {
-    tree_name_cmp(a_name, a_mode == 0o040000, b_name, b_mode == 0o040000)
+    tree_name_cmp(
+        a_name,
+        a_mode == FileMode::TREE,
+        b_name,
+        b_mode == FileMode::TREE,
+    )
 }
 
 /// [`tree_entry_cmp`] with each entry's sub-tree flag already computed.
@@ -1375,7 +1521,7 @@ pub(crate) fn find_tree_entry_by_name_in_data(
         }
         if entry_name == name {
             return Ok(Some(TreeEntry {
-                mode,
+                mode: FileMode::new(mode),
                 name: entry_name.to_vec(),
                 oid: ObjectId::from_bytes(&rest[oid_start..oid_end])?,
             }));
@@ -1397,7 +1543,7 @@ pub(crate) fn find_tree_entry_by_name_dir_or_file_in_data(
     name: &[u8],
 ) -> Result<Option<TreeEntry>> {
     if let Some(entry) = find_tree_entry_by_name_in_data(data, oid_len, name, true)? {
-        if entry.mode == 0o040000 {
+        if entry.mode == FileMode::TREE {
             return Ok(Some(entry));
         }
     }
@@ -1410,6 +1556,7 @@ pub(crate) fn find_tree_entry_by_name_dir_or_file_in_data(
 /// new commit, build a [`NewCommit`](crate::objects::NewCommit) and pass it to
 /// [`Objects::write_commit`](crate::objects::Objects::write_commit).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommitData {
     /// The tree this commit points to.
     pub tree: ObjectId,
@@ -1439,6 +1586,43 @@ pub struct CommitData {
     /// [`serialize_commit`] always emits `tree`, `parent`, `author`, `committer`, and `encoding`
     /// from the structured fields, then appends these bytes before the blank line and message.
     pub extra_headers: Vec<u8>,
+}
+
+impl CommitData {
+    /// Build commit data from decoded header values, for [`serialize_commit`].
+    ///
+    /// The raw header fields, encoding, raw message and extra headers start empty, so
+    /// serialization writes `author`, `committer` and `message` as UTF-8. Set the remaining
+    /// public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `tree`: the tree the commit points to.
+    /// - `parents`: parent commit ids, in order.
+    /// - `author`: `author` header payload (`Name <email> <time> <tz>`).
+    /// - `committer`: `committer` header payload.
+    /// - `message`: commit message (everything after the blank line).
+    #[must_use]
+    pub fn new(
+        tree: ObjectId,
+        parents: Vec<ObjectId>,
+        author: impl Into<String>,
+        committer: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            tree,
+            parents,
+            author: author.into(),
+            committer: committer.into(),
+            author_raw: Vec::new(),
+            committer_raw: Vec::new(),
+            encoding: None,
+            message: message.into(),
+            raw_message: None,
+            extra_headers: Vec::new(),
+        }
+    }
 }
 
 /// First paragraph of a commit message, folded like Git `%(contents:subject)`.
@@ -1665,6 +1849,7 @@ pub fn tag_object_line_oid(data: &[u8]) -> Option<ObjectId> {
 
 /// Parsed representation of an annotated tag object.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TagData {
     /// The object this tag points to.
     pub object: ObjectId,
@@ -1682,6 +1867,38 @@ pub struct TagData {
     ///
     /// When set, [`serialize_tag`] writes these bytes unchanged so parse→serialize keeps the object id.
     pub raw_message: Option<Vec<u8>>,
+}
+
+impl TagData {
+    /// Build tag data for [`serialize_tag`], with no extra headers or raw message bytes.
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `object`: the tagged object.
+    /// - `object_type`: its type name (for example `"commit"`).
+    /// - `tag`: the short tag name.
+    /// - `tagger`: `tagger` header payload, when present.
+    /// - `message`: tag message (everything after the blank line).
+    #[must_use]
+    pub fn new(
+        object: ObjectId,
+        object_type: impl Into<String>,
+        tag: impl Into<String>,
+        tagger: Option<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            object,
+            object_type: object_type.into(),
+            tag: tag.into(),
+            tagger,
+            extra_headers: Vec::new(),
+            message: message.into(),
+            raw_message: None,
+        }
+    }
 }
 
 /// Parse the raw data of a tag object.
@@ -2128,7 +2345,7 @@ mod commit_parse_tests {
             let mut out = Vec::new();
             push_tree_mode(&mut out, mode);
             let entry = TreeEntry {
-                mode,
+                mode: FileMode::new(mode),
                 name: Vec::new(),
                 oid: ObjectId::empty_tree(),
             };
@@ -2295,7 +2512,7 @@ mod commit_parse_tests {
     fn tree_entry_mode_str_and_tag_object_line_oid() {
         let oid = ObjectId::from_hex("4b825dc642cb6eb9a060e54bf8d69288fbee4904").unwrap();
         let entry = TreeEntry {
-            mode: 0o040000,
+            mode: FileMode::TREE,
             name: b"dir".to_vec(),
             oid,
         };
@@ -2448,7 +2665,7 @@ mod commit_parse_tests {
     #[test]
     fn tree_ref_iter_public_api_smoke() {
         let data = serialize_tree(&[TreeEntry {
-            mode: 0o100644,
+            mode: FileMode::REGULAR,
             name: b"a".to_vec(),
             oid: ObjectId::from_hex("0123456789012345678901234567890123456789").unwrap(),
         }]);
@@ -2465,31 +2682,41 @@ mod commit_parse_tests {
         let dummy = ObjectId::from_hex("0123456789012345678901234567890123456789")?;
         let mut entries: Vec<TreeEntry> = (1..=60)
             .map(|i| TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: format!("f{i}.txt").into_bytes(),
                 oid: dummy,
             })
             .collect();
         entries.push(TreeEntry {
-            mode: 0o040000,
+            mode: FileMode::TREE,
             name: b"sub".to_vec(),
             oid: dummy,
         });
         entries.sort_by(|a, b| {
-            tree_name_cmp(&a.name, a.mode == 0o040000, &b.name, b.mode == 0o040000)
+            tree_name_cmp(
+                &a.name,
+                a.mode == FileMode::TREE,
+                &b.name,
+                b.mode == FileMode::TREE,
+            )
         });
         let data = serialize_tree(&entries);
         assert!(entries.len() >= 48);
         let found = find_tree_entry_by_name_in_data(&data, HashAlgo::Sha1.len(), b"sub", true)?
             .expect("sub directory in wide tree");
-        assert_eq!(found.mode, 0o040000);
+        assert_eq!(found.mode, FileMode::TREE);
         assert_eq!(found.name, b"sub");
         Ok(())
     }
 
     fn sorted_tree_data(entries: &mut [TreeEntry]) -> Vec<u8> {
         entries.sort_by(|a, b| {
-            tree_name_cmp(&a.name, a.mode == 0o040000, &b.name, b.mode == 0o040000)
+            tree_name_cmp(
+                &a.name,
+                a.mode == FileMode::TREE,
+                &b.name,
+                b.mode == FileMode::TREE,
+            )
         });
         serialize_tree(entries)
     }
@@ -2500,39 +2727,39 @@ mod commit_parse_tests {
         let oid_b = ObjectId::from_hex("2222222222222222222222222222222222222222")?;
         let mut entries = vec![
             TreeEntry {
-                mode: 0o040000,
+                mode: FileMode::TREE,
                 name: b"foo".to_vec(),
                 oid: oid_a,
             },
             TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: b"foo.c".to_vec(),
                 oid: oid_b,
             },
             TreeEntry {
-                mode: 0o100755,
+                mode: FileMode::EXECUTABLE,
                 name: b"foo-bar".to_vec(),
                 oid: oid_b,
             },
             TreeEntry {
-                mode: 0o120000,
+                mode: FileMode::SYMLINK,
                 name: b"link".to_vec(),
                 oid: oid_a,
             },
             TreeEntry {
-                mode: 0o160000,
+                mode: FileMode::GITLINK,
                 name: b"sub".to_vec(),
                 oid: oid_b,
             },
             TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: b"README".to_vec(),
                 oid: oid_a,
             },
         ];
         let data = sorted_tree_data(&mut entries);
         for expected in parse_tree(&data)? {
-            let name_is_tree = expected.mode == 0o040000;
+            let name_is_tree = expected.mode == FileMode::TREE;
             let found = find_tree_entry_by_name_in_data(
                 &data,
                 HashAlgo::Sha1.len(),
@@ -2558,12 +2785,12 @@ mod commit_parse_tests {
         let oid = ObjectId::from_hex("3333333333333333333333333333333333333333")?;
         let mut entries = vec![
             TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: b"a".to_vec(),
                 oid,
             },
             TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: b"c".to_vec(),
                 oid,
             },
@@ -2604,7 +2831,7 @@ mod commit_parse_tests {
         let found = find_tree_entry_by_name_in_data(&raw, HashAlgo::Sha256.len(), b"file", false)?
             .expect("file");
         assert_eq!(found.oid, oid);
-        assert_eq!(found.mode, 0o100644);
+        assert_eq!(found.mode, FileMode::REGULAR);
         Ok(())
     }
 
@@ -2627,7 +2854,7 @@ mod commit_parse_tests {
         while let Some(entry) = iter.next() {
             let entry = entry.unwrap();
             let span = tree_entry_span(&data, pos, 20).expect("well-formed entry");
-            assert_eq!(span.mode, entry.mode);
+            assert_eq!(FileMode::new(span.mode), entry.mode);
             assert_eq!(&data[span.name], entry.name);
             assert_eq!(span.end, iter.position());
             assert_eq!(&data[span.end - 20..span.end], entry.oid.as_bytes());

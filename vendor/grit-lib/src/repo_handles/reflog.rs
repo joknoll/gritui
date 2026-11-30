@@ -16,7 +16,10 @@ use crate::repo::Repository;
 use crate::worktree_ref::resolve_ref_dwim;
 
 /// Options for [`RepositoryReflogs::expire`].
+///
+/// Build with [`ExpireOptions::new`] and the `with_*` setters.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ExpireOptions {
     /// Current time as Unix seconds (never read from the system clock inside the library).
     pub now: i64,
@@ -30,8 +33,63 @@ pub struct ExpireOptions {
     pub dry_run: bool,
 }
 
+impl ExpireOptions {
+    /// Expire options evaluated at `now`: expiry from `gc.reflogExpire` /
+    /// `gc.reflogExpireUnreachable` config, only refs that have reflogs, and reflogs rewritten.
+    ///
+    /// # Parameters
+    ///
+    /// - `now`: current time as Unix seconds (the library never reads the clock).
+    #[must_use]
+    pub fn new(now: i64) -> Self {
+        Self {
+            now,
+            expire: None,
+            expire_unreachable: None,
+            all: false,
+            dry_run: false,
+        }
+    }
+
+    /// Sets [`now`](Self::now).
+    #[must_use]
+    pub fn with_now(mut self, now: i64) -> Self {
+        self.now = now;
+        self
+    }
+
+    /// Sets [`expire`](Self::expire).
+    #[must_use]
+    pub fn with_expire(mut self, expire: Option<String>) -> Self {
+        self.expire = expire;
+        self
+    }
+
+    /// Sets [`expire_unreachable`](Self::expire_unreachable).
+    #[must_use]
+    pub fn with_expire_unreachable(mut self, expire_unreachable: Option<String>) -> Self {
+        self.expire_unreachable = expire_unreachable;
+        self
+    }
+
+    /// Sets [`all`](Self::all).
+    #[must_use]
+    pub fn with_all(mut self, all: bool) -> Self {
+        self.all = all;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+}
+
 /// Per-ref prune count from [`RepositoryReflogs::expire`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RefExpireResult {
     /// Full ref name (for example `refs/heads/main` or `HEAD`).
     pub ref_name: String,
@@ -41,6 +99,7 @@ pub struct RefExpireResult {
 
 /// Summary returned by [`RepositoryReflogs::expire`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReflogExpireOutcome {
     /// Total reflog entries removed across all processed refs.
     pub entries_pruned: usize,
@@ -52,6 +111,7 @@ pub struct ReflogExpireOutcome {
 
 /// One reflog line with its newest-first index (`0` is the latest entry).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IndexedReflogEntry {
     /// Index in newest-first order (`ref@{{index}}`).
     pub index: usize,
@@ -61,6 +121,7 @@ pub struct IndexedReflogEntry {
 
 /// Filters for [`RepositoryReflogs::query`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ReflogQuery {
     /// Maximum matching entries to return (newest first).
     pub limit: Option<usize>,
@@ -74,8 +135,46 @@ pub struct ReflogQuery {
     pub now: i64,
 }
 
+impl ReflogQuery {
+    /// Sets [`limit`](Self::limit).
+    #[must_use]
+    pub const fn with_limit(mut self, limit: Option<usize>) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Sets [`since`](Self::since).
+    #[must_use]
+    pub const fn with_since(mut self, since: Option<i64>) -> Self {
+        self.since = since;
+        self
+    }
+
+    /// Sets [`until`](Self::until).
+    #[must_use]
+    pub const fn with_until(mut self, until: Option<i64>) -> Self {
+        self.until = until;
+        self
+    }
+
+    /// Sets [`grep`](Self::grep).
+    #[must_use]
+    pub fn with_grep(mut self, grep: Option<MessageMatcher>) -> Self {
+        self.grep = grep;
+        self
+    }
+
+    /// Sets [`now`](Self::now).
+    #[must_use]
+    pub const fn with_now(mut self, now: i64) -> Self {
+        self.now = now;
+        self
+    }
+}
+
 /// One page of reflog query results.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReflogPage {
     /// Matching entries in newest-first order with global reflog indices.
     pub entries: Vec<IndexedReflogEntry>,
@@ -147,7 +246,8 @@ impl<'repo> RepositoryReflogs<'repo> {
     /// use grit_lib::repo::{InitOptions, Repository};
     /// let dir = tempfile::tempdir()?;
     /// let (repo, _) = Repository::init(dir.path(), &InitOptions::default())?;
-    /// assert!(!repo.reflogs().exists("refs/heads/main")?);
+    /// let main = grit_lib::refs::store::RefName::new("refs/heads/main")?;
+    /// assert!(!repo.reflogs().exists(&main)?);
     /// # Ok(())
     /// # }
     /// ```
@@ -183,8 +283,9 @@ impl<'repo> RepositoryReflogs<'repo> {
     ///     identity: "Doc <doc@example.com> 1700000000 +0000".to_owned(),
     ///     message: "note".to_owned(),
     /// };
-    /// repo.reflogs().append("refs/notes/demo", &entry, ReflogCreate::Always)?;
-    /// assert!(repo.reflogs().exists("refs/notes/demo")?);
+    /// let demo = grit_lib::refs::store::RefName::new("refs/notes/demo")?;
+    /// repo.reflogs().append(&demo, &entry, ReflogCreate::Always)?;
+    /// assert!(repo.reflogs().exists(&demo)?);
     /// # Ok(())
     /// # }
     /// ```
@@ -242,7 +343,7 @@ impl<'repo> RepositoryReflogs<'repo> {
             truncated: false,
         };
         let mut index = 0usize;
-        self.store().for_each_reflog_entry_str(
+        self.store().for_each_reflog_entry(
             RefNameRef::from_trusted(&canonical),
             true,
             &mut |entry| {
@@ -414,7 +515,7 @@ fn entry_matches_query(entry: &ReflogEntry, query: &ReflogQuery) -> bool {
 /// Whether `refname`'s reflog in `store` has at least one entry (reads only the newest one).
 fn reflog_has_entries(store: &dyn RefStore, refname: &str) -> Result<bool> {
     let mut found = false;
-    store.for_each_reflog_entry_str(RefNameRef::from_trusted(refname), true, &mut |_| {
+    store.for_each_reflog_entry(RefNameRef::from_trusted(refname), true, &mut |_| {
         found = true;
         ControlFlow::Break(())
     })?;

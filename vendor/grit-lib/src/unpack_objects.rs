@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 use crate::error::ObjectError;
+use crate::objects::FileMode;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
@@ -19,7 +20,6 @@ use std::io::{self, Read};
 use crate::error::{Error, Result};
 use crate::gitmodules::{self, DotFsckTracker};
 use crate::hash::{ChecksumHasher, ObjectPayloadHasher};
-use crate::index::MODE_GITLINK;
 use crate::index_pack::ObjectKindCounts;
 use crate::objects::{parse_commit, parse_tag, parse_tree, HashAlgo, Object, ObjectId, ObjectKind};
 use crate::odb::store::{ObjectStore, WritableObjectStore};
@@ -32,6 +32,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 /// Options controlling `unpack-objects` behaviour.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct UnpackOptions {
     /// Validate and decompress objects but do not write them to the ODB.
     pub dry_run: bool,
@@ -54,6 +55,60 @@ pub struct UnpackOptions {
     /// Mirrors `unpack-objects --shallow-file <file>` in upstream `receive-pack`, where the shallow
     /// file lists the commits whose parent objects were deliberately not transferred.
     pub shallow_boundaries: HashSet<ObjectId>,
+}
+
+impl UnpackOptions {
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Sets [`quiet`](Self::quiet).
+    #[must_use]
+    pub const fn with_quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
+
+    /// Sets [`strict`](Self::strict).
+    #[must_use]
+    pub const fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Sets [`allowed_missing`](Self::allowed_missing).
+    #[must_use]
+    pub fn with_allowed_missing(mut self, allowed_missing: HashSet<ObjectId>) -> Self {
+        self.allowed_missing = allowed_missing;
+        self
+    }
+
+    /// Sets [`allow_promisor_missing_references`](Self::allow_promisor_missing_references).
+    #[must_use]
+    pub const fn with_allow_promisor_missing_references(
+        mut self,
+        allow_promisor_missing_references: bool,
+    ) -> Self {
+        self.allow_promisor_missing_references = allow_promisor_missing_references;
+        self
+    }
+
+    /// Sets [`max_input_bytes`](Self::max_input_bytes).
+    #[must_use]
+    pub fn with_max_input_bytes(mut self, max_input_bytes: Option<u64>) -> Self {
+        self.max_input_bytes = max_input_bytes;
+        self
+    }
+
+    /// Sets [`shallow_boundaries`](Self::shallow_boundaries).
+    #[must_use]
+    pub fn with_shallow_boundaries(mut self, shallow_boundaries: HashSet<ObjectId>) -> Self {
+        self.shallow_boundaries = shallow_boundaries;
+        self
+    }
 }
 
 /// A delta that could not yet be resolved because its base was not yet known.
@@ -462,6 +517,7 @@ pub(crate) fn unpack_objects_with_promises(
 /// use grit_lib::objects::odb::store::{MemoryStore, ObjectStore};
 /// use grit_lib::objects::pack_objects::{build_pack, PackBuildOptions};
 /// use grit_lib::objects::unpack_objects::{ingest_pack_into, UnpackOptions};
+/// use grit_lib::progress::{CancelToken, NullProgress};
 /// use grit_lib::objects::{HashAlgo, ObjectKind};
 /// use grit_lib::refs::store::MemoryRefStore;
 /// use grit_lib::repo::Repository;
@@ -483,12 +539,17 @@ pub(crate) fn unpack_objects_with_promises(
 ///     &target,
 ///     &target,
 ///     &UnpackOptions::default(),
+///     &mut NullProgress,
+///     &CancelToken::never(),
 /// )?;
 /// assert!(ingested.object_ids.contains(&blob));
 /// assert!(target.contains(&blob)?);
 /// # Ok(())
 /// # }
 /// ```
+///
+/// Reports [`ProgressPhase::IndexingObjects`] and [`ProgressPhase::ResolvingDeltas`] on
+/// `progress` and polls `cancel` per object.
 ///
 /// # Errors
 ///
@@ -497,24 +558,21 @@ pub(crate) fn unpack_objects_with_promises(
 /// - [`crate::error::ObjectError::UnresolvedDeltas`] — deltas whose bases are in neither the pack nor `bases`.
 /// - [`Error::Io`] — failure reading from `reader`.
 /// - [`crate::error::ObjectError::Zlib`] — decompression failure.
+/// - [`Error::Cancelled`] — `cancel` fired; like any failure, the store is asked to roll back.
 /// - Any error `store` or `bases` return.
 pub fn ingest_pack_into(
     reader: &mut dyn Read,
     store: &dyn WritableObjectStore,
     bases: &dyn ObjectStore,
     opts: &UnpackOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<IngestedObjects> {
-    ingest_pack_into_with_progress(reader, store, bases, opts, None, None)
+    ingest_pack_into_with_progress(reader, store, bases, opts, Some(progress), Some(cancel))
 }
 
-/// Like [`ingest_pack_into`], reporting [`ProgressPhase::IndexingObjects`] and
-/// [`ProgressPhase::ResolvingDeltas`] on `progress` and stopping with
-/// [`Error::Cancelled`] once `cancel` fires.
-///
-/// # Errors
-///
-/// Same as [`ingest_pack_into`], plus [`Error::Cancelled`].
-pub fn ingest_pack_into_with_progress(
+/// [`ingest_pack_into`] with an optional sink and token, for internal callers.
+pub(crate) fn ingest_pack_into_with_progress(
     reader: &mut dyn Read,
     store: &dyn WritableObjectStore,
     bases: &dyn ObjectStore,
@@ -1083,7 +1141,7 @@ fn entry_object_bytes<'a, S: UnpackSink + ?Sized>(
             }
             let obj = sink
                 .read_stored(oid)?
-                .ok_or_else(|| Error::Object(ObjectError::NotFound { name: oid.to_hex() }))?;
+                .ok_or_else(|| Error::Object(ObjectError::NotFound { oid: *oid }))?;
             if let Some(off) = pack_offset {
                 cache.put(off, *kind, obj.data.clone());
             }
@@ -1125,7 +1183,7 @@ fn strict_verify_packed_references_map<S: UnpackSink + ?Sized>(
                     // in the submodule repository, not the superproject's
                     // pack/ODB. Skip them in the connectivity walk, matching
                     // upstream git (git/fsck.c:374 `if (S_ISGITLINK) continue;`).
-                    if e.mode == MODE_GITLINK {
+                    if e.mode == FileMode::GITLINK {
                         continue;
                     }
                     if !resolves(&e.oid, oid)? {
@@ -1229,7 +1287,7 @@ pub fn strict_verify_packed_references(
                     // the submodule repository, not this pack/ODB. Skip them in
                     // the connectivity walk, matching upstream git
                     // (git/fsck.c:374 `if (S_ISGITLINK) continue;`).
-                    if e.mode == MODE_GITLINK {
+                    if e.mode == FileMode::GITLINK {
                         continue;
                     }
                     if !strict_ref_resolves(&e.oid, pack, odb)? {
@@ -2730,7 +2788,6 @@ mod tests {
     )]
     #[test]
     fn test_strict_skips_gitlink_tree_entries() {
-        use crate::index::{MODE_GITLINK, MODE_REGULAR};
         use crate::objects::{serialize_tree, TreeEntry};
 
         // A submodule commit oid that is NOT in the pack/ODB (lives in the
@@ -2739,7 +2796,7 @@ mod tests {
 
         // Superproject tree referencing the submodule via a gitlink entry.
         let tree_data = serialize_tree(&[TreeEntry {
-            mode: MODE_GITLINK,
+            mode: FileMode::GITLINK,
             name: b"sub".to_vec(),
             oid: submodule_oid,
         }]);
@@ -2756,7 +2813,7 @@ mod tests {
         // Regression guard: a non-gitlink (regular file) entry pointing at an
         // absent blob must still be reported as a strict connectivity error.
         let bad_tree = serialize_tree(&[TreeEntry {
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             name: b"file".to_vec(),
             oid: ObjectId::from_hex(&"ab".repeat(20)).unwrap(),
         }]);
@@ -3357,7 +3414,7 @@ mod tests {
             .expect("hash");
         let missing = ObjectId::from_hex(&"ee".repeat(20)).unwrap();
         let bad_tree = crate::objects::serialize_tree(&[crate::objects::TreeEntry {
-            mode: crate::index::MODE_REGULAR,
+            mode: FileMode::REGULAR,
             name: b"f".to_vec(),
             oid: missing,
         }]);
@@ -3493,7 +3550,6 @@ mod tests {
     fn strict_verify_does_not_reload_streamed_blobs() {
         use std::cell::Cell;
 
-        use crate::index::MODE_REGULAR;
         use crate::objects::{serialize_commit, serialize_tree, CommitData, TreeEntry};
 
         let tmp = tempfile::tempdir().unwrap();
@@ -3502,7 +3558,7 @@ mod tests {
         let big_oid = odb.write(ObjectKind::Blob, &big).expect("write blob");
 
         let tree_data = serialize_tree(&[TreeEntry {
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             name: b"big.bin".to_vec(),
             oid: big_oid,
         }]);
@@ -3597,7 +3653,7 @@ mod tests {
 
         let missing = ObjectId::from_hex(&"ab".repeat(20)).unwrap();
         let bad_tree = serialize_tree(&[TreeEntry {
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             name: b"missing".to_vec(),
             oid: missing,
         }]);

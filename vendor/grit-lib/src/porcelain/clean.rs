@@ -9,7 +9,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{Error, PathIoError, Result, WorktreePathOperation};
-use crate::index::{Index, MODE_GITLINK};
+use crate::index::Index;
+use crate::objects::FileMode;
 use crate::porcelain::stash::remove_empty_dirs;
 use crate::porcelain::status::{
     collect_untracked_and_ignored_inner, IgnoredMode, UntrackedCacheMissAction, UntrackedScan,
@@ -22,6 +23,7 @@ use crate::worktree_rules::WorktreeRules;
 
 /// Which untracked/ignored paths [`Checkout::clean`](crate::repo_handles::Checkout::clean) may remove.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CleanScope {
     /// Untracked non-ignored paths only (default `git clean` without `-x`/`-X`).
     #[default]
@@ -34,6 +36,7 @@ pub enum CleanScope {
 
 /// Inputs for [`Checkout::clean`](crate::repo_handles::Checkout::clean).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CleanOptions {
     /// Limit removal to paths matching these pathspecs (empty = entire tree).
     pub pathspecs: Vec<String>,
@@ -49,6 +52,50 @@ pub struct CleanOptions {
     pub dry_run: bool,
 }
 
+impl CleanOptions {
+    /// Sets [`pathspecs`](Self::pathspecs).
+    #[must_use]
+    pub fn with_pathspecs(mut self, pathspecs: Vec<String>) -> Self {
+        self.pathspecs = pathspecs;
+        self
+    }
+
+    /// Sets [`directories`](Self::directories).
+    #[must_use]
+    pub const fn with_directories(mut self, directories: bool) -> Self {
+        self.directories = directories;
+        self
+    }
+
+    /// Sets [`files_only`](Self::files_only).
+    #[must_use]
+    pub const fn with_files_only(mut self, files_only: bool) -> Self {
+        self.files_only = files_only;
+        self
+    }
+
+    /// Sets [`scope`](Self::scope).
+    #[must_use]
+    pub fn with_scope(mut self, scope: CleanScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// Sets [`excludes`](Self::excludes).
+    #[must_use]
+    pub fn with_excludes(mut self, excludes: Vec<String>) -> Self {
+        self.excludes = excludes;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+}
+
 fn clean_scope_includes_untracked(scope: CleanScope) -> bool {
     scope != CleanScope::OnlyIgnored
 }
@@ -62,6 +109,8 @@ fn clean_scope_includes_ignored(scope: CleanScope) -> bool {
 
 /// Result of [`Checkout::clean`](crate::repo_handles::Checkout::clean).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct CleanOutcome {
     /// Repository-relative paths removed (or that would be removed when `dry_run`).
     pub removed: Vec<String>,
@@ -636,7 +685,7 @@ fn index_gitlink_at(index: &Index, stored: &str) -> bool {
     let rel = crate::repo_relpath::storage_bytes(stored);
     index
         .find_entry_pos(&rel, 0)
-        .is_some_and(|pos| index.entries()[pos].mode == MODE_GITLINK)
+        .is_some_and(|pos| index.entries()[pos].mode == FileMode::GITLINK)
 }
 
 fn has_stage0_descendant_under_stored(index: &Index, stored: &str) -> bool {

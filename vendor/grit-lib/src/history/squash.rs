@@ -20,11 +20,12 @@ use super::message::{
 use super::plan::{plan_fold_range_at_head, plan_rewrite};
 use super::reword::normalize_rewrite_message;
 use super::types::RefScope;
-use super::types::{CommitEdit, HistoryEdits, RewriteOptions, RewritePlan};
+use super::types::{CommitEdit, CommitRewrite, HistoryEdits, RewriteOptions, RewritePlan};
 use super::PlanningError;
 
 /// How to choose the message on the squashed commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SquashMessage {
     /// Keep the oldest commit's message (after `amend!` handling in the range).
     Oldest,
@@ -36,11 +37,39 @@ pub enum SquashMessage {
 
 /// Inputs for [`History::squash`](super::History::squash).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SquashOptions {
     /// Message mode for the folded commit.
     pub message: SquashMessage,
     /// Ref scope, empty policy, and committer for planning.
     pub rewrite: RewriteOptions,
+}
+
+impl SquashOptions {
+    /// Creates a [`SquashOptions`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `message`: message mode for the folded commit.
+    /// - `rewrite`: ref scope, empty policy, and committer for planning.
+    #[must_use]
+    pub fn new(message: SquashMessage, rewrite: RewriteOptions) -> Self {
+        Self { message, rewrite }
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: SquashMessage) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`rewrite`](Self::rewrite).
+    #[must_use]
+    pub fn with_rewrite(mut self, rewrite: RewriteOptions) -> Self {
+        self.rewrite = rewrite;
+        self
+    }
 }
 
 struct ResolvedSquashRange {
@@ -90,12 +119,12 @@ pub(crate) fn squash(
         if oid == resolved.oldest {
             edits.insert(
                 oid,
-                CommitEdit::Rewrite {
+                CommitEdit::Rewrite(CommitRewrite {
                     tree: Some(tip_commit.tree),
                     message: Some(message.clone()),
                     author: None,
                     parents: None,
-                },
+                }),
             );
         } else {
             edits.insert(oid, CommitEdit::Drop);
@@ -149,7 +178,14 @@ fn resolve_squash_range(
         use_commit_graph: true,
         ..RevListOptions::default()
     };
-    let walk = rev_list(repo, &positive, &negative, &walk_opts)?;
+    let walk = rev_list(
+        repo,
+        &positive,
+        &negative,
+        &walk_opts,
+        &mut crate::progress::NullProgress,
+        crate::progress::CancelToken::never_ref(),
+    )?;
     let commits = walk.commits;
     if commits.is_empty() {
         return Err(HistoryError::Planning(PlanningError::SquashRevisionRangeEmpty).into());

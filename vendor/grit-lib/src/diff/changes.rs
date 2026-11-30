@@ -39,6 +39,7 @@ use crate::worktree::worktree_rules::WorktreeRules;
 
 /// One changed path with both sides' bytes loaded for diffing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FileChange {
     /// Display path (new path, or old path for a deletion).
     pub path: String,
@@ -135,8 +136,8 @@ impl FileChange {
             return None;
         }
         Some(super::detail::line_stat_for_options(
-            &self.old_bytes.text(),
-            &self.new_bytes.text(),
+            &crate::diff::structured::side_text_for_diff(&self.old_bytes),
+            &crate::diff::structured::side_text_for_diff(&self.new_bytes),
             options,
         ))
     }
@@ -269,7 +270,7 @@ fn load_worktree_new_side(
         odb,
         side.work_tree,
         path,
-        entry.new_mode.bits(),
+        entry.new_mode,
         rules.config(),
         index_entry,
         Some(&rules),
@@ -326,7 +327,7 @@ pub(crate) fn pathspec_restrict_paths_for_scan(
         for (path, mode, _) in super::flatten_tree_entries(repo.odb(), tree)? {
             if crate::porcelain::add::blob_path_matches_restrict_pathspecs(
                 &path,
-                mode.bits(),
+                mode,
                 pathspecs,
                 base_ctx,
                 attr_matcher.as_ref(),
@@ -451,6 +452,18 @@ pub(crate) fn worktree_entries_in(
         );
     }
     let config = repo.config().snapshot()?;
+    let restrict_to_paths = match base_tree {
+        Some(base) => Some(Arc::new(worktree_change_candidates(
+            repo,
+            index,
+            work_tree,
+            rules,
+            base,
+            &config,
+            restrict_to_paths,
+        )?)),
+        None => restrict_to_paths,
+    };
     let raw = {
         let rules = rules.lock().unwrap_or_else(|e| e.into_inner());
         diff_tree_to_worktree_with_git_dir_and_rules_extras(
@@ -465,6 +478,7 @@ pub(crate) fn worktree_entries_in(
                 skip_inaccessible_paths: true,
                 diagnostics: Some(repo.diagnostics()),
                 restrict_to_paths: restrict_to_paths.clone(),
+                cancel: None,
             },
         )?
     };
@@ -478,6 +492,66 @@ pub(crate) fn worktree_entries_in(
     )?;
     sort_entries_by_path(&mut entries);
     Ok(entries)
+}
+
+/// Paths where the working tree may differ from `base_tree`, within `restrict_to_paths`.
+///
+/// A path whose index entry matches `base_tree` and whose file matches the index cannot differ,
+/// so the candidates are the index-vs-tree changes plus the worktree-vs-index changes. Both
+/// scans are cheap: the first skips subtrees the cache tree proves unchanged, the second stats
+/// only tracked files. Unmerged, gitlink and intent-to-add entries are always included because
+/// the tree-to-worktree comparison judges them by its own rules. Each path is added in both its
+/// stored form and the lossy form the tree-to-worktree walk keys index paths by.
+fn worktree_change_candidates(
+    repo: &Repository,
+    index: &mut Index,
+    work_tree: &Path,
+    rules: &Arc<Mutex<WorktreeRules>>,
+    base_tree: &ObjectId,
+    config: &crate::config::ConfigSet,
+    restrict_to_paths: Option<Arc<BTreeSet<String>>>,
+) -> Result<BTreeSet<String>> {
+    use crate::repo_relpath::{storage_bytes, storage_string};
+
+    let staged = diff_index_to_tree_with_renames(
+        repo.odb(),
+        index,
+        Some(base_tree),
+        false,
+        RENAME_DETECTION_DISABLED,
+        config,
+        &repo.thread_policy(),
+    )?;
+    let unstaged = unstaged_entries_in(
+        repo,
+        index,
+        work_tree,
+        rules,
+        RENAME_DETECTION_DISABLED,
+        restrict_to_paths.clone(),
+    )?;
+    let mut candidates = BTreeSet::new();
+    let mut insert_raw = |raw: &[u8]| {
+        candidates.insert(String::from_utf8_lossy(raw).into_owned());
+        candidates.insert(storage_string(raw));
+    };
+    for entry in staged.iter().chain(&unstaged) {
+        for path in [entry.old_path.as_deref(), entry.new_path.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            insert_raw(&storage_bytes(path));
+        }
+    }
+    for entry in &index.entries {
+        if entry.stage() != 0 || entry.mode.is_gitlink() || entry.intent_to_add() {
+            insert_raw(&entry.path);
+        }
+    }
+    if let Some(limit) = restrict_to_paths {
+        candidates.retain(|path| limit.contains(path));
+    }
+    Ok(candidates)
 }
 
 /// Staged, unstaged, and working-tree diffs over one loaded index.
@@ -938,6 +1012,34 @@ mod tests {
                 insertions: 1,
                 deletions: 0,
             })
+        );
+    }
+
+    #[test]
+    fn line_stat_decodes_invalid_utf8_sides_lossily() {
+        let (dir, repo) = staged_repo(&[("latin1.txt", b"caf\xe9\nkeep\nold \xff\n")]);
+        std::fs::write(dir.path().join("latin1.txt"), b"caf\xe9\nkeep\nnew \xfe\n")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let entries = unstaged(&repo);
+        let index = repo.load_index().unwrap_or_else(|e| panic!("index: {e}"));
+        let changes = UncommittedDiff::new(&repo, index)
+            .load_worktree_changes(entries)
+            .unwrap_or_else(|e| panic!("load: {e}"));
+        assert!(!changes[0].binary);
+        assert!(changes[0].old_bytes.encoding_lossy);
+        let options = DiffOptions::default();
+        let expected = super::super::detail::line_stat_for_options(
+            &changes[0].old_bytes.text(),
+            &changes[0].new_bytes.text(),
+            &options,
+        );
+        assert_eq!(changes[0].line_stat(&options), Some(expected));
+        assert_eq!(
+            expected,
+            LineStat {
+                insertions: 1,
+                deletions: 1,
+            }
         );
     }
 

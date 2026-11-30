@@ -9,6 +9,7 @@ use crate::refs::store::RefName;
 
 /// Description of a new commit to insert immediately before an existing one.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NewCommit {
     /// Root tree for the inserted commit.
     pub tree: ObjectId,
@@ -18,26 +19,122 @@ pub struct NewCommit {
     pub message: String,
 }
 
+impl NewCommit {
+    /// Creates a [`NewCommit`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `tree`: root tree for the inserted commit.
+    /// - `author`: full author ident (name, email, timestamp, tz).
+    /// - `message`: commit message body (trailing newline optional).
+    #[must_use]
+    pub fn new(tree: ObjectId, author: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            tree,
+            author: author.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Sets [`tree`](Self::tree).
+    #[must_use]
+    pub const fn with_tree(mut self, tree: ObjectId) -> Self {
+        self.tree = tree;
+        self
+    }
+
+    /// Sets [`author`](Self::author).
+    #[must_use]
+    pub fn with_author(mut self, author: String) -> Self {
+        self.author = author;
+        self
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: String) -> Self {
+        self.message = message;
+        self
+    }
+}
+
+/// Replacement fields for [`CommitEdit::Rewrite`]; an unset field keeps the commit's own value.
+///
+/// ```
+/// use grit_lib::revwalk::history::{CommitEdit, CommitRewrite};
+///
+/// let edit: CommitEdit = CommitRewrite::default()
+///     .with_message("Reworded subject\n")
+///     .into();
+/// assert!(matches!(edit, CommitEdit::Rewrite(r) if r.message.as_deref() == Some("Reworded subject\n")));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CommitRewrite {
+    /// Replacement root tree.
+    pub tree: Option<ObjectId>,
+    /// Replacement commit message.
+    pub message: Option<String>,
+    /// Replacement author header line (`Name <email> <seconds> <±HHMM>`), kept as raw text
+    /// so an existing commit's author survives byte for byte.
+    pub author: Option<String>,
+    /// Replacement parent list (callers chaining edits should pass mapped OIDs).
+    pub parents: Option<Vec<ObjectId>>,
+}
+
+impl CommitRewrite {
+    /// Sets [`tree`](Self::tree).
+    #[must_use]
+    pub const fn with_tree(mut self, tree: ObjectId) -> Self {
+        self.tree = Some(tree);
+        self
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: impl Into<String>) -> Self {
+        self.message = Some(message.into());
+        self
+    }
+
+    /// Sets [`author`](Self::author).
+    #[must_use]
+    pub fn with_author(mut self, author: impl Into<String>) -> Self {
+        self.author = Some(author.into());
+        self
+    }
+
+    /// Sets [`parents`](Self::parents).
+    #[must_use]
+    pub fn with_parents(mut self, parents: Vec<ObjectId>) -> Self {
+        self.parents = Some(parents);
+        self
+    }
+}
+
+impl From<CommitRewrite> for CommitEdit {
+    fn from(rewrite: CommitRewrite) -> Self {
+        Self::Rewrite(rewrite)
+    }
+}
+
 /// Per-commit edit applied during planning.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommitEdit {
     /// Replace fields on the commit, then replay descendants.
-    Rewrite {
-        /// Optional replacement tree OID.
-        tree: Option<ObjectId>,
-        /// Optional replacement message.
-        message: Option<String>,
-        /// Optional replacement author ident line.
-        author: Option<String>,
-        /// Optional replacement parent list (mapped OIDs should be used by callers when chaining).
-        parents: Option<Vec<ObjectId>>,
-    },
+    ///
+    /// Build it with [`CommitEdit::rewrite`] or `CommitRewrite::default().with_…().into()`.
+    Rewrite(CommitRewrite),
     /// Omit the commit; descendants replay onto its mapped first parent.
     Drop,
     /// Insert `commit` before the mapped original, which becomes the insert's child.
     InsertBefore(NewCommit),
     /// Insert `insert` before the commit; the mapped original keeps its tree and uses the insert
     /// as its parent, optionally with a new message.
+    ///
+    /// Build it with [`CommitEdit::split_before`].
+    #[non_exhaustive]
     SplitBefore {
         /// New parent commit to insert.
         insert: NewCommit,
@@ -45,6 +142,9 @@ pub enum CommitEdit {
         rest_message: Option<String>,
     },
     /// Replay this commit onto `parent` instead of its mapped first parent (rebase range root).
+    ///
+    /// Build it with [`CommitEdit::reparent`].
+    #[non_exhaustive]
     Reparent {
         /// Replacement first parent for the replay.
         parent: ObjectId,
@@ -55,6 +155,9 @@ pub enum CommitEdit {
     /// continue from `parent` (mapped through the rewrite, like [`CommitEdit::Reparent`]'s
     /// parent), so a skipped commit never pulls the rest of the replay back onto an older
     /// upstream commit.
+    ///
+    /// Build it with [`CommitEdit::reuse`].
+    #[non_exhaustive]
     Reuse {
         /// Upstream commit with the same patch, reported as the commit's replacement.
         existing: ObjectId,
@@ -64,14 +167,73 @@ pub enum CommitEdit {
     },
 }
 
+impl CommitEdit {
+    /// Creates a [`CommitEdit::Rewrite`] that replaces the fields set on `rewrite`.
+    ///
+    /// # Parameters
+    ///
+    /// - `rewrite`: the replacement fields; unset fields keep the commit's own value.
+    #[must_use]
+    pub const fn rewrite(rewrite: CommitRewrite) -> Self {
+        Self::Rewrite(rewrite)
+    }
+
+    /// Creates a [`CommitEdit::SplitBefore`] that inserts `insert` before the commit.
+    ///
+    /// # Parameters
+    ///
+    /// - `insert`: the new parent commit to insert.
+    /// - `rest_message`: when set, replaces the remaining commit's message.
+    #[must_use]
+    pub fn split_before(insert: NewCommit, rest_message: Option<String>) -> Self {
+        Self::SplitBefore {
+            insert,
+            rest_message,
+        }
+    }
+
+    /// Creates a [`CommitEdit::Reparent`] that replays the commit onto `parent` instead of
+    /// its mapped first parent.
+    ///
+    /// # Parameters
+    ///
+    /// - `parent`: replacement first parent for the replay.
+    #[must_use]
+    pub const fn reparent(parent: ObjectId) -> Self {
+        Self::Reparent { parent }
+    }
+
+    /// Creates a [`CommitEdit::Reuse`] that skips the commit because `existing` already
+    /// carries its patch.
+    ///
+    /// # Parameters
+    ///
+    /// - `existing`: upstream commit with the same patch, reported as the replacement.
+    /// - `parent`: commit that descendants and refs at the skipped commit continue from.
+    #[must_use]
+    pub const fn reuse(existing: ObjectId, parent: ObjectId) -> Self {
+        Self::Reuse { existing, parent }
+    }
+}
+
 /// Pathspec strings passed to history helpers (same syntax as `git` pathspecs on the CLI).
 pub type Pathspec<'a> = &'a [String];
 
 /// Options for [`History::split`](super::History::split).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct SplitOptions {
     /// When set, replaces the remaining commit's message after the split.
     pub rest_message: Option<String>,
+}
+
+impl SplitOptions {
+    /// Sets [`rest_message`](Self::rest_message).
+    #[must_use]
+    pub fn with_rest_message(mut self, rest_message: Option<String>) -> Self {
+        self.rest_message = rest_message;
+        self
+    }
 }
 
 /// Map from original commit OID to the edit applied at that commit.
@@ -79,6 +241,7 @@ pub type HistoryEdits = BTreeMap<ObjectId, CommitEdit>;
 
 /// Which local refs may move when a plan is applied later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub enum RefScope {
     /// Every local branch whose tip descends from the oldest edited commit, plus `HEAD`.
     ///
@@ -94,6 +257,7 @@ pub enum RefScope {
 
 /// Behavior when a replayed commit's tree matches its new parent's tree but did not before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub enum EmptyPolicy {
     /// Skip creating a commit; map to the new parent OID.
     #[default]
@@ -105,7 +269,10 @@ pub enum EmptyPolicy {
 }
 
 /// Inputs for [`History::plan_rewrite`](super::History::plan_rewrite) and the other history edits.
+///
+/// Build with [`RewriteOptions::new`] and the `with_*` setters.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct RewriteOptions {
     /// Which refs to consider when collecting tips and ref updates.
     pub scope: RefScope,
@@ -124,16 +291,70 @@ pub struct RewriteOptions {
 }
 
 impl RewriteOptions {
+    /// Rewrite options with `committer` for new commits: update every descendant branch
+    /// ([`RefScope::Branches`]), drop commits that become empty ([`EmptyPolicy::Drop`]), write
+    /// `committer` on replayed commits and honor `commit.gpgsign` (`sign` is `true`).
+    ///
+    /// # Parameters
+    ///
+    /// - `committer`: identity and timestamp recorded on every commit the rewrite writes.
+    #[must_use]
+    pub fn new(committer: Signature) -> Self {
+        Self {
+            scope: RefScope::default(),
+            empty: EmptyPolicy::default(),
+            committer,
+            preserve_committer: false,
+            sign: true,
+        }
+    }
+
     /// The validated header line for [`Self::committer`], checked before any object is written.
     pub(crate) fn committer_line(&self) -> crate::error::Result<String> {
         self.committer.validate()?;
         Ok(self.committer.header_line())
+    }
+
+    /// Sets [`scope`](Self::scope).
+    #[must_use]
+    pub fn with_scope(mut self, scope: RefScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// Sets [`empty`](Self::empty).
+    #[must_use]
+    pub fn with_empty(mut self, empty: EmptyPolicy) -> Self {
+        self.empty = empty;
+        self
+    }
+
+    /// Sets [`committer`](Self::committer).
+    #[must_use]
+    pub fn with_committer(mut self, committer: Signature) -> Self {
+        self.committer = committer;
+        self
+    }
+
+    /// Sets [`preserve_committer`](Self::preserve_committer).
+    #[must_use]
+    pub fn with_preserve_committer(mut self, preserve_committer: bool) -> Self {
+        self.preserve_committer = preserve_committer;
+        self
+    }
+
+    /// Sets [`sign`](Self::sign).
+    #[must_use]
+    pub fn with_sign(mut self, sign: bool) -> Self {
+        self.sign = sign;
+        self
     }
 }
 
 /// One original commit and its replacement (if any).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RewrittenCommit {
     /// Commit OID before rewrite.
     pub old: ObjectId,
@@ -164,6 +385,7 @@ pub struct PlannedRefUpdate {
 /// Effect on `HEAD` from the rewrite (commit pointer and trees).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct HeadEffect {
     /// Whether `HEAD`'s commit OID changes.
     pub commit_changes: bool,
@@ -184,6 +406,7 @@ pub struct HeadEffect {
 /// Result of [`History::plan_rewrite`](super::History::plan_rewrite): new objects are already in the ODB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RewritePlan {
     /// Every original commit in rewrite order and its replacement.
     pub commits: Vec<RewrittenCommit>,
@@ -247,7 +470,10 @@ impl RewritePlan {
 }
 
 /// Identity and reflog text recorded when [`History::apply`](super::History::apply) moves refs.
+///
+/// Build with [`ApplyOptions::new`] and the `with_*` setters.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct ApplyOptions {
     /// Committer identity for reflog entries (timestamp is taken from the signature).
     #[serde(with = "signature_header_line")]
@@ -266,6 +492,53 @@ pub struct ApplyOptions {
     pub hooks: crate::hooks::PostOperationHooks,
 }
 
+impl ApplyOptions {
+    /// Apply options that record `identity` and `reflog_message` on every ref update, write no
+    /// operation record and run post-operation hooks.
+    ///
+    /// # Parameters
+    ///
+    /// - `identity`: committer identity (and timestamp) for the reflog entries.
+    /// - `reflog_message`: reflog message for every ref update in the batch.
+    #[must_use]
+    pub fn new(identity: Signature, reflog_message: impl Into<String>) -> Self {
+        Self {
+            identity,
+            reflog_message: reflog_message.into(),
+            record_operation: None,
+            hooks: crate::hooks::PostOperationHooks::default(),
+        }
+    }
+
+    /// Sets [`identity`](Self::identity).
+    #[must_use]
+    pub fn with_identity(mut self, identity: Signature) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// Sets [`reflog_message`](Self::reflog_message).
+    #[must_use]
+    pub fn with_reflog_message(mut self, reflog_message: String) -> Self {
+        self.reflog_message = reflog_message;
+        self
+    }
+
+    /// Sets [`record_operation`](Self::record_operation).
+    #[must_use]
+    pub fn with_record_operation(mut self, record_operation: Option<String>) -> Self {
+        self.record_operation = record_operation;
+        self
+    }
+
+    /// Sets [`hooks`](Self::hooks).
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: crate::hooks::PostOperationHooks) -> Self {
+        self.hooks = hooks;
+        self
+    }
+}
+
 /// Whether [`History::undo_last`](super::History::undo_last) moves refs or only reports what it
 /// would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -279,6 +552,8 @@ pub enum UndoMode {
 
 /// Result of [`History::undo_last`](super::History::undo_last).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct UndoOutcome {
     /// Ref updates that were applied or would be applied (`--dry-run`).
     pub ref_updates: Vec<PlannedRefUpdate>,
@@ -300,6 +575,7 @@ pub struct UndoOutcome {
 /// Result of [`History::apply`](super::History::apply) and the fixup and absorb applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct AppliedRewrite {
     /// Ref updates that were committed.
     pub ref_updates: Vec<PlannedRefUpdate>,

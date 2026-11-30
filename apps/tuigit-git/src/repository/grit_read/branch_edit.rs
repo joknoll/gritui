@@ -20,13 +20,11 @@ pub(in crate::repository) fn create(
         .attach_with(|| target.clone())?;
     let context = format!("{name} at {target}");
     repo.branches()
-        .create(&BranchCreateOptions {
-            name,
-            start: Some(StartPoint { oid, label: target }),
-            force: false,
-            track: TrackMode::Never,
-            dry_run: false,
-        })
+        .create(
+            &BranchCreateOptions::at_head(name)
+                .with_start(Some(StartPoint::new(oid, target)))
+                .with_track(TrackMode::Never),
+        )
         .context(RepositoryError::Operation("creating branch"))
         .attach_with(|| context)?;
     Ok(())

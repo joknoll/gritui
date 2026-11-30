@@ -24,7 +24,8 @@ const MAGIC_V3: &[u8; 4] = b"GLW3";
 const NO_CUTOFF: i64 = i64::MIN;
 
 /// Tips, exclusions, and date cutoffs for a resumable date-order log walk.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LogWalkQuery {
     /// Positive walk tips (resolved commit oids).
     pub tips: Vec<ObjectId>,
@@ -69,6 +70,27 @@ impl LogWalkQuery {
             },
         }))
     }
+
+    /// Sets [`tips`](Self::tips).
+    #[must_use]
+    pub fn with_tips(mut self, tips: Vec<ObjectId>) -> Self {
+        self.tips = tips;
+        self
+    }
+
+    /// Sets [`hide`](Self::hide).
+    #[must_use]
+    pub fn with_hide(mut self, hide: Vec<ObjectId>) -> Self {
+        self.hide = hide;
+        self
+    }
+
+    /// Sets [`cutoffs`](Self::cutoffs).
+    #[must_use]
+    pub fn with_cutoffs(mut self, cutoffs: ReachableWalkCommitterCutoffs) -> Self {
+        self.cutoffs = cutoffs;
+        self
+    }
 }
 
 /// Opaque continuation token for paged `grit log` history walks.
@@ -80,6 +102,7 @@ pub struct LogWalkCursor {
 
 /// One page of commits plus an optional continuation cursor.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LogWalkPage {
     /// Emitted commits, newest first.
     pub commits: Vec<ObjectId>,

@@ -330,7 +330,7 @@ fn outside_files(
             prefix.push(b'/');
         }
         prefix.extend_from_slice(&entry.name);
-        if entry.mode == TREE_MODE {
+        if entry.mode == crate::objects::FileMode::new(TREE_MODE) {
             // A directory above a path is walked: files directly in it are
             // in the view, but its other directories are not.
             let selected = paths.iter().map(String::as_bytes).any(|p| {
@@ -391,7 +391,7 @@ pub(crate) fn project_branch(
     crate::refs::update_direct_ref_on_store(
         repo.ref_store(),
         repo.git_dir(),
-        in_ref(&checkout.id, name),
+        crate::refs::store::RefNameRef::from_trusted(&in_ref(&checkout.id, name)),
         &projection.tip,
     )?;
     Ok(Ok(BranchInfo {

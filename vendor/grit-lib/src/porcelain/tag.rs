@@ -4,7 +4,7 @@
 //! what lives here is presentation-free tag logic: creating lightweight and
 //! annotated tags ([`create_tag`]), listing ([`list_tags`]), deleting
 //! ([`delete_tag`]) and verifying ([`verify_tag_by_name`]) tag refs, filter/sort
-//! predicates, and `-m`/`-F` message cleanup ([`strip_comments`]).
+//! predicates, and `-m`/`-F` message cleanup (`strip_comments`).
 //!
 //! # What this module owns
 //!
@@ -15,8 +15,8 @@
 //! - Ref list sort/filter helpers live in [`crate::refs::listing`] (`compare_version_names`,
 //!   [`crate::refs::listing::pattern_matches_short_name`], [`creator_date`],
 //!   [`crate::refs::listing::epoch_from_identity`], [`crate::refs::listing::ref_query_options_for_repo`]).
-//! - Tag message cleanup: [`strip_comments`] then [`crate::porcelain::commit::normalize_commit_message`]
-//!   via [`normalize_tag_message`].
+//! - Tag message cleanup: `strip_comments` then [`crate::porcelain::commit::normalize_commit_message`]
+//!   via `normalize_tag_message`.
 
 use std::cell::OnceCell;
 use std::sync::Arc;
@@ -168,6 +168,7 @@ pub struct Ident {
 
 /// Annotated tag message and tagger metadata for list output.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TagAnnotation {
     /// First-line subject (`format_subject` / `contents:subject`).
     pub subject: String,
@@ -184,6 +185,7 @@ pub struct TagAnnotation {
 /// One tag in the result of [`list_tags`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct TagSummary {
     /// Short tag name (without `refs/tags/`).
     pub name: String,
@@ -197,6 +199,35 @@ pub struct TagSummary {
     pub target_kind: ObjectKind,
     /// Present for annotated tags after reading the tag object.
     pub annotation: Option<TagAnnotation>,
+}
+
+impl TagSummary {
+    /// Build a tag row with no peeled id or annotation.
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: the tag name.
+    /// - `oid`: the object the tag ref points at.
+    /// - `kind`: lightweight or annotated.
+    /// - `target_kind`: the kind of the object the tag finally names.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        oid: ObjectId,
+        kind: TagKind,
+        target_kind: ObjectKind,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            oid,
+            kind,
+            target_kind,
+            peeled: None,
+            annotation: None,
+        }
+    }
 }
 
 #[cfg(feature = "serde-models")]
@@ -218,6 +249,7 @@ impl serde::Serialize for TagAnnotation {
 
 /// Amount of tag metadata requested from [`list_tags`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TagDetail {
     /// Return only short tag names without classifying their target objects.
     Names,
@@ -232,6 +264,7 @@ pub enum TagDetail {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum TagList {
     /// Short tag names requested with [`TagDetail::Names`].
     Names(Vec<String>),
@@ -260,13 +293,16 @@ impl TagList {
 }
 
 /// Inputs for [`create_tag`].
+///
+/// Build with [`CreateTagRequest::new`] and the `with_*` setters.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CreateTagRequest {
     /// Short tag name (without `refs/tags/`).
     pub name: String,
     /// Object the tag should point at (usually a commit).
     pub target: ObjectId,
-    /// When set, build an annotated tag object with this message (after [`strip_comments`]).
+    /// When set, build an annotated tag object with this message (after `strip_comments`).
     pub message: Option<String>,
     /// Tagger identity line (`Name <email> <epoch> <tz>`); required for annotated tags.
     pub tagger: Option<String>,
@@ -282,8 +318,99 @@ pub struct CreateTagRequest {
     pub dry_run: bool,
 }
 
+impl CreateTagRequest {
+    /// A request for a lightweight tag `name` at `target`: no message or tagger, signing per
+    /// `tag.gpgSign`, no tree-sha256 claim, failing if the tag exists, and updating refs.
+    ///
+    /// Set [`message`](Self::message) and [`tagger`](Self::tagger) for an annotated tag.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: short tag name (without `refs/tags/`).
+    /// - `target`: object the tag points at.
+    #[must_use]
+    pub fn new(name: impl Into<String>, target: ObjectId) -> Self {
+        Self {
+            name: name.into(),
+            target,
+            message: None,
+            tagger: None,
+            sign: None,
+            signing_key: None,
+            tree_sha256: None,
+            force: false,
+            dry_run: false,
+        }
+    }
+
+    /// Sets [`name`](Self::name).
+    #[must_use]
+    pub fn with_name(mut self, name: String) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets [`target`](Self::target).
+    #[must_use]
+    pub fn with_target(mut self, target: ObjectId) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: Option<String>) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`tagger`](Self::tagger).
+    #[must_use]
+    pub fn with_tagger(mut self, tagger: Option<String>) -> Self {
+        self.tagger = tagger;
+        self
+    }
+
+    /// Sets [`sign`](Self::sign).
+    #[must_use]
+    pub fn with_sign(mut self, sign: Option<bool>) -> Self {
+        self.sign = sign;
+        self
+    }
+
+    /// Sets [`signing_key`](Self::signing_key).
+    #[must_use]
+    pub fn with_signing_key(mut self, signing_key: Option<String>) -> Self {
+        self.signing_key = signing_key;
+        self
+    }
+
+    /// Sets [`tree_sha256`](Self::tree_sha256).
+    #[must_use]
+    pub fn with_tree_sha256(mut self, tree_sha256: Option<TreeSha256Options>) -> Self {
+        self.tree_sha256 = tree_sha256;
+        self
+    }
+
+    /// Sets [`force`](Self::force).
+    #[must_use]
+    pub fn with_force(mut self, force: bool) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+}
+
 /// Result of [`create_tag`].
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct CreateTagOutcome {
     /// Short tag name (without `refs/tags/`).
     pub name: String,
@@ -296,6 +423,7 @@ pub struct CreateTagOutcome {
     /// Whether the tag object was signed (always false for lightweight tags).
     pub signed: bool,
     /// Present when a tree-sha256 claim was computed and written on the tag object.
+    #[cfg_attr(feature = "serde-models", serde(skip))]
     pub tree_sha256: Option<TagTreeSha256Outcome>,
     /// When `force` replaced an existing tag, the previous ref target.
     pub replaced: Option<ObjectId>,
@@ -418,7 +546,12 @@ pub(crate) fn create_tag(repo: &Repository, req: &CreateTagRequest) -> Result<Cr
 
     if !req.dry_run {
         repo.odb().flush_for_publish()?;
-        refs::update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), &tag_ref, &ref_oid)?;
+        refs::update_direct_ref_on_store(
+            repo.ref_store(),
+            repo.git_dir(),
+            crate::refs::store::RefNameRef::from_trusted(&tag_ref),
+            &ref_oid,
+        )?;
     }
 
     Ok(CreateTagOutcome {
@@ -747,21 +880,32 @@ impl<'a> TagClassifier<'a> {
 /// Returns [`TagError::NotFound`] when the tag does not exist, and propagates ref
 /// store failures.
 pub(crate) fn delete_tag(repo: &Repository, name: &str, dry_run: bool) -> Result<ObjectId> {
-    let tag_ref = format!("{TAGS_PREFIX}{name}");
-    let existing = repo.references().read_existing(&tag_ref)?.ok_or_else(|| {
-        Error::Tag(TagError::NotFound {
-            name: name.to_owned(),
+    // Validate before the name reaches ref storage: `../heads/main` must not read or delete
+    // a ref outside `refs/tags/`.
+    let tag_ref = RefName::tag(name).map_err(|e| {
+        Error::Tag(TagError::InvalidName {
+            detail: e.to_string(),
         })
     })?;
+    let existing = repo
+        .references()
+        .read_existing(tag_ref.as_str())?
+        .ok_or_else(|| {
+            Error::Tag(TagError::NotFound {
+                name: name.to_owned(),
+            })
+        })?;
     let oid = existing.oid;
     if !dry_run {
-        repo.references().delete_verified(&tag_ref, &existing)?;
+        repo.references()
+            .delete_verified(tag_ref.as_str(), &existing)?;
     }
     Ok(oid)
 }
 
 /// Result of [`verify_tag_by_name`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VerifiedTag {
     /// Short tag name (without `refs/tags/`).
     pub name: String,
@@ -771,6 +915,31 @@ pub struct VerifiedTag {
     pub target: ObjectId,
     /// Signature and `tree-sha256` verdicts.
     pub verification: TagVerification,
+}
+
+impl VerifiedTag {
+    /// Build a verified-tag result.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: the tag name.
+    /// - `oid`: the tag object id.
+    /// - `target`: the tagged object id.
+    /// - `verification`: the verification outcome.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        oid: ObjectId,
+        target: ObjectId,
+        verification: TagVerification,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            oid,
+            target,
+            verification,
+        }
+    }
 }
 
 /// Verify the annotated tag at `refs/tags/<name>`.
@@ -835,7 +1004,7 @@ pub(crate) fn creator_date(repo: &Repository, oid: &ObjectId) -> i64 {
 /// to one, and drop leading/trailing blank lines. This is the `whitespace`
 /// cleanup `git tag` applies to `-m`/`-F` messages (anything but `--cleanup=verbatim`).
 #[must_use]
-pub fn strip_comments(s: &str) -> String {
+pub(crate) fn strip_comments(s: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in s.lines() {
         if line.starts_with('#') {
@@ -871,7 +1040,7 @@ pub fn strip_comments(s: &str) -> String {
 ///
 /// Returns the same errors as [`crate::porcelain::commit::normalize_commit_message`] when the
 /// body is empty after cleanup.
-pub fn normalize_tag_message(raw: &str) -> Result<String> {
+pub(crate) fn normalize_tag_message(raw: &str) -> Result<String> {
     let stripped = strip_comments(raw);
     crate::porcelain::commit::normalize_commit_message(&stripped)
 }
@@ -990,6 +1159,22 @@ mod tests {
             TagList::Names(Vec::new())
         );
         assert!(repo.odb().exists(&annotated));
+    }
+
+    #[test]
+    fn delete_rejects_names_outside_refs_tags() {
+        let (_tmp, repo, commit) = repo_with_commit();
+        let err = delete_tag(&repo, "../heads/main", true).unwrap_err();
+        assert!(
+            matches!(&err, Error::Tag(TagError::InvalidName { .. })),
+            "{err:?}"
+        );
+        assert_eq!(
+            repo.references()
+                .resolve(&RefName::new("refs/heads/main").unwrap())
+                .unwrap(),
+            commit
+        );
     }
 
     #[test]

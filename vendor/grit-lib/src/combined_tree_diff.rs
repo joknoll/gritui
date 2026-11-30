@@ -6,7 +6,9 @@
 
 use crate::diff::zero_oid;
 use crate::error::Result;
-use crate::objects::{parse_commit, parse_tree, tree_name_cmp, ObjectId, ObjectKind, TreeEntry};
+use crate::objects::{
+    parse_commit, parse_tree, tree_name_cmp, FileMode, ObjectId, ObjectKind, TreeEntry,
+};
 use crate::odb::Odb;
 
 /// One character per parent for raw / name-status combined output (`A`/`M`/`D`).
@@ -141,6 +143,7 @@ pub fn combined_raw_meta(p: &CombinedDiffPath, abbrev_len: Option<usize>) -> Str
 
 /// Per-parent coarse status in a combined diff (`A` / `M` / `D`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CombinedParentStatus {
     /// Parent lacks the path; merge tree added it.
     Added,
@@ -155,22 +158,50 @@ pub enum CombinedParentStatus {
 
 /// One path in a combined diff: merge result tree vs each parent tree.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CombinedDiffPath {
     /// Path relative to repository root.
     pub path: String,
-    /// Mode and OID on the merge result side (`0` / zero OID when deleted from merge).
-    pub merge_mode: u32,
+    /// Mode and OID on the merge result side ([`FileMode::ABSENT`] / zero OID when deleted
+    /// from merge).
+    pub merge_mode: FileMode,
     /// `merge_oid` field.
     pub merge_oid: ObjectId,
     /// One slot per parent commit (same order as `parents` passed to [`combined_diff_paths_filtered`]).
     pub parents: Vec<CombinedParentSide>,
 }
 
+impl CombinedDiffPath {
+    /// Build a combined-diff path.
+    ///
+    /// # Parameters
+    ///
+    /// - `path`: the path in the merge result.
+    /// - `merge_mode`: the merge result's mode.
+    /// - `merge_oid`: the merge result's object id.
+    /// - `parents`: one side per parent, in parent order.
+    #[must_use]
+    pub fn new(
+        path: impl Into<String>,
+        merge_mode: FileMode,
+        merge_oid: ObjectId,
+        parents: Vec<CombinedParentSide>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            merge_mode,
+            merge_oid,
+            parents,
+        }
+    }
+}
+
 /// One parent's contribution at a combined-diff path.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CombinedParentSide {
-    /// `mode` field.
-    pub mode: u32,
+    /// This parent's mode at the path ([`FileMode::ABSENT`] when the parent lacks it).
+    pub mode: FileMode,
     /// `oid` field.
     pub oid: ObjectId,
     /// `status` field.
@@ -179,8 +210,30 @@ pub struct CombinedParentSide {
     pub rename_from: Option<String>,
 }
 
+impl CombinedParentSide {
+    /// Build one parent's side of a combined-diff path, with no rename source.
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `mode`: the parent's mode at this path.
+    /// - `oid`: the parent's object id at this path.
+    /// - `status`: how the merge result differs from this parent.
+    #[must_use]
+    pub fn new(mode: FileMode, oid: ObjectId, status: CombinedParentStatus) -> Self {
+        Self {
+            mode,
+            oid,
+            status,
+            rename_from: None,
+        }
+    }
+}
+
 /// Options for the multitree walk.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CombinedTreeDiffOptions {
     /// Recurse into sub-trees (`diff_options.flags.recursive`).
     pub recursive: bool,
@@ -188,8 +241,20 @@ pub struct CombinedTreeDiffOptions {
     pub tree_in_recursive: bool,
 }
 
-fn is_tree_mode(mode: u32) -> bool {
-    (mode & 0o170000) == 0o040000
+impl CombinedTreeDiffOptions {
+    /// Sets [`recursive`](Self::recursive).
+    #[must_use]
+    pub const fn with_recursive(mut self, recursive: bool) -> Self {
+        self.recursive = recursive;
+        self
+    }
+
+    /// Sets [`tree_in_recursive`](Self::tree_in_recursive).
+    #[must_use]
+    pub const fn with_tree_in_recursive(mut self, tree_in_recursive: bool) -> Self {
+        self.tree_in_recursive = tree_in_recursive;
+        self
+    }
 }
 
 fn read_tree_entries(odb: &Odb, oid: Option<&ObjectId>) -> Result<Vec<TreeEntry>> {
@@ -208,12 +273,9 @@ fn tree_entry_pathcmp(a: Option<&TreeEntry>, b: Option<&TreeEntry>) -> std::cmp:
         (None, None) => std::cmp::Ordering::Equal,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (Some(_), None) => std::cmp::Ordering::Less,
-        (Some(e1), Some(e2)) => tree_name_cmp(
-            &e1.name,
-            is_tree_mode(e1.mode),
-            &e2.name,
-            is_tree_mode(e2.mode),
-        ),
+        (Some(e1), Some(e2)) => {
+            tree_name_cmp(&e1.name, e1.mode.is_tree(), &e2.name, e2.mode.is_tree())
+        }
     }
 }
 
@@ -246,7 +308,7 @@ fn emit_combined_path(
                 let e = &tp[i][tp_idx[i]];
                 (e.mode, e.oid, CombinedParentStatus::Modified)
             } else {
-                (0u32, zero_oid(), CombinedParentStatus::Added)
+                (FileMode::ABSENT, zero_oid(), CombinedParentStatus::Added)
             };
             parents.push(CombinedParentSide {
                 mode: mode_i,
@@ -271,7 +333,7 @@ fn emit_combined_path(
                 let e = &tp[i][tp_idx[i]];
                 (e.mode, e.oid, CombinedParentStatus::Deleted)
             } else {
-                (0u32, zero_oid(), CombinedParentStatus::Added)
+                (FileMode::ABSENT, zero_oid(), CombinedParentStatus::Added)
             };
             parents.push(CombinedParentSide {
                 mode: mode_i,
@@ -282,7 +344,7 @@ fn emit_combined_path(
         }
         let p = CombinedDiffPath {
             path,
-            merge_mode: 0,
+            merge_mode: FileMode::ABSENT,
             merge_oid: zero_oid(),
             parents,
         };
@@ -379,7 +441,7 @@ fn ll_diff_tree_paths(
                         format!("{base_path}/{name}")
                     };
 
-                    let isdir = is_tree_mode(te.mode);
+                    let isdir = te.mode.is_tree();
                     let mut do_emit = true;
                     if isdir && should_recurse_dir(&full_path, opt) {
                         do_emit = opt.tree_in_recursive;
@@ -407,9 +469,9 @@ fn ll_diff_tree_paths(
                             if let Some(pe) = tp_entries[i].get(tp_idx[i]) {
                                 if tree_name_cmp(
                                     &pe.name,
-                                    is_tree_mode(pe.mode),
+                                    pe.mode.is_tree(),
                                     &te.name,
-                                    is_tree_mode(te.mode),
+                                    te.mode.is_tree(),
                                 ) == std::cmp::Ordering::Equal
                                 {
                                     child_parent_opts[i] = Some(pe.oid);
@@ -446,7 +508,7 @@ fn ll_diff_tree_paths(
             } else {
                 format!("{base_path}/{name}")
             };
-            let isdir = is_tree_mode(te.mode);
+            let isdir = te.mode.is_tree();
             let mut do_emit = true;
             if isdir && should_recurse_dir(&full_path, opt) {
                 do_emit = opt.tree_in_recursive;
@@ -490,7 +552,7 @@ fn ll_diff_tree_paths(
                     } else {
                         format!("{base_path}/{name}")
                     };
-                    let isdir = is_tree_mode(pe.mode);
+                    let isdir = pe.mode.is_tree();
                     let mut do_emit = true;
                     if isdir && should_recurse_dir(&full_path, opt) {
                         do_emit = opt.tree_in_recursive;

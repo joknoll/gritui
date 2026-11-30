@@ -6,6 +6,7 @@
 //! Submodule name and URL validation rules matching Git's (`check_submodule_name`,
 //! `check_submodule_url`).
 
+use crate::objects::FileMode;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -29,8 +30,8 @@ pub fn looks_like_command_line_option(s: &str) -> bool {
 
 /// True when `name` names a `.gitmodules` file (HFS / NTFS spellings), not a symlink.
 #[must_use]
-pub fn tree_entry_is_gitmodules_blob(mode: u32, name: &[u8]) -> bool {
-    if mode == 0o120000 {
+pub fn tree_entry_is_gitmodules_blob(mode: FileMode, name: &[u8]) -> bool {
+    if mode == FileMode::SYMLINK {
         return false;
     }
     let Ok(name_str) = std::str::from_utf8(name) else {
@@ -41,8 +42,8 @@ pub fn tree_entry_is_gitmodules_blob(mode: u32, name: &[u8]) -> bool {
 
 /// True for a tree entry name that should be treated as `.gitattributes` for fsck (blob only).
 #[must_use]
-pub fn tree_entry_is_gitattributes_blob(mode: u32, name: &[u8]) -> bool {
-    if mode == 0o120000 {
+pub fn tree_entry_is_gitattributes_blob(mode: FileMode, name: &[u8]) -> bool {
+    if mode == FileMode::SYMLINK {
         return false;
     }
     let Ok(name_str) = std::str::from_utf8(name) else {
@@ -121,7 +122,7 @@ pub(crate) fn fsck_dot_special_tree_pass(
         let Ok(name_str) = std::str::from_utf8(&name) else {
             continue;
         };
-        let is_symlink = mode == 0o120000;
+        let is_symlink = mode == FileMode::SYMLINK;
 
         if tree_entry_name_is_dot_gitmodules(name_str) {
             if is_symlink {
@@ -169,6 +170,7 @@ pub(crate) fn fsck_dot_special_tree_pass(
 
 /// Problems reported while walking trees / blobs for `.gitmodules` / `.gitattributes` fsck.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum DotFsckIssue {
     /// A `.gitmodules` / `.gitattributes`-related path appears as a symlink in a tree.
     TreeSymlink {
@@ -810,7 +812,7 @@ fn collect_gitmodules_blobs_from_tree(
         for TreeEntry { mode, name, oid } in entries {
             if tree_entry_is_gitmodules_blob(mode, &name) {
                 blobs.insert(oid);
-            } else if mode == 0o040000 {
+            } else if mode == FileMode::TREE {
                 stack.push(oid);
             }
         }

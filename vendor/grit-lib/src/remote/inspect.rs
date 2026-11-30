@@ -15,6 +15,7 @@ use crate::transfer::{match_positive, ref_excluded, tracking_refs_gone_in};
 
 /// Options for [`Remotes::inspect`](crate::repo_handles::Remotes::inspect).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InspectOptions {
     /// When `true`, contact the remote (or read its git dir) to classify branch states.
     pub query: bool,
@@ -31,8 +32,25 @@ impl Default for InspectOptions {
     }
 }
 
+impl InspectOptions {
+    /// Sets [`query`](Self::query).
+    #[must_use]
+    pub const fn with_query(mut self, query: bool) -> Self {
+        self.query = query;
+        self
+    }
+
+    /// Sets [`limit`](Self::limit).
+    #[must_use]
+    pub const fn with_limit(mut self, limit: Option<usize>) -> Self {
+        self.limit = limit;
+        self
+    }
+}
+
 /// Whether a remote branch is tracked locally, new on the remote, or stale locally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum RemoteBranchStateKind {
     /// A remote-tracking ref exists for this branch.
     Tracked,
@@ -44,6 +62,7 @@ pub enum RemoteBranchStateKind {
 
 /// One remote branch and how it relates to local tracking refs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemoteBranchState {
     /// Short branch name (the segment under `refs/heads/`).
     pub name: String,
@@ -53,6 +72,7 @@ pub struct RemoteBranchState {
 
 /// A local branch configured to pull from a remote via `branch.*` config.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemotePullBranch {
     /// Local branch short name (`branch.<local>.remote` matches the remote).
     pub local: String,
@@ -62,6 +82,7 @@ pub struct RemotePullBranch {
 
 /// Result of inspecting one configured remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemoteSummary {
     /// Remote name (config subsection).
     pub name: String,

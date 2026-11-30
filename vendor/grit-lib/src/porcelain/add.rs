@@ -21,16 +21,15 @@ use crate::hash::Parallelism;
 use crate::ignore::IgnoreMatcher;
 use crate::index::{
     entry_from_metadata, index_file_mtime, index_path_outcome_key, Index, IndexEntry, IndexLock,
-    MODE_GITLINK, MODE_REGULAR, MODE_TREE,
 };
 use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::path_icase::{
-    fold_untracked_staging_path, paths_equal, worktree_filesystem_case_insensitive,
-    DentrySpellingCache, IcaseCheckoutCollisionMap, IcaseIndexCollisionGroups,
-    Stage0IcaseDirSpellingMap, Stage0IcasePathMap,
+    fold_untracked_staging_path, paths_equal, paths_without_exact_dentry,
+    worktree_filesystem_case_insensitive, DentrySpellingCache, IcaseCheckoutCollisionMap,
+    IcaseIndexCollisionGroups, Stage0IcaseDirSpellingMap, Stage0IcasePathMap,
 };
-use crate::path_validate::{validate_path, EntryMode, PathValidationKind, ProtectOptions};
+use crate::path_validate::{validate_path, PathValidationKind, ProtectOptions};
 use crate::pathspec::{
     context_from_mode_bits, exact_literal_pathspec_set, has_glob_chars,
     matches_pathspec_list_with_context, pathspec_has_attr_magic, pathspec_is_exclude,
@@ -43,7 +42,7 @@ use crate::porcelain::index_mode::{
 use crate::porcelain::pathspec_match::KnownPathspecChecker;
 use crate::porcelain::stage_tracked::{
     replay_deferred_untracked_invalidations, stage_tracked_modifications_in_index_with_rules,
-    worktree_path_is_missing,
+    worktree_path_is_missing, PrebuiltCollisionMap,
 };
 use crate::porcelain::status::{
     collect_untracked_and_ignored_inner, expand_untracked_for_staging_with_rules, IgnoredMode,
@@ -59,6 +58,7 @@ use crate::worktree_rules::WorktreeRules;
 
 /// What paths [`stage`] should update (`git add` vs `git add -u`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum StageMode {
     /// Stage tracked changes and untracked files (default `git add`).
     #[default]
@@ -103,6 +103,7 @@ pub struct StageOptions {
 
 /// Paths returned by [`stage`] (repository-relative, `/` separators).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct StageOutcome {
     /// New untracked paths staged at stage 0.
     pub added: Vec<String>,
@@ -115,6 +116,12 @@ pub struct StageOutcome {
     /// Nested repositories newly recorded as gitlinks (mode 160000) because they were not yet
     /// indexed at stage 0.
     pub embedded_gitlinks: Vec<String>,
+    /// Tracked path groups that share one work-tree file under `core.ignorecase` or
+    /// `core.precomposeunicode` and that the work tree cannot represent faithfully, as
+    /// [`crate::status::Status::worktree_case_collisions`] reports them for the index
+    /// left by this call. Filled by [`crate::index::IndexFile::stage`]; empty when neither
+    /// setting is enabled.
+    pub worktree_case_collisions: Vec<crate::status::CaseCollisionGroup>,
     /// Index stat cache refreshed without staging new content (not counted in [`Self::total`]).
     pub(crate) stat_refreshed: bool,
 }
@@ -186,7 +193,7 @@ pub(crate) fn stage_for_commit(
         mode: stage_mode_for_commit(config.as_ref())?,
         ..StageOptions::default()
     };
-    stage_with_tracked_scan(repo, &opts, progress, cancel)
+    stage_with_tracked_scan(repo, &opts, progress, cancel, CaseCollisionReport::Skip)
 }
 
 /// Staging mode for commit auto-staging from `status.showUntrackedFiles`.
@@ -307,10 +314,11 @@ pub(crate) fn stage(
     progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<StageOutcome> {
+    let report = CaseCollisionReport::Report;
     if uses_tracked_scan_fast_path(opts) {
-        return stage_with_tracked_scan(repo, opts, progress, cancel);
+        return stage_with_tracked_scan(repo, opts, progress, cancel, report);
     }
-    stage_via_worktree_diff(repo, opts, progress, cancel)
+    stage_via_worktree_diff(repo, opts, progress, cancel, report)
 }
 
 fn uses_tracked_scan_fast_path(opts: &StageOptions) -> bool {
@@ -345,7 +353,7 @@ fn normalized_staging_pathspecs(pathspecs: &[String]) -> Cow<'_, [String]> {
 
 fn staging_pathspec_context_for_mode(
     base: PathspecMatchContext,
-    mode: u32,
+    mode: FileMode,
 ) -> PathspecMatchContext {
     let from_mode = context_from_mode_bits(mode);
     PathspecMatchContext {
@@ -358,7 +366,7 @@ fn staging_pathspec_context_for_mode(
 
 fn index_path_matches_staging_pathspecs(
     path: &str,
-    mode: u32,
+    mode: FileMode,
     pathspecs: &[String],
     base_ctx: PathspecMatchContext,
 ) -> bool {
@@ -384,7 +392,7 @@ fn staging_pathspecs_need_entry_mode_context(pathspecs: &[String]) -> bool {
         .any(|s| !pathspec_is_exclude(s) && s.ends_with('/'))
 }
 
-fn staging_index_path_modes(index: &Index) -> HashMap<Vec<u8>, u32> {
+fn staging_index_path_modes(index: &Index) -> HashMap<Vec<u8>, FileMode> {
     let mut modes = HashMap::new();
     for entry in &index.entries {
         if entry.stage() == 0 {
@@ -399,7 +407,7 @@ fn staging_index_path_modes(index: &Index) -> HashMap<Vec<u8>, u32> {
 
 fn staging_path_matches(
     path: &str,
-    index_path_modes: &HashMap<Vec<u8>, u32>,
+    index_path_modes: &HashMap<Vec<u8>, FileMode>,
     pathspecs: &[String],
     base_ctx: PathspecMatchContext,
 ) -> bool {
@@ -417,7 +425,7 @@ fn staging_path_matches(
 /// magic and `:(exclude)` semantics.
 pub(crate) fn blob_path_matches_restrict_pathspecs(
     path: &str,
-    mode: u32,
+    mode: FileMode,
     pathspecs: &[String],
     base_ctx: PathspecMatchContext,
     attr_matcher: Option<&PathspecMatcher<'_>>,
@@ -461,7 +469,7 @@ pub(crate) fn restricted_index_paths_for_pathspecs(
         if exact.iter().all(|p| {
             index
                 .get(p.as_bytes(), 0)
-                .is_some_and(|e| e.mode != MODE_TREE)
+                .is_some_and(|e| e.mode != FileMode::TREE)
         }) {
             return Ok(exact);
         }
@@ -505,11 +513,11 @@ enum StagingPathspecFilter<'a> {
     ModeAware {
         pathspecs: &'a [String],
         base_ctx: PathspecMatchContext,
-        index_path_modes: HashMap<Vec<u8>, u32>,
+        index_path_modes: HashMap<Vec<u8>, FileMode>,
     },
     Attr {
         matcher: PathspecMatcher<'a>,
-        index_path_modes: HashMap<Vec<u8>, u32>,
+        index_path_modes: HashMap<Vec<u8>, FileMode>,
     },
 }
 
@@ -565,8 +573,9 @@ fn stage_via_worktree_diff(
     opts: &StageOptions,
     progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
+    case_collisions: CaseCollisionReport,
 ) -> Result<StageOutcome> {
-    stage_inner(repo, opts, progress, cancel, false)
+    stage_inner(repo, opts, progress, cancel, false, case_collisions)
 }
 
 fn stage_with_tracked_scan(
@@ -574,8 +583,44 @@ fn stage_with_tracked_scan(
     opts: &StageOptions,
     progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
+    case_collisions: CaseCollisionReport,
 ) -> Result<StageOutcome> {
-    stage_inner(repo, opts, progress, cancel, true)
+    stage_inner(repo, opts, progress, cancel, true, case_collisions)
+}
+
+/// Whether a staging pass fills [`StageOutcome::worktree_case_collisions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaseCollisionReport {
+    Report,
+    Skip,
+}
+
+/// Collision groups for the index a staging pass leaves on disk.
+///
+/// `staged` is that index unless the pass was a dry run (the on-disk index is unchanged) or
+/// keeps sparse-directory placeholders, whose hidden files a fully expanded index lists;
+/// those cases drop `staged` and read the index back from disk.
+fn worktree_case_collisions_after_staging(
+    repo: &Repository,
+    staged: Index,
+    dry_run: bool,
+) -> Result<Vec<crate::status::CaseCollisionGroup>> {
+    let config = repo.config().snapshot()?;
+    let collision_opts = crate::path_icase::worktree_path_collision_options(
+        config.ignore_case(),
+        config.precompose_unicode(),
+    );
+    if !collision_opts.active() {
+        return Ok(Vec::new());
+    }
+    if dry_run || staged.has_sparse_directory_placeholders() {
+        drop(staged);
+        let on_disk = repo
+            .index()
+            .load(&crate::index::IndexLoadOptions::default())?;
+        return crate::status::worktree_case_collision_groups(repo, &on_disk);
+    }
+    crate::status::worktree_case_collision_groups(repo, &staged)
 }
 
 /// List every untracked file unless the index UNTR cache stores collapsed (normal-mode)
@@ -593,8 +638,16 @@ fn stage_inner(
     progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
     tracked_scan: bool,
+    case_collisions: CaseCollisionReport,
 ) -> Result<StageOutcome> {
     let mut scope = ProgressScope::new(progress, cancel);
+    let with_collisions = |mut outcome: StageOutcome, index: Index| -> Result<StageOutcome> {
+        if case_collisions == CaseCollisionReport::Report {
+            outcome.worktree_case_collisions =
+                worktree_case_collisions_after_staging(repo, index, opts.dry_run)?;
+        }
+        Ok(outcome)
+    };
     if opts.dry_run {
         let mut index = repo.load_index_preserving_sparse()?;
         if !opts.pathspecs.is_empty() {
@@ -607,7 +660,7 @@ fn stage_inner(
         if let Ok(cfg) = repo.config().snapshot() {
             repo.clear_present_skip_worktree(&mut index, cfg.as_ref());
         }
-        return stage_inner_on_index(
+        let outcome = stage_inner_on_index(
             repo,
             opts,
             &mut scope,
@@ -616,7 +669,8 @@ fn stage_inner(
             true,
             None,
             None,
-        );
+        )?;
+        return with_collisions(outcome, index);
     }
     let (mut lock, mut index) = repo.lock_and_load_index_preserving_sparse()?;
     if !opts.pathspecs.is_empty() {
@@ -629,7 +683,7 @@ fn stage_inner(
     if let Ok(cfg) = repo.config().snapshot() {
         repo.clear_present_skip_worktree(&mut index, cfg.as_ref());
     }
-    stage_inner_on_index(
+    let outcome = stage_inner_on_index(
         repo,
         opts,
         &mut scope,
@@ -638,7 +692,9 @@ fn stage_inner(
         true,
         Some(&mut lock),
         None,
-    )
+    )?;
+    drop(lock);
+    with_collisions(outcome, index)
 }
 
 /// Shared staging engine.
@@ -685,11 +741,17 @@ fn stage_inner_on_index(
         )
         .parallelism();
     let ignorecase = rules_config.ignore_case();
-    let icase_collisions =
-        ignorecase.then(|| IcaseCheckoutCollisionMap::from_index(work_tree, index, true));
+    let precompose_unicode = rules_config.precompose_unicode();
+    let collision_opts =
+        crate::path_icase::worktree_path_collision_options(ignorecase, precompose_unicode);
+    let icase_collisions = collision_opts
+        .active()
+        .then(|| IcaseCheckoutCollisionMap::from_index(work_tree, index, collision_opts));
     let mut icase_map = Stage0IcasePathMap::from_index(index, ignorecase);
     let icase_dir_map = Stage0IcaseDirSpellingMap::from_index(index, ignorecase);
-    let icase_volume_folds_case = ignorecase && worktree_filesystem_case_insensitive(work_tree);
+    let volume_folds_case =
+        collision_opts.active() && worktree_filesystem_case_insensitive(work_tree);
+    let icase_volume_folds_case = ignorecase && volume_folds_case;
 
     let staging_pathspecs = normalized_staging_pathspecs(&opts.pathspecs);
     let pathspec_ctx = repo.pathspec_match_context();
@@ -718,6 +780,10 @@ fn stage_inner_on_index(
             &mut rules_guard,
             staging_thresholds,
             restrict_to_paths.as_deref(),
+            icase_collisions.as_ref().map(|map| PrebuiltCollisionMap {
+                options: collision_opts,
+                map,
+            }),
             scope,
         )?;
         tracked_scan_summary = Some(summary);
@@ -848,6 +914,8 @@ fn stage_inner_on_index(
                 repo.write_index_with_lock(lock, index, false)?;
             }
         }
+        outcome.worktree_case_collisions =
+            case_collisions_after_staging(repo, index, icase_collisions.as_ref(), &outcome)?;
         return Ok(outcome);
     }
 
@@ -934,6 +1002,7 @@ fn stage_inner_on_index(
                 index,
                 dry_run,
                 parallelism.threads(),
+                volume_folds_case,
             )?);
         }
     }
@@ -1026,7 +1095,32 @@ fn stage_inner_on_index(
         }));
     }
 
+    outcome.worktree_case_collisions =
+        case_collisions_after_staging(repo, index, icase_collisions.as_ref(), &outcome)?;
     Ok(outcome)
+}
+
+/// Work-tree case-collision groups in `index` after staging.
+///
+/// `before` is the collision map built from the index before staging (`None` when collision
+/// handling is off). Removing paths or respelling one cannot create a group, so when it had no
+/// groups and staging added no paths the full check, which re-reads colliding files, is skipped.
+fn case_collisions_after_staging(
+    repo: &Repository,
+    index: &Index,
+    before: Option<&IcaseCheckoutCollisionMap>,
+    outcome: &StageOutcome,
+) -> Result<Vec<crate::status::CaseCollisionGroup>> {
+    let Some(before) = before else {
+        return Ok(Vec::new());
+    };
+    let added_paths = !outcome.added.is_empty()
+        || !outcome.intent_to_add.is_empty()
+        || !outcome.embedded_gitlinks.is_empty();
+    if before.collision_groups().member_groups().is_empty() && !added_paths {
+        return Ok(Vec::new());
+    }
+    crate::status::worktree_case_collision_groups(repo, index)
 }
 
 /// Stage worktree content for explicit pathspecs that match unmerged index entries.
@@ -1076,7 +1170,7 @@ fn stage_unmerged_paths_matching_pathspecs(
             .iter()
             .find(|e| e.path == *raw_path)
             .map(|e| e.mode)
-            .unwrap_or(MODE_REGULAR);
+            .unwrap_or(FileMode::REGULAR);
         if crate::rerere::worktree_metadata_needs_conflict_marker_inspection(&meta, idx_mode) {
             let wt_bytes = fs::read(&abs).map_err(Error::Io)?;
             if crate::rerere::worktree_bytes_have_unresolved_conflict_markers(
@@ -1103,7 +1197,7 @@ fn stage_unmerged_paths_matching_pathspecs(
             if index
                 .entries
                 .iter()
-                .any(|e| e.path == *raw_path && e.mode == MODE_GITLINK)
+                .any(|e| e.path == *raw_path && e.mode == FileMode::GITLINK)
             {
                 return Err(SubmoduleError::HeadUnreadable {
                     path: rel.to_string(),
@@ -1205,7 +1299,7 @@ fn collapsed_conflicts_with_markers(
 struct TrackedStagePlan {
     remove: bool,
     oid: ObjectId,
-    mode: u32,
+    mode: FileMode,
     gitlink: bool,
 }
 
@@ -1243,30 +1337,30 @@ fn merge_tracked_stage_plan(
                 TrackedStagePlan {
                     remove: true,
                     oid: ObjectId::zero(),
-                    mode: 0,
+                    mode: FileMode::ABSENT,
                     gitlink: false,
                 },
             );
         }
         DiffStatus::Modified | DiffStatus::TypeChanged | DiffStatus::Added => {
-            let mode = entry.new_mode.bits();
+            let mode = entry.new_mode;
             changes.insert(
                 path,
                 TrackedStagePlan {
                     remove: false,
                     oid: entry.new_oid,
                     mode,
-                    gitlink: mode == MODE_GITLINK,
+                    gitlink: mode == FileMode::GITLINK,
                 },
             );
         }
         DiffStatus::Unmerged if entry.new_mode != FileMode::ABSENT => {
-            let mode = entry.new_mode.bits();
+            let mode = entry.new_mode;
             changes.entry(path).or_insert(TrackedStagePlan {
                 remove: false,
                 oid: entry.new_oid,
                 mode,
-                gitlink: mode == MODE_GITLINK,
+                gitlink: mode == FileMode::GITLINK,
             });
         }
         _ => {}
@@ -1274,11 +1368,11 @@ fn merge_tracked_stage_plan(
 }
 
 fn mode_with_executable_hint(
-    base_mode: u32,
+    base_mode: FileMode,
     rel_path: &str,
     hint: StageExecutableHint,
     matches: &impl Fn(&str) -> bool,
-) -> u32 {
+) -> FileMode {
     if hint == StageExecutableHint::None || !matches(rel_path) {
         return base_mode;
     }
@@ -1343,6 +1437,10 @@ fn apply_tracked_stage_plan(
 }
 
 /// Refresh index path spellings when the work tree uses a different ASCII case (ignorecase FS).
+///
+/// `volume_folds_case` is whether the work tree volume folds ASCII case; when it does not,
+/// paths listed exactly in their parent directory are skipped without resolving them.
+#[allow(clippy::too_many_arguments)]
 fn stage_ignorecase_spelling_updates(
     work_tree: &Path,
     icase_map: &Stage0IcasePathMap,
@@ -1351,14 +1449,21 @@ fn stage_ignorecase_spelling_updates(
     index: &mut Index,
     dry_run: bool,
     threads: std::num::NonZeroUsize,
+    volume_folds_case: bool,
 ) -> Result<Vec<String>> {
-    let candidates: Vec<&str> = index
+    let mut candidates: Vec<&str> = index
         .entries
         .iter()
-        .filter(|e| e.stage() == 0 && e.mode != MODE_GITLINK && e.mode != MODE_TREE)
+        .filter(|e| e.stage() == 0 && e.mode != FileMode::GITLINK && e.mode != FileMode::TREE)
         .filter_map(|e| std::str::from_utf8(&e.path).ok())
         .filter(|path| matches(path) && !collision_groups.has_collision_sibling(path))
         .collect();
+    if !volume_folds_case {
+        candidates = paths_without_exact_dentry(work_tree, &candidates, threads)
+            .into_iter()
+            .map(|i| candidates[i])
+            .collect();
+    }
     let mut spellings = DentrySpellingCache::new(work_tree);
     spellings.prefetch_parent_dirs(candidates.iter().copied(), threads);
     let respelled: Vec<(Vec<u8>, String)> = candidates
@@ -1614,7 +1719,7 @@ fn stage_untracked_paths_parallel(
         outcome.added.push(path.clone());
         if index
             .get(storage_bytes(&path).as_ref(), 0)
-            .is_some_and(|e| e.mode == MODE_GITLINK)
+            .is_some_and(|e| e.mode == FileMode::GITLINK)
         {
             outcome.embedded_gitlinks.push(path);
         }
@@ -1706,7 +1811,7 @@ fn validate_worktree_paths_for_staging(rules: &WorktreeRules, paths: &[String]) 
         }
         validate_path(
             path.as_bytes(),
-            EntryMode::new(0o100644),
+            FileMode::REGULAR,
             protect,
             PathValidationKind::Worktree,
         )
@@ -2097,7 +2202,8 @@ fn stage_gitlink_at(
     head_oid: ObjectId,
     index: &mut Index,
 ) -> Result<()> {
-    let mut entry = entry_from_metadata(meta, &storage_bytes(rel_path), head_oid, MODE_GITLINK);
+    let mut entry =
+        entry_from_metadata(meta, &storage_bytes(rel_path), head_oid, FileMode::GITLINK);
     entry.size = 0;
     index.stage_file(entry);
     mark_fsmonitor_staged(index, rel_path);
@@ -2120,7 +2226,8 @@ mod tests {
     use crate::environment::RepositoryOptions;
 
     use super::*;
-    use crate::index::{entry_from_stat, IndexEntry, MODE_GITLINK, MODE_REGULAR};
+    use crate::index::{entry_from_stat, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::ObjectKind;
     use crate::progress::NullProgress;
     use std::fs;
@@ -2148,7 +2255,7 @@ mod tests {
         }
         fs::write(&abs, contents).unwrap();
         let oid = repo.odb().write(ObjectKind::Blob, contents).unwrap();
-        let entry = entry_from_stat(&abs, rel.as_bytes(), oid, MODE_REGULAR).unwrap();
+        let entry = entry_from_stat(&abs, rel.as_bytes(), oid, FileMode::REGULAR).unwrap();
         index.add_or_replace(entry);
     }
 
@@ -2205,7 +2312,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: MODE_REGULAR,
+                mode: FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size: 1,
@@ -2264,7 +2371,7 @@ mod tests {
                 (i / 400) % 10,
                 i % 50
             );
-            index.add_or_replace(conflict_index_entry(&path, 0, null, MODE_REGULAR));
+            index.add_or_replace(conflict_index_entry(&path, 0, null, FileMode::REGULAR));
         }
         index.sort();
 
@@ -2528,6 +2635,102 @@ mod tests {
         assert!(index.get(b"fresh.txt", 0).is_some());
         assert!(index.get(b"modify.txt", 0).is_some());
         assert!(index.get(b"remove.txt", 0).is_none());
+    }
+
+    fn enable_ignorecase(repo: &Repository, root: &Path) {
+        fs::write(
+            root.join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tignorecase = true\n",
+        )
+        .unwrap();
+        repo.reload_config().unwrap();
+    }
+
+    fn stage_with(repo: &Repository, mode: StageMode, dry_run: bool) -> StageOutcome {
+        let opts = StageOptions {
+            mode,
+            dry_run,
+            ..StageOptions::default()
+        };
+        stage(
+            repo,
+            &opts,
+            &mut NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn stage_outcome_reports_worktree_case_collisions_like_status() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let repo = init_repo(root);
+        let mut index = Index::new();
+        stage_file_in_index(&repo, &mut index, "File.txt", b"upper\n");
+        stage_file_in_index(&repo, &mut index, "file.txt", b"lower\n");
+        stage_file_in_index(&repo, &mut index, "other.txt", b"old\n");
+        write_index(&repo, &mut index);
+        enable_ignorecase(&repo, root);
+        // One dentry for both spellings, as on a case-insensitive volume.
+        fs::remove_file(root.join("file.txt")).unwrap();
+        fs::write(root.join("other.txt"), b"new\n").unwrap();
+
+        for (mode, dry_run) in [
+            (StageMode::Update, true),
+            (StageMode::All, true),
+            (StageMode::Update, false),
+        ] {
+            let outcome = stage_with(&repo, mode, dry_run);
+            let expected = repo
+                .status()
+                .worktree_case_collisions(&repo.load_index().unwrap())
+                .unwrap();
+            assert_eq!(
+                expected.iter().map(|g| g.paths.clone()).collect::<Vec<_>>(),
+                vec![vec!["File.txt".to_owned(), "file.txt".to_owned()]],
+                "{mode:?} dry_run={dry_run}"
+            );
+            assert_eq!(
+                outcome.worktree_case_collisions, expected,
+                "{mode:?} dry_run={dry_run}"
+            );
+        }
+    }
+
+    #[test]
+    fn stage_outcome_reports_case_collision_created_by_added_path() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let repo = init_repo(root);
+        let mut index = Index::new();
+        stage_file_in_index(&repo, &mut index, "Readme.md", b"tracked\n");
+        write_index(&repo, &mut index);
+        enable_ignorecase(&repo, root);
+        fs::write(root.join("README.md"), b"new spelling\n").unwrap();
+
+        let outcome = stage_with(&repo, StageMode::All, false);
+        let expected = repo
+            .status()
+            .worktree_case_collisions(&repo.load_index().unwrap())
+            .unwrap();
+        assert_eq!(outcome.worktree_case_collisions, expected);
+    }
+
+    #[test]
+    fn stage_outcome_has_no_case_collisions_without_ignorecase() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let repo = init_repo(root);
+        let mut index = Index::new();
+        stage_file_in_index(&repo, &mut index, "File.txt", b"upper\n");
+        stage_file_in_index(&repo, &mut index, "file.txt", b"lower\n");
+        write_index(&repo, &mut index);
+        fs::remove_file(root.join("file.txt")).unwrap();
+
+        let outcome = stage_with(&repo, StageMode::Update, false);
+        assert!(outcome.worktree_case_collisions.is_empty());
+        assert_eq!(outcome.removed, ["file.txt"]);
     }
 
     #[test]
@@ -2923,7 +3126,7 @@ mod tests {
         assert_eq!(cache_tree_node_valid(&index, "beta"), Some(false));
     }
 
-    fn conflict_index_entry(path: &str, stage: u8, oid: ObjectId, mode: u32) -> IndexEntry {
+    fn conflict_index_entry(path: &str, stage: u8, oid: ObjectId, mode: FileMode) -> IndexEntry {
         let path_bytes = path.as_bytes().to_vec();
         IndexEntry {
             ctime_sec: 0,
@@ -2974,13 +3177,13 @@ mod tests {
         let theirs_oid = repo.odb().write(ObjectKind::Blob, theirs).unwrap();
         index
             .entries
-            .push(conflict_index_entry(path, 1, base_oid, MODE_REGULAR));
+            .push(conflict_index_entry(path, 1, base_oid, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry(path, 2, ours_oid, MODE_REGULAR));
+            .push(conflict_index_entry(path, 2, ours_oid, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry(path, 3, theirs_oid, MODE_REGULAR));
+            .push(conflict_index_entry(path, 3, theirs_oid, FileMode::REGULAR));
     }
 
     #[test]
@@ -3160,10 +3363,10 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("f", 1, base, MODE_REGULAR));
+            .push(conflict_index_entry("f", 1, base, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f", 3, theirs, MODE_REGULAR));
+            .push(conflict_index_entry("f", 3, theirs, FileMode::REGULAR));
         write_index(&repo, &mut index);
         fs::write(
             root.join("f"),
@@ -3217,7 +3420,7 @@ mod tests {
         );
         index
             .entries
-            .push(conflict_index_entry("c.txt", 0, c_oid, MODE_REGULAR));
+            .push(conflict_index_entry("c.txt", 0, c_oid, FileMode::REGULAR));
         write_index(&repo, &mut index);
         fs::write(root.join("a.txt"), b"1\n2\n3\nok\n").unwrap();
         fs::write(
@@ -3266,10 +3469,10 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("f", 1, base, MODE_REGULAR));
+            .push(conflict_index_entry("f", 1, base, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f", 3, theirs, MODE_REGULAR));
+            .push(conflict_index_entry("f", 3, theirs, FileMode::REGULAR));
         write_index(&repo, &mut index);
 
         fs::write(root.join("f"), b"base\nfeat\n").unwrap();
@@ -3303,13 +3506,13 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("f.txt", 1, base, MODE_REGULAR));
+            .push(conflict_index_entry("f.txt", 1, base, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f.txt", 2, ours, MODE_REGULAR));
+            .push(conflict_index_entry("f.txt", 2, ours, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f.txt", 3, theirs, MODE_REGULAR));
+            .push(conflict_index_entry("f.txt", 3, theirs, FileMode::REGULAR));
         write_index(&repo, &mut index);
 
         fs::write(root.join("f.txt"), b"resolved\n").unwrap();
@@ -3541,7 +3744,7 @@ mod tests {
 
         let index = repo.load_index().unwrap();
         let entry = index.get(b"inner", 0).expect("gitlink at inner");
-        assert_eq!(entry.mode, MODE_GITLINK);
+        assert_eq!(entry.mode, FileMode::GITLINK);
         assert_eq!(entry.oid, head);
         assert!(index.get(b"inner/i", 0).is_none());
     }
@@ -3636,7 +3839,7 @@ mod tests {
         .unwrap()
     }
 
-    fn stage0_entries(repo: &Repository) -> Vec<(Vec<u8>, u32, ObjectId)> {
+    fn stage0_entries(repo: &Repository) -> Vec<(Vec<u8>, FileMode, ObjectId)> {
         repo.load_index()
             .unwrap()
             .entries
@@ -3723,7 +3926,7 @@ mod tests {
 
         let index = repo.load_index().unwrap();
         let gitlink = index.get(b"top/inner", 0).expect("gitlink at top/inner");
-        assert_eq!(gitlink.mode, MODE_GITLINK);
+        assert_eq!(gitlink.mode, FileMode::GITLINK);
         assert_eq!(gitlink.oid, head);
         assert!(index.get(b"top/a/keep.txt", 0).is_some());
         assert!(index.get(b"top/a/build/out.bin", 0).is_none());
@@ -3743,7 +3946,7 @@ mod tests {
         set_branch_head(&sub_repo, old_head);
 
         let mut index = Index::new();
-        let mut gitlink = conflict_index_entry("sub", 0, old_head, MODE_GITLINK);
+        let mut gitlink = conflict_index_entry("sub", 0, old_head, FileMode::GITLINK);
         gitlink.size = 0;
         index.push_entry_unsorted(gitlink);
         write_index(&repo, &mut index);
@@ -3765,7 +3968,7 @@ mod tests {
 
         let index = repo.load_index().unwrap();
         let entry = index.get(b"sub", 0).unwrap();
-        assert_eq!(entry.mode, MODE_GITLINK);
+        assert_eq!(entry.mode, FileMode::GITLINK);
         assert_eq!(entry.oid, new_head);
     }
 
@@ -3785,13 +3988,16 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("sub", 1, base_oid, MODE_GITLINK));
+            .push(conflict_index_entry("sub", 1, base_oid, FileMode::GITLINK));
         index
             .entries
-            .push(conflict_index_entry("sub", 2, ours_oid, MODE_GITLINK));
-        index
-            .entries
-            .push(conflict_index_entry("sub", 3, theirs_oid, MODE_GITLINK));
+            .push(conflict_index_entry("sub", 2, ours_oid, FileMode::GITLINK));
+        index.entries.push(conflict_index_entry(
+            "sub",
+            3,
+            theirs_oid,
+            FileMode::GITLINK,
+        ));
         write_index(&repo, &mut index);
         let index_path = repo.git_dir().join("index");
         let index_before = fs::read(&index_path).unwrap();
@@ -3832,13 +4038,16 @@ mod tests {
             let mut index = Index::new();
             index
                 .entries
-                .push(conflict_index_entry("sub", 1, base_oid, MODE_GITLINK));
+                .push(conflict_index_entry("sub", 1, base_oid, FileMode::GITLINK));
             index
                 .entries
-                .push(conflict_index_entry("sub", 2, ours_oid, MODE_GITLINK));
-            index
-                .entries
-                .push(conflict_index_entry("sub", 3, theirs_oid, MODE_GITLINK));
+                .push(conflict_index_entry("sub", 2, ours_oid, FileMode::GITLINK));
+            index.entries.push(conflict_index_entry(
+                "sub",
+                3,
+                theirs_oid,
+                FileMode::GITLINK,
+            ));
             write_index(&repo, &mut index);
             let outcome = stage(
                 &repo,
@@ -3857,7 +4066,7 @@ mod tests {
                 "pathspec {spec:?} should collapse unmerged gitlink stages"
             );
             let entry = index.get(b"sub", 0).expect("stage-0 gitlink");
-            assert_eq!(entry.mode, MODE_GITLINK);
+            assert_eq!(entry.mode, FileMode::GITLINK);
             assert_eq!(entry.oid, theirs_oid);
             assert_ne!(entry.oid, empty_blob_oid());
         }
@@ -3935,22 +4144,31 @@ mod tests {
             )
             .unwrap();
         let mut index = Index::new();
-        index
-            .entries
-            .push(conflict_index_entry("sub", 1, gitlink_oid, MODE_GITLINK));
-        index
-            .entries
-            .push(conflict_index_entry("sub", 2, gitlink_oid, MODE_GITLINK));
-        index
-            .entries
-            .push(conflict_index_entry("sub", 3, gitlink_oid, MODE_GITLINK));
+        index.entries.push(conflict_index_entry(
+            "sub",
+            1,
+            gitlink_oid,
+            FileMode::GITLINK,
+        ));
+        index.entries.push(conflict_index_entry(
+            "sub",
+            2,
+            gitlink_oid,
+            FileMode::GITLINK,
+        ));
+        index.entries.push(conflict_index_entry(
+            "sub",
+            3,
+            gitlink_oid,
+            FileMode::GITLINK,
+        ));
         write_index(&repo, &mut index);
         fs::write(root.join("sub"), b"plain file\n").unwrap();
 
         stage_with_pathspecs(&repo, &["sub"]);
         let index = repo.load_index().unwrap();
         let entry = index.get(b"sub", 0).expect("resolved stage 0");
-        assert_eq!(entry.mode, MODE_REGULAR);
+        assert_eq!(entry.mode, FileMode::REGULAR);
         assert_ne!(entry.oid, empty_blob_oid());
     }
 
@@ -4066,10 +4284,10 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("f", 1, base, MODE_REGULAR));
+            .push(conflict_index_entry("f", 1, base, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f", 3, theirs, MODE_REGULAR));
+            .push(conflict_index_entry("f", 3, theirs, FileMode::REGULAR));
         write_index(&repo, &mut index);
         fs::write(root.join("f"), b"base\nfeat\n").unwrap();
 
@@ -4126,10 +4344,10 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("f", 1, base, MODE_REGULAR));
+            .push(conflict_index_entry("f", 1, base, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f", 3, theirs, MODE_REGULAR));
+            .push(conflict_index_entry("f", 3, theirs, FileMode::REGULAR));
         write_index(&repo, &mut index);
         let _ = fs::remove_file(root.join("f"));
 
@@ -4183,10 +4401,10 @@ mod tests {
         let mut index2 = Index::new();
         index2
             .entries
-            .push(conflict_index_entry("f", 1, base, MODE_REGULAR));
+            .push(conflict_index_entry("f", 1, base, FileMode::REGULAR));
         index2
             .entries
-            .push(conflict_index_entry("f", 3, theirs, MODE_REGULAR));
+            .push(conflict_index_entry("f", 3, theirs, FileMode::REGULAR));
         write_index(&repo2, &mut index2);
         let _ = fs::remove_file(root2.join("f"));
         grit_test_support::git(root2, &["add", "-u"]);
@@ -4589,7 +4807,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,
@@ -4618,7 +4836,9 @@ mod tests {
             removed: Vec::new(),
             intent_to_add: Vec::new(),
             embedded_gitlinks: Vec::new(),
+            worktree_case_collisions: Vec::new(),
             stat_refreshed: false,
+            ..StageOutcome::default()
         };
         sort_outcome_paths_in_index_order(&mut outcome, &index);
         assert_eq!(
@@ -4647,7 +4867,9 @@ mod tests {
             removed: Vec::new(),
             intent_to_add: Vec::new(),
             embedded_gitlinks: Vec::new(),
+            worktree_case_collisions: Vec::new(),
             stat_refreshed: false,
+            ..StageOutcome::default()
         };
 
         let start = std::time::Instant::now();

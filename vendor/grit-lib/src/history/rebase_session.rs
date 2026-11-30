@@ -40,8 +40,8 @@ use super::rebase::{
 };
 use super::types::RefScope;
 use super::types::{
-    AppliedRewrite, ApplyOptions, CommitEdit, HistoryEdits, PlannedRefUpdate, RewriteOptions,
-    RewritePlan, RewrittenCommit,
+    AppliedRewrite, ApplyOptions, CommitEdit, CommitRewrite, HistoryEdits, PlannedRefUpdate,
+    RewriteOptions, RewritePlan, RewrittenCommit,
 };
 use super::{commit_tree, load_commit};
 use crate::operation::Conflict;
@@ -50,6 +50,7 @@ use crate::operation::Conflict;
 /// [`History::continue_rebase`](super::History::continue_rebase) and
 /// [`History::skip_rebase`](super::History::skip_rebase).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StartRebaseOptions {
     /// Upstream, optional onto, and branch tip to rebase.
     pub request: RebaseRequest,
@@ -64,9 +65,57 @@ pub struct StartRebaseOptions {
     pub exec: Option<super::ExecSpec>,
 }
 
+impl StartRebaseOptions {
+    /// Creates a [`StartRebaseOptions`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `request`: upstream, optional onto, and branch tip to rebase.
+    /// - `rebase`: replay and cherry-detection options, and whether starting the rebase runs `pre-rebase` ([`RebaseOntoOptions::pre_rebase`]; continuing or skipping never runs it).
+    /// - `apply`: reflog identity and message used when the rebase finishes and its plan is applied.
+    #[must_use]
+    pub fn new(request: RebaseRequest, rebase: RebaseOntoOptions, apply: ApplyOptions) -> Self {
+        Self {
+            request,
+            rebase,
+            apply,
+            exec: None,
+        }
+    }
+
+    /// Sets [`request`](Self::request).
+    #[must_use]
+    pub fn with_request(mut self, request: RebaseRequest) -> Self {
+        self.request = request;
+        self
+    }
+
+    /// Sets [`rebase`](Self::rebase).
+    #[must_use]
+    pub fn with_rebase(mut self, rebase: RebaseOntoOptions) -> Self {
+        self.rebase = rebase;
+        self
+    }
+
+    /// Sets [`apply`](Self::apply).
+    #[must_use]
+    pub fn with_apply(mut self, apply: ApplyOptions) -> Self {
+        self.apply = apply;
+        self
+    }
+
+    /// Sets [`exec`](Self::exec).
+    #[must_use]
+    pub fn with_exec(mut self, exec: Option<super::ExecSpec>) -> Self {
+        self.exec = exec;
+        self
+    }
+}
+
 /// Snapshot when a resumable rebase stops on conflicts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RebaseStop {
     /// Original commit that could not be replayed cleanly.
     pub commit: ObjectId,
@@ -84,8 +133,10 @@ pub struct RebaseStop {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum RebaseOutcome {
     /// Every commit was replayed and ref updates were applied.
+    #[non_exhaustive]
     Done {
         /// Ref movements performed on completion.
         applied: AppliedRewrite,
@@ -104,6 +155,7 @@ pub enum RebaseOutcome {
     /// `--exec` commands ran at every replayed commit (from
     /// [`History::start_rebase`](super::History::start_rebase) with
     /// [`StartRebaseOptions::exec`], or a resumed exec stop) and the atomic plan was applied.
+    #[non_exhaustive]
     ExecDone {
         /// Ref movements performed on completion.
         applied: AppliedRewrite,
@@ -121,6 +173,7 @@ pub enum RebaseOutcome {
 /// Result of [`History::abort_rebase`](super::History::abort_rebase).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RebaseAbort {
     /// Branches that something else moved while the rebase was stopped and that the abort
     /// reset to their pre-rebase tip: `old` is the tip that was overwritten (still reachable
@@ -676,12 +729,12 @@ pub(crate) fn continue_rebase(
     let mut edits = state.edits.clone();
     edits.insert(
         current,
-        CommitEdit::Rewrite {
+        CommitEdit::Rewrite(CommitRewrite {
             tree: Some(new_tree),
             message: None,
             author: None,
             parents: Some(parents),
-        },
+        }),
     );
     edits.retain(|commit, _| resume_order.contains(commit));
 
@@ -971,12 +1024,12 @@ fn edits_to_persist(edits: &HistoryEdits) -> Vec<PersistedEdit> {
             CommitEdit::Drop => PersistedEdit::Drop {
                 commit: oid_hex(commit),
             },
-            CommitEdit::Rewrite {
+            CommitEdit::Rewrite(CommitRewrite {
                 tree,
                 message,
                 author,
                 parents: _,
-            } => PersistedEdit::Rewrite {
+            }) => PersistedEdit::Rewrite {
                 commit: oid_hex(commit),
                 tree: tree.as_ref().map(oid_hex),
                 message: message.clone(),
@@ -1027,12 +1080,12 @@ fn edits_from_persist(rows: &[PersistedEdit]) -> crate::error::Result<HistoryEdi
             } => {
                 edits.insert(
                     parse_oid(commit)?,
-                    CommitEdit::Rewrite {
+                    CommitEdit::Rewrite(CommitRewrite {
                         tree: tree.as_deref().map(parse_oid).transpose()?,
                         message: message.clone(),
                         author: author.clone(),
                         parents: None,
-                    },
+                    }),
                 );
             }
         }
@@ -1749,7 +1802,7 @@ mod tests {
         author_script, edits_from_persist, edits_to_persist, parse_oid, PersistedEdit,
         RebaseSessionError,
     };
-    use crate::history::types::{CommitEdit, HistoryEdits};
+    use crate::history::types::{CommitEdit, CommitRewrite, HistoryEdits};
     use crate::history::HistoryError;
     use crate::objects::ObjectId;
 

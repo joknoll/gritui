@@ -176,8 +176,8 @@ pub fn parse_trailer_command_line_arg(raw: &str) -> Result<(String, String), Tra
 /// Git's stored `<epoch> <±HHMM>` form.
 ///
 /// Canonical raw timestamps pass through unchanged. Other strings are parsed with the
-/// same rules as Git's `parse_date` (invalid zone tokens such as `garbage` become
-/// `+0000`, matching `git commit --date`).
+/// same rules as Git's `parse_date`: an invalid zone token such as `garbage` is ignored and
+/// the process's local time zone supplies the offset, matching `git commit --date`.
 ///
 /// # Errors
 ///
@@ -245,21 +245,35 @@ pub(crate) fn assemble_identity(
 
 /// Commit encoding helpers for non-UTF-8 commit messages.
 pub mod encoding {
-    pub use crate::commit_encoding::*;
+
+    pub use crate::commit_encoding::{
+        finalize_stored_commit_message, identity_raw_for_serialized_commit, resolve,
+    };
 }
 
 /// Commit trailers and interpretation helpers.
 pub mod trailers {
-    pub use crate::commit_trailers::*;
+
+    pub use crate::commit_trailers::{
+        append_signoff_trailer, append_signoff_trailer_with_dedup, finalize_cherry_pick_message,
+        finalize_cherry_pick_message_with_options, format_signoff_line, CherryPickMessageOptions,
+    };
     /// Parse and apply trailer commands.
     pub mod interpret {
-        pub use crate::interpret_trailers::*;
+        pub use crate::interpret_trailers::{
+            complete_line, process_trailers, trailer_if_exists_from_str,
+            trailer_if_missing_from_str, trailer_where_from_str, NewTrailerArg,
+            ProcessTrailerOptions, TrailerIfExists, TrailerIfMissing, TrailerWhere,
+        };
     }
 }
 
 /// OpenPGP / SSH signature verification.
 pub mod signing {
-    pub use crate::signing::*;
+    pub(crate) use crate::signing::extra_headers_without_commit_signatures;
+    pub use crate::signing::GpgFormat;
+    pub use crate::signing::SignatureCheck;
+    pub use crate::signing::{should_sign_tag, verify_commit, verify_tag, GpgConfig, TrustLevel};
 }
 
 #[cfg(test)]
@@ -325,15 +339,26 @@ mod tests {
         assert_eq!(v, "value");
     }
 
+    /// `<epoch> ±HHMM` using the machine's local zone at `epoch`, which is what Git (and
+    /// grit) fall back to when a date override carries no usable zone.
+    fn epoch_with_local_offset(epoch: u64) -> String {
+        let hhmm = crate::git_date::tm::local_tzoffset(epoch);
+        let sign = if hhmm < 0 { '-' } else { '+' };
+        format!("{epoch} {sign}{:04}", hhmm.unsigned_abs())
+    }
+
     #[test]
     fn normalize_commit_date_override_rejects_invalid_tz_suffix() {
+        // An unparsable zone token is ignored and the local zone applies, as with
+        // `GIT_AUTHOR_DATE="946684800 garbage" git var GIT_AUTHOR_IDENT`.
+        let expected = epoch_with_local_offset(946_684_800);
         assert_eq!(
             normalize_commit_date_override("946684800 garbage").unwrap(),
-            "946684800 +0000"
+            expected
         );
         assert_eq!(
             normalize_commit_date_override("@946684800 garbage").unwrap(),
-            "946684800 +0000"
+            expected
         );
         assert_eq!(
             normalize_commit_date_override("946684800 +0000").unwrap(),
@@ -354,7 +379,13 @@ mod tests {
             Some("946684800 garbage"),
             now,
         );
-        assert_eq!(line, "A U Thor <author@example.com> 946684800 +0000");
+        assert_eq!(
+            line,
+            format!(
+                "A U Thor <author@example.com> {}",
+                epoch_with_local_offset(946_684_800)
+            )
+        );
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub use crate::remote::DEFAULT_REMOTE;
 
 /// How non-fast-forward updates are allowed during a push.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ForceMode {
     /// Reject non-fast-forward updates (default).
     #[default]
@@ -45,6 +46,7 @@ pub enum ForceMode {
 
 /// What a force-with-lease push compares the remote ref against.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LeaseExpectation {
     /// Use the local remote-tracking ref mapped from the push destination.
     Tracking,
@@ -54,6 +56,7 @@ pub enum LeaseExpectation {
 
 /// What the caller wants to push (remote override, refspecs, tags, deletions).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PushRequest {
     /// Explicit remote name from `--remote` or the first positional argument.
     pub remote: Option<String>,
@@ -75,6 +78,9 @@ pub struct PushRequest {
     pub follow_tags: bool,
     /// After a successful branch push, write `branch.<name>.remote` / `.merge` (`-u`).
     pub set_upstream: bool,
+    /// With a tracking [`ForceMode::Lease`], require the remote-tracking tip to appear in the
+    /// pushed branch's reflog (Git's `--force-if-includes`).
+    pub force_if_includes: bool,
     /// Push every local branch (`refs/heads/*:refs/heads/*`), including names the remote
     /// does not advertise yet (unlike `push.default = matching` or a `:` refspec).
     pub all: bool,
@@ -87,8 +93,95 @@ pub struct PushRequest {
     pub prune: bool,
 }
 
+impl PushRequest {
+    /// Sets [`remote`](Self::remote).
+    #[must_use]
+    pub fn with_remote(mut self, remote: Option<String>) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    /// Sets [`refspecs`](Self::refspecs).
+    #[must_use]
+    pub fn with_refspecs(mut self, refspecs: Vec<String>) -> Self {
+        self.refspecs = refspecs;
+        self
+    }
+
+    /// Sets [`tags`](Self::tags).
+    #[must_use]
+    pub const fn with_tags(mut self, tags: bool) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Sets [`delete_refs`](Self::delete_refs).
+    #[must_use]
+    pub const fn with_delete_refs(mut self, delete_refs: bool) -> Self {
+        self.delete_refs = delete_refs;
+        self
+    }
+
+    /// Sets [`delete`](Self::delete).
+    #[must_use]
+    pub fn with_delete(mut self, delete: Vec<String>) -> Self {
+        self.delete = delete;
+        self
+    }
+
+    /// Sets [`force`](Self::force).
+    #[must_use]
+    pub fn with_force(mut self, force: ForceMode) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Sets [`follow_tags`](Self::follow_tags).
+    #[must_use]
+    pub const fn with_follow_tags(mut self, follow_tags: bool) -> Self {
+        self.follow_tags = follow_tags;
+        self
+    }
+
+    /// Sets [`set_upstream`](Self::set_upstream).
+    #[must_use]
+    pub const fn with_set_upstream(mut self, set_upstream: bool) -> Self {
+        self.set_upstream = set_upstream;
+        self
+    }
+
+    /// Sets [`all`](Self::all).
+    #[must_use]
+    pub const fn with_all(mut self, all: bool) -> Self {
+        self.all = all;
+        self
+    }
+
+    /// Sets [`mirror`](Self::mirror).
+    #[must_use]
+    pub const fn with_mirror(mut self, mirror: bool) -> Self {
+        self.mirror = mirror;
+        self
+    }
+
+    /// Sets [`prune`](Self::prune).
+    #[must_use]
+    pub const fn with_prune(mut self, prune: bool) -> Self {
+        self.prune = prune;
+        self
+    }
+
+    /// Sets [`force_if_includes`](Self::force_if_includes).
+    #[must_use]
+    pub const fn with_force_if_includes(mut self, force_if_includes: bool) -> Self {
+        self.force_if_includes = force_if_includes;
+        self
+    }
+}
+
 /// A fully resolved push target.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ResolvedPush {
     /// Remote name to push to.
     pub remote: String,
@@ -102,6 +195,7 @@ pub struct ResolvedPush {
 
 /// JSON / CLI classification of what was pushed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PushPlanKind {
     /// Default push of the current branch (or a single mapped branch).
     Branch,
@@ -115,6 +209,7 @@ pub enum PushPlanKind {
 
 /// Extra inputs needed to DWIM delete targets and short push destinations.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct PushPlanContext {
     /// Advertised ref names on the remote (for delete mapping and dst guessing).
     pub remote_ref_names: HashSet<String>,
@@ -297,7 +392,13 @@ pub(crate) fn resolve_push(
         }
     }
 
-    apply_force_mode(repo, &resolved.remote, &mut resolved.specs, &force_mode)?;
+    apply_force_mode(
+        repo,
+        &resolved.remote,
+        &mut resolved.specs,
+        &force_mode,
+        request.force_if_includes,
+    )?;
     Ok(resolved)
 }
 
@@ -609,6 +710,15 @@ pub fn push_follow_tags_config(config: &ConfigSet) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `push.useForceIfIncludes` is enabled in config (default false).
+#[must_use]
+pub fn push_use_force_if_includes_config(config: &ConfigSet) -> bool {
+    config
+        .value("push.useForceIfIncludes")
+        .and_then(|v| parse_git_config_maybe_bool(&v))
+        .unwrap_or(false)
+}
+
 /// Append annotated tag refspecs reachable from the updates in `specs`.
 ///
 /// Matches `git push --follow-tags`: lightweight tags are skipped, tags already on the remote
@@ -741,7 +851,13 @@ fn resolve_delete_push(
         branch_label,
         kind: PushPlanKind::Delete,
     };
-    apply_force_mode(repo, &resolved.remote, &mut resolved.specs, &request.force)?;
+    apply_force_mode(
+        repo,
+        &resolved.remote,
+        &mut resolved.specs,
+        &request.force,
+        request.force_if_includes,
+    )?;
     Ok(resolved)
 }
 
@@ -766,7 +882,13 @@ fn resolve_tags_push(
         branch_label: None,
         kind: PushPlanKind::Tags,
     };
-    apply_force_mode(repo, &resolved.remote, &mut resolved.specs, &request.force)?;
+    apply_force_mode(
+        repo,
+        &resolved.remote,
+        &mut resolved.specs,
+        &request.force,
+        request.force_if_includes,
+    )?;
     Ok(resolved)
 }
 
@@ -924,11 +1046,28 @@ pub(crate) fn configured_remote_for_push(
 
 /// Remote and refspec strings after classifying `grit push [<remote>] [<refspec>...]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PushInvocation {
     /// Remote name, URL or path; `None` selects the remote with [`configured_remote_for_push`].
     pub remote: Option<String>,
     /// Refspec strings for [`PushRequest::refspecs`].
     pub refspecs: Vec<String>,
+}
+
+impl PushInvocation {
+    /// Sets [`remote`](Self::remote).
+    #[must_use]
+    pub fn with_remote(mut self, remote: Option<String>) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    /// Sets [`refspecs`](Self::refspecs).
+    #[must_use]
+    pub fn with_refspecs(mut self, refspecs: Vec<String>) -> Self {
+        self.refspecs = refspecs;
+        self
+    }
 }
 
 /// Classify push positionals into a remote and refspecs.
@@ -1039,6 +1178,27 @@ impl PushPlanContext {
         }
         ctx.remote_tips = Some(tips);
         ctx
+    }
+
+    /// Sets [`remote_ref_names`](Self::remote_ref_names).
+    #[must_use]
+    pub fn with_remote_ref_names(mut self, remote_ref_names: HashSet<String>) -> Self {
+        self.remote_ref_names = remote_ref_names;
+        self
+    }
+
+    /// Sets [`remote_branch_tips`](Self::remote_branch_tips).
+    #[must_use]
+    pub fn with_remote_branch_tips(mut self, remote_branch_tips: HashSet<ObjectId>) -> Self {
+        self.remote_branch_tips = remote_branch_tips;
+        self
+    }
+
+    /// Sets [`remote_tips`](Self::remote_tips).
+    #[must_use]
+    pub fn with_remote_tips(mut self, remote_tips: Option<Vec<ObjectId>>) -> Self {
+        self.remote_tips = remote_tips;
+        self
     }
 }
 
@@ -1543,6 +1703,7 @@ fn apply_force_mode(
     remote: &str,
     specs: &mut [PushRefSpec],
     mode: &ForceMode,
+    force_if_includes: bool,
 ) -> PlanResult<()> {
     match mode {
         ForceMode::None => {}
@@ -1556,6 +1717,7 @@ fn apply_force_mode(
         ForceMode::Lease(LeaseExpectation::Tracking) => {
             for spec in specs.iter_mut() {
                 apply_tracking_lease(repo, remote, spec);
+                maybe_enable_force_includes(spec, force_if_includes);
             }
         }
         ForceMode::Lease(LeaseExpectation::Value(expected)) => {
@@ -1575,14 +1737,22 @@ fn apply_force_mode(
 /// Let `spec` replace the remote ref when it still holds what this clone's
 /// remote-tracking ref for it says (`--force-with-lease` for one ref), or
 /// is absent when there is none.
+fn maybe_enable_force_includes(spec: &mut PushRefSpec, force_if_includes: bool) {
+    if force_if_includes && !spec.delete && spec.expected_old.is_some() {
+        spec.check_if_includes = true;
+    }
+}
+
 pub(crate) fn apply_tracking_lease(repo: &Repository, remote: &str, spec: &mut PushRefSpec) {
     spec.force = true;
     spec.expected_old = None;
     spec.expect_absent = false;
+    spec.includes_tracking_ref = None;
     let Ok(config) = repo.config().snapshot() else {
         return;
     };
     if let Some(tracking) = remote_tracking_ref_for_remote_ref(config.as_ref(), remote, &spec.dst) {
+        spec.includes_tracking_ref = Some(tracking.clone());
         match refs::resolve_ref(repo.git_dir(), &tracking) {
             Ok(oid) => spec.expected_old = Some(oid),
             Err(_) => spec.expect_absent = true,
@@ -1957,6 +2127,53 @@ mod tests {
     }
 
     #[test]
+    fn force_if_includes_sets_check_on_tracking_lease() {
+        let (_tmp, repo) = init_repo();
+        let git_dir = repo.git_dir();
+        std::fs::write(
+            git_dir.join("config"),
+            r#"[remote "origin"]
+	url = /tmp/o.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+"#,
+        )
+        .expect("config");
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        let oid = ObjectId::from_hex("a".repeat(40).as_str()).expect("oid");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).expect("heads dir");
+        std::fs::write(
+            git_dir.join("refs/heads/main"),
+            format!("{}\n", oid.to_hex()),
+        )
+        .expect("main");
+        std::fs::create_dir_all(git_dir.join("refs/remotes/origin")).expect("rt dir");
+        std::fs::write(
+            git_dir.join("refs/remotes/origin/main"),
+            format!("{}\n", oid.to_hex()),
+        )
+        .expect("tracking");
+        let ctx = PushPlanContext::default();
+        let resolved = resolve_push(
+            &repo,
+            &PushRequest {
+                force: ForceMode::Lease(LeaseExpectation::Tracking),
+                force_if_includes: true,
+                ..Default::default()
+            },
+            &ctx,
+        )
+        .expect("resolve");
+        assert!(resolved.specs[0].check_if_includes);
+        assert_eq!(
+            resolved.specs[0].includes_tracking_ref.as_deref(),
+            Some("refs/remotes/origin/main")
+        );
+    }
+
+    #[test]
     fn negative_push_refspec_filters_planned_spec() {
         let item = parse_push_refspec("^refs/heads/private").expect("parse");
         let kept = push_spec(
@@ -2098,11 +2315,11 @@ mod tests {
         let config = config_from("[remote \"team/app\"]\n\turl = /srv/app.git\n");
         let expand = |args: &[&str]| {
             let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-            expand_repository_shorthand(&config, &args, "https://grithub.dev/")
+            expand_repository_shorthand(&config, &args, "https://code.gitbutler.com/")
         };
         assert_eq!(
             expand(&["me/proj", "main"]).as_deref(),
-            Some("https://grithub.dev/me/proj.git")
+            Some("https://code.gitbutler.com/me/proj.git")
         );
         // A lone positional is a refspec, not a repository.
         assert_eq!(expand(&["topic/x"]), None);

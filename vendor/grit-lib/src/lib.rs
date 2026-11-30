@@ -63,7 +63,7 @@
 //!
 //! # API stability
 //!
-//! This documentation is for **grit-lib** 0.5 (major.minor tracks the published crate).
+//! This documentation is for **grit-lib** 0.6 (major.minor tracks the published crate).
 //!
 //! Conventions, semver policy, and a checklist for new public items are in
 //! [`API.md`](https://github.com/gitbutlerapp/grit/blob/main/grit-lib/API.md).
@@ -115,14 +115,15 @@
 //! | Feature | Default | Description |
 //! | ------- | ------- | ----------- |
 //! | *(none)* | — | Core library: ODB, refs, index, diff, merge, local transport |
-//! | `http-ureq` | disabled | [`ureq`](https://docs.rs/ureq) HTTP client for smart-HTTP fetch/push (rustls) |
+//! | `http-ureq` | disabled | [`ureq`](https://docs.rs/ureq) HTTP client for smart-HTTP fetch/push (rustls + OS trust roots) |
 //! | `http-ureq-native-tls` | disabled | Platform TLS for `http-ureq` (Secure Transport on macOS); use instead of rustls on Apple targets |
 //! | `test-support` | disabled | Unstable test_support module for workspace tests and internal tooling only (outside semver) |
+//! | `unstable-hosting` | disabled | **Unstable, outside semver.** Clients and server engine for grit hosting services: `remote::snapshot_checkout`, `remote::grit_server_{auth,share,space,sync}`, `remote::github_auth` and `Repository::snapshot_checkouts`. May change in any release, including patch releases; pin an exact version if you enable it |
 //!
 //! Enable HTTP in `Cargo.toml`:
 //!
 //! ```toml
-//! grit-lib = { version = "0.5", features = ["http-ureq"] }
+//! grit-lib = { version = "0.6", features = ["http-ureq"] }
 //! ```
 //!
 //! # Errors and progress
@@ -140,42 +141,6 @@
 // Flat implementation modules are `pub(crate)`; use canonical domain paths. ---
 pub mod porcelain;
 pub mod progress;
-
-/// The types most callers need, re-exported for `use grit_lib::prelude::*;`.
-///
-/// Library guide: [embedding](https://grit-scm.com/docs/library/embedding)
-///
-/// ```rust
-/// use grit_lib::prelude::*;
-/// use grit_lib::refs::store::RefNameRef;
-/// use grit_lib::repo::InitOptions;
-///
-/// # fn main() -> Result<()> {
-/// let dir = tempfile::tempdir()?;
-/// let (repo, _) = Repository::init(dir.path(), &InitOptions::default())?;
-/// let _cfg = repo.config().snapshot()?;
-/// assert!(repo.ref_store().read_raw(RefNameRef::from_trusted("HEAD"))?.is_some());
-/// # Ok(())
-/// # }
-/// ```
-pub mod prelude {
-    pub use crate::command_runner::{CommandRunner, RecordingRunner, SystemCommandRunner};
-    pub use crate::config::ConfigSet;
-    pub use crate::diagnostics::{
-        CollectingDiagnostics, DiagnosticSink, NullDiagnostics, Trace, Warning,
-    };
-    pub use crate::environment::{Environment, RepositoryOptions};
-    pub use crate::error::{Error, MidxError, RepositoryError, Result};
-    pub use crate::index::Index;
-    pub use crate::objects::odb::Odb;
-    pub use crate::objects::{Object, ObjectId, ObjectInfo, ObjectKind};
-    pub use crate::ownership_check::{
-        OwnershipCheck, OwnershipContext, OwnershipError, OwnershipStatus, SystemOwnershipCheck,
-    };
-    pub use crate::repo::{
-        resolve_initial_branch, DiscoveryInfo, InitOptions, InitOutcome, Repository,
-    };
-}
 
 pub mod revwalk;
 pub mod stash;
@@ -220,10 +185,15 @@ pub mod error;
 mod ewah_bitmap;
 pub(crate) mod git_dir;
 pub mod gitbutler;
+#[cfg(feature = "unstable-hosting")]
 pub(crate) mod github_auth;
+#[cfg(feature = "unstable-hosting")]
 pub(crate) mod grit_server_auth;
+#[cfg(feature = "unstable-hosting")]
 pub(crate) mod grit_server_share;
+#[cfg(feature = "unstable-hosting")]
 pub(crate) mod grit_server_space;
+#[cfg(feature = "unstable-hosting")]
 pub(crate) mod grit_server_sync;
 mod heap;
 pub(crate) mod line_interner;
@@ -232,6 +202,7 @@ mod oid_abbrev;
 pub(crate) mod oid_abbrev_cache;
 pub(crate) mod pack_roll_delta;
 pub(crate) mod partial_clone;
+pub(crate) mod serde_format;
 pub mod status;
 
 pub(crate) mod bitmap_walk;
@@ -368,6 +339,7 @@ pub(crate) mod shared_repo;
 pub(crate) mod sideband_lines;
 pub(crate) mod signing;
 pub(crate) mod sigpipe;
+#[cfg(feature = "unstable-hosting")]
 pub(crate) mod snapshot_checkout;
 pub(crate) mod sparse_checkout;
 pub(crate) mod split_index;
@@ -407,6 +379,42 @@ pub(crate) mod test_probe_hooks;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+/// The types most callers need, re-exported for `use grit_lib::prelude::*;`.
+///
+/// Library guide: [embedding](https://grit-scm.com/docs/library/embedding)
+///
+/// ```rust
+/// use grit_lib::prelude::*;
+/// use grit_lib::refs::store::RefNameRef;
+/// use grit_lib::repo::InitOptions;
+///
+/// # fn main() -> Result<()> {
+/// let dir = tempfile::tempdir()?;
+/// let (repo, _) = Repository::init(dir.path(), &InitOptions::default())?;
+/// let _cfg = repo.config().snapshot()?;
+/// assert!(repo.ref_store().read_raw(RefNameRef::HEAD)?.is_some());
+/// # Ok(())
+/// # }
+/// ```
+pub mod prelude {
+    pub use crate::command_runner::{CommandRunner, RecordingRunner, SystemCommandRunner};
+    pub use crate::config::ConfigSet;
+    pub use crate::diagnostics::{
+        CollectingDiagnostics, DiagnosticSink, NullDiagnostics, Trace, Warning,
+    };
+    pub use crate::environment::{Environment, RepositoryOptions};
+    pub use crate::error::{Error, MidxError, RepositoryError, Result};
+    pub use crate::index::Index;
+    pub use crate::objects::odb::Odb;
+    pub use crate::objects::{Object, ObjectId, ObjectInfo, ObjectKind};
+    pub use crate::ownership_check::{
+        OwnershipCheck, OwnershipContext, OwnershipError, OwnershipStatus, SystemOwnershipCheck,
+    };
+    pub use crate::repo::{
+        resolve_initial_branch, DiscoveryInfo, InitOptions, InitOutcome, Repository,
+    };
+}
+
 pub(crate) use crate::oid_abbrev::OidAbbrevBatch;
 pub(crate) use objects::pack_reuse;
 pub(crate) use porcelain::quote_path;
@@ -423,6 +431,8 @@ mod object_write_regression;
 mod repository_config_snapshot_tests;
 #[cfg(test)]
 mod rustdoc_placeholder_guard;
+#[cfg(all(test, feature = "serde-models"))]
+mod serde_model_tests;
 #[cfg(test)]
 mod status_clean_tree_regression;
 #[cfg(test)]

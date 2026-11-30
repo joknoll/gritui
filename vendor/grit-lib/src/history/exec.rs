@@ -35,14 +35,25 @@ use super::types::{RewriteOptions, RewritePlan};
 
 /// Shell commands to run at each replayed commit during `rebase --exec`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ExecSpec {
     /// Commands executed in order at every rewritten commit (`sh -c`).
     pub commands: Vec<String>,
 }
 
+impl ExecSpec {
+    /// Sets [`commands`](Self::commands).
+    #[must_use]
+    pub fn with_commands(mut self, commands: Vec<String>) -> Self {
+        self.commands = commands;
+        self
+    }
+}
+
 /// One `--exec` invocation at a specific commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct ExecRunRecord {
     /// Commit checked out when the command ran.
     pub commit: ObjectId,
@@ -75,6 +86,7 @@ fn serialize_lossy_utf8<S: serde::Serializer>(
 /// Successful exec invocations captured during one verification or recovery call.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct ExecReport {
     /// One row per command invocation, in execution order.
     pub runs: Vec<ExecRunRecord>,
@@ -465,7 +477,13 @@ pub(super) fn run_exec_at_tip(
     ensure_worktree_clean_for_rebase_exec(repo).map_err(map_clean_error)?;
     let worktree = repo.work_tree().ok_or(HistoryError::BareRepository)?;
     repo.odb().flush_for_publish().map_err(exec_io)?;
-    update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", &tip).map_err(exec_io)?;
+    update_direct_ref_on_store(
+        repo.ref_store(),
+        repo.git_dir(),
+        crate::refs::store::RefNameRef::from_trusted("HEAD"),
+        &tip,
+    )
+    .map_err(exec_io)?;
     let tip_tree = commit_tree_for_apply(repo, tip)?;
     let prestate = capture_exec_prestate(repo)?;
     let mut session = ExecDetachedSession {
@@ -623,8 +641,13 @@ fn execute_plan(
         repo.odb()
             .flush_for_publish()
             .map_err(worktree_apply_engine)?;
-        update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", &tip)
-            .map_err(worktree_apply_engine)?;
+        update_direct_ref_on_store(
+            repo.ref_store(),
+            repo.git_dir(),
+            crate::refs::store::RefNameRef::from_trusted("HEAD"),
+            &tip,
+        )
+        .map_err(worktree_apply_engine)?;
         if let Err(err) =
             checkout_exec_tree_transition(repo, Some(&session.current_tree), &tip_tree)
         {
@@ -845,8 +868,13 @@ fn stop_on_replay_conflict(
             .unwrap_or(old_parent);
         let parent_tree = commit_tree_for_apply(repo, parent)?;
         repo.odb().flush_for_publish().map_err(exec_io)?;
-        update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", &parent)
-            .map_err(exec_io)?;
+        update_direct_ref_on_store(
+            repo.ref_store(),
+            repo.git_dir(),
+            crate::refs::store::RefNameRef::from_trusted("HEAD"),
+            &parent,
+        )
+        .map_err(exec_io)?;
         checkout_exec_tree_transition(repo, Some(&session.current_tree), &parent_tree)?;
         session.current_tree = parent_tree;
         let _ephemeral_merge_objects = crate::porcelain::merge::MemOverlayGuard::enter(repo.odb());
@@ -1015,8 +1043,13 @@ fn restore_exec_prestate(
                 .map_err(worktree_apply_engine)?;
         }
         SavedHead::Detached(oid) => {
-            update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", oid)
-                .map_err(worktree_apply_engine)?;
+            update_direct_ref_on_store(
+                repo.ref_store(),
+                repo.git_dir(),
+                crate::refs::store::RefNameRef::from_trusted("HEAD"),
+                oid,
+            )
+            .map_err(worktree_apply_engine)?;
         }
     }
     checkout_hard_to_tree_from_head_tree(
@@ -1265,8 +1298,13 @@ pub(super) fn resume_exec_rebase(
         if still_on_branch {
             let tip_tree = commit_tree_for_apply(repo, expected)?;
             repo.odb().flush_for_publish().map_err(exec_io)?;
-            update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", &expected)
-                .map_err(exec_io)?;
+            update_direct_ref_on_store(
+                repo.ref_store(),
+                repo.git_dir(),
+                crate::refs::store::RefNameRef::from_trusted("HEAD"),
+                &expected,
+            )
+            .map_err(exec_io)?;
             checkout_exec_tree_transition(repo, None, &tip_tree)?;
         } else {
             return Err(crate::error::Error::from(
@@ -1524,7 +1562,9 @@ mod tests {
         RunningCommand,
     };
     use crate::history::plan::plan_rewrite;
-    use crate::history::{CommitEdit, EmptyPolicy, HistoryEdits, RefScope, RewriteOptions};
+    use crate::history::{
+        CommitEdit, CommitRewrite, EmptyPolicy, HistoryEdits, RefScope, RewriteOptions,
+    };
     use crate::index::write_tree::write_tree_from_index;
     use crate::objects::parse_commit;
     use crate::objects::{serialize_commit, CommitData, ObjectKind};
@@ -1580,7 +1620,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: crate::index::MODE_REGULAR,
+            mode: crate::objects::FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: contents.len() as u32,
@@ -1659,21 +1699,21 @@ mod tests {
         let mut edits = HistoryEdits::new();
         edits.insert(
             root,
-            CommitEdit::Rewrite {
+            CommitEdit::Rewrite(CommitRewrite {
                 tree: Some(root_tree),
                 message: Some("root'\n".into()),
                 author: None,
                 parents: None,
-            },
+            }),
         );
         edits.insert(
             tip,
-            CommitEdit::Rewrite {
+            CommitEdit::Rewrite(CommitRewrite {
                 tree: Some(tip_tree),
                 message: Some("tip'\n".into()),
                 author: None,
                 parents: None,
-            },
+            }),
         );
         plan_rewrite(repo, &edits, &test_rewrite()).expect("plan")
     }
@@ -2212,12 +2252,12 @@ mod tests {
         let mut edits = HistoryEdits::new();
         edits.insert(
             tip,
-            CommitEdit::Rewrite {
+            CommitEdit::Rewrite(CommitRewrite {
                 tree: Some(tip_tree),
                 message: Some("tip'\n".into()),
                 author: None,
                 parents: None,
-            },
+            }),
         );
         let mut plan = plan_rewrite(&repo, &edits, &test_rewrite()).expect("plan");
         let (started_tx, started_rx) = mpsc::channel();

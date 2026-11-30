@@ -38,7 +38,7 @@ use crate::diff_rename_parallel::{
     parallel_map_indices, parse_rename_limit,
 };
 use crate::error::{Error, Result, SubmoduleError};
-use crate::index::{CacheTreeNode, Index, IndexEntry, MODE_SYMLINK, MODE_TREE};
+use crate::index::{CacheTreeNode, Index, IndexEntry};
 use crate::index::{IndexCorrupt, IndexCorruptReason, IndexError};
 use crate::objects::{
     parse_commit, CommitData, FileMode, ObjectId, ObjectKind, TreeEntry, TreeEntryRef, TreeRefIter,
@@ -2412,6 +2412,7 @@ pub(crate) fn xdiff_new_line_changed_flags(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum DiffStatus {
     /// File was added.
     Added,
@@ -2463,8 +2464,8 @@ impl DiffStatus {
     /// otherwise, so a permission-only change stays `Modified`. Every diff mode
     /// (tree, index, work tree) shares this rule.
     #[must_use]
-    pub(crate) fn for_content_change(old_mode: u32, new_mode: u32) -> Self {
-        if old_mode & 0o170000 != new_mode & 0o170000 {
+    pub(crate) fn for_content_change(old_mode: FileMode, new_mode: FileMode) -> Self {
+        if old_mode.bits() & 0o170000 != new_mode.bits() & 0o170000 {
             Self::TypeChanged
         } else {
             Self::Modified
@@ -2475,6 +2476,7 @@ impl DiffStatus {
 /// A single diff entry representing one changed path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct DiffEntry {
     /// The status of this change.
     pub status: DiffStatus,
@@ -2496,6 +2498,38 @@ pub struct DiffEntry {
 }
 
 impl DiffEntry {
+    /// Build a diff entry with no similarity score.
+    ///
+    /// Set [`Self::score`] directly for renames and copies.
+    ///
+    /// # Parameters
+    ///
+    /// - `status`: the change kind.
+    /// - `old_path` / `new_path`: paths on each side (`None` for an added or deleted side).
+    /// - `old_mode` / `new_mode`: modes on each side ([`FileMode::ABSENT`] for a missing side).
+    /// - `old_oid` / `new_oid`: object ids on each side (zero for a missing side).
+    #[must_use]
+    pub fn new(
+        status: DiffStatus,
+        old_path: Option<String>,
+        new_path: Option<String>,
+        old_mode: FileMode,
+        new_mode: FileMode,
+        old_oid: ObjectId,
+        new_oid: ObjectId,
+    ) -> Self {
+        Self {
+            status,
+            old_path,
+            new_path,
+            old_mode,
+            new_mode,
+            old_oid,
+            new_oid,
+            score: None,
+        }
+    }
+
     /// The primary path for display (new_path for adds, old_path for deletes).
     #[must_use]
     pub fn path(&self) -> &str {
@@ -2683,7 +2717,7 @@ fn tree_walk_directory_relevant(
         return true;
     }
     if let Some(matcher) = pathspec_matcher {
-        return matcher.matches_entry(dir, 0o040000)
+        return matcher.matches_entry(dir, FileMode::TREE)
             || crate::pathspec::pathspec_wants_descent_for_rev_tree(dir, pathspecs);
     }
     crate::pathspec::pathspec_entry_is_relevant(dir, true, pathspecs)
@@ -3409,8 +3443,8 @@ fn diff_tree_entries_opts(
                                         status: DiffStatus::Modified,
                                         old_path: Some(path.clone()),
                                         new_path: Some(path.clone()),
-                                        old_mode: FileMode::new(crate::index::canon_mode(o.mode)),
-                                        new_mode: FileMode::new(crate::index::canon_mode(n.mode)),
+                                        old_mode: crate::index::canon_mode(o.mode),
+                                        new_mode: crate::index::canon_mode(n.mode),
                                         old_oid: o.oid,
                                         new_oid: n.oid,
                                         score: None,
@@ -3438,8 +3472,8 @@ fn diff_tree_entries_opts(
                                     status: DiffStatus::for_content_change(o.mode, n.mode),
                                     old_path: Some(path.clone()),
                                     new_path: Some(path),
-                                    old_mode: FileMode::new(crate::index::canon_mode(o.mode)),
-                                    new_mode: FileMode::new(crate::index::canon_mode(n.mode)),
+                                    old_mode: crate::index::canon_mode(o.mode),
+                                    new_mode: crate::index::canon_mode(n.mode),
                                     old_oid: o.oid,
                                     new_oid: n.oid,
                                     score: None,
@@ -3502,7 +3536,7 @@ fn emit_deleted_tree_from_index(
                 status: DiffStatus::Deleted,
                 old_path: Some(path),
                 new_path: None,
-                old_mode: FileMode::new(ie.mode),
+                old_mode: ie.mode,
                 new_mode: FileMode::ABSENT,
                 old_oid: ie.oid,
                 new_oid: zero_oid(),
@@ -3534,7 +3568,7 @@ fn emit_deleted_tree_from_index(
             status: DiffStatus::Deleted,
             old_path: Some(path.to_owned()),
             new_path: None,
-            old_mode: FileMode::new(ie.mode),
+            old_mode: ie.mode,
             new_mode: FileMode::ABSENT,
             old_oid: ie.oid,
             new_oid: zero_oid(),
@@ -3562,7 +3596,7 @@ fn emit_deleted_opts(
                 status: DiffStatus::Deleted,
                 old_path: Some(path.clone()),
                 new_path: None,
-                old_mode: FileMode::new(entry.mode),
+                old_mode: entry.mode,
                 new_mode: FileMode::ABSENT,
                 old_oid: entry.oid,
                 new_oid: zero_oid(),
@@ -3594,7 +3628,7 @@ fn emit_deleted_opts(
             status: DiffStatus::Deleted,
             old_path: Some(path.clone()),
             new_path: None,
-            old_mode: FileMode::new(crate::index::canon_mode(entry.mode)),
+            old_mode: crate::index::canon_mode(entry.mode),
             new_mode: FileMode::ABSENT,
             old_oid: entry.oid,
             new_oid: zero_oid(),
@@ -3620,7 +3654,7 @@ fn emit_added_opts(
                 old_path: None,
                 new_path: Some(crate::repo_relpath::sparse_directory_stored_path(&path)),
                 old_mode: FileMode::ABSENT,
-                new_mode: FileMode::new(MODE_TREE),
+                new_mode: FileMode::TREE,
                 old_oid: zero_oid(),
                 new_oid: entry.oid,
                 score: None,
@@ -3633,7 +3667,7 @@ fn emit_added_opts(
                 old_path: None,
                 new_path: Some(path.clone()),
                 old_mode: FileMode::ABSENT,
-                new_mode: FileMode::new(entry.mode),
+                new_mode: entry.mode,
                 old_oid: zero_oid(),
                 new_oid: entry.oid,
                 score: None,
@@ -3657,7 +3691,7 @@ fn emit_added_opts(
             old_path: None,
             new_path: Some(path),
             old_mode: FileMode::ABSENT,
-            new_mode: FileMode::new(crate::index::canon_mode(entry.mode)),
+            new_mode: crate::index::canon_mode(entry.mode),
             old_oid: zero_oid(),
             new_oid: entry.oid,
             score: None,
@@ -3866,7 +3900,7 @@ fn diff_index_to_tree_flatten(
 
     let mut result = Vec::new();
     let mut stage0_paths = std::collections::BTreeSet::new();
-    let mut unmerged_modes: std::collections::BTreeMap<String, (u8, u32)> =
+    let mut unmerged_modes: std::collections::BTreeMap<String, (u8, FileMode)> =
         std::collections::BTreeMap::new();
 
     // Check index entries against tree
@@ -3915,7 +3949,7 @@ fn diff_index_to_tree_flatten(
             }
             continue;
         }
-        if ignore_submodules && ie.mode == 0o160000 {
+        if ignore_submodules && ie.mode == FileMode::GITLINK {
             let _ = tree_map.remove(path.as_str());
             stage0_paths.insert(path.clone());
             continue;
@@ -3933,8 +3967,8 @@ fn diff_index_to_tree_flatten(
                         status: DiffStatus::for_content_change(tree_mode, index_mode),
                         old_path: Some(path.clone()),
                         new_path: Some(path),
-                        old_mode: FileMode::new(tree_mode),
-                        new_mode: FileMode::new(index_mode),
+                        old_mode: tree_mode,
+                        new_mode: index_mode,
                         old_oid: te.oid,
                         new_oid: ie.oid,
                         score: None,
@@ -3948,7 +3982,7 @@ fn diff_index_to_tree_flatten(
                     old_path: None,
                     new_path: Some(path),
                     old_mode: FileMode::ABSENT,
-                    new_mode: FileMode::new(ie.mode),
+                    new_mode: ie.mode,
                     old_oid: zero_oid(),
                     new_oid: ie.oid,
                     score: None,
@@ -3972,7 +4006,7 @@ fn diff_index_to_tree_flatten(
 fn diff_index_to_tree_finish_unmerged_and_deleted(
     ignore_submodules: bool,
     tree_map: &mut std::collections::BTreeMap<&str, &FlatEntry>,
-    unmerged_modes: &std::collections::BTreeMap<String, (u8, u32)>,
+    unmerged_modes: &std::collections::BTreeMap<String, (u8, FileMode)>,
     stage0_paths: &std::collections::BTreeSet<String>,
     result: &mut Vec<DiffEntry>,
 ) {
@@ -3986,7 +4020,7 @@ fn diff_index_to_tree_finish_unmerged_and_deleted(
             old_path: Some(path.clone()),
             new_path: Some(path.clone()),
             old_mode: FileMode::ABSENT,
-            new_mode: FileMode::new(*mode),
+            new_mode: *mode,
             old_oid: zero_oid(),
             new_oid: zero_oid(),
             score: None,
@@ -3995,14 +4029,14 @@ fn diff_index_to_tree_finish_unmerged_and_deleted(
 
     // Remaining tree entries not in index → deleted
     for (path, te) in std::mem::take(tree_map) {
-        if ignore_submodules && te.mode == 0o160000 {
+        if ignore_submodules && te.mode == FileMode::GITLINK {
             continue;
         }
         result.push(DiffEntry {
             status: DiffStatus::Deleted,
             old_path: Some(path.to_owned()),
             new_path: None,
-            old_mode: FileMode::new(te.mode),
+            old_mode: te.mode,
             new_mode: FileMode::ABSENT,
             old_oid: te.oid,
             new_oid: zero_oid(),
@@ -4047,7 +4081,7 @@ fn diff_index_to_tree_with_cache_tree(
         if ie.stage() != 0 {
             continue;
         }
-        if ignore_submodules && ie.mode == 0o160000 {
+        if ignore_submodules && ie.mode == FileMode::GITLINK {
             continue;
         }
         result.push(DiffEntry {
@@ -4055,7 +4089,7 @@ fn diff_index_to_tree_with_cache_tree(
             old_path: None,
             new_path: Some(path),
             old_mode: FileMode::ABSENT,
-            new_mode: FileMode::new(ie.mode),
+            new_mode: ie.mode,
             old_oid: zero_oid(),
             new_oid: ie.oid,
             score: None,
@@ -4118,7 +4152,7 @@ fn peek_index_level_entry<'a>(
                 name: &rel[..slash],
             });
         }
-        if ignore_submodules && ie.mode == 0o160000 {
+        if ignore_submodules && ie.mode == FileMode::GITLINK {
             *cursor += 1;
             continue;
         }
@@ -4314,8 +4348,8 @@ fn diff_index_tree_at(
                                     status: DiffStatus::for_content_change(tree_mode, index_mode),
                                     old_path: Some(path.clone()),
                                     new_path: Some(path),
-                                    old_mode: FileMode::new(tree_mode),
-                                    new_mode: FileMode::new(index_mode),
+                                    old_mode: tree_mode,
+                                    new_mode: index_mode,
                                     old_oid: t_entry.oid,
                                     new_oid: ie.oid,
                                     score: None,
@@ -4375,20 +4409,20 @@ fn emit_index_tree_deleted(
     ignore_submodules: bool,
     result: &mut Vec<DiffEntry>,
 ) -> Result<()> {
-    if ignore_submodules && entry.mode == 0o160000 {
+    if ignore_submodules && entry.mode == FileMode::GITLINK {
         return Ok(());
     }
     let path = crate::repo_relpath::storage_string(&join_index_path(dir_prefix, &entry.name));
     if is_tree_mode(entry.mode) {
         for fe in flatten_tree(odb, &entry.oid, &path)? {
-            if ignore_submodules && fe.mode == 0o160000 {
+            if ignore_submodules && fe.mode == FileMode::GITLINK {
                 continue;
             }
             result.push(DiffEntry {
                 status: DiffStatus::Deleted,
                 old_path: Some(fe.path.clone()),
                 new_path: None,
-                old_mode: FileMode::new(fe.mode),
+                old_mode: fe.mode,
                 new_mode: FileMode::ABSENT,
                 old_oid: fe.oid,
                 new_oid: zero_oid(),
@@ -4400,7 +4434,7 @@ fn emit_index_tree_deleted(
             status: DiffStatus::Deleted,
             old_path: Some(path),
             new_path: None,
-            old_mode: FileMode::new(entry.mode),
+            old_mode: entry.mode,
             new_mode: FileMode::ABSENT,
             old_oid: entry.oid,
             new_oid: zero_oid(),
@@ -4431,7 +4465,7 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
                 old_path: None,
                 new_path: Some(path),
                 old_mode: FileMode::ABSENT,
-                new_mode: FileMode::new(ie.mode),
+                new_mode: ie.mode,
                 old_oid: zero_oid(),
                 new_oid: ie.oid,
                 score: None,
@@ -4446,7 +4480,11 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
                     entry.path == path_slash && entry.is_sparse_directory_placeholder()
                 })
             {
-                let dir = crate::repo_relpath::storage_string(&full_path);
+                let dir = crate::repo_relpath::storage_string(if dir_prefix.is_empty() {
+                    name
+                } else {
+                    &full_path
+                });
                 emit_flattened_subtree_as_added(
                     walk.odb,
                     &entry.oid,
@@ -4463,7 +4501,7 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
                 if ie.stage() != 0 || ie.intent_to_add() {
                     continue;
                 }
-                if walk.ignore_submodules && ie.mode == 0o160000 {
+                if walk.ignore_submodules && ie.mode == FileMode::GITLINK {
                     continue;
                 }
                 let path = crate::repo_relpath::storage_string(&ie.path);
@@ -4472,7 +4510,7 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
                     old_path: None,
                     new_path: Some(path),
                     old_mode: FileMode::ABSENT,
-                    new_mode: FileMode::new(ie.mode),
+                    new_mode: ie.mode,
                     old_oid: zero_oid(),
                     new_oid: ie.oid,
                     score: None,
@@ -4487,7 +4525,7 @@ fn emit_index_tree_added(walk: &mut DiffIndexTreeWalk<'_, '_>, dir_prefix: &[u8]
 #[derive(Default)]
 pub(crate) struct HardResetIndexPlan {
     pub remove_paths: Vec<Vec<u8>>,
-    pub updates: Vec<(Vec<u8>, u32, ObjectId)>,
+    pub updates: Vec<(Vec<u8>, FileMode, ObjectId)>,
     pub insert_entries: Vec<IndexEntry>,
 }
 
@@ -4917,7 +4955,7 @@ fn hard_reset_plan_tree_only(
     entry: &TreeEntry,
     dir_prefix: &[u8],
 ) -> Result<()> {
-    if walk.ignore_submodules && entry.mode == 0o160000 {
+    if walk.ignore_submodules && entry.mode == FileMode::GITLINK {
         return Ok(());
     }
     let path = join_index_path(dir_prefix, &entry.name);
@@ -4960,12 +4998,12 @@ fn hard_reset_sparse_directory_row(mut path: Vec<u8>, oid: ObjectId) -> IndexEnt
     if !path.ends_with(b"/") {
         path.push(b'/');
     }
-    let mut row = hard_reset_index_tree_row(path, MODE_TREE, oid);
+    let mut row = hard_reset_index_tree_row(path, FileMode::TREE, oid);
     row.set_skip_worktree(true);
     row
 }
 
-fn hard_reset_index_tree_row(path: Vec<u8>, mode: u32, oid: ObjectId) -> IndexEntry {
+fn hard_reset_index_tree_row(path: Vec<u8>, mode: FileMode, oid: ObjectId) -> IndexEntry {
     IndexEntry {
         ctime_sec: 0,
         ctime_nsec: 0,
@@ -5170,6 +5208,8 @@ pub(crate) struct DiffTreeToWorktreeExtras {
     pub diagnostics: Option<crate::diagnostics::DiagnosticsHandle>,
     /// Limit the walk to these index paths (expanded pathspecs).
     pub restrict_to_paths: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
+    /// When set, the scan stops with [`crate::error::Error::Cancelled`] once cancelled.
+    pub cancel: Option<crate::progress::CancelToken>,
 }
 
 #[inline]
@@ -5211,13 +5251,17 @@ fn poll_diff_cancel(
 struct StagingHashJob {
     entry_index: usize,
     /// Worktree mode after [`crate::index::WorktreeModePolicy`] against the entry's mode.
-    worktree_mode: u32,
+    worktree_mode: FileMode,
     /// `None` when the path has default attributes, which is the common case.
     file_attrs: Option<Box<crate::crlf::FileAttrs>>,
 }
 
 impl StagingHashJob {
-    fn new(entry_index: usize, worktree_mode: u32, file_attrs: crate::crlf::FileAttrs) -> Self {
+    fn new(
+        entry_index: usize,
+        worktree_mode: FileMode,
+        file_attrs: crate::crlf::FileAttrs,
+    ) -> Self {
         let file_attrs =
             (file_attrs != crate::crlf::FileAttrs::default()).then(|| Box::new(file_attrs));
         Self {
@@ -5331,7 +5375,7 @@ fn parallel_process_blob_worktree_jobs(
         ParallelHashError::Task(err) => err,
     })?;
 
-    let mut changed: Vec<(usize, u32, ObjectId)> = jobs
+    let mut changed: Vec<(usize, FileMode, ObjectId)> = jobs
         .iter()
         .zip(new_oids)
         .filter_map(|(job, new_oid)| new_oid.map(|oid| (job.entry_index, job.worktree_mode, oid)))
@@ -5353,15 +5397,15 @@ fn parallel_process_blob_worktree_jobs(
 fn worktree_content_change_entry(
     ie: &IndexEntry,
     path: &str,
-    worktree_mode: u32,
+    worktree_mode: FileMode,
     new_oid: ObjectId,
 ) -> DiffEntry {
     DiffEntry {
         status: DiffStatus::for_content_change(ie.mode, worktree_mode),
         old_path: Some(path.to_owned()),
         new_path: Some(path.to_owned()),
-        old_mode: FileMode::new(ie.mode),
-        new_mode: FileMode::new(worktree_mode),
+        old_mode: ie.mode,
+        new_mode: worktree_mode,
         old_oid: ie.oid,
         new_oid,
         score: None,
@@ -5547,21 +5591,28 @@ fn symlink_metadata_worktree_diff(
     )
 }
 
-/// Whether status may report `ie` modified because the worktree size (already munged to the
-/// index's 32-bit form) differs from the cached one, without reading the file (Git
-/// `compare_stat_data`).
+/// Whether a worktree diff may report `ie` modified because the worktree size (already munged to
+/// the index's 32-bit form) differs from the cached one, without reading the file (Git
+/// `compare_stat_data` / `ie_match_stat`).
 ///
-/// Only sound when clean conversion is the identity: a line-ending rule, filter, encoding or
-/// `ident` can turn a file of another size into exactly the indexed blob. The
-/// `conversion_is_identity` check runs only once the sizes differ, so clean entries never
-/// resolve attributes here.
+/// Status (`for_status`) treats any size mismatch as modified. Content diffs that set
+/// [`DiffIndexToWorktreeOptions::size_change_proves_modified`] still require an identity clean
+/// conversion: a line-ending rule, filter, encoding or `ident` can turn a file of another size
+/// into exactly the indexed blob, and diff must read those files so conversion-only drift stays
+/// out of the patch.
 fn status_size_change_proves_modified(
     ie: &IndexEntry,
     worktree_size: u32,
     for_status: bool,
     conversion_is_identity: impl FnOnce() -> bool,
 ) -> bool {
-    for_status && !ie.stat_cache_unset() && worktree_size != ie.size && conversion_is_identity()
+    if ie.stat_cache_unset() || worktree_size == ie.size {
+        return false;
+    }
+    if for_status {
+        return true;
+    }
+    conversion_is_identity()
 }
 
 /// Report `ie` modified when [`status_size_change_proves_modified`] holds; returns whether it
@@ -5572,23 +5623,38 @@ fn try_push_status_modified_on_size_mismatch(
     ie: &IndexEntry,
     path_str_ref: &str,
     worktree_size: u32,
-    worktree_mode: u32,
+    worktree_mode: FileMode,
     raw_worktree_len: u64,
     for_status: bool,
+    size_change_proves_modified: bool,
     conversion_is_identity: impl FnOnce() -> bool,
     result: &mut Vec<DiffEntry>,
 ) -> Result<bool> {
-    let identity = conversion_is_identity();
     let size_differs = worktree_size != ie.size;
-    if !size_differs || !identity {
+    if !size_differs {
         return Ok(false);
     }
     let threshold = odb.big_file_threshold()?;
     let big_file = raw_worktree_len > threshold;
-    let proves_modified = if big_file {
-        true
+    if !for_status && !size_change_proves_modified && !big_file {
+        return Ok(false);
+    }
+    let proves_modified = if for_status {
+        if big_file {
+            !ie.stat_cache_unset()
+        } else {
+            status_size_change_proves_modified(ie, worktree_size, true, || true)
+        }
     } else {
-        status_size_change_proves_modified(ie, worktree_size, for_status, || identity)
+        let identity = conversion_is_identity();
+        if !identity {
+            return Ok(false);
+        }
+        if big_file {
+            !ie.stat_cache_unset()
+        } else {
+            status_size_change_proves_modified(ie, worktree_size, false, || identity)
+        }
     };
     if !proves_modified {
         return Ok(false);
@@ -5632,7 +5698,7 @@ fn push_index_blob_worktree_diff(
                 status: DiffStatus::TypeChanged,
                 old_path: Some(path_owned.clone()),
                 new_path: Some(path_owned),
-                old_mode: FileMode::new(ie.mode),
+                old_mode: ie.mode,
                 new_mode: FileMode::new(0o160000),
                 old_oid: ie.oid,
                 new_oid: head,
@@ -5644,7 +5710,7 @@ fn push_index_blob_worktree_diff(
             status: DiffStatus::Deleted,
             old_path: Some(path_str_ref.to_owned()),
             new_path: None,
-            old_mode: FileMode::new(ie.mode),
+            old_mode: ie.mode,
             new_mode: FileMode::ABSENT,
             old_oid: ie.oid,
             new_oid: zero_oid(),
@@ -5681,6 +5747,7 @@ fn push_index_blob_worktree_diff(
             crate::index::munge_index_size(meta.len()),
             worktree_mode,
             meta.len(),
+            for_status,
             size_change_proves_modified,
             || crate::crlf::git_conversion_is_identity(conv, &file_attrs),
             result,
@@ -5843,7 +5910,7 @@ fn worktree_diff_pass1_index_entry(
     }
     let is_intent_to_add = ie.intent_to_add();
 
-    if ie.mode == 0o160000 {
+    if ie.mode == FileMode::GITLINK {
         let sub_dir =
             index_entry_worktree_abs_bytes(work_tree, &ie.path, precompose_unicode, ignorecase);
         match fs::symlink_metadata(&sub_dir) {
@@ -5857,7 +5924,7 @@ fn worktree_diff_pass1_index_entry(
                         status: DiffStatus::Deleted,
                         old_path: Some(path_owned.clone()),
                         new_path: Some(path_owned),
-                        old_mode: FileMode::new(ie.mode),
+                        old_mode: ie.mode,
                         new_mode: FileMode::ABSENT,
                         old_oid: ie.oid,
                         new_oid: zero_oid(),
@@ -5886,8 +5953,8 @@ fn worktree_diff_pass1_index_entry(
                     status: DiffStatus::TypeChanged,
                     old_path: Some(path_owned.clone()),
                     new_path: Some(path_owned),
-                    old_mode: FileMode::new(ie.mode),
-                    new_mode: FileMode::new(worktree_mode),
+                    old_mode: ie.mode,
+                    new_mode: worktree_mode,
                     old_oid: ie.oid,
                     new_oid: worktree_oid,
                     score: None,
@@ -5917,8 +5984,8 @@ fn worktree_diff_pass1_index_entry(
                     status: DiffStatus::Modified,
                     old_path: Some(path_owned.clone()),
                     new_path: Some(path_owned),
-                    old_mode: FileMode::new(ie.mode),
-                    new_mode: FileMode::new(ie.mode),
+                    old_mode: ie.mode,
+                    new_mode: ie.mode,
                     old_oid: ie.oid,
                     new_oid,
                     score: None,
@@ -5954,8 +6021,8 @@ fn worktree_diff_pass1_index_entry(
                 status: DiffStatus::Modified,
                 old_path: Some(path_owned.clone()),
                 new_path: Some(path_owned),
-                old_mode: FileMode::new(ie.mode),
-                new_mode: FileMode::new(ie.mode),
+                old_mode: ie.mode,
+                new_mode: ie.mode,
                 old_oid: ie.oid,
                 new_oid,
                 score: None,
@@ -5989,7 +6056,7 @@ fn worktree_diff_pass1_index_entry(
                     old_path: None,
                     new_path: Some(path_str_ref.to_owned()),
                     old_mode: FileMode::ABSENT,
-                    new_mode: FileMode::new(worktree_mode),
+                    new_mode: worktree_mode,
                     old_oid: zero_oid(),
                     new_oid: worktree_oid,
                     score: None,
@@ -6003,7 +6070,7 @@ fn worktree_diff_pass1_index_entry(
                     status: DiffStatus::Deleted,
                     old_path: Some(path_str_ref.to_owned()),
                     new_path: None,
-                    old_mode: FileMode::new(ie.mode),
+                    old_mode: ie.mode,
                     new_mode: FileMode::ABSENT,
                     old_oid: ie.oid,
                     new_oid: zero_oid(),
@@ -6018,7 +6085,7 @@ fn worktree_diff_pass1_index_entry(
 
 #[inline]
 fn index_entry_needs_worktree_diff_pass1(ie: &IndexEntry) -> bool {
-    ie.mode == crate::index::MODE_GITLINK || ie.intent_to_add()
+    ie.mode == crate::objects::FileMode::GITLINK || ie.intent_to_add()
 }
 
 fn diff_index_to_worktree_inner(
@@ -6091,8 +6158,11 @@ fn diff_index_to_worktree_inner(
     let mode_policy = crate::index::WorktreeModePolicy::from_config(&config);
     let stat_policy = crate::index::StatMatchPolicy::from_config(Some(&config));
     let ignorecase = config.ignore_case();
-    let icase_collisions = ignorecase
-        .then(|| crate::path_icase::IcaseCheckoutCollisionMap::from_index(work_tree, index, true));
+    let collision_opts =
+        crate::path_icase::worktree_path_collision_options(ignorecase, precompose_unicode);
+    let icase_collisions = collision_opts.active().then(|| {
+        crate::path_icase::IcaseCheckoutCollisionMap::from_index(work_tree, index, collision_opts)
+    });
     let hash_blobs_without_write = options.hash_blobs_without_write;
 
     let mut result = Vec::new();
@@ -6134,7 +6204,7 @@ fn diff_index_to_worktree_inner(
         for ie in &index.entries {
             poll_diff_cancel(&options, owner_poll.as_ref())?;
             if ie.stage() != 0 {
-                let path = String::from_utf8_lossy(&ie.path).to_string();
+                let path = crate::repo_relpath::storage_string(&ie.path);
                 let rank = match ie.stage() {
                     2 => 0u8,
                     3 => 1u8,
@@ -6287,17 +6357,31 @@ fn diff_index_to_worktree_inner(
     } else {
         group_blob_entries_by_dir(index, honor_fsmonitor_valid)
     };
+    let listing_backed =
+        use_listing_backed_worktree_paths(&options.listing_cache, precompose_unicode);
+    let listing_for_symlink = crate::windows_dir_listing::listing_cache_ref(&options.listing_cache);
     let work_tree_owned = work_tree.to_path_buf();
     let dir_abs = move |dir: &[u8]| {
         if dir.is_empty() {
             work_tree_owned.clone()
+        } else if listing_backed {
+            worktree_abs_bytes_listing_backed(&work_tree_owned, dir)
         } else {
             index_entry_worktree_abs_bytes(&work_tree_owned, dir, precompose_unicode, ignorecase)
         }
     };
     let work_tree_for_files = work_tree.to_path_buf();
     let file_abs = move |rel: &[u8]| {
-        index_entry_worktree_abs_bytes(&work_tree_for_files, rel, precompose_unicode, ignorecase)
+        if listing_backed {
+            worktree_abs_bytes_listing_backed(&work_tree_for_files, rel)
+        } else {
+            index_entry_worktree_abs_bytes(
+                &work_tree_for_files,
+                rel,
+                precompose_unicode,
+                ignorecase,
+            )
+        }
     };
     let blob_count = blob_dirs.len();
     let thread_policy = options.thread_policy.unwrap_or_default();
@@ -6334,12 +6418,14 @@ fn diff_index_to_worktree_inner(
         !precompose_unicode && !ignorecase,
         || {
             let mut dir_symlinks = SymlinkDirCache::default();
+            let cache = listing_for_symlink;
             move |rel_path: &[u8]| {
                 dir_symlinks.has_symlink_in_path_bytes(
                     work_tree,
                     rel_path,
                     precompose_unicode,
                     ignorecase,
+                    cache,
                 )
             }
         },
@@ -6418,7 +6504,7 @@ fn diff_index_to_worktree_inner(
                     status: DiffStatus::Deleted,
                     old_path: Some(path_str_ref.to_owned()),
                     new_path: None,
-                    old_mode: FileMode::new(ie.mode),
+                    old_mode: ie.mode,
                     new_mode: FileMode::ABSENT,
                     old_oid: ie.oid,
                     new_oid: zero_oid(),
@@ -6477,7 +6563,7 @@ fn diff_index_to_worktree_inner(
                 // read it again. Staging hashes again because it needs the blob stored.
                 if !materialize_dirty_blobs
                     && !stat.is_dir
-                    && stat.git_mode != crate::index::MODE_SYMLINK
+                    && stat.git_mode != crate::objects::FileMode::SYMLINK
                     && RefreshContent::differs(refresh_checks.get(entry_index), &ie.oid)
                 {
                     result.push(worktree_content_change_entry(
@@ -6491,7 +6577,9 @@ fn diff_index_to_worktree_inner(
                 // Streaming jobs read regular files. Links and directories need the shared
                 // classifier; use the physical type so core.symlinks=false placeholders
                 // keep the regular-file fast path even with an effective symlink mode.
-                if parallel_blob_work && !stat.is_dir && stat.git_mode != crate::index::MODE_SYMLINK
+                if parallel_blob_work
+                    && !stat.is_dir
+                    && stat.git_mode != crate::objects::FileMode::SYMLINK
                 {
                     let stat_same = stat_matches_blob_stat(ie, &stat, stat_policy);
                     if stat_same
@@ -6525,6 +6613,7 @@ fn diff_index_to_worktree_inner(
                         stat.worktree_size(),
                         worktree_mode,
                         stat.raw_size,
+                        options.for_status,
                         size_change_proves_modified,
                         || conversion_is_identity(entry_index, path_str_ref),
                         &mut result,
@@ -6558,8 +6647,8 @@ fn diff_index_to_worktree_inner(
                     // The scan's lstat already proves an unchanged, non-racy entry clean, and the
                     // stat refresh above may have just verified a racy entry by content; only
                     // re-stat paths that `push_index_blob_worktree_diff` has to inspect.
-                    let same_file_type = (worktree_mode == crate::index::MODE_SYMLINK)
-                        == (ie.mode == crate::index::MODE_SYMLINK);
+                    let same_file_type = (worktree_mode == crate::objects::FileMode::SYMLINK)
+                        == (ie.mode == crate::objects::FileMode::SYMLINK);
                     if !stat.is_dir
                         && worktree_mode == ie.mode
                         && ((refresh_content_verified[entry_index] && same_file_type)
@@ -6653,10 +6742,9 @@ fn diff_index_to_worktree_inner(
             materialize_dirty_blobs,
         )?;
 
-        let new_mode = wt_meta.as_ref().map_or_else(
-            || FileMode::ABSENT,
-            |meta| FileMode::new(mode_from_metadata(meta)),
-        );
+        let new_mode = wt_meta
+            .as_ref()
+            .map_or(FileMode::ABSENT, mode_from_metadata);
         result.push(DiffEntry {
             status: DiffStatus::Unmerged,
             old_path: Some(path.clone()),
@@ -6688,8 +6776,8 @@ fn diff_index_to_worktree_inner(
                         status: DiffStatus::for_content_change(base_entry.mode, wt_mode),
                         old_path: Some(path.clone()),
                         new_path: Some(path),
-                        old_mode: FileMode::new(base_entry.mode),
-                        new_mode: FileMode::new(wt_mode),
+                        old_mode: base_entry.mode,
+                        new_mode: wt_mode,
                         old_oid: base_entry.oid,
                         new_oid: wt_oid,
                         score: None,
@@ -6778,6 +6866,23 @@ pub(crate) fn index_entry_worktree_abs_bytes(
     crate::index::worktree_path_from_index_rel(work_tree, index_relpath)
 }
 
+/// When a shared Windows listing cache drives the scan, join index bytes directly.
+///
+/// `FindFirstFileEx` and per-parent listings resolve case and reparse points; avoid a separate
+/// `exists` or `GetFileAttributes` probe per indexed path (#2584).
+#[inline]
+pub(crate) fn worktree_abs_bytes_listing_backed(work_tree: &Path, index_relpath: &[u8]) -> PathBuf {
+    crate::index::worktree_path_from_index_rel(work_tree, index_relpath)
+}
+
+#[inline]
+pub(crate) fn use_listing_backed_worktree_paths(
+    listing_cache: &Option<std::sync::Arc<crate::windows_dir_listing::WorktreeListingCache>>,
+    precompose_unicode: bool,
+) -> bool {
+    cfg!(windows) && listing_cache.is_some() && !precompose_unicode
+}
+
 /// Effective index-file mtime for racy-git checks.
 ///
 /// Uses an explicit override when provided, otherwise [`Index::source_mtime`] from the last
@@ -6798,6 +6903,7 @@ impl SymlinkDirCache {
         rel_path: &[u8],
         precompose_unicode: bool,
         ignorecase: bool,
+        listing_cache: Option<&crate::windows_dir_listing::WorktreeListingCache>,
     ) -> bool {
         use crate::worktree_scan::{ancestor_kind, AncestorKind};
 
@@ -6812,6 +6918,10 @@ impl SymlinkDirCache {
         }
         let verified = common_dir_prefix_len(dir, &self.real_dirs);
         self.real_dirs.truncate(verified);
+        #[cfg(not(windows))]
+        let _ = listing_cache;
+        #[cfg(windows)]
+        let listing_mode = !precompose_unicode && listing_cache.is_some();
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         if !precompose_unicode
             && !ignorecase
@@ -6846,13 +6956,55 @@ impl SymlinkDirCache {
                 .position(|&b| b == b'/')
                 .map_or(dir.len(), |i| start + i);
             let prefix = &dir[..end];
-            let abs =
-                index_entry_worktree_abs_bytes(work_tree, prefix, precompose_unicode, ignorecase);
             #[cfg(test)]
             {
                 self.fs_queries += 1;
             }
-            match ancestor_kind(&abs) {
+            let kind = {
+                #[cfg(windows)]
+                if listing_mode {
+                    if let Some(cache) = listing_cache {
+                        let component = &dir[start..end];
+                        let abs_parent = if self.real_dirs.is_empty() {
+                            work_tree.to_path_buf()
+                        } else {
+                            crate::index::worktree_path_from_index_rel(work_tree, &self.real_dirs)
+                        };
+                        crate::worktree_scan::ancestor_kind_from_parent_listing(
+                            cache,
+                            &abs_parent,
+                            component,
+                        )
+                    } else {
+                        let abs = index_entry_worktree_abs_bytes(
+                            work_tree,
+                            prefix,
+                            precompose_unicode,
+                            ignorecase,
+                        );
+                        ancestor_kind(&abs)
+                    }
+                } else {
+                    let abs = index_entry_worktree_abs_bytes(
+                        work_tree,
+                        prefix,
+                        precompose_unicode,
+                        ignorecase,
+                    );
+                    ancestor_kind(&abs)
+                }
+                #[cfg(not(windows))]
+                {
+                    let abs = index_entry_worktree_abs_bytes(
+                        work_tree,
+                        prefix,
+                        precompose_unicode,
+                        ignorecase,
+                    );
+                    ancestor_kind(&abs)
+                }
+            };
+            match kind {
                 AncestorKind::Directory => {
                     let known = self.real_dirs.len();
                     self.real_dirs.extend_from_slice(&prefix[known..]);
@@ -6933,7 +7085,7 @@ pub(crate) fn smudge_racily_clean_entries(
     filter_process: Option<&crate::filter_process::FilterProcessState>,
 ) -> bool {
     use crate::crlf;
-    use crate::index::{MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK};
+    use crate::objects::FileMode;
 
     let Some(index_mtime) = index_mtime else {
         return false;
@@ -6960,7 +7112,10 @@ pub(crate) fn smudge_racily_clean_entries(
         if ie.stage() != 0 || ie.skip_worktree() || ie.assume_unchanged() || ie.intent_to_add() {
             continue;
         }
-        if ie.mode != MODE_REGULAR && ie.mode != MODE_EXECUTABLE && ie.mode != MODE_SYMLINK {
+        if ie.mode != FileMode::REGULAR
+            && ie.mode != FileMode::EXECUTABLE
+            && ie.mode != FileMode::SYMLINK
+        {
             continue;
         }
         if ie.size == 0 {
@@ -7087,7 +7242,7 @@ impl<'a> WorktreeEntryComparer<'a> {
             self.ignorecase,
         );
 
-        if ie.mode == 0o160000 {
+        if ie.mode == FileMode::GITLINK {
             let sub_head_oid = read_submodule_head(&file_path);
             let ref_matches = match sub_head_oid {
                 Some(oid) => oid == ie.oid,
@@ -7174,7 +7329,7 @@ pub struct WorktreeAddRefreshParams<'a> {
     pub index_mtime: Option<(u32, u32)>,
     /// Mode that would be written, after [`crate::index::WorktreeModePolicy`] against `ie.mode`
     /// and any `--chmod` hint.
-    pub staged_mode: u32,
+    pub staged_mode: FileMode,
     /// Repository-scoped filter-process registry (when staging through a [`crate::repo::Repository`]).
     pub filter_process: Option<&'a crate::filter_process::FilterProcessState>,
 }
@@ -7187,7 +7342,7 @@ pub enum WorktreeAddRefresh {
     /// Executable bit differs while blob content is unchanged.
     ModeOnly {
         /// Mode to store in the index.
-        mode: u32,
+        mode: FileMode,
     },
     /// Blob OID and mode are unchanged; only cached stat fields should be refreshed.
     StatOnly,
@@ -7244,7 +7399,7 @@ pub(crate) fn index_entry_skips_worktree_content_hash_after_stat_match(
 pub(crate) fn classify_worktree_entry_for_add(
     params: &WorktreeAddRefreshParams<'_>,
 ) -> Result<WorktreeAddRefresh> {
-    use crate::index::{MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK};
+    use crate::objects::FileMode;
 
     let ie = params.ie;
     let meta = params.meta;
@@ -7258,10 +7413,10 @@ pub(crate) fn classify_worktree_entry_for_add(
     let stat_same = stat_matches(ie, meta);
     let trust_stat = index_stat_cache_trustworthy(params.index_mtime);
 
-    if ie.mode == MODE_SYMLINK {
+    if ie.mode == FileMode::SYMLINK {
         // With `core.symlinks=false` the policy keeps a plain file holding the link target as
         // a symlink entry, so it is compared by content like a real link.
-        if !meta.file_type().is_symlink() && staged_mode != MODE_SYMLINK {
+        if !meta.file_type().is_symlink() && staged_mode != FileMode::SYMLINK {
             return Ok(WorktreeAddRefresh::NeedsRestage);
         }
         if stat_same && !racy && trust_stat && staged_mode == ie.mode {
@@ -7273,7 +7428,7 @@ pub(crate) fn classify_worktree_entry_for_add(
         return worktree_effective_oid_matches_index(params);
     }
 
-    if ie.mode != MODE_REGULAR && ie.mode != MODE_EXECUTABLE {
+    if ie.mode != FileMode::REGULAR && ie.mode != FileMode::EXECUTABLE {
         return Ok(WorktreeAddRefresh::NeedsRestage);
     }
 
@@ -7556,6 +7711,7 @@ pub(crate) fn refresh_index_stat_content_verified_with_rules(
                     rel_path,
                     precompose_unicode,
                     ignorecase,
+                    None,
                 )
             }
         },
@@ -7621,12 +7777,15 @@ struct BlobStatRefreshOutcome {
 
 /// Whether the stat refresh may adopt worktree stat data for `ie` at all.
 fn refresh_index_entry_eligible(ie: &IndexEntry) -> bool {
-    use crate::index::{MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK};
+    use crate::objects::FileMode;
     ie.stage() == 0
         && !ie.skip_worktree()
         && !ie.assume_unchanged()
         && !ie.intent_to_add()
-        && matches!(ie.mode, MODE_REGULAR | MODE_EXECUTABLE | MODE_SYMLINK)
+        && matches!(
+            ie.mode,
+            FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK
+        )
 }
 
 /// Whether refreshing `ie` from the scanned `stat` must first prove by content that the
@@ -7646,9 +7805,9 @@ fn refresh_needs_content_check(
 /// Whether a worktree diff with `refresh_index_stat_in_pass` refreshes `ie` from `stat`.
 ///
 /// Status leaves out entries whose stat data already decides the answer: clean and not racy,
-/// or a changed size that [`status_size_change_proves_modified`] accepts (reported as modified
-/// without reading the file). A size change under a non-identity clean conversion is refreshed:
-/// when the cleaned content still matches, the entry adopts the new stat, so later scans trust it.
+/// or any size mismatch (reported as modified without reading the file). A size change under a
+/// non-identity clean conversion is refreshed when this is not a status diff: when the cleaned
+/// content still matches, the entry adopts the new stat, so later scans trust it.
 pub(crate) fn worktree_diff_refreshes_entry(
     ie: &IndexEntry,
     stat: &crate::worktree_scan::BlobDiskStat,
@@ -7735,7 +7894,7 @@ fn refresh_content_checks(
     /// Attributes are resolved on the calling thread: the shared rules are not `Sync`.
     struct ContentCheck {
         entry_index: usize,
-        worktree_mode: u32,
+        worktree_mode: FileMode,
         /// Position of the entry's attributes in `attrs`.
         attrs_index: usize,
     }
@@ -7964,19 +8123,19 @@ pub(crate) fn path_checkout_skip_blob_write_when_up_to_date_with_config(
     index: &Index,
     entry: &IndexEntry,
     expected_oid: &ObjectId,
-    expected_mode: u32,
+    expected_mode: FileMode,
     rel_path: &str,
     filter_process: Option<&crate::filter_process::FilterProcessState>,
     preloaded_config: Option<&crate::config::ConfigSet>,
 ) -> Result<bool> {
     use crate::config::ConfigSet;
     use crate::crlf;
-    use crate::index::{MODE_EXECUTABLE, MODE_REGULAR};
+    use crate::objects::FileMode;
 
     if entry.oid != *expected_oid || entry.mode != expected_mode {
         return Ok(false);
     }
-    if expected_mode != MODE_REGULAR && expected_mode != MODE_EXECUTABLE {
+    if expected_mode != FileMode::REGULAR && expected_mode != FileMode::EXECUTABLE {
         return Ok(false);
     }
     let abs_path = crate::repo_relpath::worktree_abs(work_tree, rel_path);
@@ -8041,7 +8200,7 @@ fn invalidate_index_stat_cache(ie: &mut IndexEntry) {
 
 /// Read worktree content for diffing, honoring Git tree modes.
 ///
-/// For [`MODE_SYMLINK`] entries backed by a symlink on disk this returns the link target path
+/// For [`FileMode::SYMLINK`] entries backed by a symlink on disk this returns the link target path
 /// bytes (via [`read_link`](std::fs::read_link)), not the contents of the followed file. A
 /// symlink entry checked out as a plain file (`core.symlinks=false`) already holds the target,
 /// so it is read like other modes, with a plain [`read`](std::fs::read) of the path.
@@ -8049,8 +8208,11 @@ fn invalidate_index_stat_cache(ie: &mut IndexEntry) {
 /// # Errors
 ///
 /// Returns [`std::io::Error`] when the path cannot be read.
-pub(crate) fn read_worktree_bytes_for_mode(path: &Path, mode: u32) -> std::io::Result<Vec<u8>> {
-    if mode == MODE_SYMLINK && fs::symlink_metadata(path)?.file_type().is_symlink() {
+pub(crate) fn read_worktree_bytes_for_mode(
+    path: &Path,
+    mode: FileMode,
+) -> std::io::Result<Vec<u8>> {
+    if mode == FileMode::SYMLINK && fs::symlink_metadata(path)?.file_type().is_symlink() {
         let target = fs::read_link(path)?;
         return Ok(symlink_target_bytes(&target));
     }
@@ -8070,7 +8232,7 @@ pub fn read_worktree_side_bytes_for_diff(
     odb: &Odb,
     work_tree: &Path,
     rel_path: &str,
-    mode: u32,
+    mode: FileMode,
     config: &crate::config::ConfigSet,
     index_entry: Option<&IndexEntry>,
     worktree_rules: Option<&crate::worktree_rules::WorktreeRules>,
@@ -8103,7 +8265,7 @@ pub(crate) fn load_worktree_side_for_diff(
     odb: &Odb,
     work_tree: &Path,
     rel_path: &str,
-    mode: u32,
+    mode: FileMode,
     config: &crate::config::ConfigSet,
     index_entry: Option<&IndexEntry>,
     worktree_rules: Option<&crate::worktree_rules::WorktreeRules>,
@@ -8119,7 +8281,7 @@ pub(crate) fn load_worktree_side_for_diff(
             source,
         )
     })?;
-    if mode == MODE_SYMLINK && meta.file_type().is_symlink() {
+    if mode == FileMode::SYMLINK && meta.file_type().is_symlink() {
         let target = fs::read_link(&file_path).map_err(|source| {
             crate::worktree::map_worktree_io(
                 rel_match.as_ref(),
@@ -8514,14 +8676,14 @@ fn hash_stream_threshold(odb: &Odb) -> Result<u64> {
 pub(crate) fn hash_worktree_file_with_mode(
     odb: &Odb,
     path: &Path,
-    worktree_mode: u32,
+    worktree_mode: FileMode,
     conv: &crate::crlf::ConversionConfig,
     file_attrs: &crate::crlf::FileAttrs,
     rel_path: &str,
     index_entry: Option<&IndexEntry>,
     filter_process: Option<&crate::filter_process::FilterProcessState>,
 ) -> Result<ObjectId> {
-    if worktree_mode == MODE_SYMLINK {
+    if worktree_mode == FileMode::SYMLINK {
         let data = read_worktree_bytes_for_mode(path, worktree_mode)?;
         return odb.hash(ObjectKind::Blob, &data);
     }
@@ -8570,17 +8732,17 @@ pub(crate) fn materialize_worktree_blob(
 }
 
 /// Derive a Git file mode from filesystem metadata.
-pub fn mode_from_metadata(meta: &fs::Metadata) -> u32 {
+pub fn mode_from_metadata(meta: &fs::Metadata) -> FileMode {
     if meta.file_type().is_symlink() {
-        0o120000
+        FileMode::SYMLINK
     } else {
         #[cfg(unix)]
         {
             if meta.mode() & 0o111 != 0 {
-                return 0o100755;
+                return FileMode::EXECUTABLE;
             }
         }
-        0o100644
+        FileMode::REGULAR
     }
 }
 
@@ -8691,6 +8853,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                     // without hashing (see `status_size_change_proves_modified`).
                     for_status: false,
                     config: config.cloned().map(std::sync::Arc::new),
+                    cancel: extras.cancel.clone(),
                     ..DiffIndexToWorktreeOptions::default()
                 };
                 let (entries, _, _) = diff_index_to_worktree_inner(
@@ -8745,7 +8908,10 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
     // Flatten the tree into a BTreeMap keyed by path
     let tree_flat = match tree_oid {
         Some(oid) if sparse_index => flatten_tree_with_index(odb, oid, "", Some(index))?,
-        Some(oid) => flatten_tree(odb, oid, "")?,
+        Some(oid) => match extras.restrict_to_paths.as_deref() {
+            Some(limit) => tree_leaves_at_paths(odb, oid, limit)?,
+            None => flatten_tree(odb, oid, "")?,
+        },
         None => Vec::new(),
     };
     let tree_map: std::collections::BTreeMap<String, &FlatEntry> =
@@ -8756,11 +8922,17 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
         std::collections::BTreeMap::new();
     let mut index_paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut stage0_paths: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
+    let in_scope = |ie: &IndexEntry| {
+        extras
+            .restrict_to_paths
+            .as_ref()
+            .is_none_or(|limit| limit.contains(&crate::repo_relpath::storage_string(&ie.path)))
+    };
     for ie in &index.entries {
-        if ie.stage() != 0 {
+        if ie.stage() != 0 || !in_scope(ie) {
             continue;
         }
-        let path = String::from_utf8_lossy(&ie.path).to_string();
+        let path = crate::repo_relpath::storage_string(&ie.path);
         index_entries.insert(&ie.path, ie);
         index_paths.insert(path);
         stage0_paths.insert(ie.path.clone());
@@ -8771,13 +8943,13 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
     let mut unmerged_only_paths: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::new();
     for ie in &index.entries {
-        if !(1..=3).contains(&ie.stage()) {
+        if !(1..=3).contains(&ie.stage()) || !in_scope(ie) {
             continue;
         }
         if stage0_paths.contains(&ie.path) {
             continue;
         }
-        unmerged_only_paths.insert(String::from_utf8_lossy(&ie.path).into_owned());
+        unmerged_only_paths.insert(crate::repo_relpath::storage_string(&ie.path));
     }
 
     // Union of tree paths + index paths
@@ -8791,7 +8963,10 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
     let mode_policy = crate::index::WorktreeModePolicy::from_config(&config);
     let mut result = Vec::new();
 
-    for path in &all_paths {
+    for (n, path) in all_paths.iter().enumerate() {
+        if n % crate::progress::CANCEL_POLL_STRIDE == 0 {
+            poll_diff_cancel_token(extras.cancel.as_ref())?;
+        }
         if extras
             .restrict_to_paths
             .as_ref()
@@ -8799,8 +8974,9 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
         {
             continue;
         }
+        let path_key = crate::repo_relpath::storage_bytes(path);
         if index_entries
-            .get(path.as_bytes())
+            .get(path_key.as_ref())
             .is_some_and(|ie| ie.skip_worktree())
         {
             // Sparse checkout: `git diff <rev>` does not report tree↔worktree drift for
@@ -8808,7 +8984,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
             continue;
         }
         if index_entries
-            .get(path.as_bytes())
+            .get(path_key.as_ref())
             .is_some_and(|ie| ie.assume_unchanged())
         {
             continue;
@@ -8817,15 +8993,15 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
         let tree_entry = tree_map.get(path.as_str());
 
         // Gitlink entries (submodules) — compare HEAD commit, not file content.
-        let is_gitlink = tree_entry.is_some_and(|te| te.mode == 0o160000)
+        let is_gitlink = tree_entry.is_some_and(|te| te.mode == FileMode::GITLINK)
             || index_entries
-                .get(path.as_bytes())
-                .is_some_and(|ie| ie.mode == 0o160000);
+                .get(path_key.as_ref())
+                .is_some_and(|ie| ie.mode == FileMode::GITLINK);
         if is_gitlink {
             let sub_dir = work_tree.join(path);
             let index_gitlink_oid = index_entries
-                .get(path.as_bytes())
-                .filter(|ie| ie.mode == 0o160000)
+                .get(path_key.as_ref())
+                .filter(|ie| ie.mode == FileMode::GITLINK)
                 .map(|ie| ie.oid);
             match (tree_entry, index_gitlink_oid) {
                 (Some(te), _) => {
@@ -8838,7 +9014,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                             status: DiffStatus::Deleted,
                             old_path: Some(path.clone()),
                             new_path: Some(path.clone()),
-                            old_mode: FileMode::new(te.mode),
+                            old_mode: te.mode,
                             new_mode: FileMode::ABSENT,
                             old_oid: te.oid,
                             new_oid: zero_oid(),
@@ -8882,8 +9058,8 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                             status: DiffStatus::Modified,
                             old_path: Some(path.clone()),
                             new_path: Some(path.clone()),
-                            old_mode: FileMode::new(te.mode),
-                            new_mode: FileMode::new(te.mode),
+                            old_mode: te.mode,
+                            new_mode: te.mode,
                             old_oid: te.oid,
                             new_oid,
                             score: None,
@@ -8948,8 +9124,8 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                         status: DiffStatus::for_content_change(tree_mode, wt_mode),
                         old_path: Some(path.clone()),
                         new_path: Some(path.clone()),
-                        old_mode: FileMode::new(tree_mode),
-                        new_mode: FileMode::new(wt_mode),
+                        old_mode: tree_mode,
+                        new_mode: wt_mode,
                         old_oid: te.oid,
                         new_oid: wt_oid,
                         score: None,
@@ -8962,7 +9138,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
         match (tree_entry, wt_meta) {
             (Some(te), Some(ref meta)) => {
                 let tree_mode = crate::index::canon_mode(te.mode);
-                let Some(ie) = index_entries.get(path.as_bytes()) else {
+                let Some(ie) = index_entries.get(path_key.as_ref()) else {
                     continue;
                 };
                 let wt_mode =
@@ -8978,7 +9154,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                 }
 
                 let file_attrs = file_attrs_for(path);
-                let idx_ent = index_entries.get(path.as_bytes()).copied();
+                let idx_ent = index_entries.get(path_key.as_ref()).copied();
 
                 // Staged mode (same blob as `HEAD`, different mode recorded in the index) with
                 // the worktree still matching the index. `core.filemode=false` does not discard
@@ -8989,8 +9165,8 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                         status: DiffStatus::for_content_change(tree_mode, ie.mode),
                         old_path: Some(path.clone()),
                         new_path: Some(path.clone()),
-                        old_mode: FileMode::new(tree_mode),
-                        new_mode: FileMode::new(ie.mode),
+                        old_mode: tree_mode,
+                        new_mode: ie.mode,
                         old_oid: te.oid,
                         new_oid: te.oid,
                         score: None,
@@ -9016,8 +9192,8 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                             status: DiffStatus::for_content_change(tree_mode, wt_mode),
                             old_path: Some(path.clone()),
                             new_path: Some(path.clone()),
-                            old_mode: FileMode::new(tree_mode),
-                            new_mode: FileMode::new(wt_mode),
+                            old_mode: tree_mode,
+                            new_mode: wt_mode,
                             old_oid: te.oid,
                             // Raw `git diff <tree>` uses a null OID on the worktree side (patch
                             // output resolves content from the working tree).
@@ -9029,8 +9205,8 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                             status: DiffStatus::for_content_change(tree_mode, wt_mode),
                             old_path: Some(path.clone()),
                             new_path: Some(path.clone()),
-                            old_mode: FileMode::new(tree_mode),
-                            new_mode: FileMode::new(wt_mode),
+                            old_mode: tree_mode,
+                            new_mode: wt_mode,
                             old_oid: te.oid,
                             new_oid: te.oid,
                             score: None,
@@ -9056,8 +9232,8 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                         status: DiffStatus::for_content_change(tree_mode, wt_mode),
                         old_path: Some(path.clone()),
                         new_path: Some(path.clone()),
-                        old_mode: FileMode::new(tree_mode),
-                        new_mode: FileMode::new(wt_mode),
+                        old_mode: tree_mode,
+                        new_mode: wt_mode,
                         old_oid: te.oid,
                         new_oid,
                         score: None,
@@ -9071,7 +9247,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                     status: DiffStatus::Deleted,
                     old_path: Some(path.clone()),
                     new_path: None,
-                    old_mode: FileMode::new(tree_mode),
+                    old_mode: tree_mode,
                     new_mode: FileMode::ABSENT,
                     old_oid: te.oid,
                     new_oid: zero_oid(),
@@ -9081,7 +9257,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
             (None, Some(ref meta)) => {
                 // In index but not in tree, and exists in worktree
                 let file_attrs = file_attrs_for(path);
-                let idx_ent = index_entries.get(path.as_bytes()).copied();
+                let idx_ent = index_entries.get(path_key.as_ref()).copied();
                 let wt_oid = materialize_worktree_blob(
                     odb,
                     &file_path,
@@ -9098,7 +9274,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
                     old_path: None,
                     new_path: Some(path.clone()),
                     old_mode: FileMode::ABSENT,
-                    new_mode: FileMode::new(wt_mode),
+                    new_mode: wt_mode,
                     old_oid: zero_oid(),
                     new_oid: wt_oid,
                     score: None,
@@ -9118,6 +9294,7 @@ pub fn diff_tree_to_worktree_with_git_dir_and_rules_extras(
 
 /// Emitted when unmatched rename candidates exceed [`diff.renameLimit`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-diffrenameLimit) after exact and basename pairing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InexactRenameDetectionSkipped {
     /// Unmatched delete-side candidates still eligible for inexact pairing.
     pub unmatched_sources: usize,
@@ -10126,21 +10303,15 @@ fn read_new_side_bytes(
     if entry.new_oid != zero_oid() {
         return blob_bytes(odb, &entry.new_oid);
     }
-    let path = entry.new_path.as_deref().ok_or_else(|| {
-        Error::Object(ObjectError::NotFound {
-            name: "modified entry missing new_path for worktree read".into(),
-        })
-    })?;
-    let root = work_root.ok_or_else(|| {
-        Error::Object(ObjectError::NotFound {
-            name: format!(
-                "worktree bytes required for {} but no work_root was provided",
-                path
-            ),
-        })
-    })?;
+    let path = entry
+        .new_path
+        .as_deref()
+        .ok_or(Error::Diff(crate::error::DiffError::MissingWorktreePath))?;
+    let root = work_root.ok_or(Error::Repository(
+        crate::error::RepositoryError::RequiresWorkTree,
+    ))?;
     if let Some(wctx) = worktree {
-        let mode = entry.new_mode.bits();
+        let mode = entry.new_mode;
         let index_entry = wctx.index.get(path.as_bytes(), 0);
         return read_worktree_side_bytes_for_diff(odb, root, path, mode, config, index_entry, None);
     }
@@ -10155,11 +10326,10 @@ fn worktree_side_differs_after_normalize(
     worktree: &DiffPostprocessWorktree<'_>,
     config: &ConfigSet,
 ) -> Result<bool> {
-    let path = entry.new_path.as_deref().ok_or_else(|| {
-        Error::Object(ObjectError::NotFound {
-            name: "modified entry missing new_path for worktree read".into(),
-        })
-    })?;
+    let path = entry
+        .new_path
+        .as_deref()
+        .ok_or(Error::Diff(crate::error::DiffError::MissingWorktreePath))?;
     let raw = fs::read(work_root.join(path)).map_err(Error::Io)?;
     let canonical = read_new_side_bytes(odb, entry, Some(work_root), Some(worktree), config)?;
     Ok(raw != canonical)
@@ -10460,10 +10630,10 @@ pub(crate) fn flatten_tree_entries(
             } else {
                 format!("{prefix}/{name}")
             };
-            if e.mode == 0o040000 {
+            if e.mode == FileMode::TREE {
                 walk(odb, &e.oid, &path, out)?;
             } else {
-                out.push((path, FileMode::new(e.mode), e.oid));
+                out.push((path, e.mode, e.oid));
             }
         }
         Ok(())
@@ -10509,7 +10679,7 @@ pub(crate) fn status_apply_rename_copy_detection(
     let source_tree_entries: Vec<(String, FileMode, ObjectId)> = match head_tree {
         Some(oid) => flatten_tree(odb, oid, "")?
             .into_iter()
-            .map(|e| (e.path, FileMode::new(e.mode), e.oid))
+            .map(|e| (e.path, e.mode, e.oid))
             .collect(),
         None => Vec::new(),
     };
@@ -11184,12 +11354,37 @@ fn should_break_rewrite_inner(src: &[u8], dst: &[u8], break_score: u64) -> bool 
 /// Flatten a tree object recursively into a sorted list of (path, mode, oid).
 struct FlatEntry {
     path: String,
-    mode: u32,
+    mode: FileMode,
     oid: ObjectId,
 }
 
 fn flatten_tree(odb: &Odb, tree_oid: &ObjectId, prefix: &str) -> Result<Vec<FlatEntry>> {
     flatten_tree_with_index(odb, tree_oid, prefix, None)
+}
+
+/// The entries [`flatten_tree`] would return for `paths` (stored form), found by looking each
+/// path up instead of reading every tree. Paths that are missing or name a tree are skipped.
+fn tree_leaves_at_paths(
+    odb: &Odb,
+    tree_oid: &ObjectId,
+    paths: &std::collections::BTreeSet<String>,
+) -> Result<Vec<FlatEntry>> {
+    let mut result = Vec::new();
+    for path in paths.iter().filter(|p| !p.is_empty()) {
+        let raw = crate::repo_relpath::storage_bytes(path);
+        let Some(entry) = odb.tree_entry_at_path(tree_oid, &raw)? else {
+            continue;
+        };
+        if is_tree_mode(entry.mode) {
+            continue;
+        }
+        result.push(FlatEntry {
+            path: path.clone(),
+            mode: entry.mode,
+            oid: entry.oid,
+        });
+    }
+    Ok(result)
 }
 
 fn sparse_index_skips_tree_descent(index: &Index, dir_path: &str, tree_oid: &ObjectId) -> bool {
@@ -11203,7 +11398,7 @@ fn sparse_index_skips_tree_descent(index: &Index, dir_path: &str, tree_oid: &Obj
     })
 }
 
-/// Tree OID at `path` (slash-separated, no trailing slash) under `root`, if every component is a tree.
+/// Tree OID at a stored relative path under `root`, if every component is a tree.
 fn subtree_oid_at_path(odb: &Odb, root: &ObjectId, path: &str) -> Result<Option<ObjectId>> {
     let mut oid = *root;
     let raw = crate::repo_relpath::storage_bytes(path);
@@ -11232,7 +11427,7 @@ fn emit_flattened_subtree_as_added(
     result: &mut Vec<DiffEntry>,
 ) -> Result<()> {
     for entry in flatten_tree(odb, subtree, prefix)? {
-        if ignore_submodules && entry.mode == 0o160000 {
+        if ignore_submodules && entry.mode == FileMode::GITLINK {
             continue;
         }
         result.push(DiffEntry {
@@ -11240,7 +11435,7 @@ fn emit_flattened_subtree_as_added(
             old_path: None,
             new_path: Some(entry.path),
             old_mode: FileMode::ABSENT,
-            new_mode: FileMode::new(entry.mode),
+            new_mode: entry.mode,
             old_oid: zero_oid(),
             new_oid: entry.oid,
             score: None,
@@ -11272,8 +11467,8 @@ fn diff_flattened_subtrees(
                         status: DiffStatus::for_content_change(te.mode, entry.mode),
                         old_path: Some(entry.path.clone()),
                         new_path: Some(entry.path.clone()),
-                        old_mode: FileMode::new(te.mode),
-                        new_mode: FileMode::new(entry.mode),
+                        old_mode: te.mode,
+                        new_mode: entry.mode,
                         old_oid: te.oid,
                         new_oid: entry.oid,
                         score: None,
@@ -11286,7 +11481,7 @@ fn diff_flattened_subtrees(
                     old_path: None,
                     new_path: Some(entry.path.clone()),
                     old_mode: FileMode::ABSENT,
-                    new_mode: FileMode::new(entry.mode),
+                    new_mode: entry.mode,
                     old_oid: zero_oid(),
                     new_oid: entry.oid,
                     score: None,
@@ -11295,7 +11490,7 @@ fn diff_flattened_subtrees(
         }
     }
     for (path, te) in head_map {
-        if ignore_submodules && te.mode == 0o160000 {
+        if ignore_submodules && te.mode == FileMode::GITLINK {
             continue;
         }
         tree_map.remove(path);
@@ -11303,7 +11498,7 @@ fn diff_flattened_subtrees(
             status: DiffStatus::Deleted,
             old_path: Some(path.to_owned()),
             new_path: None,
-            old_mode: FileMode::new(te.mode),
+            old_mode: te.mode,
             new_mode: FileMode::ABSENT,
             old_oid: te.oid,
             new_oid: zero_oid(),
@@ -11345,7 +11540,7 @@ fn flatten_tree_with_index(
 pub(crate) fn head_path_states(
     odb: &Odb,
     head_tree: Option<&ObjectId>,
-) -> Result<std::collections::BTreeMap<String, (u32, ObjectId)>> {
+) -> Result<std::collections::BTreeMap<String, (FileMode, ObjectId)>> {
     let mut m = std::collections::BTreeMap::new();
     let Some(t) = head_tree else {
         return Ok(m);
@@ -11357,7 +11552,7 @@ pub(crate) fn head_path_states(
 }
 
 /// Whether a mode represents a tree (directory).
-fn is_tree_mode(mode: u32) -> bool {
+fn is_tree_mode(mode: FileMode) -> bool {
     crate::index::is_tree_mode(mode)
 }
 
@@ -11394,7 +11589,7 @@ pub fn sort_entries_by_path(entries: &mut [DiffEntry]) {
 }
 
 /// Format a numeric mode as a zero-padded octal string.
-pub(crate) fn format_mode(mode: u32) -> String {
+pub(crate) fn format_mode(mode: FileMode) -> String {
     format!("{mode:06o}")
 }
 
@@ -11732,7 +11927,7 @@ pub fn submodule_porcelain_flags(
     // modified in the superproject (t7506). Do **not** OR `untracked` — untracked-only inside a
     // nested submodule must stay `S..U` on the parent, not `S.U` / `S.M.`.
     for e in &sub_index.entries {
-        if e.stage() != 0 || e.mode != 0o160000 {
+        if e.stage() != 0 || e.mode != FileMode::GITLINK {
             continue;
         }
         let child = String::from_utf8_lossy(&e.path).into_owned();
@@ -11780,7 +11975,7 @@ fn submodule_dir_has_untracked_inner(
         if is_dir {
             let is_gitlink = owning_index
                 .get(rel.as_bytes(), 0)
-                .is_some_and(|e| e.mode == 0o160000);
+                .is_some_and(|e| e.mode == FileMode::GITLINK);
             if is_gitlink {
                 let Some(nested_git) = submodule_embedded_git_dir(&path) else {
                     continue;
@@ -11982,7 +12177,8 @@ mod diff_index_to_tree_cache_tree_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::index::{Index, IndexEntry, MODE_EXECUTABLE, MODE_GITLINK, MODE_REGULAR};
+    use crate::index::{Index, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::ObjectKind;
     use crate::write_tree::{build_cache_tree_from_index, write_tree_from_index};
     use tempfile::TempDir;
@@ -12020,7 +12216,11 @@ mod diff_index_to_tree_cache_tree_tests {
         diff_index_to_tree(odb, &flat_index, Some(head_tree), ignore_submodules)
     }
 
-    fn index_entry(path: &str, mode: u32, oid: ObjectId) -> IndexEntry {
+    fn index_entry(path: &str, mode: FileMode, oid: ObjectId) -> IndexEntry {
+        index_entry_bytes(path.as_bytes(), mode, oid)
+    }
+
+    fn index_entry_bytes(path: &[u8], mode: FileMode, oid: ObjectId) -> IndexEntry {
         IndexEntry {
             ctime_sec: 0,
             ctime_nsec: 0,
@@ -12035,7 +12235,7 @@ mod diff_index_to_tree_cache_tree_tests {
             oid,
             flags: path.len().min(0xfff) as u16,
             flags_extended: None,
-            path: path.as_bytes().to_vec(),
+            path: path.to_vec(),
             base_index_pos: 0,
         }
     }
@@ -12050,7 +12250,7 @@ mod diff_index_to_tree_cache_tree_tests {
                 let oid = odb
                     .write(ObjectKind::Blob, format!("body-{d}-{w}").as_bytes())
                     .expect("blob");
-                index.add_or_replace(index_entry(&path, MODE_REGULAR, oid));
+                index.add_or_replace(index_entry(&path, FileMode::REGULAR, oid));
             }
         }
         let head_tree = write_tree_from_index(&odb, &index, "").expect("write tree");
@@ -12210,7 +12410,7 @@ mod diff_index_to_tree_cache_tree_tests {
             for f in 0..2 {
                 let path = format!("dir{d:03}/sub/f{f}.txt");
                 let oid = odb.write(ObjectKind::Blob, path.as_bytes()).expect("blob");
-                index.add_or_replace(index_entry(&path, MODE_REGULAR, oid));
+                index.add_or_replace(index_entry(&path, FileMode::REGULAR, oid));
             }
         }
         let head_tree = write_tree_from_index(&odb, &index, "").expect("write tree");
@@ -12232,7 +12432,7 @@ mod diff_index_to_tree_cache_tree_tests {
         for path in ["dir010/sub/new.txt", "dir999/new.txt", "top.txt"] {
             index.invalidate_cache_tree_for_path(path.as_bytes());
             let oid = odb.write(ObjectKind::Blob, path.as_bytes()).expect("blob");
-            index.add_or_replace(index_entry(path, MODE_REGULAR, oid));
+            index.add_or_replace(index_entry(path, FileMode::REGULAR, oid));
         }
         for path in [
             "dir020/sub/f0.txt",
@@ -12266,7 +12466,7 @@ mod diff_index_to_tree_cache_tree_tests {
             for f in [&b"a.txt"[..], b"b.txt"] {
                 let path = [dir, b"/", f].concat();
                 let oid = odb.write(ObjectKind::Blob, &path).expect("blob");
-                let mut entry = index_entry("x", MODE_REGULAR, oid);
+                let mut entry = index_entry("x", FileMode::REGULAR, oid);
                 entry.flags = path.len().min(0xfff) as u16;
                 entry.path = path;
                 index.add_or_replace(entry);
@@ -12295,28 +12495,89 @@ mod diff_index_to_tree_cache_tree_tests {
     }
 
     #[test]
+    fn diff_index_to_tree_preserves_distinct_non_utf8_staged_paths() {
+        let temp = TempDir::new().expect("tempdir");
+        let odb = Odb::new(temp.path());
+        let old_blob = odb.write(ObjectKind::Blob, b"old\n").expect("blob");
+        let new_blob = odb.write(ObjectKind::Blob, b"new\n").expect("blob");
+        let paths: [&[u8]; 2] = [b"same-\xfe", b"same-\xff"];
+
+        let mut head_index = Index::new();
+        for path in paths {
+            head_index.add_or_replace(index_entry_bytes(path, FileMode::REGULAR, old_blob));
+        }
+        let head_tree = write_tree_from_index(&odb, &head_index, "").expect("head tree");
+
+        let mut index = head_index;
+        for path in paths {
+            index.get_mut(path, 0).expect("entry").oid = new_blob;
+        }
+        let cache = build_cache_tree_from_index(&odb, &index).expect("cache-tree");
+        index.set_cache_tree(cache);
+
+        let fast = diff_index_to_tree(&odb, &index, Some(&head_tree), false).expect("fast");
+        let flat =
+            diff_index_to_tree_flatten_reference(&odb, &index, &head_tree, false).expect("flat");
+        assert_eq!(fast, flat);
+        assert_eq!(fast.len(), 2, "{fast:?}");
+        assert_ne!(
+            fast[0], fast[1],
+            "staged entries must differ by path identity"
+        );
+        assert_eq!(fast[0].old_oid, fast[1].old_oid);
+        assert_eq!(fast[0].new_oid, fast[1].new_oid);
+        let mut decoded: Vec<Vec<u8>> = fast
+            .iter()
+            .map(|e| crate::repo_relpath::storage_bytes(e.path()).into_owned())
+            .collect();
+        decoded.sort();
+        let mut expected: Vec<Vec<u8>> = paths.iter().map(|p| p.to_vec()).collect();
+        expected.sort();
+        assert_eq!(decoded, expected);
+        for entry in &fast {
+            assert!(entry.path().starts_with("grit+pathhex:"));
+        }
+    }
+
+    #[test]
+    fn diff_index_to_tree_utf8_staged_paths_stay_plain_strings() {
+        let temp = TempDir::new().expect("tempdir");
+        let odb = Odb::new(temp.path());
+        let old_blob = odb.write(ObjectKind::Blob, b"old\n").expect("blob");
+        let new_blob = odb.write(ObjectKind::Blob, b"new\n").expect("blob");
+        let mut head_index = Index::new();
+        head_index.add_or_replace(index_entry("plain.txt", FileMode::REGULAR, old_blob));
+        let head_tree = write_tree_from_index(&odb, &head_index, "").expect("head tree");
+        let mut index = head_index;
+        index.get_mut(b"plain.txt", 0).expect("entry").oid = new_blob;
+        let diffs = diff_index_to_tree(&odb, &index, Some(&head_tree), false).expect("diff");
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].path(), "plain.txt");
+    }
+
+    #[test]
     fn diff_index_to_tree_reports_mode_gitlink_and_intent_to_add() {
         let temp = TempDir::new().expect("tempdir");
         let odb = Odb::new(temp.path());
         let blob = odb.write(ObjectKind::Blob, b"x").expect("blob");
         let mut index = Index::new();
-        index.add_or_replace(index_entry("tracked.txt", MODE_REGULAR, blob));
+        index.add_or_replace(index_entry("tracked.txt", FileMode::REGULAR, blob));
         let head_tree = write_tree_from_index(&odb, &index, "").expect("tree");
         let cache = build_cache_tree_from_index(&odb, &index).expect("cache");
         index.set_cache_tree(cache);
 
-        let mode_entry = index_entry("tracked.txt", MODE_EXECUTABLE, blob);
+        let mode_entry = index_entry("tracked.txt", FileMode::EXECUTABLE, blob);
         index.add_or_replace(mode_entry);
         index.invalidate_cache_tree_for_path(b"tracked.txt");
 
         let diffs = diff_index_to_tree(&odb, &index, Some(&head_tree), false).expect("diff");
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].status, DiffStatus::Modified);
-        assert_eq!(diffs[0].old_mode, FileMode::new(MODE_REGULAR));
-        assert_eq!(diffs[0].new_mode, FileMode::new(MODE_EXECUTABLE));
+        assert_eq!(diffs[0].old_mode, FileMode::REGULAR);
+        assert_eq!(diffs[0].new_mode, FileMode::EXECUTABLE);
 
         // Intent-to-add is omitted from staged diff.
-        let mut ita = index_entry("new.txt", MODE_REGULAR, blob);
+        let mut ita = index_entry("new.txt", FileMode::REGULAR, blob);
         ita.set_intent_to_add(true);
         index.add_or_replace(ita);
         let diffs = diff_index_to_tree(&odb, &index, Some(&head_tree), false).expect("diff");
@@ -12330,7 +12591,7 @@ mod diff_index_to_tree_cache_tree_tests {
             .parse()
             .expect("oid");
         let mut sub_index = Index::new();
-        sub_index.add_or_replace(index_entry("sub", MODE_GITLINK, gitlink));
+        sub_index.add_or_replace(index_entry("sub", FileMode::GITLINK, gitlink));
         let sub_tree = write_tree_from_index(&odb, &sub_index, "").expect("tree");
         let sub_cache = build_cache_tree_from_index(&odb, &sub_index).expect("cache");
         sub_index.set_cache_tree(sub_cache);
@@ -12351,7 +12612,7 @@ mod diff_index_to_tree_cache_tree_tests {
             .expect("oid");
         let head_tree = write_tree_from_index(&odb, &Index::new(), "").expect("empty tree");
         let mut index = Index::new();
-        index.add_or_replace(index_entry("newdir/sub", MODE_GITLINK, gitlink));
+        index.add_or_replace(index_entry("newdir/sub", FileMode::GITLINK, gitlink));
         let cache = build_cache_tree_from_index(&odb, &index).expect("cache");
         index.set_cache_tree(cache);
         index.invalidate_cache_tree_for_path(b"newdir/sub");
@@ -12375,8 +12636,8 @@ mod diff_index_to_tree_cache_tree_tests {
             .parse()
             .expect("oid");
         let mut index = Index::new();
-        index.add_or_replace(index_entry("keep.txt", MODE_REGULAR, blob));
-        index.add_or_replace(index_entry("olddir/sub", MODE_GITLINK, gitlink));
+        index.add_or_replace(index_entry("keep.txt", FileMode::REGULAR, blob));
+        index.add_or_replace(index_entry("olddir/sub", FileMode::GITLINK, gitlink));
         let head_tree = write_tree_from_index(&odb, &index, "").expect("head");
         let cache = build_cache_tree_from_index(&odb, &index).expect("cache");
         index.set_cache_tree(cache);
@@ -12402,7 +12663,11 @@ mod diff_index_to_tree_cache_tree_tests {
         let leaf = odb.write(ObjectKind::Blob, b"leaf").expect("blob");
         let mut deep = Index::new();
         for i in 0..20 {
-            deep.add_or_replace(index_entry(&format!("deep/n{i}.txt"), MODE_REGULAR, leaf));
+            deep.add_or_replace(index_entry(
+                &format!("deep/n{i}.txt"),
+                FileMode::REGULAR,
+                leaf,
+            ));
         }
         let tree = write_tree_from_index(&odb, &deep, "").expect("tree");
         let reads = TreeReadCounter::start();
@@ -12422,10 +12687,10 @@ mod diff_index_to_tree_cache_tree_tests {
         let a = odb.write(ObjectKind::Blob, b"a").expect("blob");
         let b = odb.write(ObjectKind::Blob, b"b").expect("blob");
         let mut left = Index::new();
-        left.add_or_replace(index_entry("f.txt", MODE_REGULAR, a));
+        left.add_or_replace(index_entry("f.txt", FileMode::REGULAR, a));
         let mut right = Index::new();
-        right.add_or_replace(index_entry("f.txt", MODE_REGULAR, b));
-        right.add_or_replace(index_entry("g.txt", MODE_REGULAR, a));
+        right.add_or_replace(index_entry("f.txt", FileMode::REGULAR, b));
+        right.add_or_replace(index_entry("g.txt", FileMode::REGULAR, a));
         let old_tree = write_tree_from_index(&odb, &left, "").expect("old");
         let new_tree = write_tree_from_index(&odb, &right, "").expect("new");
         let entries = diff_trees(&odb, Some(&old_tree), Some(&new_tree), "").expect("diff");
@@ -12447,19 +12712,27 @@ mod diff_index_to_tree_cache_tree_tests {
         let mut left = Index::new();
         let mut right = Index::new();
         for i in 0..50 {
-            left.add_or_replace(index_entry(&format!("same{i:02}.txt"), MODE_REGULAR, a));
-            right.add_or_replace(index_entry(&format!("same{i:02}.txt"), MODE_REGULAR, a));
+            left.add_or_replace(index_entry(
+                &format!("same{i:02}.txt"),
+                FileMode::REGULAR,
+                a,
+            ));
+            right.add_or_replace(index_entry(
+                &format!("same{i:02}.txt"),
+                FileMode::REGULAR,
+                a,
+            ));
         }
-        left.add_or_replace(index_entry("dir/changed.txt", MODE_REGULAR, a));
-        left.add_or_replace(index_entry("dir/kept.txt", MODE_REGULAR, a));
-        left.add_or_replace(index_entry("gone/x.txt", MODE_REGULAR, a));
-        left.add_or_replace(index_entry("mode.sh", MODE_REGULAR, a));
-        left.add_or_replace(index_entry("swap", MODE_REGULAR, a));
-        right.add_or_replace(index_entry("dir/changed.txt", MODE_REGULAR, b));
-        right.add_or_replace(index_entry("dir/kept.txt", MODE_REGULAR, a));
-        right.add_or_replace(index_entry("mode.sh", MODE_EXECUTABLE, a));
-        right.add_or_replace(index_entry("new/y.txt", MODE_REGULAR, b));
-        right.add_or_replace(index_entry("swap/inner.txt", MODE_REGULAR, b));
+        left.add_or_replace(index_entry("dir/changed.txt", FileMode::REGULAR, a));
+        left.add_or_replace(index_entry("dir/kept.txt", FileMode::REGULAR, a));
+        left.add_or_replace(index_entry("gone/x.txt", FileMode::REGULAR, a));
+        left.add_or_replace(index_entry("mode.sh", FileMode::REGULAR, a));
+        left.add_or_replace(index_entry("swap", FileMode::REGULAR, a));
+        right.add_or_replace(index_entry("dir/changed.txt", FileMode::REGULAR, b));
+        right.add_or_replace(index_entry("dir/kept.txt", FileMode::REGULAR, a));
+        right.add_or_replace(index_entry("mode.sh", FileMode::EXECUTABLE, a));
+        right.add_or_replace(index_entry("new/y.txt", FileMode::REGULAR, b));
+        right.add_or_replace(index_entry("swap/inner.txt", FileMode::REGULAR, b));
         let setup = Odb::new(temp.path());
         let old_tree = write_tree_from_index(&setup, &left, "").expect("old");
         let new_tree = write_tree_from_index(&setup, &right, "").expect("new");
@@ -12518,6 +12791,37 @@ mod diff_index_to_tree_cache_tree_tests {
             matches!(err, Error::Object(ObjectError::Corrupt { .. })),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn tree_leaves_at_paths_matches_the_filtered_full_flatten() {
+        let (_temp, odb, head_tree, _) = repo_with_tree(4, 3);
+        let paths: std::collections::BTreeSet<String> = [
+            "unchanged/d1/f2.txt",
+            "unchanged/d3/f0.txt",
+            "unchanged/d2",
+            "unchanged/d1/f2.txt/below-a-blob",
+            "unchanged/d9/missing.txt",
+            "missing",
+            "",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+
+        let looked_up = tree_leaves_at_paths(&odb, &head_tree, &paths).expect("lookup");
+        let expected: Vec<(String, FileMode, ObjectId)> = flatten_tree(&odb, &head_tree, "")
+            .expect("flatten")
+            .into_iter()
+            .filter(|e| paths.contains(&e.path))
+            .map(|e| (e.path, e.mode, e.oid))
+            .collect();
+        let got: Vec<(String, FileMode, ObjectId)> = looked_up
+            .into_iter()
+            .map(|e| (e.path, e.mode, e.oid))
+            .collect();
+        assert_eq!(got, expected);
+        assert_eq!(got.len(), 2);
     }
 }
 
@@ -12599,7 +12903,8 @@ mod changed_flags_shared_tests {
 mod gitlink_tree_worktree_tests {
     use std::fs;
 
-    use crate::index::{Index, IndexEntry, MODE_GITLINK};
+    use crate::index::{Index, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::{ObjectId, ObjectKind};
     use crate::repo::init_repository;
 
@@ -12642,7 +12947,7 @@ mod gitlink_tree_worktree_tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_GITLINK,
+            mode: FileMode::GITLINK,
             uid: 0,
             gid: 0,
             size: 0,
@@ -12694,7 +12999,7 @@ mod gitlink_tree_worktree_tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_GITLINK,
+            mode: FileMode::GITLINK,
             uid: 0,
             gid: 0,
             size: 0,
@@ -12802,7 +13107,7 @@ mod gitlink_tree_worktree_tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_GITLINK,
+            mode: FileMode::GITLINK,
             uid: 0,
             gid: 0,
             size: 0,
@@ -12827,7 +13132,8 @@ mod gitlink_tree_worktree_tests {
 #[cfg(test)]
 mod racy_index_mtime_diff_tests {
     use super::*;
-    use crate::index::{entry_from_metadata, Index, MODE_REGULAR};
+    use crate::index::{entry_from_metadata, Index};
+    use crate::objects::FileMode;
     use crate::objects::{HashAlgo, ObjectKind};
     use filetime::FileTime;
     use std::fs;
@@ -12867,7 +13173,7 @@ mod racy_index_mtime_diff_tests {
         fs::create_dir_all(git_dir.join("objects")).expect("objects dir");
         let odb = Odb::new(&git_dir.join("objects"));
         let oid_a = odb.hash(ObjectKind::Blob, content_a).expect("hash");
-        let entry = entry_from_metadata(&meta, b"f.txt", oid_a, MODE_REGULAR);
+        let entry = entry_from_metadata(&meta, b"f.txt", oid_a, FileMode::REGULAR);
 
         let mut index = Index::new();
         index.source_mtime = Some(INDEX_MTIME);
@@ -12888,7 +13194,7 @@ mod racy_index_mtime_diff_tests {
     #[test]
     #[cfg(unix)]
     fn non_utf8_symlink_clean_racy_equal_mtime_reports_no_diff() {
-        use crate::index::MODE_SYMLINK;
+        use crate::objects::FileMode;
         use std::os::unix::ffi::OsStrExt as _;
         use std::os::unix::fs::symlink;
 
@@ -12905,7 +13211,7 @@ mod racy_index_mtime_diff_tests {
         fs::create_dir_all(git_dir.join("objects")).expect("objects dir");
         let odb = Odb::new(&git_dir.join("objects"));
         let oid = odb.hash(ObjectKind::Blob, target.as_bytes()).expect("hash");
-        let entry = entry_from_metadata(&meta, b"link", oid, MODE_SYMLINK);
+        let entry = entry_from_metadata(&meta, b"link", oid, FileMode::SYMLINK);
 
         let mut index = Index::new();
         index.source_mtime = Some(INDEX_MTIME);
@@ -12930,7 +13236,7 @@ mod racy_index_mtime_diff_tests {
         pin_mtime(&wt.join("f.txt"), INDEX_MTIME.0, INDEX_MTIME.1);
         let meta = fs::symlink_metadata(wt.join("f.txt")).expect("stat");
         let oid = odb.hash(ObjectKind::Blob, bytes).expect("hash");
-        let entry = entry_from_metadata(&meta, b"f.txt", oid, MODE_REGULAR);
+        let entry = entry_from_metadata(&meta, b"f.txt", oid, FileMode::REGULAR);
 
         let mut index = Index::new();
         index.hash_algo = HashAlgo::Sha256;
@@ -12975,7 +13281,7 @@ mod racy_index_mtime_diff_tests {
                 &meta,
                 path.as_bytes(),
                 oid,
-                MODE_REGULAR,
+                FileMode::REGULAR,
             ));
         }
 
@@ -13011,7 +13317,8 @@ mod smudge_racily_clean_tests {
     use super::*;
     use crate::config::ConfigSet;
     use crate::crlf::{self, FileAttrs};
-    use crate::index::{entry_from_metadata, Index, MODE_REGULAR};
+    use crate::index::{entry_from_metadata, Index};
+    use crate::objects::FileMode;
     use crate::objects::{HashAlgo, ObjectKind};
     use filetime::FileTime;
     use std::fs;
@@ -13072,7 +13379,7 @@ mod smudge_racily_clean_tests {
         pin_mtime_and_sample(&path, mtime.0, mtime.1);
         let meta = fs::symlink_metadata(&path).expect("stat file");
         let oid = odb.hash(ObjectKind::Blob, bytes).expect("hash");
-        entry_from_metadata(&meta, rel.as_bytes(), oid, MODE_REGULAR)
+        entry_from_metadata(&meta, rel.as_bytes(), oid, FileMode::REGULAR)
     }
 
     fn staged_entry_with_oid(
@@ -13086,7 +13393,7 @@ mod smudge_racily_clean_tests {
         fs::write(&path, worktree_bytes).expect("write file");
         pin_mtime_and_sample(&path, mtime.0, mtime.1);
         let meta = fs::symlink_metadata(&path).expect("stat file");
-        entry_from_metadata(&meta, rel.as_bytes(), oid, MODE_REGULAR)
+        entry_from_metadata(&meta, rel.as_bytes(), oid, FileMode::REGULAR)
     }
 
     #[test]
@@ -13139,12 +13446,24 @@ mod smudge_racily_clean_tests {
             for _ in 0..4 {
                 scope.spawn(|| {
                     let mut cache = super::SymlinkDirCache::default();
-                    assert!(!cache.has_symlink_in_path_bytes(wt, b"top.txt", false, false));
-                    assert!(!cache.has_symlink_in_path_bytes(wt, b"linked", false, false));
-                    assert!(!cache.has_symlink_in_path_bytes(wt, b"real/deep/f", false, false));
-                    assert!(cache.has_symlink_in_path_bytes(wt, b"linked/f", false, false));
-                    assert!(cache.has_symlink_in_path_bytes(wt, b"linked/deep/f", false, false));
-                    assert!(!cache.has_symlink_in_path_bytes(wt, b"\xff\xfe", false, false));
+                    assert!(!cache.has_symlink_in_path_bytes(wt, b"top.txt", false, false, None));
+                    assert!(!cache.has_symlink_in_path_bytes(wt, b"linked", false, false, None));
+                    assert!(!cache.has_symlink_in_path_bytes(
+                        wt,
+                        b"real/deep/f",
+                        false,
+                        false,
+                        None
+                    ));
+                    assert!(cache.has_symlink_in_path_bytes(wt, b"linked/f", false, false, None));
+                    assert!(cache.has_symlink_in_path_bytes(
+                        wt,
+                        b"linked/deep/f",
+                        false,
+                        false,
+                        None
+                    ));
+                    assert!(!cache.has_symlink_in_path_bytes(wt, b"\xff\xfe", false, false, None));
                 });
             }
         });
@@ -13161,10 +13480,10 @@ mod smudge_racily_clean_tests {
         let wt = td.path().join("alias");
         std::os::unix::fs::symlink(&real, &wt).expect("symlink");
         let mut cache = super::SymlinkDirCache::default();
-        assert!(!cache.has_symlink_in_path_bytes(&wt, b"a/b/c/f", false, false));
-        assert!(cache.has_symlink_in_path_bytes(&wt, b"l/b/c/f", false, false));
-        assert!(!cache.has_symlink_in_path_bytes(&real, b"a/b/c/f", false, false));
-        assert!(cache.has_symlink_in_path_bytes(&real, b"l/b/c/f", false, false));
+        assert!(!cache.has_symlink_in_path_bytes(&wt, b"a/b/c/f", false, false, None));
+        assert!(cache.has_symlink_in_path_bytes(&wt, b"l/b/c/f", false, false, None));
+        assert!(!cache.has_symlink_in_path_bytes(&real, b"a/b/c/f", false, false, None));
+        assert!(cache.has_symlink_in_path_bytes(&real, b"l/b/c/f", false, false, None));
     }
 
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -13207,7 +13526,7 @@ mod smudge_racily_clean_tests {
         paths.sort();
         let mut cache = super::SymlinkDirCache::default();
         for rel in &paths {
-            assert!(!cache.has_symlink_in_path_bytes(wt, rel.as_bytes(), false, false));
+            assert!(!cache.has_symlink_in_path_bytes(wt, rel.as_bytes(), false, false, None));
         }
         // Each chain's directories are new; `shared` and sibling files are already known.
         let unique_dirs = 1 + chains * depth;
@@ -13305,7 +13624,7 @@ mod smudge_racily_clean_tests {
             let mut cache = super::SymlinkDirCache::default();
             for rel in order {
                 assert_eq!(
-                    cache.has_symlink_in_path_bytes(wt, rel.as_bytes(), false, false),
+                    cache.has_symlink_in_path_bytes(wt, rel.as_bytes(), false, false, None),
                     naive_has_symlink_ancestor(wt, rel),
                     "ancestor symlink answer for {rel}"
                 );
@@ -13532,6 +13851,53 @@ mod smudge_racily_clean_tests {
     }
 
     #[test]
+    fn diff_size_drift_big_non_identity_conversion_stays_empty_without_read() {
+        let td = tempfile::tempdir().expect("tempdir");
+        let wt = td.path();
+        let (git_dir, odb) =
+            minimal_repo(wt, "[core]\n\tautocrlf = true\n\tbigFileThreshold = 4k\n");
+        fs::write(wt.join(".gitattributes"), "*.txt text eol=crlf\n").expect("attrs");
+        let rel = "n.txt";
+        let crlf_body: Vec<u8> = (0..5000).flat_map(|_| *b"ab\r\n").collect();
+        assert!(
+            crlf_body.len() > 4096,
+            "indexed bytes must exceed bigFileThreshold"
+        );
+        let lf_body: Vec<u8> = crlf_body.iter().copied().filter(|b| *b != b'\r').collect();
+        assert_ne!(crlf_body.len(), lf_body.len());
+        let blob = odb.write(ObjectKind::Blob, &lf_body).expect("write blob");
+        let mut index = Index::new();
+        index
+            .entries
+            .push(staged_entry_with_oid(wt, rel, &crlf_body, blob, (100, 0)));
+        fs::write(wt.join(rel), &lf_body).expect("LF worktree");
+        let metrics = odb.hot_path_metrics();
+        metrics.reset_blob_content_reads();
+        metrics.set_blob_counting(true);
+        let (entries, _) = super::diff_index_to_worktree_with_options(
+            &odb,
+            &mut index,
+            wt,
+            super::DiffIndexToWorktreeOptions {
+                repository_git_dir: Some(git_dir),
+                for_status: false,
+                size_change_proves_modified: true,
+                ..Default::default()
+            },
+        )
+        .expect("diff");
+        metrics.set_blob_counting(false);
+        assert!(
+            entries.is_empty(),
+            "conversion-only size drift must not appear in diff output: {entries:?}"
+        );
+        assert!(
+            metrics.blob_content_reads() >= 1,
+            "non-identity size drift must be verified by reading the worktree"
+        );
+    }
+
+    #[test]
     fn diff_name_status_skips_big_worktree_read_on_size_mismatch() {
         let td = tempfile::tempdir().expect("tempdir");
         let wt = td.path();
@@ -13627,7 +13993,47 @@ mod smudge_racily_clean_tests {
                 (100, 0),
             ));
             fs::write(wt.join(rel), b"one\ntwo\n").expect("rewrite as LF");
+            let metrics = odb.hot_path_metrics();
+            metrics.reset_blob_content_reads();
+            metrics.set_blob_counting(true);
             let (entries, index_changed) = super::diff_index_to_worktree_with_options(
+                &odb,
+                &mut index,
+                wt,
+                super::DiffIndexToWorktreeOptions {
+                    index_mtime: Some((200, 0)),
+                    repository_git_dir: Some(git_dir.clone()),
+                    refresh_index_stat_in_pass,
+                    for_status: true,
+                    ..Default::default()
+                },
+            )
+            .expect("diff");
+            metrics.set_blob_counting(false);
+            assert_eq!(
+                entries.len(),
+                1,
+                "refresh={refresh_index_stat_in_pass}: git status lists phantom size drift"
+            );
+            assert_eq!(entries[0].status, super::DiffStatus::Modified);
+            assert_eq!(entries[0].new_oid, zero_oid());
+            assert_eq!(
+                metrics.blob_content_reads(),
+                0,
+                "status must not open the file when size alone proves modified"
+            );
+            if refresh_index_stat_in_pass {
+                assert!(
+                    !index_changed,
+                    "status leaves stale index stat on size-mismatch phantom"
+                );
+                assert_eq!(index.entries[0].size, 10);
+            }
+
+            fs::write(wt.join(rel), b"one\ntwo\n").expect("rewrite as LF");
+            metrics.reset_blob_content_reads();
+            metrics.set_blob_counting(true);
+            let (diff_entries, _) = super::diff_index_to_worktree_with_options(
                 &odb,
                 &mut index,
                 wt,
@@ -13635,20 +14041,21 @@ mod smudge_racily_clean_tests {
                     index_mtime: Some((200, 0)),
                     repository_git_dir: Some(git_dir),
                     refresh_index_stat_in_pass,
-                    for_status: true,
+                    for_status: false,
+                    size_change_proves_modified: true,
                     ..Default::default()
                 },
             )
             .expect("diff");
+            metrics.set_blob_counting(false);
             assert!(
-                entries.is_empty(),
-                "refresh={refresh_index_stat_in_pass}: LF worktree cleans to the indexed blob: \
-                 {entries:?}"
+                diff_entries.is_empty(),
+                "git diff stays empty when cleaned content matches"
             );
-            if refresh_index_stat_in_pass {
-                assert!(index_changed, "verified entry adopts the new stat");
-                assert_eq!(index.entries[0].size, 8);
-            }
+            assert!(
+                metrics.blob_content_reads() >= 1,
+                "diff must read to exclude conversion-only size drift"
+            );
         }
     }
 
@@ -13698,8 +14105,8 @@ mod smudge_racily_clean_tests {
             );
             assert_eq!(
                 metrics.blob_content_reads(),
-                1,
-                "refresh={refresh_index_stat_in_pass}: read once, not again after the refresh"
+                0,
+                "refresh={refresh_index_stat_in_pass}: size drift alone proves modified for status"
             );
         }
     }
@@ -13711,7 +14118,7 @@ mod smudge_racily_clean_tests {
         fs::write(wt.join("f.txt"), b"x\n").expect("write");
         pin_mtime_and_sample(&wt.join("f.txt"), 100, 0);
         let meta = fs::symlink_metadata(wt.join("f.txt")).expect("stat");
-        let mut entry = entry_from_metadata(&meta, b"f.txt", zero_oid(), MODE_REGULAR);
+        let mut entry = entry_from_metadata(&meta, b"f.txt", zero_oid(), FileMode::REGULAR);
         entry.mtime_nsec = entry.mtime_nsec.wrapping_add(1_000_000);
         assert!(stat_matches(&entry, &meta));
     }
@@ -13735,7 +14142,7 @@ mod smudge_racily_clean_tests {
             conv: &conv,
             file_attrs: &attrs,
             index_mtime: Some((200, 0)),
-            staged_mode: MODE_REGULAR,
+            staged_mode: FileMode::REGULAR,
             filter_process: None,
         };
         let refresh = classify_worktree_entry_for_add(&params).expect("classify");
@@ -13762,7 +14169,7 @@ mod smudge_racily_clean_tests {
             conv: &conv,
             file_attrs: &attrs,
             index_mtime: None,
-            staged_mode: MODE_REGULAR,
+            staged_mode: FileMode::REGULAR,
             filter_process: None,
         };
         let refresh = classify_worktree_entry_for_add(&params).expect("classify");
@@ -13789,7 +14196,7 @@ mod smudge_racily_clean_tests {
             conv: &conv,
             file_attrs: &attrs,
             index_mtime: Some((200, 0)),
-            staged_mode: MODE_REGULAR,
+            staged_mode: FileMode::REGULAR,
             filter_process: None,
         };
         let refresh = classify_worktree_entry_for_add(&params).expect("classify");
@@ -13814,7 +14221,7 @@ mod smudge_racily_clean_tests {
         pin_mtime_and_sample(&wt.join("f.txt"), index_mtime.0, index_mtime.1);
         let meta = fs::symlink_metadata(wt.join("f.txt")).expect("stat");
         // Stat was refreshed from the worktree but the blob OID is still stale (racy window).
-        let entry = entry_from_metadata(&meta, b"f.txt", stale_oid, MODE_REGULAR);
+        let entry = entry_from_metadata(&meta, b"f.txt", stale_oid, FileMode::REGULAR);
         index.entries.push(entry.clone());
 
         assert!(stat_matches(&entry, &meta));
@@ -13851,7 +14258,7 @@ mod smudge_racily_clean_tests {
             &meta,
             b"f.txt",
             stale_oid,
-            MODE_REGULAR,
+            FileMode::REGULAR,
         ));
         (git_dir, odb, index, index_mtime, stale_oid)
     }
@@ -14100,7 +14507,7 @@ mod smudge_racily_clean_tests {
             None,
         )
         .expect("hash");
-        let entry = entry_from_metadata(&meta, b"big.bin", oid, MODE_REGULAR);
+        let entry = entry_from_metadata(&meta, b"big.bin", oid, FileMode::REGULAR);
         let mut conv = crlf::ConversionConfig::from_config(&ConfigSet::new());
         conv.autocrlf = crlf::AutoCrlf::True;
         let attrs = FileAttrs::default();
@@ -14219,7 +14626,7 @@ mod smudge_racily_clean_tests {
 #[cfg(all(test, unix))]
 mod read_worktree_bytes_for_mode_tests {
     use super::*;
-    use crate::index::MODE_SYMLINK;
+    use crate::objects::FileMode;
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -14230,7 +14637,7 @@ mod read_worktree_bytes_for_mode_tests {
         fs::write(wt.join("payload.txt"), b"secret\n").expect("write");
         symlink("payload.txt", wt.join("link")).expect("symlink");
         let bytes =
-            read_worktree_bytes_for_mode(&wt.join("link"), MODE_SYMLINK).expect("read link");
+            read_worktree_bytes_for_mode(&wt.join("link"), FileMode::SYMLINK).expect("read link");
         assert_eq!(bytes, b"payload.txt");
     }
 
@@ -14239,7 +14646,8 @@ mod read_worktree_bytes_for_mode_tests {
         let td = tempfile::tempdir().expect("tempdir");
         let path = td.path().join("link");
         fs::write(&path, b"payload.txt").expect("write");
-        let bytes = read_worktree_bytes_for_mode(&path, MODE_SYMLINK).expect("read plain link");
+        let bytes =
+            read_worktree_bytes_for_mode(&path, FileMode::SYMLINK).expect("read plain link");
         assert_eq!(bytes, b"payload.txt");
     }
 
@@ -14248,7 +14656,8 @@ mod read_worktree_bytes_for_mode_tests {
         let td = tempfile::tempdir().expect("tempdir");
         let path = td.path().join("f.txt");
         fs::write(&path, b"hello\n").expect("write");
-        let bytes = read_worktree_bytes_for_mode(&path, crate::index::MODE_REGULAR).expect("read");
+        let bytes =
+            read_worktree_bytes_for_mode(&path, crate::objects::FileMode::REGULAR).expect("read");
         assert_eq!(bytes, b"hello\n");
     }
 
@@ -14469,14 +14878,15 @@ mod line_coverage_tests {
     use super::*;
     use crate::config::ConfigSet;
     use crate::index::StatMatchPolicy;
-    use crate::index::{Index, IndexEntry, MODE_REGULAR};
+    use crate::index::{Index, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::ObjectKind;
     use crate::parallel::ThreadPolicy;
     use crate::write_tree::write_tree_from_index;
     use similar::Algorithm;
     use tempfile::TempDir;
 
-    fn index_entry(path: &str, mode: u32, oid: ObjectId) -> IndexEntry {
+    fn index_entry(path: &str, mode: FileMode, oid: ObjectId) -> IndexEntry {
         IndexEntry {
             ctime_sec: 0,
             ctime_nsec: 0,
@@ -14714,7 +15124,7 @@ mod line_coverage_tests {
         assert!(parse_diff_rename_score_token("50%").is_some());
         let _ = rewrite_merge_score(b"a", b"b");
         let _ = rewrite_dissimilarity_index_percent(b"abc", b"abd");
-        assert_eq!(format_mode(0o100644), "100644");
+        assert_eq!(format_mode(FileMode::REGULAR), "100644");
 
         let old_lines = ["a", "b", "c"];
         let new_lines = ["a", "b", "d"];
@@ -14854,7 +15264,7 @@ mod line_coverage_tests {
         let b2 = odb.write(ObjectKind::Blob, b"v2\n").expect("b2");
         let b3 = odb.write(ObjectKind::Blob, b"v3\n").expect("b3");
         let mut index = Index::new();
-        index.add_or_replace(index_entry("file.txt", MODE_REGULAR, b2));
+        index.add_or_replace(index_entry("file.txt", FileMode::REGULAR, b2));
         let head = write_tree_from_index(&odb, &index, "").expect("tree");
         index.entries_mut()[0].oid = b1;
         let idx_diff = diff_index_to_tree(&odb, &index, Some(&head), false)?;
@@ -14866,7 +15276,7 @@ mod line_coverage_tests {
             .write(ObjectKind::Commit, commit_body.as_bytes())
             .expect("c1");
         let mut index2 = Index::new();
-        index2.add_or_replace(index_entry("file.txt", MODE_REGULAR, b3));
+        index2.add_or_replace(index_entry("file.txt", FileMode::REGULAR, b3));
         let head2 = write_tree_from_index(&odb, &index2, "").expect("head2");
         let c2_body = format!(
             "tree {head2}\nparent {c1}\nauthor T <t@e.com> 2 +0000\ncommitter T <t@e.com> 2 +0000\n\nm2\n"
@@ -14919,7 +15329,7 @@ mod line_coverage_tests {
         std::fs::write(wt.join("tracked.txt"), content).expect("write");
         let oid = odb.write(ObjectKind::Blob, content).expect("blob");
         let mut index = Index::new();
-        index.add_or_replace(index_entry("tracked.txt", MODE_REGULAR, oid));
+        index.add_or_replace(index_entry("tracked.txt", FileMode::REGULAR, oid));
         let head = write_tree_from_index(&odb, &index, "").expect("tree");
         std::fs::write(wt.join("tracked.txt"), b"hello WORLD\n").expect("mutate");
         let mut index_mut = index.clone();
@@ -14971,7 +15381,7 @@ mod line_coverage_tests {
         let abs = wt.join("tracked.txt");
         let meta = std::fs::metadata(&abs).expect("meta");
         let mut index = Index::new();
-        index.add_or_replace(index_entry("tracked.txt", MODE_REGULAR, b_old));
+        index.add_or_replace(index_entry("tracked.txt", FileMode::REGULAR, b_old));
         let _ = stat_matches_with_policy(&index.entries()[0], &meta, StatMatchPolicy::default());
         let _ = worktree_differs_from_index_entry(
             &odb,
@@ -14993,7 +15403,7 @@ mod line_coverage_tests {
             conv: &conv,
             file_attrs: &attrs,
             index_mtime: None,
-            staged_mode: MODE_REGULAR,
+            staged_mode: FileMode::REGULAR,
             filter_process: None,
         };
         let _ = classify_worktree_entry_for_add(&params)?;
@@ -15017,7 +15427,7 @@ mod line_coverage_tests {
             Some(&index.entries()[0]),
             None,
         )?;
-        let _ = read_worktree_bytes_for_mode(&abs, MODE_REGULAR);
+        let _ = read_worktree_bytes_for_mode(&abs, FileMode::REGULAR);
         let _ = mode_from_metadata(&meta);
         let _ = smudge_racily_clean_entries(&odb, &git_dir, &mut index, wt, None, Some(&cfg), None);
         let _ = refresh_index_stat_content_verified(
@@ -15046,7 +15456,7 @@ mod line_coverage_tests {
             &index,
             &index.entries()[0],
             &b_old,
-            MODE_REGULAR,
+            FileMode::REGULAR,
             "tracked.txt",
             None,
             None,
@@ -15084,7 +15494,7 @@ mod line_coverage_tests {
         std::fs::write(wt.join("conflict.txt"), b"worktree\n").expect("wt");
         let tree = write_tree(&odb, &[("conflict.txt", tree_blob)]);
         let mut index = Index::new();
-        let mut stage1 = index_entry("conflict.txt", MODE_REGULAR, tree_blob);
+        let mut stage1 = index_entry("conflict.txt", FileMode::REGULAR, tree_blob);
         stage1.flags = (stage1.flags & 0x0FFF) | (1 << 12);
         index.entries_mut().push(stage1);
         let cfg = ConfigSet::new();

@@ -75,18 +75,14 @@ impl<'repo> Diff<'repo> {
     ///
     /// ```rust
     /// use grit_lib::diff::{DiffStatus, RenameDetection, TreeDiffOptions};
-    /// use grit_lib::objects::{serialize_tree, ObjectKind, TreeEntry};
+    /// use grit_lib::objects::{serialize_tree, FileMode, ObjectKind, TreeEntry};
     /// use grit_lib::repo::{InitOptions, Repository};
     /// # fn main() -> grit_lib::error::Result<()> {
     /// let dir = tempfile::tempdir()?;
     /// let (repo, _) = Repository::init(dir.path(), &InitOptions::default())?;
     /// let blob = repo.odb().write(ObjectKind::Blob, b"one\ntwo\nthree\n")?;
     /// let tree = |name: &str| {
-    ///     let entry = TreeEntry {
-    ///         mode: 0o100644,
-    ///         name: name.as_bytes().to_vec(),
-    ///         oid: blob,
-    ///     };
+    ///     let entry = TreeEntry::new(name, FileMode::REGULAR, blob);
     ///     repo.odb().write(ObjectKind::Tree, &serialize_tree(&[entry]))
     /// };
     /// let (old, new) = (tree("a.txt")?, tree("b.txt")?);
@@ -193,15 +189,23 @@ impl<'repo> Diff<'repo> {
     /// [`TreeDiffOptions::refresh_index_stat`] unchanged entries adopt fresh stat data in
     /// `index`; nothing is written to disk.
     ///
+    /// `cancel` is polled throughout the work-tree scan (every few hundred entries) and
+    /// before rename pairing. No progress phases are reported yet; `progress` is accepted
+    /// for future use.
+    ///
     /// # Errors
     ///
-    /// Returns [`RepositoryError::RequiresWorkTree`] in a bare repository, and work-tree I/O,
-    /// ODB, pathspec and rename detection errors.
+    /// Returns [`RepositoryError::RequiresWorkTree`] in a bare repository, work-tree I/O,
+    /// ODB, pathspec and rename detection errors, and [`crate::error::Error::Cancelled`] when
+    /// `cancel` fires.
     pub fn index_to_worktree(
         &self,
         index: &mut Index,
         options: &TreeDiffOptions,
+        progress: &mut dyn crate::progress::ProgressSink,
+        cancel: &crate::progress::CancelToken,
     ) -> Result<DiffEntriesResult> {
+        crate::progress::poll_cancel(progress, cancel)?;
         let work_tree = self.work_tree()?;
         let config = self.repo.config().snapshot()?;
         let restrict_to_paths = crate::diff::changes::pathspec_restrict_paths_for_scan(
@@ -226,10 +230,12 @@ impl<'repo> Diff<'repo> {
             refresh_fsmonitor: restrict_to_paths.is_none(),
             command_runner: Some(self.repo.command_runner()),
             restrict_to_paths,
+            cancel: Some(cancel.clone()),
             ..DiffIndexToWorktreeOptions::default()
         };
         let (mut entries, index_stat_refreshed) =
             diff_index_to_worktree_with_options(self.repo.odb(), index, work_tree, scan)?;
+        crate::progress::poll_cancel(progress, cancel)?;
         self.retain_pathspec(&mut entries, options)?;
         retain_submodule_entries(&mut entries, submodules);
         let mut result = if options.copies == crate::diff::CopyDetection::Off {
@@ -239,13 +245,7 @@ impl<'repo> Diff<'repo> {
                 .entries
                 .iter()
                 .filter(|e| e.stage() == 0 && !e.is_sparse_directory_placeholder())
-                .map(|e| {
-                    (
-                        String::from_utf8_lossy(&e.path).into_owned(),
-                        FileMode::new(e.mode),
-                        e.oid,
-                    )
-                })
+                .map(|e| (String::from_utf8_lossy(&e.path).into_owned(), e.mode, e.oid))
                 .collect();
             self.pair_with_sources(entries, &sources, Some(work_tree), None, false, options)?
         };
@@ -292,17 +292,24 @@ impl<'repo> Diff<'repo> {
     /// - `tree` - the old side, or `None` for the empty tree.
     /// - `index` - the index tracking the work tree.
     /// - `options` - pathspec, pairing and submodule policy.
+    /// - `progress` - accepted for future use; no phases are reported yet.
+    /// - `cancel` - polled throughout the scan (every few hundred entries) and before
+    ///   rename pairing.
     ///
     /// # Errors
     ///
-    /// Returns [`RepositoryError::RequiresWorkTree`] in a bare repository, and work-tree I/O,
-    /// ODB, pathspec and rename detection errors.
+    /// Returns [`RepositoryError::RequiresWorkTree`] in a bare repository, work-tree I/O,
+    /// ODB, pathspec and rename detection errors, and [`crate::error::Error::Cancelled`] when
+    /// `cancel` fires.
     pub fn tree_to_worktree(
         &self,
         tree: Option<&ObjectId>,
         index: &Index,
         options: &TreeDiffOptions,
+        progress: &mut dyn crate::progress::ProgressSink,
+        cancel: &crate::progress::CancelToken,
     ) -> Result<DiffEntriesResult> {
+        crate::progress::poll_cancel(progress, cancel)?;
         let work_tree = self.work_tree()?;
         let config = self.repo.config().snapshot()?;
         let restrict_to_paths = crate::diff::changes::pathspec_restrict_paths_for_scan(
@@ -321,9 +328,11 @@ impl<'repo> Diff<'repo> {
             None,
             DiffTreeToWorktreeExtras {
                 restrict_to_paths,
+                cancel: Some(cancel.clone()),
                 ..DiffTreeToWorktreeExtras::default()
             },
         )?;
+        crate::progress::poll_cancel(progress, cancel)?;
         self.retain_pathspec(&mut entries, options)?;
         retain_submodule_entries(&mut entries, options.submodules);
         let worktree = DiffPostprocessWorktree { index };
@@ -409,6 +418,32 @@ impl<'repo> Diff<'repo> {
         opts: &DiffOptions,
     ) -> Result<Vec<FileDiff>> {
         collect_files_for_target(self.repo, target, pathspec.specs(), opts.clone())
+    }
+
+    /// Patch-style rows from [`FileChange`] values with `.gitattributes` funcname context.
+    ///
+    /// # Errors
+    ///
+    /// Propagates attribute and config errors.
+    pub fn file_diffs_from_changes(
+        &self,
+        changes: &[FileChange],
+        opts: DiffOptions,
+    ) -> Result<Vec<FileDiff>> {
+        crate::diff::targets::file_diffs_from_changes(self.repo, changes, opts)
+    }
+
+    /// Patch-style rows from tree diff entries with `.gitattributes` funcname context.
+    ///
+    /// # Errors
+    ///
+    /// Propagates object database and attribute errors.
+    pub fn file_diffs_from_entries(
+        &self,
+        entries: Vec<DiffEntry>,
+        opts: DiffOptions,
+    ) -> Result<Vec<FileDiff>> {
+        crate::diff::targets::file_diffs_from_entries(self.repo, entries, opts)
     }
 
     /// Per-file diffs at `detail` for entries from a metadata diff.
@@ -517,6 +552,40 @@ impl<'repo> Diff<'repo> {
             config.as_ref(),
             &self.repo.thread_policy(),
             visit,
+        )
+    }
+
+    /// Like [`Self::for_each_structured`], but each visit receives a [`FileDiff`] with
+    /// `.gitattributes` funcname context on hunks.
+    ///
+    /// # Errors
+    ///
+    /// Propagates object database, attribute, parallel diff and `visit` errors.
+    pub fn for_each_file_diff(
+        &self,
+        entries: &[DiffEntry],
+        options: &DiffOptions,
+        mut visit: impl FnMut(FileDiff) -> Result<()>,
+    ) -> Result<()> {
+        use crate::diff::funcname_attrs::PatchFuncnameAttrs;
+        use crate::diff::targets::{file_diff_from_tree_structured, include_file_in_diff};
+
+        let config = self.repo.config().snapshot()?;
+        let funcname_attrs = PatchFuncnameAttrs::load_for_diff(self.repo)?;
+        crate::diff::tree_content::for_each_tree_diff_structured(
+            self.repo.odb(),
+            entries,
+            options.clone(),
+            config.as_ref(),
+            &self.repo.thread_policy(),
+            |t| {
+                let file =
+                    file_diff_from_tree_structured(self.repo, config.as_ref(), &funcname_attrs, t);
+                if include_file_in_diff(&file, options) {
+                    visit(file)?;
+                }
+                Ok(())
+            },
         )
     }
 
@@ -773,8 +842,10 @@ impl<'repo> Diff<'repo> {
         &self,
         path: &str,
         options: &crate::blame::BlameOptions,
+        progress: &mut dyn crate::progress::ProgressSink,
+        cancel: &crate::progress::CancelToken,
     ) -> Result<crate::blame::BlameResult> {
-        crate::blame::blame_file(self.repo, path, options)
+        crate::blame::blame_file(self.repo, path, options, progress, cancel)
     }
 
     /// Resolve a Git-style `-L` range for blame on `path` at a fixed start commit.

@@ -5,6 +5,7 @@
 //! produce objects that pass `git fsck --strict`, including checks on referenced oids.
 
 use crate::error::ObjectError;
+use crate::objects::FileMode;
 use std::collections::HashSet;
 
 use crate::change_id::ChangeId;
@@ -15,9 +16,6 @@ use crate::ident::Signature;
 use crate::objects::{tree_name_cmp, CommitData, HashAlgo, ObjectId, ObjectKind, TreeEntry};
 use crate::odb::Odb;
 use crate::path_validate::{audit_tree_entry_name, PathComponentError, ProtectOptions};
-
-const MODE_TREE: u32 = 0o040000;
-const MODE_GITLINK: u32 = 0o160000;
 
 /// Why [`Objects::write_tree`](super::Objects::write_tree) refused an entry.
 ///
@@ -46,12 +44,16 @@ pub enum TreeEntryError {
         max: usize,
     },
     /// The mode is not one of `100644`, `100755`, `120000`, `40000` or `160000`.
-    #[error("tree entry '{}' has unsupported mode {mode:o}", String::from_utf8_lossy(.name))]
+    #[error(
+        "tree entry '{}' has unsupported mode {:o}",
+        String::from_utf8_lossy(.name),
+        .mode.bits()
+    )]
     InvalidMode {
         /// Entry name.
         name: Vec<u8>,
         /// Mode as given.
-        mode: u32,
+        mode: FileMode,
     },
     /// The entry points at the all-zero object id.
     #[error("tree entry '{}' points at the null object id", String::from_utf8_lossy(.name))]
@@ -95,10 +97,20 @@ pub enum TreeEntryError {
 
 /// Options for [`Objects::write_tree_with`](super::Objects::write_tree_with).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct WriteTreeOptions {
     /// When `true`, blob and tree entries may reference oids not stored locally (partial
     /// clone and bottom-up tree assembly). Wrong kinds are still rejected.
     pub allow_missing: bool,
+}
+
+impl WriteTreeOptions {
+    /// Sets [`allow_missing`](Self::allow_missing).
+    #[must_use]
+    pub const fn with_allow_missing(mut self, allow_missing: bool) -> Self {
+        self.allow_missing = allow_missing;
+        self
+    }
 }
 
 /// Validate `entries` for `algo` and return them in canonical Git tree order.
@@ -118,8 +130,14 @@ pub(crate) fn canonical_tree_entries(
     for entry in &entries {
         validate_tree_entry(entry, algo)?;
     }
-    entries
-        .sort_by(|a, b| tree_name_cmp(&a.name, a.mode == MODE_TREE, &b.name, b.mode == MODE_TREE));
+    entries.sort_by(|a, b| {
+        tree_name_cmp(
+            &a.name,
+            a.mode == FileMode::TREE,
+            &b.name,
+            b.mode == FileMode::TREE,
+        )
+    });
     let mut seen = HashSet::with_capacity(entries.len());
     if let Some(dup) = entries.iter().find(|e| !seen.insert(e.name.as_slice())) {
         return Err(TreeEntryError::DuplicateName {
@@ -146,10 +164,10 @@ pub(crate) fn validate_tree_entry_stored_kinds(
     Ok(())
 }
 
-fn expected_kind_for_tree_mode(mode: u32) -> ObjectKind {
+fn expected_kind_for_tree_mode(mode: FileMode) -> ObjectKind {
     match mode {
-        MODE_TREE => ObjectKind::Tree,
-        MODE_GITLINK => ObjectKind::Commit,
+        FileMode::TREE => ObjectKind::Tree,
+        FileMode::GITLINK => ObjectKind::Commit,
         _ => ObjectKind::Blob,
     }
 }
@@ -161,7 +179,7 @@ fn validate_one_tree_entry_stored_kind(
 ) -> Result<(), Error> {
     let expected = expected_kind_for_tree_mode(entry.mode);
     let stored = odb.stored_object_kind(&entry.oid)?;
-    if entry.mode == MODE_GITLINK {
+    if entry.mode == FileMode::GITLINK {
         if let Some(actual) = stored {
             if actual != ObjectKind::Commit {
                 return Err(Error::Object(ObjectError::UnexpectedKind {
@@ -177,9 +195,7 @@ fn validate_one_tree_entry_stored_kind(
         if allow_missing {
             return Ok(());
         }
-        return Err(Error::Object(ObjectError::NotFound {
-            name: entry.oid.to_hex(),
-        }));
+        return Err(Error::Object(ObjectError::NotFound { oid: entry.oid }));
     };
     if actual != expected {
         return Err(Error::Object(ObjectError::UnexpectedKind {
@@ -204,7 +220,7 @@ fn validate_tree_entry(entry: &TreeEntry, algo: HashAlgo) -> Result<(), TreeEntr
             max: MAX_TREE_ENTRY_LEN,
         });
     }
-    if !tree_entry_mode_allowed(entry.mode) {
+    if !tree_entry_mode_allowed(entry.mode.bits()) {
         return Err(TreeEntryError::InvalidMode {
             name: entry.name.clone(),
             mode: entry.mode,
@@ -222,7 +238,7 @@ fn validate_tree_entry(entry: &TreeEntry, algo: HashAlgo) -> Result<(), TreeEntr
             name: entry.name.clone(),
         });
     }
-    if let Some(reserved_file) = tree_entry_reserved_dot_symlink(entry.mode, &entry.name) {
+    if let Some(reserved_file) = tree_entry_reserved_dot_symlink(entry.mode.bits(), &entry.name) {
         return Err(TreeEntryError::ForbiddenDotSymlink {
             name: entry.name.clone(),
             reserved_file,
@@ -241,18 +257,16 @@ fn validate_tree_entry(entry: &TreeEntry, algo: HashAlgo) -> Result<(), TreeEntr
 /// ```
 /// # fn main() -> grit_lib::error::Result<()> {
 /// use grit_lib::ident::Signature;
-/// use grit_lib::objects::{NewCommit, ObjectKind, TreeEntry};
+/// use grit_lib::objects::{FileMode, NewCommit, ObjectKind, TreeEntry};
 /// use grit_lib::repo::{InitOptions, Repository};
 /// use time::OffsetDateTime;
 ///
 /// let dir = tempfile::tempdir()?;
 /// let (repo, _) = Repository::init(dir.path(), &InitOptions::new().with_bare(true))?;
 /// let blob = repo.objects().write(ObjectKind::Blob, b"hello\n")?;
-/// let tree = repo.objects().write_tree([TreeEntry {
-///     mode: 0o100644,
-///     name: b"README".to_vec(),
-///     oid: blob,
-/// }])?;
+/// let tree = repo
+///     .objects()
+///     .write_tree([TreeEntry::new("README", FileMode::REGULAR, blob)])?;
 /// let when = OffsetDateTime::from_unix_timestamp(1_700_000_000)
 ///     .map_err(|e| std::io::Error::other(e.to_string()))?;
 /// let ada = Signature::new("Ada Lovelace", "ada@example.com", when)?;
@@ -362,7 +376,7 @@ mod tests {
         ObjectId::from_bytes(&[byte; 20]).unwrap()
     }
 
-    fn entry(mode: u32, name: &[u8], byte: u8) -> TreeEntry {
+    fn entry(mode: FileMode, name: &[u8], byte: u8) -> TreeEntry {
         TreeEntry {
             mode,
             name: name.to_vec(),
@@ -374,10 +388,10 @@ mod tests {
     fn sorts_into_git_tree_order() {
         let sorted = canonical_tree_entries(
             [
-                entry(0o100644, b"foo.c", 1),
-                entry(MODE_TREE, b"foo", 2),
-                entry(0o100644, b"foo-bar", 3),
-                entry(0o100644, b"a", 4),
+                entry(FileMode::REGULAR, b"foo.c", 1),
+                entry(FileMode::TREE, b"foo", 2),
+                entry(FileMode::REGULAR, b"foo-bar", 3),
+                entry(FileMode::REGULAR, b"a", 4),
             ],
             HashAlgo::Sha1,
         )
@@ -393,9 +407,9 @@ mod tests {
     fn rejects_file_and_directory_with_the_same_name() {
         let err = canonical_tree_entries(
             [
-                entry(0o100644, b"foo", 1),
-                entry(0o100644, b"foo.c", 2),
-                entry(MODE_TREE, b"foo", 3),
+                entry(FileMode::REGULAR, b"foo", 1),
+                entry(FileMode::REGULAR, b"foo.c", 2),
+                entry(FileMode::TREE, b"foo", 3),
             ],
             HashAlgo::Sha1,
         )
@@ -412,49 +426,49 @@ mod tests {
     fn rejects_bad_names_modes_and_ids() {
         let cases: [(TreeEntry, TreeEntryError); 7] = [
             (
-                entry(0o100644, &[b'x'; MAX_TREE_ENTRY_LEN + 1], 1),
+                entry(FileMode::REGULAR, &[b'x'; MAX_TREE_ENTRY_LEN + 1], 1),
                 TreeEntryError::NameTooLong {
                     name: vec![b'x'; MAX_TREE_ENTRY_LEN + 1],
                     max: MAX_TREE_ENTRY_LEN,
                 },
             ),
             (
-                entry(0o100644, b"", 1),
+                entry(FileMode::REGULAR, b"", 1),
                 TreeEntryError::InvalidName {
                     name: Vec::new(),
                     reason: PathComponentError::Empty,
                 },
             ),
             (
-                entry(0o100644, b"a/b", 1),
+                entry(FileMode::REGULAR, b"a/b", 1),
                 TreeEntryError::InvalidName {
                     name: b"a/b".to_vec(),
                     reason: PathComponentError::ContainsSlash,
                 },
             ),
             (
-                entry(0o100644, b"..", 1),
+                entry(FileMode::REGULAR, b"..", 1),
                 TreeEntryError::InvalidName {
                     name: b"..".to_vec(),
                     reason: PathComponentError::DotDot,
                 },
             ),
             (
-                entry(MODE_TREE, b".GIT", 1),
+                entry(FileMode::TREE, b".GIT", 1),
                 TreeEntryError::InvalidName {
                     name: b".GIT".to_vec(),
                     reason: PathComponentError::DotGit,
                 },
             ),
             (
-                entry(0o100664, b"a", 1),
+                entry(FileMode::new(0o100664), b"a", 1),
                 TreeEntryError::InvalidMode {
                     name: b"a".to_vec(),
-                    mode: 0o100664,
+                    mode: FileMode::new(0o100664),
                 },
             ),
             (
-                entry(0o100644, b"a", 0),
+                entry(FileMode::REGULAR, b"a", 0),
                 TreeEntryError::NullObjectId {
                     name: b"a".to_vec(),
                 },
@@ -470,7 +484,8 @@ mod tests {
 
     #[test]
     fn rejects_object_ids_of_the_other_hash_algorithm() {
-        let err = canonical_tree_entries([entry(0o100644, b"a", 1)], HashAlgo::Sha256).unwrap_err();
+        let err = canonical_tree_entries([entry(FileMode::REGULAR, b"a", 1)], HashAlgo::Sha256)
+            .unwrap_err();
         assert!(matches!(
             err,
             TreeEntryError::HashAlgoMismatch {

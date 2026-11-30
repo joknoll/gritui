@@ -69,6 +69,7 @@ use crate::pack::PackedType;
 use crate::pack_index::PackIndex;
 use crate::pack_objects::PackBuildOptions;
 use crate::porcelain::MergeError;
+use crate::progress::{poll_cancel, CancelToken, ProgressSink};
 use crate::repo::error::FilesOnlyOperation;
 use crate::repo::Repository;
 use crate::repo::RepositoryError;
@@ -183,6 +184,7 @@ impl DropPromisedBlobsOptions {
 /// How long recently needed blobs are kept: the value of
 /// `maintenance.drop-large-blobs.expire`, or of a command line's `--older-than`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DropExpiry {
     /// `never` or `false`: nothing is dropped, and `gc` skips the phase.
     Never,
@@ -284,6 +286,7 @@ fn configured_min_size(config: &ConfigSet) -> Result<u64> {
 /// One blob [`Maintenance::drop_promised_blobs`](crate::maintenance::Maintenance::drop_promised_blobs) dropped (or, on a dry run, would drop).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct DroppedBlob {
     /// The blob.
     pub oid: ObjectId,
@@ -297,6 +300,7 @@ pub struct DroppedBlob {
 /// reason that applies, in the order of the fields.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct KeptBlobCounts {
     /// A promisor pack holding it has a `.keep` marker.
     pub kept_pack: usize,
@@ -343,6 +347,8 @@ impl KeptBlobCounts {
 /// Why `gc` did not run its drop phase ([`DropPromisedBlobsReport::skipped`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
 pub enum DropPromisedBlobsSkip {
     /// `maintenance.drop-large-blobs.enabled` is not true, or `expire` is `never`.
     Disabled,
@@ -361,10 +367,15 @@ pub enum DropPromisedBlobsSkip {
 /// would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct DropPromisedBlobsReport {
     /// The size threshold used.
     pub min_size: u64,
     /// The recency cutoff used (`None`: no recency protection).
+    #[cfg_attr(
+        feature = "serde-models",
+        serde(serialize_with = "serialize_keep_newer_than")
+    )]
     pub keep_newer_than: Option<OffsetDateTime>,
     /// Blobs stored in promisor packs at or above [`Self::min_size`].
     pub candidates: usize,
@@ -381,6 +392,17 @@ pub struct DropPromisedBlobsReport {
     pub packs_removed: usize,
     /// Set when `gc` skipped the phase; the counts are then zero.
     pub skipped: Option<DropPromisedBlobsSkip>,
+}
+
+#[cfg(feature = "serde-models")]
+fn serialize_keep_newer_than<S>(
+    time: &Option<OffsetDateTime>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    crate::serde_format::serialize_optional_offset_date_time(time, serializer)
 }
 
 impl DropPromisedBlobsReport {
@@ -427,7 +449,10 @@ impl DropPromisedBlobsReport {
 pub(crate) fn drop_promised_blobs(
     repo: &Repository,
     opts: &DropPromisedBlobsOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<DropPromisedBlobsReport> {
+    poll_cancel(progress, cancel)?;
     repo.odb()
         .primary_store()
         .require_files_primary(FilesOnlyOperation::DropLargeBlobs)?;
@@ -447,7 +472,7 @@ pub(crate) fn drop_promised_blobs(
             }
         }
     };
-    run(repo, &config, opts)
+    run(repo, &config, opts, cancel)
 }
 
 /// What the `gc` drop phase will do, settled from config before `gc` changes
@@ -494,6 +519,7 @@ pub(crate) fn run_drop_for_gc(
     plan: GcDropPlan,
     dry_run: bool,
     threads: Option<usize>,
+    cancel: &CancelToken,
 ) -> Result<DropPromisedBlobsReport> {
     let mut opts = match plan {
         GcDropPlan::Skip(reason) => return Ok(DropPromisedBlobsReport::skipped_for(reason)),
@@ -504,7 +530,7 @@ pub(crate) fn run_drop_for_gc(
     }
     opts.dry_run = dry_run;
     opts.threads = threads;
-    run(repo, config, &opts)
+    run(repo, config, &opts, cancel)
 }
 
 /// Why the repository is not in a state to drop anything.
@@ -578,10 +604,13 @@ struct Candidate {
     entry_bytes: u64,
 }
 
+/// Scan, decide and rewrite. `cancel` is polled per scanned pack and before the walks
+/// and the rewrite; once packs are being rewritten the run completes.
 fn run(
     repo: &Repository,
     config: &ConfigSet,
     opts: &DropPromisedBlobsOptions,
+    cancel: &CancelToken,
 ) -> Result<DropPromisedBlobsReport> {
     let odb = repo.odb();
     let pack_dir = odb.objects_dir().join("pack");
@@ -612,6 +641,7 @@ fn run(
     };
     let mut candidates: OidHashMap<Candidate> = oid_hash_map();
     for (pack_no, pack) in packs.iter_mut().enumerate() {
+        cancel.poll_result()?;
         scan_pack(odb, pack, pack_no as u32, opts.min_size, &mut candidates)?;
     }
     report.candidates = candidates.len();
@@ -635,6 +665,7 @@ fn run(
         }
     }
     // Before the walks: in an offloaded repository most candidates stop here.
+    cancel.poll_result()?;
     let mut undecided =
         PromisorSupply::load(repo, config).suppliable(stored_only_here, &mut report.kept)?;
     let mut walk = ProtectionWalk::new(odb, &undecided);
@@ -696,6 +727,7 @@ fn run(
         .collect();
     affected.sort_unstable();
     affected.dedup();
+    cancel.poll_result()?;
     rewrite_packs(
         repo,
         config,
@@ -1053,7 +1085,7 @@ fn promised_by_promisor_packs(
                 let mut queue = queue;
                 for entry in TreeRefIter::with_oid_len(&obj.data, oid_len) {
                     let entry = entry?;
-                    match entry.mode & 0o170000 {
+                    match entry.mode.bits() & 0o170000 {
                         0o040000 => {
                             if let Some(q) = queue.as_deref_mut() {
                                 q.push_back(entry.oid);
@@ -1160,7 +1192,7 @@ impl<'a> ProtectionWalk<'a> {
             }
             for entry in TreeRefIter::with_oid_len(&obj.data, oid_len) {
                 let entry = entry?;
-                match entry.mode & 0o170000 {
+                match entry.mode.bits() & 0o170000 {
                     0o040000 => stack.push(entry.oid),
                     0o160000 => {}
                     _ => self.mark(entry.oid),
@@ -1213,7 +1245,7 @@ impl<'a> ProtectionWalk<'a> {
             crate::index::IndexParseContext::from_policy(repo.thread_policy()),
         )?;
         for entry in index.entries() {
-            match entry.mode & 0o170000 {
+            match entry.mode.bits() & 0o170000 {
                 0o040000 => self.walk_tree(entry.oid)?,
                 0o160000 => {}
                 _ => self.mark(entry.oid),
@@ -1343,7 +1375,12 @@ fn rewrite_packs(
     odb.reprepare_local_packs();
     let packs_left = odb.local_pack_indexes()?.len();
     if had_midx && packs_left > 0 {
-        super::write_midx(repo, &super::MidxOptions::default())?;
+        super::write_midx(
+            repo,
+            &super::MidxOptions::default(),
+            &mut crate::progress::NullProgress,
+            CancelToken::never_ref(),
+        )?;
     }
     report.bytes_reclaimed = bytes_before.saturating_sub(bytes_after);
     Ok(())

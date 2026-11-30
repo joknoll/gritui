@@ -32,6 +32,7 @@ pub struct CommandHandleError;
 
 /// How a child process should inherit or receive environment variables.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CommandEnvironment {
     /// When `true`, the child starts from the current process environment (system runner only).
     pub inherit_process: bool,
@@ -74,10 +75,32 @@ impl CommandEnvironment {
             remove: Vec::new(),
         }
     }
+
+    /// Sets [`inherit_process`](Self::inherit_process).
+    #[must_use]
+    pub const fn with_inherit_process(mut self, inherit_process: bool) -> Self {
+        self.inherit_process = inherit_process;
+        self
+    }
+
+    /// Sets [`set`](Self::set).
+    #[must_use]
+    pub fn with_set(mut self, set: Vec<(OsString, OsString)>) -> Self {
+        self.set = set;
+        self
+    }
+
+    /// Sets [`remove`](Self::remove).
+    #[must_use]
+    pub fn with_remove(mut self, remove: Vec<OsString>) -> Self {
+        self.remove = remove;
+        self
+    }
 }
 
 /// Stdio disposition for a child stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum CommandStdio {
     #[default]
     /// Inherit this process's corresponding stream.
@@ -92,6 +115,7 @@ pub enum CommandStdio {
 
 /// Stdin source for the child.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub enum CommandStdin {
     #[default]
     /// Inherit this process's stdin.
@@ -104,6 +128,7 @@ pub enum CommandStdin {
 
 /// Shell invocation mode (Git `sh -c` hooks and filters).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum ShellInvocation {
     /// `program` is `sh`: `-c script`, optional `argv0` positional (`hook`), then `args`.
     DashC {
@@ -125,6 +150,7 @@ pub enum ShellInvocation {
 
 /// Typed description of a subprocess to spawn.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CommandSpec {
     /// Executable when not using [`Self::shell`], or `sh` for shell modes.
     ///
@@ -150,6 +176,27 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
+    /// Creates a [`CommandSpec`] that runs `program` with no arguments, in the current
+    /// directory, with this process's environment and inherited stdin, stdout and stderr.
+    /// Adjust it with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `program`: executable to spawn (looked up on `PATH` when it has no directory part).
+    #[must_use]
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            shell: None,
+            cwd: None,
+            env: CommandEnvironment::inherit_process_only(),
+            stdin: CommandStdin::Inherit,
+            stdout: CommandStdio::Inherit,
+            stderr: CommandStdio::Inherit,
+        }
+    }
+
     /// `sh -c expanded` with piped stdin/stdout (one-shot clean/smudge filter).
     #[must_use]
     pub fn sh_dash_c_filter(script: impl Into<String>) -> Self {
@@ -168,15 +215,85 @@ impl CommandSpec {
             stderr: CommandStdio::Inherit,
         }
     }
+
+    /// Sets [`program`](Self::program).
+    #[must_use]
+    pub fn with_program(mut self, program: PathBuf) -> Self {
+        self.program = program;
+        self
+    }
+
+    /// Sets [`args`](Self::args).
+    #[must_use]
+    pub fn with_args(mut self, args: Vec<OsString>) -> Self {
+        self.args = args;
+        self
+    }
+
+    /// Sets [`shell`](Self::shell).
+    #[must_use]
+    pub fn with_shell(mut self, shell: Option<ShellInvocation>) -> Self {
+        self.shell = shell;
+        self
+    }
+
+    /// Sets [`cwd`](Self::cwd).
+    #[must_use]
+    pub fn with_cwd(mut self, cwd: Option<PathBuf>) -> Self {
+        self.cwd = cwd;
+        self
+    }
+
+    /// Sets [`env`](Self::env).
+    #[must_use]
+    pub fn with_env(mut self, env: CommandEnvironment) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// Sets [`stdin`](Self::stdin).
+    #[must_use]
+    pub fn with_stdin(mut self, stdin: CommandStdin) -> Self {
+        self.stdin = stdin;
+        self
+    }
+
+    /// Sets [`stdout`](Self::stdout).
+    #[must_use]
+    pub fn with_stdout(mut self, stdout: CommandStdio) -> Self {
+        self.stdout = stdout;
+        self
+    }
+
+    /// Sets [`stderr`](Self::stderr).
+    #[must_use]
+    pub fn with_stderr(mut self, stderr: CommandStdio) -> Self {
+        self.stderr = stderr;
+        self
+    }
 }
 
 /// Exit status of a completed child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommandExit {
     /// Process exit code when available.
     pub code: Option<i32>,
     /// Whether the process exited successfully.
     pub success: bool,
+}
+
+impl CommandExit {
+    /// Build an exit status.
+    ///
+    /// # Parameters
+    ///
+    /// - `code`: the process exit code, when available.
+    /// - `success`: whether the child exited successfully.
+    #[must_use]
+    pub fn new(code: Option<i32>, success: bool) -> Self {
+        Self { code, success }
+    }
 }
 
 impl From<ExitStatus> for CommandExit {
@@ -190,6 +307,7 @@ impl From<ExitStatus> for CommandExit {
 
 /// Output from [`RunningCommand::wait_with_output`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CommandOutput {
     /// Subprocess exit status from the filter command.
     pub status: CommandExit,
@@ -246,6 +364,9 @@ pub(crate) enum ConcurrentStdinFeed<'a> {
 
 impl RunningCommand {
     /// Build a handle from a spawned OS child and taken stdio pipes.
+    ///
+    /// On Apple targets `stdin` is switched to fail with `EPIPE` instead of raising
+    /// `SIGPIPE` when the child exits without reading it (see `crate::sigpipe`).
     #[must_use]
     pub fn from_system(
         child: Child,
@@ -254,6 +375,7 @@ impl RunningCommand {
         stderr: Option<ChildStderr>,
         kill_process_group: bool,
     ) -> Self {
+        disable_sigpipe_on_stdin(stdin.as_ref());
         Self {
             inner: RunningCommandInner::System {
                 child,
@@ -495,6 +617,19 @@ impl RunningCommand {
             RunningCommandInner::Recording { .. } => Err(CommandHandleError),
         }
     }
+}
+
+/// Best-effort per-descriptor `SIGPIPE` suppression for a child's stdin pipe.
+///
+/// A failure leaves the pipe as it was; writers still get the thread-mask protection
+/// of `crate::sigpipe`, so the error is not worth failing the spawn for.
+fn disable_sigpipe_on_stdin(stdin: Option<&ChildStdin>) {
+    #[cfg(unix)]
+    if let Some(stdin) = stdin {
+        let _ = crate::sigpipe::disable_on_pipe(stdin);
+    }
+    #[cfg(not(unix))]
+    let _ = stdin;
 }
 
 fn write_stdin_feed(feed: ConcurrentStdinFeed<'_>, stdin: &mut dyn Write) {
@@ -823,6 +958,7 @@ impl SystemCommandRunner {
         let mut child = cmd.spawn()?;
 
         let mut stdin = child.stdin.take();
+        disable_sigpipe_on_stdin(stdin.as_ref());
         if let CommandStdin::Pipe(ref bytes) = spec.stdin {
             if let Some(ref mut stdin_handle) = stdin {
                 if !bytes.is_empty() {
@@ -911,6 +1047,7 @@ pub fn system_command_runner() -> Arc<dyn CommandRunner> {
 
 /// Scripted responses for [`RecordingRunner`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum RecordedResponse {
     /// Exit status 0 with empty stdout/stderr.
     Success,
@@ -1037,7 +1174,7 @@ impl CommandRunner for RecordingRunner {
 }
 
 /// Run `sh -c script` and collect stdout (common helper for textconv/trailers).
-pub fn run_sh_dash_c(
+pub(crate) fn run_sh_dash_c(
     runner: &dyn CommandRunner,
     script: &str,
     cwd: Option<&Path>,
@@ -1075,7 +1212,11 @@ pub fn run_program(
 
 /// Git hook execution helpers (legacy free functions; prefer [`crate::repo_handles::RepositoryHooks`]).
 pub mod hooks {
-    pub use crate::hooks::*;
+
+    pub use crate::hooks::{
+        CommitHookEnv, HookError, HookName, HookOutput, HookResult, HookStdio, PostOperationHooks,
+        PrePushRef, RewriteKind, RunHookOptions,
+    };
 }
 
 #[cfg(test)]

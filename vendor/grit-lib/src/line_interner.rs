@@ -78,6 +78,15 @@ impl<'a> LineInterner<'a> {
     }
 }
 
+#[cfg(test)]
+impl<'a> LineInterner<'a> {
+    /// Drop all interned lines so the table can be reused for another window with fresh borrows.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.table.clear();
+    }
+}
+
 /// Intern byte line slices to dense `u32` ids (equal id iff equal bytes).
 ///
 /// Like [`LineInterner`], records are borrowed — never copied into owned storage.

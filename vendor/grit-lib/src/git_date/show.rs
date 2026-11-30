@@ -6,7 +6,6 @@ use super::tm::{
     time_to_tm, time_to_tm_local, tm_to_time_t, TzHhmm,
 };
 use std::ffi::CString;
-use std::io::IsTerminal;
 
 const MONTH_NAME_08: &str = match core::str::from_utf8(&[65, 117, 103, 117, 115, 116]) {
     Ok(name) => name,
@@ -38,8 +37,9 @@ const WEEKDAY_NAMES: [&str; 7] = [
     "Saturdays",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// `DateModeType` enum.
+#[non_exhaustive]
 pub enum DateModeType {
     /// `Normal` variant.
     Normal,
@@ -63,18 +63,24 @@ pub enum DateModeType {
     Unix,
 }
 
-/// `DateMode` struct.
+/// How [`show_date`] formats a timestamp (Git's `--date=<format>`).
+///
+/// Parse one from a `--date` value with [`parse_date_format`], or start from
+/// [`DateMode::from_type`] and adjust it with the `with_` setters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DateMode {
-    /// `ty` field.
+    /// Which date format to render.
     pub ty: DateModeType,
-    /// `local` field.
+    /// Render in the local time zone instead of the timestamp's own offset (`-local` suffix).
     pub local: bool,
-    /// `strftime_fmt` field.
+    /// The `strftime` pattern for [`DateModeType::Strftime`] (`format:<pattern>`).
     pub strftime_fmt: Option<String>,
 }
 
 impl DateMode {
-    /// `from_type` associated function.
+    /// Creates a mode of type `ty` in the timestamp's own time zone, with no `strftime` pattern.
+    #[must_use]
     pub fn from_type(ty: DateModeType) -> Self {
         Self {
             ty,
@@ -82,17 +88,51 @@ impl DateMode {
             strftime_fmt: None,
         }
     }
+
+    /// Sets [`ty`](Self::ty).
+    #[must_use]
+    pub fn with_ty(mut self, ty: DateModeType) -> Self {
+        self.ty = ty;
+        self
+    }
+
+    /// Sets [`local`](Self::local).
+    #[must_use]
+    pub const fn with_local(mut self, local: bool) -> Self {
+        self.local = local;
+        self
+    }
+
+    /// Sets [`strftime_fmt`](Self::strftime_fmt).
+    #[must_use]
+    pub fn with_strftime_fmt(mut self, strftime_fmt: Option<String>) -> Self {
+        self.strftime_fmt = strftime_fmt;
+        self
+    }
 }
 
-/// `parse_date_format` function.
-pub fn parse_date_format(format: &str) -> Result<DateMode, &'static str> {
+/// Parses a `--date=<format>` value into a [`DateMode`].
+///
+/// An `auto:<format>` value means `<format>` when the output goes to a terminal and
+/// `default` otherwise. The library does not inspect the process's streams itself: the
+/// caller decides and passes the answer in `output_is_terminal` (for example
+/// `std::io::stdout().is_terminal()` in a command-line front end).
+///
+/// # Parameters
+///
+/// - `format`: the date format name, such as `iso`, `relative`, `short-local` or
+///   `format:%Y-%m-%d`.
+/// - `output_is_terminal`: whether the formatted dates will be written to a terminal;
+///   only consulted for `auto:` values.
+///
+/// # Errors
+///
+/// Returns a short description when the format name is unknown, has trailing text, or is
+/// `format` without the `:` separator.
+pub fn parse_date_format(format: &str, output_is_terminal: bool) -> Result<DateMode, &'static str> {
     let mut s = format;
     if let Some(rest) = s.strip_prefix("auto:") {
-        s = if std::io::stdout().is_terminal() {
-            rest
-        } else {
-            "default"
-        };
+        s = if output_is_terminal { rest } else { "default" };
     }
     if s == "local" {
         s = "default-local";
@@ -521,5 +561,15 @@ mod public_helper_coverage {
         t.tm_mon = 0;
         t.tm_mday = 1;
         let _ = strbuf_addftime(&t, 0, "%Y", true);
+    }
+
+    #[test]
+    fn auto_format_follows_the_callers_terminal_flag() {
+        let iso = DateMode::from_type(DateModeType::Iso8601);
+        let normal = DateMode::from_type(DateModeType::Normal);
+        assert_eq!(parse_date_format("auto:iso", true), Ok(iso.clone()));
+        assert_eq!(parse_date_format("auto:iso", false), Ok(normal));
+        assert_eq!(parse_date_format("iso", false), Ok(iso));
+        assert!(parse_date_format("auto:bogus", true).is_err());
     }
 }

@@ -716,13 +716,17 @@ impl CommitGraphLayer {
                         detail: "Bloom header corrupt".to_owned(),
                     })
                 })?;
-                bloom_settings = Some(BloomFilterSettings {
-                    hash_version: u32::from_be_bytes(hash_version),
-                    num_hashes: u32::from_be_bytes(num_hashes),
-                    bits_per_entry: u32::from_be_bytes(bits_per_entry),
-                    max_changed_paths: 512,
-                });
-                chunk_bloom_data = Some((bdat_off, bdat_len));
+                let num_hashes = u32::from_be_bytes(num_hashes);
+                let bits_per_entry = u32::from_be_bytes(bits_per_entry);
+                if crate::bloom::bloom_bdat_header_ok(num_hashes, bits_per_entry, bdat_len as u64) {
+                    bloom_settings = Some(BloomFilterSettings {
+                        hash_version: u32::from_be_bytes(hash_version),
+                        num_hashes,
+                        bits_per_entry,
+                        max_changed_paths: 512,
+                    });
+                    chunk_bloom_data = Some((bdat_off, bdat_len));
+                }
             }
         }
 
@@ -1856,7 +1860,7 @@ pub(crate) fn tree_has_high_bit_paths(odb: &Odb, tree_oid: ObjectId) -> bool {
         if e.name.iter().any(|&b| b & 0x80 != 0) {
             return true;
         }
-        if e.mode == 0o040000 && tree_has_high_bit_paths(odb, e.oid) {
+        if e.mode == crate::objects::FileMode::TREE && tree_has_high_bit_paths(odb, e.oid) {
             return true;
         }
     }
@@ -1979,7 +1983,8 @@ mod tests {
 
     use crate::bloom::BloomFilterSettings;
     use crate::commit_graph_write::{build_commit_graph_bytes, load_commit_graph_commit_info};
-    use crate::index::{Index, IndexEntry, MODE_REGULAR};
+    use crate::index::{Index, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::{serialize_commit, CommitData, ObjectId, ObjectKind};
     use crate::repo::{init_repository, Repository};
     use crate::write_tree::write_tree_from_index;
@@ -2017,7 +2022,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 2,
@@ -2093,7 +2098,11 @@ mod tests {
     fn from_bytes_parses_a_written_graph_and_rejects_bad_files() {
         let (_dir, repo, commit) = one_commit_repo();
         repo.maintenance()
-            .write_commit_graph(&crate::maintenance::CommitGraphOptions::default())
+            .write_commit_graph(
+                &crate::maintenance::CommitGraphOptions::default(),
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("write graph");
         let bytes =
             std::fs::read(repo.odb().objects_dir().join("info/commit-graph")).expect("graph file");
@@ -2146,7 +2155,11 @@ mod tests {
         let octopus = commit(vec![root, side_a, side_b], "octopus\n");
         crate::refs::write_ref(&repo.git_dir(), "refs/heads/main", &octopus).expect("ref");
         repo.maintenance()
-            .write_commit_graph(&crate::maintenance::CommitGraphOptions::default())
+            .write_commit_graph(
+                &crate::maintenance::CommitGraphOptions::default(),
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("write graph");
         let bytes =
             std::fs::read(repo.odb().objects_dir().join("info/commit-graph")).expect("graph file");
@@ -2177,7 +2190,11 @@ mod tests {
         let (dir, files, commit) = one_commit_repo();
         files
             .maintenance()
-            .write_commit_graph(&crate::maintenance::CommitGraphOptions::default())
+            .write_commit_graph(
+                &crate::maintenance::CommitGraphOptions::default(),
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("write graph");
         assert!(files.odb().commit_graph_chain().is_some());
 
@@ -2189,7 +2206,11 @@ mod tests {
 
         let crate::maintenance::CommitGraphBuild::Built(built) = custom
             .maintenance()
-            .build_commit_graph(&crate::maintenance::CommitGraphOptions::default())
+            .build_commit_graph(
+                &crate::maintenance::CommitGraphOptions::default(),
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("build")
         else {
             panic!("plain repository must not skip the graph");
@@ -2525,7 +2546,8 @@ mod tests {
     fn bloom_skips_most_steps_when_tracked_path_unchanged_in_linear_history() {
         use crate::bloom::bloom_keyvec_for_path;
         use crate::commit_graph_write::{build_commit_graph_bytes, load_commit_graph_commit_info};
-        use crate::index::{Index, IndexEntry, MODE_REGULAR};
+        use crate::index::{Index, IndexEntry};
+        use crate::objects::FileMode;
         use crate::objects::{serialize_commit, CommitData, ObjectKind};
         use crate::pathspec::bloom_lookup_prefix_with_cwd;
         use crate::repo::init_repository;
@@ -2551,7 +2573,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: MODE_REGULAR,
+                mode: FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size: stable.len() as u32,
@@ -2573,7 +2595,7 @@ mod tests {
                     mtime_nsec: 0,
                     dev: 0,
                     ino: 0,
-                    mode: MODE_REGULAR,
+                    mode: FileMode::REGULAR,
                     uid: 0,
                     gid: 0,
                     size: 8,
@@ -2728,6 +2750,101 @@ mod tests {
         assert!(super::bloom_definitely_not_from_filter(
             &filter, &bloom, &path_keys
         ));
+    }
+
+    #[cfg_attr(
+        not(feature = "full-tests"),
+        ignore = "starts system git or is heavy; run with --features full-tests"
+    )]
+    #[test]
+    fn corrupt_bloom_num_hashes_disables_bloom_without_abort() {
+        use std::process::Command;
+
+        let git_ok = Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !git_ok {
+            eprintln!("SKIP: git unavailable");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?}");
+        };
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("README"), b"hello\n").expect("write");
+        run(&["add", "README"]);
+        run(&["commit", "-q", "-m", "c"]);
+        run(&["gc", "-q"]);
+        run(&["commit-graph", "write", "--reachable", "--changed-paths"]);
+        let graph_path = dir.path().join(".git/objects/info/commit-graph");
+        let mut data = std::fs::read(&graph_path).expect("read graph");
+        let num_chunks = data[6] as usize;
+        let mut bdat_off = None;
+        for i in 0..num_chunks {
+            let base = 8 + 12 * i;
+            let id = u32::from_be_bytes(data[base..base + 4].try_into().expect("chunk id"));
+            if id == super::CHUNK_BLOOM_DATA {
+                bdat_off = Some(u64::from_be_bytes(
+                    data[base + 4..base + 12].try_into().expect("chunk off"),
+                ) as usize);
+                break;
+            }
+        }
+        let bdat_off = bdat_off.expect("BDAT chunk");
+        data[bdat_off + 4..bdat_off + 8].copy_from_slice(&0xffff_ffffu32.to_be_bytes());
+        let mut perms = std::fs::metadata(&graph_path)
+            .expect("graph meta")
+            .permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&graph_path, perms).expect("chmod graph");
+        std::fs::write(&graph_path, &data).expect("patch bloom header");
+        let objects = dir.path().join(".git/objects");
+        let chain = super::CommitGraphChain::load(&objects).expect("graph load must not abort");
+        assert!(
+            chain.top_layer_bloom_settings().is_none(),
+            "absurd num_hashes must disable bloom"
+        );
+        let head_hex = String::from_utf8(
+            Command::new("git")
+                .current_dir(dir.path())
+                .args(["rev-parse", "HEAD"])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .expect("rev-parse")
+                .stdout,
+        )
+        .expect("utf8");
+        let head = crate::objects::ObjectId::from_hex(head_hex.trim()).expect("head oid");
+        let pre = chain.bloom_precheck_for_paths(
+            &crate::odb::Odb::new(&objects),
+            head,
+            &["README".to_owned()],
+            None,
+            -1,
+            true,
+        );
+        assert!(
+            matches!(
+                pre,
+                Ok(super::BloomPrecheck::FilterNotPresent | super::BloomPrecheck::Maybe)
+            ),
+            "unexpected bloom precheck: {pre:?}"
+        );
     }
 
     #[cfg_attr(

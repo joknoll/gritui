@@ -112,6 +112,7 @@ impl FromIterator<ObjectKind> for ObjectKindCounts {
 
 /// Result of ingesting a received pack into an object database.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct IngestedPack {
     /// Object ids the pack delivered.
     pub object_ids: HashSet<ObjectId>,
@@ -141,6 +142,7 @@ impl From<IngestedObjects> for IngestedPack {
 
 /// Options controlling how a received pack is ingested.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct IngestPackOptions {
     /// When true, append missing ref-delta bases from `odb` before indexing
     /// (matches `git index-pack --fix-thin`).
@@ -242,6 +244,65 @@ impl IngestPackOptions {
         }
         Ok(Parallelism::resolve(None))
     }
+
+    /// Sets [`fix_thin`](Self::fix_thin).
+    #[must_use]
+    pub const fn with_fix_thin(mut self, fix_thin: bool) -> Self {
+        self.fix_thin = fix_thin;
+        self
+    }
+
+    /// Sets [`threads`](Self::threads).
+    #[must_use]
+    pub const fn with_threads(mut self, threads: Option<usize>) -> Self {
+        self.threads = threads;
+        self
+    }
+
+    /// Sets [`skip_post_index_verify`](Self::skip_post_index_verify).
+    #[must_use]
+    pub const fn with_skip_post_index_verify(mut self, skip_post_index_verify: bool) -> Self {
+        self.skip_post_index_verify = skip_post_index_verify;
+        self
+    }
+
+    /// Sets [`merged_config`](Self::merged_config).
+    #[must_use]
+    pub fn with_merged_config(mut self, merged_config: Option<crate::config::ConfigSet>) -> Self {
+        self.merged_config = merged_config;
+        self
+    }
+
+    /// Sets [`environment`](Self::environment).
+    #[must_use]
+    pub fn with_environment(mut self, environment: crate::environment::Environment) -> Self {
+        self.environment = environment;
+        self
+    }
+
+    /// Sets [`mark_promisor_pack`](Self::mark_promisor_pack).
+    #[must_use]
+    pub const fn with_mark_promisor_pack(mut self, mark_promisor_pack: bool) -> Self {
+        self.mark_promisor_pack = mark_promisor_pack;
+        self
+    }
+
+    /// Sets [`keep_message`](Self::keep_message).
+    #[must_use]
+    pub fn with_keep_message(mut self, keep_message: Option<String>) -> Self {
+        self.keep_message = keep_message;
+        self
+    }
+
+    /// Sets [`trusted_index_rows`](Self::trusted_index_rows).
+    #[must_use]
+    pub fn with_trusted_index_rows(
+        mut self,
+        trusted_index_rows: Option<Vec<(ObjectId, u64, u32)>>,
+    ) -> Self {
+        self.trusted_index_rows = trusted_index_rows;
+        self
+    }
 }
 
 /// Ingest a pack received from fetch/clone by installing it under `objects/pack/`.
@@ -255,20 +316,27 @@ impl IngestPackOptions {
 /// the pack checksum is verified then; [`IngestPackOptions`] fields that describe the
 /// installed `.pack`/`.idx` pair (threads, promisor marker, trusted rows) do not apply.
 ///
+/// Indexing reports [`ProgressPhase::IndexingObjects`](crate::progress::ProgressPhase::IndexingObjects)
+/// and [`ProgressPhase::ResolvingDeltas`](crate::progress::ProgressPhase::ResolvingDeltas)
+/// through `progress`; `cancel` is polled per object, and a cancelled ingest installs nothing.
+///
 /// # Errors
 ///
-/// [`crate::error::ObjectError::Corrupt`] when the bytes are not a complete pack, plus any
-/// indexing, delta-resolution, or object-store failure.
+/// [`crate::error::ObjectError::Corrupt`] when the bytes are not a complete pack, any
+/// indexing, delta-resolution, or object-store failure, and
+/// [`Error::Cancelled`] when `cancel` fires.
 pub fn ingest_received_pack(
     pack: Vec<u8>,
     odb: &Odb,
     opts: &IngestPackOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<IngestedPack> {
-    ingest_received_pack_with_progress(pack, odb, opts, None, None)
+    ingest_received_pack_with_progress(pack, odb, opts, Some(progress), Some(cancel))
 }
 
-/// Like [`ingest_received_pack`], reporting pack indexing progress on `progress` when set.
-pub fn ingest_received_pack_with_progress(
+/// [`ingest_received_pack`] with an optional sink and token, for internal callers.
+pub(crate) fn ingest_received_pack_with_progress(
     pack: Vec<u8>,
     odb: &Odb,
     opts: &IngestPackOptions,
@@ -909,8 +977,14 @@ mod tests {
         let objects = tmp.path().join("objects");
         std::fs::create_dir_all(objects.join("pack")).expect("pack dir");
         let odb = Odb::new(&objects);
-        let ingested =
-            ingest_received_pack(pack, &odb, &IngestPackOptions::default()).expect("ingest");
+        let ingested = ingest_received_pack(
+            pack,
+            &odb,
+            &IngestPackOptions::default(),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .expect("ingest");
         assert_eq!(
             ingested.object_counts,
             ObjectKindCounts {

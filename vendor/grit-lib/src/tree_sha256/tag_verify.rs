@@ -17,6 +17,7 @@ use crate::tree_sha256::{
 
 /// Options for [`verify_tag`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TagVerifyOptions {
     /// When false, [`SignatureVerdict::NotChecked`] is returned without running a verifier.
     pub check_signature: bool,
@@ -24,8 +25,41 @@ pub struct TagVerifyOptions {
     pub gpg: GpgConfig,
 }
 
+impl TagVerifyOptions {
+    /// Creates a [`TagVerifyOptions`] that checks the signature with `gpg`.
+    ///
+    /// [`check_signature`](Self::check_signature) starts `true`; turn it off with
+    /// [`with_check_signature`](Self::with_check_signature).
+    ///
+    /// # Parameters
+    ///
+    /// - `gpg`: signing configuration and subprocess runner for signature verification.
+    #[must_use]
+    pub fn new(gpg: GpgConfig) -> Self {
+        Self {
+            gpg,
+            check_signature: true,
+        }
+    }
+
+    /// Sets [`check_signature`](Self::check_signature).
+    #[must_use]
+    pub const fn with_check_signature(mut self, check_signature: bool) -> Self {
+        self.check_signature = check_signature;
+        self
+    }
+
+    /// Sets [`gpg`](Self::gpg).
+    #[must_use]
+    pub fn with_gpg(mut self, gpg: GpgConfig) -> Self {
+        self.gpg = gpg;
+        self
+    }
+}
+
 /// Combined signature and tree-sha256 verification outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TagVerification {
     /// OpenPGP / SSH signature result.
     pub signature: SignatureVerdict,
@@ -36,6 +70,26 @@ pub struct TagVerification {
 }
 
 impl TagVerification {
+    /// Build a combined verification outcome.
+    ///
+    /// # Parameters
+    ///
+    /// - `signature`: the signature verdict.
+    /// - `tree_sha256`: the tree-sha256 verdict, when the tag claims a digest.
+    /// - `missing_submodules`: submodules that blocked recomputing the digest.
+    #[must_use]
+    pub fn new(
+        signature: SignatureVerdict,
+        tree_sha256: Option<TreeSha256Verdict>,
+        missing_submodules: Vec<MissingSubmodule>,
+    ) -> Self {
+        Self {
+            signature,
+            tree_sha256,
+            missing_submodules,
+        }
+    }
+
     /// True when the signature is good or was not checked, and any claimed digest
     /// matches a recomputation with no bogus `tree-sha256-excluded` paths.
     ///
@@ -62,6 +116,7 @@ impl TagVerification {
 
 /// Signature verification outcome for a tag object.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignatureVerdict {
     /// Signature verified and meets configured minimum trust.
     Good {
@@ -82,6 +137,7 @@ pub enum SignatureVerdict {
 
 /// Recomputed tree-sha256 compared to the tag header claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeSha256Verdict {
     /// Digest recorded in the tag header.
     pub claimed: TreeSha256,
@@ -99,8 +155,32 @@ pub struct TreeSha256Verdict {
     pub submodules: usize,
 }
 
+impl TreeSha256Verdict {
+    /// Build a verdict comparing a claimed digest with a recomputed one, with no exclusions, cycles or counts.
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `claimed`: the digest the tag claims.
+    /// - `computed`: the recomputed digest.
+    #[must_use]
+    pub fn new(claimed: TreeSha256, computed: TreeSha256) -> Self {
+        Self {
+            claimed,
+            computed,
+            excluded: Vec::new(),
+            bogus_excluded: Vec::new(),
+            cycles: Vec::new(),
+            files: 0,
+            submodules: 0,
+        }
+    }
+}
+
 /// Parsed tree-sha256-related headers from a raw annotated tag object.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeSha256TagHeaders {
     /// `object` header (commit or other peeled target).
     pub target: ObjectId,
@@ -108,6 +188,24 @@ pub struct TreeSha256TagHeaders {
     pub claimed: Option<TreeSha256>,
     /// Paths from `tree-sha256-excluded` headers, in tag order.
     pub excluded: Vec<String>,
+}
+
+impl TreeSha256TagHeaders {
+    /// Build parsed tree-sha256 tag headers.
+    ///
+    /// # Parameters
+    ///
+    /// - `target`: the tagged object.
+    /// - `claimed`: the claimed digest, when present.
+    /// - `excluded`: excluded submodule paths.
+    #[must_use]
+    pub fn new(target: ObjectId, claimed: Option<TreeSha256>, excluded: Vec<String>) -> Self {
+        Self {
+            target,
+            claimed,
+            excluded,
+        }
+    }
 }
 
 /// Read tree-sha256 headers from a raw tag object (header block through the first blank line).

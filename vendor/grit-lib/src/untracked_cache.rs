@@ -15,8 +15,9 @@ use crate::config::{parse_path, ConfigSet};
 use crate::error::{Error, Result};
 use crate::ewah_bitmap::EwahBitmap;
 use crate::ignore::IgnoreMatcher;
-use crate::index::{Index, MODE_GITLINK};
+use crate::index::Index;
 use crate::index::{IndexCorrupt, IndexCorruptReason, IndexError};
+use crate::objects::FileMode;
 use crate::objects::{HashAlgo, ObjectId, ObjectKind};
 use crate::repo::Repository;
 use crate::repo_relpath::{
@@ -308,13 +309,8 @@ fn write_one_dir(ucd: &UntrackedCacheDir, wd: &mut WriteDirCtx<'_>) {
     let i = *wd.index;
     *wd.index += 1;
 
-    let mut ucd = ucd.clone();
-    if !ucd.valid {
-        ucd.untracked.clear();
-        ucd.check_only = false;
-    }
-
-    if ucd.check_only {
+    // An invalid directory is written without its untracked names or check-only flag.
+    if ucd.valid && ucd.check_only {
         wd.check_only.set_bit_extend(i);
     }
     if ucd.valid {
@@ -326,8 +322,13 @@ fn write_one_dir(ucd: &UntrackedCacheDir, wd: &mut WriteDirCtx<'_>) {
         wd.sb_sha1.extend_from_slice(ucd.exclude_oid.as_bytes());
     }
 
-    ucd.untracked.sort();
-    encode_varint(ucd.untracked.len() as u64, &mut wd.out);
+    let mut untracked: Vec<&String> = if ucd.valid {
+        ucd.untracked.iter().collect()
+    } else {
+        Vec::new()
+    };
+    untracked.sort_unstable();
+    encode_varint(untracked.len() as u64, &mut wd.out);
 
     let recurse_count = ucd.dirs.iter().filter(|d| d.recurse).count() as u64;
     encode_varint(recurse_count, &mut wd.out);
@@ -335,7 +336,7 @@ fn write_one_dir(ucd: &UntrackedCacheDir, wd: &mut WriteDirCtx<'_>) {
     wd.out.extend_from_slice(&storage_bytes(&ucd.name));
     wd.out.push(0);
 
-    for n in &ucd.untracked {
+    for n in untracked {
         wd.out.extend_from_slice(&storage_bytes(n));
         wd.out.push(0);
     }
@@ -377,10 +378,7 @@ pub fn write_untracked_extension(uc: &UntrackedCache) -> Vec<u8> {
         sb_stat: Vec::new(),
         sb_sha1: Vec::new(),
     };
-    let mut sorted_root = root.clone();
-    sorted_root.untracked.sort();
-    sorted_root.dirs.sort_by(|a, b| a.name.cmp(&b.name));
-    write_one_dir(&sorted_root, &mut wd);
+    write_one_dir(root, &mut wd);
 
     encode_varint(*wd.index as u64, &mut out);
     out.append(&mut wd.out);
@@ -519,12 +517,16 @@ fn parse_untracked_extension_body(data: &[u8]) -> Option<UntrackedCache> {
     let rest = &rest[slen..];
 
     let n = n_nodes as usize;
-    let mut check_bits = Vec::new();
-    check_bm.each_set_bit(|i| check_bits.push(i));
-    let mut valid_bits = Vec::new();
-    valid_bm.each_set_bit(|i| valid_bits.push(i));
-    let mut sha_bits = Vec::new();
-    sha_bm.each_set_bit(|i| sha_bits.push(i));
+    let collect_bits = |bm: &EwahBitmap| {
+        let mut bits = Vec::new();
+        bm.each_set_bit(|i| bits.push(i));
+        bits.sort_unstable();
+        bits.dedup();
+        bits
+    };
+    let check_bits = collect_bits(&check_bm);
+    let valid_bits = collect_bits(&valid_bm);
+    let sha_bits = collect_bits(&sha_bm);
 
     let stat_len = valid_bits.len() * STAT_DATA_LEN;
     let oid_len = sha_bits.len() * 20;
@@ -539,20 +541,40 @@ fn parse_untracked_extension_body(data: &[u8]) -> Option<UntrackedCache> {
     let mut stat_slice = stat_part;
     let mut oid_slice = oid_part;
 
+    /// Ascending set-bit positions, consumed as nodes are visited in increasing order.
+    struct BitCursor<'a> {
+        bits: &'a [usize],
+    }
+
+    impl BitCursor<'_> {
+        fn take(&mut self, i: usize) -> bool {
+            while let Some((&first, rest)) = self.bits.split_first() {
+                if first > i {
+                    break;
+                }
+                self.bits = rest;
+                if first == i {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
     fn apply(
         u: &mut UntrackedCacheDir,
         idx: &mut usize,
-        check: &[usize],
-        valid: &[usize],
-        sha: &[usize],
+        check: &mut BitCursor<'_>,
+        valid: &mut BitCursor<'_>,
+        sha: &mut BitCursor<'_>,
         stat_bytes: &mut &[u8],
         oid_bytes: &mut &[u8],
     ) -> Option<()> {
         let i = *idx;
         *idx += 1;
         u.recurse = true;
-        u.check_only = check.contains(&i);
-        if valid.contains(&i) {
+        u.check_only = check.take(i);
+        if valid.take(i) {
             u.valid = true;
             if stat_bytes.len() < STAT_DATA_LEN {
                 return None;
@@ -560,7 +582,7 @@ fn parse_untracked_extension_body(data: &[u8]) -> Option<UntrackedCache> {
             u.stat_data = StatDataDisk::from_bytes(&stat_bytes[..STAT_DATA_LEN])?;
             *stat_bytes = &stat_bytes[STAT_DATA_LEN..];
         }
-        if sha.contains(&i) {
+        if sha.take(i) {
             if oid_bytes.len() < 20 {
                 return None;
             }
@@ -578,9 +600,9 @@ fn parse_untracked_extension_body(data: &[u8]) -> Option<UntrackedCache> {
     apply(
         &mut root,
         &mut idx,
-        &check_bits,
-        &valid_bits,
-        &sha_bits,
+        &mut BitCursor { bits: &check_bits },
+        &mut BitCursor { bits: &valid_bits },
+        &mut BitCursor { bits: &sha_bits },
         &mut stat_slice,
         &mut oid_slice,
     )?;
@@ -694,7 +716,7 @@ fn invalidate_directory(uc: &mut UntrackedCache, dir: &mut UntrackedCacheDir) {
 
 fn tracked_ignore_blob_oid(index: &Index, rel_path: &str) -> Option<ObjectId> {
     let entry = index.get(rel_path.as_bytes(), 0)?;
-    if entry.mode == MODE_GITLINK {
+    if entry.mode == FileMode::GITLINK {
         return None;
     }
     Some(entry.oid)
@@ -765,7 +787,7 @@ impl<'a> TrackedUnderLookup<'a> {
         let mut gitlink_paths: Vec<Vec<u8>> = index
             .entries
             .iter()
-            .filter(|e| e.mode == MODE_GITLINK)
+            .filter(|e| e.mode == FileMode::GITLINK)
             .map(|e| e.path.clone())
             .collect();
         gitlink_paths.sort();
@@ -1060,22 +1082,62 @@ fn lookup_or_create_child<'a>(
     &mut parent.dirs[n]
 }
 
-pub(crate) fn valid_cached_dir(ucd: &UntrackedCacheDir, abs: &Path, check_only: bool) -> bool {
-    if !ucd.valid {
+#[cfg(windows)]
+fn stat_data_from_parent_listing(
+    listing_cache: &crate::windows_dir_listing::WorktreeListingCache,
+    abs: &Path,
+) -> Option<StatDataDisk> {
+    let parent = abs.parent()?;
+    let file_name = abs.file_name()?;
+    let name_bytes = file_name.as_encoded_bytes();
+    let listing = listing_cache.listing(parent, 0).ok()?;
+    let entry = crate::worktree_scan::matching_listed_entry(&listing, &name_bytes)?;
+    if !entry.stat.is_dir {
+        return None;
+    }
+    Some(StatDataDisk {
+        mtime_sec: entry.stat.fields.untr_cache_mtime_sec(),
+        size: entry.stat.fields.index_size(),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn valid_cached_dir(
+    ucd: &UntrackedCacheDir,
+    abs: &Path,
+    check_only: bool,
+    listing_cache: Option<&crate::windows_dir_listing::WorktreeListingCache>,
+) -> bool {
+    if !ucd.valid || ucd.check_only != check_only {
         return false;
+    }
+    #[cfg(not(windows))]
+    let _ = listing_cache;
+    #[cfg(windows)]
+    if let Some(cache) = listing_cache {
+        if let Some(listed) = stat_data_from_parent_listing(cache, abs) {
+            if listed == ucd.stat_data {
+                return true;
+            }
+        }
     }
     let meta = match fs::symlink_metadata(abs) {
         Ok(m) => m,
         Err(_) => return false,
     };
-    stat_data_from_meta(&meta) == ucd.stat_data && ucd.check_only == check_only
+    stat_data_from_meta(&meta) == ucd.stat_data
 }
 
 /// Every cached directory node used on the UNTR fast path must still match on-disk stat data.
 ///
 /// Matches [`collect_untracked_from_cache`] and Git `read_cached_dir`: do not recurse into
 /// `check_only` subtrees (only validate each `check_only` entry at its boundary).
-fn cached_untr_tree_still_valid(work_tree: &Path, ucd: &UntrackedCacheDir, rel: &str) -> bool {
+fn cached_untr_tree_still_valid(
+    work_tree: &Path,
+    ucd: &UntrackedCacheDir,
+    rel: &str,
+    listing_cache: Option<&crate::windows_dir_listing::WorktreeListingCache>,
+) -> bool {
     if !ucd.valid {
         return false;
     }
@@ -1084,7 +1146,7 @@ fn cached_untr_tree_still_valid(work_tree: &Path, ucd: &UntrackedCacheDir, rel: 
     } else {
         work_tree.join(rel)
     };
-    if !valid_cached_dir(ucd, &abs, ucd.check_only) {
+    if !valid_cached_dir(ucd, &abs, ucd.check_only, listing_cache) {
         return false;
     }
     for child in &ucd.dirs {
@@ -1095,12 +1157,14 @@ fn cached_untr_tree_still_valid(work_tree: &Path, ucd: &UntrackedCacheDir, rel: 
         };
         let child_abs = work_tree.join(&child_rel);
         if child.check_only {
-            if !valid_cached_dir(child, &child_abs, true) {
+            if !valid_cached_dir(child, &child_abs, true, listing_cache) {
                 return false;
             }
             continue;
         }
-        if child.recurse && !cached_untr_tree_still_valid(work_tree, child, &child_rel) {
+        if child.recurse
+            && !cached_untr_tree_still_valid(work_tree, child, &child_rel, listing_cache)
+        {
             return false;
         }
     }
@@ -1131,6 +1195,7 @@ pub(crate) fn try_untracked_from_valid_cache(
     config: &ConfigSet,
     uc: &mut UntrackedCache,
     show_all_untracked: bool,
+    listing_cache: Option<&crate::windows_dir_listing::WorktreeListingCache>,
 ) -> Result<Option<Vec<String>>> {
     let requested_flags = if show_all_untracked {
         0u32
@@ -1143,7 +1208,7 @@ pub(crate) fn try_untracked_from_valid_cache(
     let Some(root) = uc.root.as_ref() else {
         return Ok(None);
     };
-    if !cached_untr_tree_still_valid(work_tree, root, "") {
+    if !cached_untr_tree_still_valid(work_tree, root, "", listing_cache) {
         return Ok(None);
     }
     let gitignore_gen = uc.gitignore_invalidated;
@@ -1194,7 +1259,7 @@ pub(crate) fn refresh_untracked_cache_for_status(
     let gitlinks: BTreeSet<String> = index
         .entries
         .iter()
-        .filter(|e| e.stage() == 0 && e.mode == MODE_GITLINK)
+        .filter(|e| e.stage() == 0 && e.mode == FileMode::GITLINK)
         .map(|e| storage_string(&e.path))
         .collect();
 
@@ -1346,7 +1411,7 @@ fn read_directory_recursive(
         do_invalidate_gitignore(ucd);
     }
 
-    let use_disk = !valid_cached_dir(ucd, abs, check_only);
+    let use_disk = !valid_cached_dir(ucd, abs, check_only, listing_cache);
     let mut src = if use_disk {
         invalidate_directory(uc, ucd);
         uc.dir_opened += 1;
@@ -1651,7 +1716,7 @@ fn visit_untracked_directory_uc(
             .iter()
             .find(|d| d.name == name && d.check_only)
             .and_then(|target| parent_ucd.dirs.iter().position(|d| std::ptr::eq(d, target)))
-            .filter(|&idx| valid_cached_dir(&parent_ucd.dirs[idx], abs, true));
+            .filter(|&idx| valid_cached_dir(&parent_ucd.dirs[idx], abs, true, listing_cache));
         if let Some(idx) = reuse_collapsed_index {
             let candidate = &parent_ucd.dirs[idx];
             let has_visible =
@@ -2220,6 +2285,100 @@ mod tests {
         assert!(back.root.is_some());
     }
 
+    /// Preorder `(name, valid, check_only, exclude_oid, stat mtime, untracked)` per node.
+    fn flatten(
+        dir: &UntrackedCacheDir,
+        out: &mut Vec<(String, bool, bool, ObjectId, u32, Vec<String>)>,
+    ) {
+        out.push((
+            dir.name.clone(),
+            dir.valid,
+            dir.valid && dir.check_only,
+            dir.exclude_oid,
+            if dir.valid {
+                dir.stat_data.mtime_sec
+            } else {
+                0
+            },
+            if dir.valid {
+                dir.untracked.clone()
+            } else {
+                Vec::new()
+            },
+        ));
+        let mut children: Vec<_> = dir.dirs.iter().filter(|d| d.recurse).collect();
+        children.sort_by(|a, b| a.name.cmp(&b.name));
+        for child in children {
+            flatten(child, out);
+        }
+    }
+
+    #[test]
+    fn untracked_extension_wide_deep_tree_keeps_per_node_flags() {
+        let oid = |n: u32| {
+            let mut raw = [0u8; 20];
+            raw[..4].copy_from_slice(&(n + 1).to_be_bytes());
+            ObjectId::from_bytes(&raw).expect("oid")
+        };
+        let mut next = 0u32;
+        let mut node = |name: String| {
+            let n = next;
+            next += 1;
+            let mut d = UntrackedCacheDir::new(name);
+            d.recurse = true;
+            d.valid = n % 3 != 1;
+            d.check_only = n % 5 == 0;
+            if n % 7 == 0 {
+                d.exclude_oid = oid(n);
+            }
+            d.stat_data.mtime_sec = n;
+            if n % 2 == 0 {
+                d.untracked = vec![format!("z{n}"), format!("a{n}")];
+            }
+            d
+        };
+        let mut root = node(String::new());
+        root.valid = true;
+        root.check_only = false;
+        // Children are added in reverse name order so the writer has to sort them.
+        for top in (0..60).rev() {
+            let mut chain = node(format!("t{top:02}"));
+            let mut level = &mut chain;
+            for depth in 0..6 {
+                level.dirs.push(node(format!("d{depth}")));
+                if depth % 2 == 0 {
+                    level.dirs.push(node(format!("c{depth}")));
+                }
+                let deeper = level
+                    .dirs
+                    .iter()
+                    .position(|d| d.name == format!("d{depth}"))
+                    .expect("chain child");
+                level = &mut level.dirs[deeper];
+            }
+            root.dirs.push(chain);
+        }
+        let mut skipped = node("not-recursed".to_string());
+        skipped.recurse = false;
+        root.dirs.push(skipped);
+
+        let mut uc = UntrackedCache::new_shell(6, b"id\x00".to_vec());
+        uc.root = Some(root);
+        let raw = write_untracked_extension(&uc);
+        let back = parse_untracked_extension(&raw).expect("parse wide deep tree");
+
+        let mut want = Vec::new();
+        flatten(uc.root.as_ref().expect("root"), &mut want);
+        let mut got = Vec::new();
+        flatten(back.root.as_ref().expect("root back"), &mut got);
+        for row in &mut want {
+            row.5.sort();
+        }
+        assert!(want.len() > 500, "{} nodes", want.len());
+        assert_eq!(got, want);
+        assert_eq!(write_untracked_extension(&back), raw);
+    }
+
     #[test]
     fn untracked_extension_round_trip_with_tree() {
         let mut uc = UntrackedCache::new_shell(6, b"id\x00".to_vec());
@@ -2350,7 +2509,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size: 0,
@@ -2369,7 +2528,7 @@ mod tests {
         let gitlinks: BTreeSet<String> = index
             .entries
             .iter()
-            .filter(|e| e.stage() == 0 && e.mode == MODE_GITLINK)
+            .filter(|e| e.stage() == 0 && e.mode == FileMode::GITLINK)
             .map(|e| storage_string(&e.path))
             .collect();
         let tracked: BTreeSet<String> = index
@@ -2451,7 +2610,7 @@ mod tests {
 
     #[test]
     fn tracked_under_lookup_unsorted_many_probes_stay_logarithmic() {
-        use crate::index::MODE_REGULAR;
+        use crate::objects::FileMode;
 
         const N: usize = 100_000;
         const M: usize = 1_000;
@@ -2464,7 +2623,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: MODE_REGULAR,
+                mode: FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size: 0,

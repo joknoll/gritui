@@ -16,6 +16,7 @@
 //! the authoritative format specification.
 
 use crate::error::ObjectError;
+use crate::objects::FileMode;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -93,21 +94,10 @@ fn gitattributes_index_path(path: &[u8]) -> bool {
     path == b".gitattributes" || path.ends_with(b"/.gitattributes")
 }
 
-/// File mode for a regular (non-executable) file.
-pub const MODE_REGULAR: u32 = 0o100644;
-/// File mode for an executable file.
-pub const MODE_EXECUTABLE: u32 = 0o100755;
-/// File mode for a symbolic link.
-pub const MODE_SYMLINK: u32 = 0o120000;
-/// File mode for a gitlink (submodule).
-pub const MODE_GITLINK: u32 = 0o160000;
-/// File mode for a directory (tree) entry — only used in tree objects, not index.
-pub const MODE_TREE: u32 = 0o040000;
-
 /// Whether `mode` is a tree (directory) by Git type bits, including `040755`.
 #[must_use]
-pub(crate) fn is_tree_mode(mode: u32) -> bool {
-    (mode & 0o170000) == MODE_TREE
+pub(crate) const fn is_tree_mode(mode: FileMode) -> bool {
+    mode.is_tree()
 }
 
 /// Canonical index/tree-entry mode, mirroring Git's `canon_mode` / `create_ce_from_modes`.
@@ -115,28 +105,27 @@ pub(crate) fn is_tree_mode(mode: u32) -> bool {
 /// Legacy tree object modes such as `100664` and `100775` collapse to `100644` / `100755`.
 /// Only canonical modes may be stored in the index.
 #[must_use]
-pub(crate) fn canon_mode(mode: u32) -> u32 {
-    const S_IFMT: u32 = 0o170000;
-    const S_IFREG: u32 = 0o100000;
-    const S_IFLNK: u32 = 0o120000;
-    const S_IFGITLINK: u32 = 0o160000;
-    match mode & S_IFMT {
-        S_IFREG => {
-            if mode & 0o111 != 0 {
-                MODE_EXECUTABLE
-            } else {
-                MODE_REGULAR
-            }
+pub(crate) const fn canon_mode(mode: FileMode) -> FileMode {
+    if mode.is_regular() {
+        if mode.is_executable() {
+            FileMode::EXECUTABLE
+        } else {
+            FileMode::REGULAR
         }
-        S_IFLNK => MODE_SYMLINK,
-        S_IFGITLINK => MODE_GITLINK,
-        MODE_TREE => MODE_TREE,
-        _ => MODE_REGULAR,
+    } else if mode.is_symlink() {
+        FileMode::SYMLINK
+    } else if mode.is_gitlink() {
+        FileMode::GITLINK
+    } else if mode.is_tree() {
+        FileMode::TREE
+    } else {
+        FileMode::REGULAR
     }
 }
 
 /// Git `match_stat_data` policy (`core.trustctime`, `core.checkstat`, `core.usenanosec`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StatMatchPolicy {
     /// When true, compare ctime fields when `check_stat` is enabled.
     pub trust_ctime: bool,
@@ -193,6 +182,27 @@ impl StatMatchPolicy {
             policy.use_nanosec = use_ns;
         }
         policy
+    }
+
+    /// Sets [`trust_ctime`](Self::trust_ctime).
+    #[must_use]
+    pub const fn with_trust_ctime(mut self, trust_ctime: bool) -> Self {
+        self.trust_ctime = trust_ctime;
+        self
+    }
+
+    /// Sets [`check_stat`](Self::check_stat).
+    #[must_use]
+    pub const fn with_check_stat(mut self, check_stat: bool) -> Self {
+        self.check_stat = check_stat;
+        self
+    }
+
+    /// Sets [`use_nanosec`](Self::use_nanosec).
+    #[must_use]
+    pub const fn with_use_nanosec(mut self, use_nanosec: bool) -> Self {
+        self.use_nanosec = use_nanosec;
+        self
     }
 }
 
@@ -274,7 +284,31 @@ pub(crate) const INDEX_EXT_RESOLVE_UNDO: u32 = u32::from_be_bytes(*b"REUC");
 pub(crate) const INDEX_EXT_LINK: u32 = u32::from_be_bytes(*b"link");
 
 /// A single entry in the Git index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Build one with [`IndexEntry::new`] (stat data zeroed, as for an entry read from a tree),
+/// or from the file on disk with [`entry_from_stat`] / [`entry_from_metadata`]. The stat and
+/// object fields are public; the on-disk flag words are reached through typed accessors such
+/// as [`Self::stage`], [`Self::skip_worktree`] and [`Self::intent_to_add`].
+///
+/// Equality ignores the bits of the flag word that the writer recomputes (the name-length
+/// bits and the "extended flags follow" bit), so an entry built in memory compares equal to
+/// the same entry read back from an index file.
+///
+/// # Examples
+///
+/// ```
+/// use grit_lib::index::IndexEntry;
+/// use grit_lib::objects::{FileMode, ObjectId};
+///
+/// let oid = ObjectId::from_hex("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")?;
+/// let ours = IndexEntry::new("src/lib.rs", oid, FileMode::REGULAR).with_stage(2);
+/// assert_eq!(ours.stage(), 2);
+/// assert_eq!(ours.path, b"src/lib.rs");
+/// assert!(ours.stat_cache_unset());
+/// # Ok::<(), grit_lib::error::Error>(())
+/// ```
+#[derive(Debug, Clone, Eq)]
+#[non_exhaustive]
 pub struct IndexEntry {
     /// Time the file metadata last changed (seconds since epoch).
     pub ctime_sec: u32,
@@ -288,8 +322,9 @@ pub struct IndexEntry {
     pub dev: u32,
     /// Inode number.
     pub ino: u32,
-    /// Unix file mode (`MODE_REGULAR`, `MODE_EXECUTABLE`, `MODE_SYMLINK`, …).
-    pub mode: u32,
+    /// Git file mode ([`FileMode::REGULAR`], [`FileMode::EXECUTABLE`], [`FileMode::SYMLINK`],
+    /// [`FileMode::GITLINK`], or [`FileMode::TREE`] for a sparse-directory placeholder).
+    pub mode: FileMode,
     /// Owner UID.
     pub uid: u32,
     /// Owner GID.
@@ -298,17 +333,139 @@ pub struct IndexEntry {
     pub size: u32,
     /// SHA-1 of the blob object.
     pub oid: ObjectId,
-    /// Entry flags (stage, assume-valid, extended, …).
-    pub flags: u16,
-    /// Extended flags (v3+ only).
-    pub flags_extended: Option<u16>,
+    /// On-disk flag word: assume-valid, extended, stage and name-length bits.
+    pub(crate) flags: u16,
+    /// Extended flags (v3+ only), plus in-memory-only bits.
+    pub(crate) flags_extended: Option<u16>,
     /// Path relative to the repository root.  May contain `/` separators.
     pub path: Vec<u8>,
     /// Split index: position in shared base (1-based), or 0 if not from shared index.
-    pub base_index_pos: u32,
+    pub(crate) base_index_pos: u32,
+}
+
+/// Bits of [`IndexEntry::flags`] that carry meaning in memory: assume-valid and the stage.
+/// The name-length bits and the extended bit are recomputed by the index writer.
+const ENTRY_FLAGS_SIGNIFICANT: u16 = 0x8000 | 0x3000;
+
+impl PartialEq for IndexEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.ctime_sec == other.ctime_sec
+            && self.ctime_nsec == other.ctime_nsec
+            && self.mtime_sec == other.mtime_sec
+            && self.mtime_nsec == other.mtime_nsec
+            && self.dev == other.dev
+            && self.ino == other.ino
+            && self.mode == other.mode
+            && self.uid == other.uid
+            && self.gid == other.gid
+            && self.size == other.size
+            && self.oid == other.oid
+            && (self.flags & ENTRY_FLAGS_SIGNIFICANT) == (other.flags & ENTRY_FLAGS_SIGNIFICANT)
+            && self.flags_extended == other.flags_extended
+            && self.path == other.path
+            && self.base_index_pos == other.base_index_pos
+    }
+}
+
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for IndexEntry {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let mode = self.mode;
+        let mut out = serializer.serialize_struct("IndexEntry", 14)?;
+        out.serialize_field("ctime_sec", &self.ctime_sec)?;
+        out.serialize_field("ctime_nsec", &self.ctime_nsec)?;
+        out.serialize_field("mtime_sec", &self.mtime_sec)?;
+        out.serialize_field("mtime_nsec", &self.mtime_nsec)?;
+        out.serialize_field("dev", &self.dev)?;
+        out.serialize_field("ino", &self.ino)?;
+        out.serialize_field("mode", &mode)?;
+        out.serialize_field("uid", &self.uid)?;
+        out.serialize_field("gid", &self.gid)?;
+        out.serialize_field("size", &self.size)?;
+        out.serialize_field("oid", &self.oid)?;
+        out.serialize_field("flags", &self.flags)?;
+        out.serialize_field("flags_extended", &self.flags_extended)?;
+        out.serialize_field(
+            "path",
+            &crate::serde_format::path_bytes_for_json(&self.path),
+        )?;
+        out.serialize_field("base_index_pos", &self.base_index_pos)?;
+        out.serialize_field("stage", &self.stage())?;
+        out.end()
+    }
 }
 
 impl IndexEntry {
+    /// An entry for `path` pointing at `oid` with `mode`, at stage 0, with no flags set and
+    /// zeroed stat data (like an entry read from a tree: the next status refresh hashes the
+    /// file instead of trusting the cached stat data).
+    ///
+    /// # Parameters
+    ///
+    /// - `path`: repository-relative path with `/` separators.
+    /// - `oid`: the blob (or gitlink commit, or sparse-directory tree) the entry records.
+    /// - `mode`: the entry mode ([`FileMode::REGULAR`](FileMode::REGULAR),
+    ///   [`FileMode::EXECUTABLE`](FileMode::EXECUTABLE), …).
+    #[must_use]
+    pub fn new(path: impl Into<Vec<u8>>, oid: ObjectId, mode: FileMode) -> Self {
+        let path = path.into();
+        Self {
+            ctime_sec: 0,
+            ctime_nsec: 0,
+            mtime_sec: 0,
+            mtime_nsec: 0,
+            dev: 0,
+            ino: 0,
+            mode,
+            uid: 0,
+            gid: 0,
+            size: 0,
+            oid,
+            flags: path.len().min(0xFFF) as u16,
+            flags_extended: None,
+            path,
+            base_index_pos: 0,
+        }
+    }
+
+    /// This entry at merge `stage` (0 = normal, 1 = common base, 2 = ours, 3 = theirs).
+    ///
+    /// Only the low two bits of `stage` are used.
+    #[must_use]
+    pub fn with_stage(mut self, stage: u8) -> Self {
+        self.set_stage(stage);
+        self
+    }
+
+    /// This entry with cached `ctime` set to `sec` seconds and `nsec` nanoseconds.
+    #[must_use]
+    pub const fn with_ctime(mut self, sec: u32, nsec: u32) -> Self {
+        self.ctime_sec = sec;
+        self.ctime_nsec = nsec;
+        self
+    }
+
+    /// This entry with cached `mtime` set to `sec` seconds and `nsec` nanoseconds.
+    #[must_use]
+    pub const fn with_mtime(mut self, sec: u32, nsec: u32) -> Self {
+        self.mtime_sec = sec;
+        self.mtime_nsec = nsec;
+        self
+    }
+
+    /// This entry with the cached file size set to `size` bytes (truncated to 32 bits, as the
+    /// index stores it).
+    #[must_use]
+    pub const fn with_size(mut self, size: u32) -> Self {
+        self.size = size;
+        self
+    }
+
     /// Merge stage (0 = normal, 1–3 = conflict stages).
     #[must_use]
     pub fn stage(&self) -> u8 {
@@ -321,7 +478,11 @@ impl IndexEntry {
         self.size == 0 && self.mtime_sec == 0 && self.mtime_nsec == 0
     }
 
-    pub(crate) fn set_stage(&mut self, stage: u8) {
+    /// Set the merge stage (0 = normal, 1 = common base, 2 = ours, 3 = theirs).
+    ///
+    /// Only the low two bits of `stage` are used. Changing the stage of an entry already in an
+    /// [`Index`] can break its sort order; remove and re-add it instead.
+    pub fn set_stage(&mut self, stage: u8) {
         self.flags = (self.flags & 0x0FFF) | ((stage as u16 & 0x3) << 12);
     }
 
@@ -385,7 +546,7 @@ impl IndexEntry {
     /// Sparse-index placeholder: tree mode, stage 0, and `SKIP_WORKTREE` set.
     #[must_use]
     pub fn is_sparse_directory_placeholder(&self) -> bool {
-        self.mode == MODE_TREE && self.stage() == 0 && self.skip_worktree()
+        self.mode == FileMode::TREE && self.stage() == 0 && self.skip_worktree()
     }
 
     /// In-memory only: `ls-files --with-tree` hides stage-1 overlay rows that duplicate stage 0.
@@ -769,6 +930,7 @@ fn serialize_cache_tree_node(node: &CacheTreeNode, out: &mut Vec<u8>) {
     }
 }
 
+#[cfg(test)]
 fn format_cache_tree_node(node: &CacheTreeNode, parent_path: &str, out: &mut String) {
     let path = if node.name.is_empty() {
         String::new()
@@ -800,6 +962,7 @@ fn format_cache_tree_node(node: &CacheTreeNode, parent_path: &str, out: &mut Str
 }
 
 /// Emit a single cache-tree node line in `test-tool dump-cache-tree` format.
+#[cfg(test)]
 fn dump_one_line(node: &CacheTreeNode, pfx: &str, out: &mut String) {
     if node.entry_count < 0 {
         out.push_str(&format!(
@@ -822,6 +985,7 @@ fn dump_one_line(node: &CacheTreeNode, pfx: &str, out: &mut String) {
 
 /// Walk the stored cache-tree (`it`) against a freshly built reference (`ref`),
 /// emitting only the nodes that exist in both — matching Git's `dump_cache_tree`.
+#[cfg(test)]
 fn dump_cache_tree_pair(
     it: &CacheTreeNode,
     reference: &CacheTreeNode,
@@ -1102,7 +1266,7 @@ impl Index {
         Ok(idx)
     }
 
-    /// Returns true if the index contains sparse-index tree placeholders (`MODE_TREE` + skip-worktree).
+    /// Returns true if the index contains sparse-index tree placeholders (`FileMode::TREE` + skip-worktree).
     #[must_use]
     pub fn has_sparse_directory_placeholders(&self) -> bool {
         self.entries
@@ -1172,7 +1336,7 @@ impl Index {
         let mut prefixes = BTreeSet::<Vec<u8>>::new();
         let mut last_dir: &[u8] = &[];
         for e in &self.entries {
-            if e.stage() != 0 || e.mode == MODE_TREE || !e.skip_worktree() {
+            if e.stage() != 0 || e.mode == FileMode::TREE || !e.skip_worktree() {
                 continue;
             }
             // Sorted rows share their directory with their neighbours; every ancestor of a
@@ -1249,7 +1413,7 @@ impl Index {
             let matched: Vec<&IndexEntry> = rows
                 .iter()
                 .filter(|e| {
-                    e.mode != MODE_TREE && !(nested && collapsed.covers(&e.path, &mut scratch))
+                    e.mode != FileMode::TREE && !(nested && collapsed.covers(&e.path, &mut scratch))
                 })
                 .collect();
             if matched.len() != expected.len() {
@@ -1269,8 +1433,8 @@ impl Index {
             // Git's convert_to_sparse_rec refuses to collapse a directory that contains a
             // submodule (gitlink); the sparse-directory entry could not faithfully represent
             // the gitlink's committed OID. Leave such directories expanded.
-            if matched.iter().any(|e| e.mode == MODE_GITLINK)
-                || expected.iter().any(|e| e.mode == MODE_GITLINK)
+            if matched.iter().any(|e| e.mode == FileMode::GITLINK)
+                || expected.iter().any(|e| e.mode == FileMode::GITLINK)
             {
                 continue;
             }
@@ -1689,10 +1853,10 @@ impl Index {
         Ok(())
     }
 
-    #[cfg(test)]
     /// Serialise the index body (without trailing checksum) into `out`.
     ///
     /// Callers must have sorted entries when using format 4 (path compression depends on order).
+    #[cfg(test)]
     pub(crate) fn serialize_into(&self, out: &mut Vec<u8>) -> crate::error::Result<()> {
         let mut body = IndexBodyOut {
             buf: std::mem::take(out),
@@ -2262,7 +2426,7 @@ impl Index {
     ///
     /// Binary search on sorted indexes; a linear scan otherwise.
     pub(crate) fn has_gitlink_at(&self, path: &[u8]) -> bool {
-        let is_gitlink = |e: &IndexEntry| e.mode == MODE_GITLINK;
+        let is_gitlink = |e: &IndexEntry| e.mode == FileMode::GITLINK;
         if self.entries_sorted {
             let (start, end) = self.path_run_range_sorted(path);
             return self.entries[start..end].iter().any(is_gitlink);
@@ -2900,7 +3064,7 @@ impl Index {
         }
         for stage in 1u8..=3u8 {
             let i = (stage - 1) as usize;
-            if record.modes[i] == 0 {
+            if record.modes[i] == FileMode::ABSENT {
                 continue;
             }
             let entry = IndexEntry {
@@ -3108,8 +3272,9 @@ impl Index {
     }
 
     /// Format the parsed cache-tree extension like Git's `test-tool dump-cache-tree`.
+    #[cfg(test)]
     #[must_use]
-    pub fn format_cache_tree_dump(&self) -> String {
+    pub(crate) fn format_cache_tree_dump(&self) -> String {
         let Some(root) = self.cache_tree.as_ref() else {
             return String::new();
         };
@@ -3133,7 +3298,8 @@ impl Index {
     ///
     /// Returns an error if the reference cache-tree cannot be built (for example,
     /// if a tree object cannot be written to the object database).
-    pub fn dump_cache_tree(&self, odb: &Odb) -> crate::error::Result<String> {
+    #[cfg(test)]
+    pub(crate) fn dump_cache_tree(&self, odb: &Odb) -> crate::error::Result<String> {
         let Some(it_root) = self.cache_tree.as_ref() else {
             return Ok(String::new());
         };
@@ -3252,11 +3418,13 @@ impl Index {
         prefix: &[u8],
     ) -> Result<()> {
         let oid = rev_parse::resolve_revision(repo, treeish)?;
-        let tree_oid = repo.odb().peel_to_tree(oid)?.ok_or_else(|| {
-            Error::Object(ObjectError::NotFound {
-                name: format!("cannot peel {oid} to tree for --with-tree"),
-            })
-        })?;
+        let Some(tree_oid) = repo.odb().peel_to_tree(oid)? else {
+            return Err(Error::Object(ObjectError::UnexpectedKind {
+                oid,
+                expected: ObjectKind::Tree,
+                actual: repo.odb().read_info(&oid)?.kind,
+            }));
+        };
         for e in self.entries.iter_mut() {
             if e.stage() != 0 {
                 e.set_stage(3);
@@ -3310,8 +3478,10 @@ fn read_tree_into_overlay(
 ) -> Result<()> {
     let obj = repo.odb().read(tree_oid)?;
     if obj.kind != ObjectKind::Tree {
-        return Err(Error::Object(ObjectError::NotFound {
-            name: format!("object {tree_oid} is not a tree"),
+        return Err(Error::Object(ObjectError::UnexpectedKind {
+            oid: *tree_oid,
+            expected: ObjectKind::Tree,
+            actual: obj.kind,
         }));
     }
     let entries = parse_tree(&obj.data)?;
@@ -3325,11 +3495,11 @@ fn read_tree_into_overlay(
             continue;
         }
         crate::path_population::validate_tree_walk_entry(rel_base, &name, mode, protect)?;
-        if mode == MODE_TREE {
+        if mode == FileMode::TREE {
             read_tree_into_overlay(repo, &oid, prefix, &path, use_replace_path, protect, out)?;
             continue;
         }
-        if mode == MODE_GITLINK {
+        if mode == FileMode::GITLINK {
             continue;
         }
         let entry = synthetic_stage1_index_entry(mode, &path, oid);
@@ -3419,7 +3589,7 @@ fn merge_padding_index_entry() -> IndexEntry {
         mtime_nsec: 0,
         dev: 0,
         ino: 0,
-        mode: 0,
+        mode: FileMode::ABSENT,
         uid: 0,
         gid: 0,
         size: 0,
@@ -3553,7 +3723,7 @@ fn prefix_under_or_equal(prefix: &[u8], path: &[u8]) -> bool {
     path.len() > prefix.len() && path.starts_with(prefix) && path[prefix.len()] == b'/'
 }
 
-fn synthetic_stage1_index_entry(mode: u32, path: &[u8], oid: ObjectId) -> IndexEntry {
+fn synthetic_stage1_index_entry(mode: FileMode, path: &[u8], oid: ObjectId) -> IndexEntry {
     let path_len = path.len().min(0xFFF) as u16;
     let flags = (1u16 << 12) | path_len;
     IndexEntry {
@@ -3715,7 +3885,7 @@ impl CollapsedDirectories {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: MODE_TREE,
+                mode: FileMode::TREE,
                 uid: 0,
                 gid: 0,
                 size: 0,
@@ -3803,7 +3973,7 @@ impl PrefixTreeResolver {
                 entries
                     .as_ref()
                     .and_then(|entries| entries.iter().find(|e| e.name == name))
-                    .filter(|e| e.mode == MODE_TREE)
+                    .filter(|e| e.mode == FileMode::TREE)
                     .map(|e| e.oid)
             }
             // An empty component (`a//b`) is skipped, as when splitting on `/`.
@@ -3838,7 +4008,7 @@ fn try_collapse_directory_of_sparse_placeholders(
         return Ok(false);
     }
     for te in &tree_entries {
-        if te.mode != MODE_TREE {
+        if te.mode != FileMode::TREE {
             return Ok(false);
         }
         let mut path = directory.to_vec();
@@ -3895,7 +4065,7 @@ fn walk_sparse_aware(
 ) -> Result<()> {
     // Switch and checkout have usually just diffed these trees, so share the handle's cache.
     let tree = odb.cached_tree_for_walk(tree_oid)?;
-    let mut visit = |name: &[u8], mode: u32, oid: ObjectId| -> Result<()> {
+    let mut visit = |name: &[u8], mode: FileMode, oid: ObjectId| -> Result<()> {
         let path = if prefix.is_empty() {
             name.to_vec()
         } else {
@@ -3906,7 +4076,7 @@ fn walk_sparse_aware(
             p
         };
         crate::path_population::validate_tree_walk_entry(&path, name, mode, protect)?;
-        if mode == MODE_TREE {
+        if mode == FileMode::TREE {
             let mut path_slash = path.clone();
             path_slash.push(b'/');
             if view.has_placeholder(&path_slash, &oid, scratch) {
@@ -3942,7 +4112,7 @@ fn walk_sparse_aware(
 /// A blob a collapsible sparse directory must hold, from the `HEAD` tree.
 struct ExpectedBlob {
     path: Vec<u8>,
-    mode: u32,
+    mode: FileMode,
     oid: ObjectId,
 }
 
@@ -4257,7 +4427,7 @@ pub(crate) fn parse_entry(
     let mtime_nsec = read_u32!();
     let dev = read_u32!();
     let ino = read_u32!();
-    let mode = read_u32!();
+    let mode = FileMode::new(read_u32!());
     let uid = read_u32!();
     let gid = read_u32!();
     let size = read_u32!();
@@ -4404,7 +4574,7 @@ fn serialize_entry_v4(entry: &IndexEntry, previous_path: &mut Vec<u8>, out: &mut
     write_u32(out, entry.mtime_nsec);
     write_u32(out, entry.dev);
     write_u32(out, entry.ino);
-    write_u32(out, entry.mode);
+    write_u32(out, entry.mode.bits());
     write_u32(out, entry.uid);
     write_u32(out, entry.gid);
     write_u32(out, entry.size);
@@ -4453,7 +4623,7 @@ fn serialize_entry(entry: &IndexEntry, version: u32, out: &mut Vec<u8>) {
     write_u32(out, entry.mtime_nsec);
     write_u32(out, entry.dev);
     write_u32(out, entry.ino);
-    write_u32(out, entry.mode);
+    write_u32(out, entry.mode.bits());
     write_u32(out, entry.uid);
     write_u32(out, entry.gid);
     write_u32(out, entry.size);
@@ -4500,7 +4670,7 @@ fn serialize_entry(entry: &IndexEntry, version: u32, out: &mut Vec<u8>) {
 /// - `path` — absolute path to the file.
 /// - `rel_path` — path relative to the repo root (stored in the index).
 /// - `oid` — the object ID of the file's blob.
-/// - `mode` — file mode (use [`MODE_REGULAR`], [`MODE_EXECUTABLE`], etc.).
+/// - `mode` — file mode (use [`FileMode::REGULAR`], [`FileMode::EXECUTABLE`], etc.).
 ///
 /// # Errors
 ///
@@ -4509,7 +4679,7 @@ pub fn entry_from_stat(
     path: &Path,
     rel_path: &[u8],
     oid: ObjectId,
-    mode: u32,
+    mode: FileMode,
 ) -> Result<IndexEntry> {
     let meta = fs::symlink_metadata(path)?;
     Ok(entry_from_metadata(&meta, rel_path, oid, mode))
@@ -4792,6 +4962,13 @@ impl IndexStatFields {
         self.size
     }
 
+    /// Whole-second mtime for UNTR cache directory validation on Windows listings.
+    #[must_use]
+    #[cfg(windows)]
+    pub(crate) fn untr_cache_mtime_sec(&self) -> u32 {
+        self.mtime_sec
+    }
+
     /// Capture stat fields from filesystem metadata.
     #[must_use]
     pub fn from_metadata(meta: &fs::Metadata) -> Self {
@@ -4883,7 +5060,7 @@ impl IndexStatFields {
 
     /// Build a stage-0 index entry using cached stat fields.
     #[must_use]
-    pub fn index_entry(self, rel_path: &[u8], oid: ObjectId, mode: u32) -> IndexEntry {
+    pub fn index_entry(self, rel_path: &[u8], oid: ObjectId, mode: FileMode) -> IndexEntry {
         IndexEntry {
             ctime_sec: self.ctime_sec,
             ctime_nsec: self.ctime_nsec,
@@ -5035,7 +5212,7 @@ pub fn entry_from_metadata(
     meta: &fs::Metadata,
     rel_path: &[u8],
     oid: ObjectId,
-    mode: u32,
+    mode: FileMode,
 ) -> IndexEntry {
     #[cfg(unix)]
     {
@@ -5083,7 +5260,7 @@ pub fn entry_from_metadata(
 }
 
 /// Convert a `stat` mode to the Git index mode, normalised to one of the
-/// known constants ([`MODE_REGULAR`], [`MODE_EXECUTABLE`], [`MODE_SYMLINK`]).
+/// known modes ([`FileMode::REGULAR`], [`FileMode::EXECUTABLE`], [`FileMode::SYMLINK`]).
 ///
 /// Only the `S_IFMT` and execute bits are inspected; all other permission bits
 /// are discarded (Git stores only 644 or 755 for regular files).
@@ -5092,24 +5269,16 @@ pub fn entry_from_metadata(
 ///
 /// - `raw_mode` — the raw `st_mode` value from `stat(2)`.
 #[must_use]
-pub fn normalize_mode(raw_mode: u32) -> u32 {
-    const S_IFMT: u32 = 0o170000;
-    const S_IFLNK: u32 = 0o120000;
-    const S_IFREG: u32 = 0o100000;
-
-    let fmt = raw_mode & S_IFMT;
-    if fmt == S_IFLNK {
-        return MODE_SYMLINK;
+pub const fn normalize_mode(raw_mode: u32) -> FileMode {
+    let raw = FileMode::new(raw_mode);
+    if raw.is_symlink() {
+        FileMode::SYMLINK
+    } else if raw.is_executable() {
+        FileMode::EXECUTABLE
+    } else {
+        // Regular files without an execute bit, and everything else (devices, etc.).
+        FileMode::REGULAR
     }
-    if fmt == S_IFREG {
-        // Executable if any execute bit is set
-        if raw_mode & 0o111 != 0 {
-            return MODE_EXECUTABLE;
-        }
-        return MODE_REGULAR;
-    }
-    // Fallback for everything else (devices, etc.) — treat as regular
-    MODE_REGULAR
 }
 
 #[cfg(test)]
@@ -5183,7 +5352,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,
@@ -5998,7 +6167,7 @@ mod tests {
     fn has_gitlink_at_matches_any_stage_sorted_and_unsorted() {
         let gitlink = |path: &str, stage: u16| {
             let mut e = make_entry(path);
-            e.mode = MODE_GITLINK;
+            e.mode = FileMode::GITLINK;
             e.flags |= stage << 12;
             e
         };
@@ -6363,7 +6532,7 @@ mod tests {
         assert!(e.assume_unchanged());
         e.set_skip_worktree(true);
         assert!(e.skip_worktree());
-        e.mode = MODE_TREE;
+        e.mode = FileMode::TREE;
         e.set_skip_worktree(true);
         assert!(e.is_sparse_directory_placeholder());
         e.set_overlay_tree_skip_output(true);
@@ -6500,7 +6669,7 @@ mod tests {
         idx.resolve_undo = Some(BTreeMap::from([(
             b"f.txt".to_vec(),
             ResolveUndoRecord {
-                modes: [MODE_REGULAR, MODE_REGULAR, 0],
+                modes: [FileMode::REGULAR, FileMode::REGULAR, FileMode::ABSENT],
                 oids: [oid1, oid2, ObjectId::zero()],
             },
         )]));
@@ -6593,7 +6762,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("f.txt"), b"payload").unwrap();
         let oid = dummy_oid();
-        let entry = entry_from_stat(dir.path(), b"f.txt", oid, MODE_REGULAR).unwrap();
+        let entry = entry_from_stat(dir.path(), b"f.txt", oid, FileMode::REGULAR).unwrap();
         assert_eq!(entry.path, b"f.txt");
         assert!(entry.size > 0);
     }
@@ -6710,7 +6879,7 @@ mod tests {
 
     #[test]
     fn streamed_write_matches_in_memory_serialization_across_chunks() {
-        let policy = crate::parallel::ThreadPolicy::with_threads_override(Some(4));
+        let policy = crate::parallel::ThreadPolicy::default().with_threads_override(Some(4));
         let cfg = streaming_config();
         for version in [2, 4] {
             for skip_hash in [false, true] {
@@ -6753,7 +6922,7 @@ mod tests {
 
     #[test]
     fn streamed_write_through_held_lock_matches_in_memory_serialization() {
-        let policy = crate::parallel::ThreadPolicy::with_threads_override(Some(4));
+        let policy = crate::parallel::ThreadPolicy::default().with_threads_override(Some(4));
         let cfg = streaming_config();
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("index");
@@ -6964,14 +7133,14 @@ mod tests {
         }
 
         /// Write a tree holding `files` (`path`, `mode`, blob body) and return its OID.
-        fn write_tree(odb: &Odb, files: &[(&str, u32, &str)]) -> ObjectId {
-            let mut here: BTreeMap<Vec<u8>, (u32, ObjectId)> = BTreeMap::new();
-            let mut subdirs: BTreeMap<&str, Vec<(&str, u32, &str)>> = BTreeMap::new();
+        fn write_tree(odb: &Odb, files: &[(&str, FileMode, &str)]) -> ObjectId {
+            let mut here: BTreeMap<Vec<u8>, (FileMode, ObjectId)> = BTreeMap::new();
+            let mut subdirs: BTreeMap<&str, Vec<(&str, FileMode, &str)>> = BTreeMap::new();
             for (path, mode, body) in files {
                 match path.split_once('/') {
                     Some((dir, rest)) => subdirs.entry(dir).or_default().push((rest, *mode, body)),
                     None => {
-                        let oid = if *mode == MODE_GITLINK {
+                        let oid = if *mode == FileMode::GITLINK {
                             ObjectId::from_bytes(&[7u8; 20]).unwrap()
                         } else {
                             odb.write(ObjectKind::Blob, body.as_bytes()).unwrap()
@@ -6983,19 +7152,23 @@ mod tests {
             for (dir, children) in subdirs {
                 here.insert(
                     dir.as_bytes().to_vec(),
-                    (MODE_TREE, write_tree(odb, &children)),
+                    (FileMode::TREE, write_tree(odb, &children)),
                 );
             }
             let mut entries: Vec<TreeEntry> = here
                 .into_iter()
-                .map(|(name, (mode, oid))| TreeEntry { mode, name, oid })
+                .map(|(name, (mode, oid))| TreeEntry {
+                    mode: mode,
+                    name,
+                    oid,
+                })
                 .collect();
             entries.sort_by(|a, b| {
                 crate::objects::tree_name_cmp(
                     &a.name,
-                    a.mode == MODE_TREE,
+                    a.mode == FileMode::TREE,
                     &b.name,
-                    b.mode == MODE_TREE,
+                    b.mode == FileMode::TREE,
                 )
             });
             odb.write(ObjectKind::Tree, &crate::objects::serialize_tree(&entries))
@@ -7040,7 +7213,7 @@ mod tests {
                 .unwrap();
         }
 
-        fn rows(index: &Index) -> Vec<(String, u32, ObjectId)> {
+        fn rows(index: &Index) -> Vec<(String, FileMode, ObjectId)> {
             index
                 .entries()
                 .iter()
@@ -7057,15 +7230,15 @@ mod tests {
                 .collect()
         }
 
-        const FILES: [(&str, u32, &str); 8] = [
-            ("a/in", 0o100644, "in\n"),
-            ("top", 0o100644, "top\n"),
-            ("w/f4", 0o100644, "f4\n"),
-            ("w/f5", 0o100755, "f5\n"),
-            ("x/f1", 0o100644, "f1\n"),
-            ("x/y/f2", 0o100644, "f2\n"),
-            ("x/y/z/f3", 0o100644, "f3\n"),
-            ("x/y-z", 0o100644, "dash\n"),
+        const FILES: [(&str, FileMode, &str); 8] = [
+            ("a/in", FileMode::REGULAR, "in\n"),
+            ("top", FileMode::REGULAR, "top\n"),
+            ("w/f4", FileMode::REGULAR, "f4\n"),
+            ("w/f5", FileMode::EXECUTABLE, "f5\n"),
+            ("x/f1", FileMode::REGULAR, "f1\n"),
+            ("x/y/f2", FileMode::REGULAR, "f2\n"),
+            ("x/y/z/f3", FileMode::REGULAR, "f3\n"),
+            ("x/y-z", FileMode::REGULAR, "dash\n"),
         ];
 
         #[test]
@@ -7079,10 +7252,10 @@ mod tests {
             assert_eq!(
                 rows(&index),
                 vec![
-                    ("a/in".to_owned(), 0o100644, index.entries()[0].oid),
-                    ("top".to_owned(), 0o100644, index.entries()[1].oid),
-                    ("w/".to_owned(), MODE_TREE, subtree(&odb, &root, "w")),
-                    ("x/".to_owned(), MODE_TREE, subtree(&odb, &root, "x")),
+                    ("a/in".to_owned(), FileMode::REGULAR, index.entries()[0].oid),
+                    ("top".to_owned(), FileMode::REGULAR, index.entries()[1].oid),
+                    ("w/".to_owned(), FileMode::TREE, subtree(&odb, &root, "w")),
+                    ("x/".to_owned(), FileMode::TREE, subtree(&odb, &root, "x")),
                 ]
             );
             assert!(index.sparse_directories);
@@ -7118,8 +7291,8 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let odb = Odb::new(dir.path());
             let mut files = FILES.to_vec();
-            files.push(("v/sub", MODE_GITLINK, ""));
-            files.push(("u/f6", 0o100644, "f6\n"));
+            files.push(("v/sub", FileMode::GITLINK, ""));
+            files.push(("u/f6", FileMode::REGULAR, "f6\n"));
             let root = write_tree(&odb, &files);
             let mut index = expanded_index(&odb, &root);
             let pos = index.find_entry_pos(b"w/f4", 0).unwrap();
@@ -7153,7 +7326,7 @@ mod tests {
                 index.entries_mut().retain(|e| !e.path.starts_with(b"x/y/"));
                 let mut placeholder = index.entries()[0].clone();
                 placeholder.path = b"x/y/".to_vec();
-                placeholder.mode = MODE_TREE;
+                placeholder.mode = FileMode::TREE;
                 placeholder.oid = oid;
                 placeholder.flags = 4;
                 placeholder.set_skip_worktree(true);

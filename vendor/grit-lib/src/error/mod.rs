@@ -52,11 +52,28 @@ pub use crate::worktree::io_error::WorktreePathOperation;
     "lock file {} already exists",
     crate::git_path::user_display_path(.path.as_path())
 )]
+#[non_exhaustive]
 pub struct LockHeldError {
     /// Lock file that could not be created.
     pub path: PathBuf,
     /// Owner recorded in the lock's pid sidecar (`core.lockfilePid`), when one was written.
     pub holder: Option<crate::lockfile::LockHolder>,
+}
+
+impl LockHeldError {
+    /// Build the error for a lock file that already exists.
+    ///
+    /// # Parameters
+    ///
+    /// - `path`: the lock file that could not be created.
+    /// - `holder`: the owner recorded in the lock's pid sidecar, when known.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>, holder: Option<crate::lockfile::LockHolder>) -> Self {
+        Self {
+            path: path.into(),
+            holder,
+        }
+    }
 }
 
 /// Operation stopped because [`CancelToken`](crate::progress::CancelToken) fired before completion.
@@ -81,6 +98,7 @@ pub enum PathIoOperation {
 
 /// Structured path I/O failure shared by worktree and git-directory operations.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct PathIoError {
     /// What the operation was doing when I/O failed.
     pub operation: PathIoOperation,
@@ -161,6 +179,7 @@ impl PathIoError {
 
 /// Why a Git config numeric value was rejected (`git config int` strict parsing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BadNumericSource {
     /// Suffix unit letter is invalid or missing where required.
     InvalidUnit,
@@ -185,6 +204,7 @@ impl std::fmt::Display for BadNumericSource {
 
 /// Why a tree transition would overwrite existing worktree content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum OverwriteReason {
     /// Staged or unstaged edits on paths that differ between trees.
     LocalChanges,
@@ -335,11 +355,20 @@ pub enum AuthFailure {
     /// The URL could not be split into the credential fields helpers expect.
     #[error("the URL cannot be described to a credential helper")]
     UrlNotDescribable,
-    /// The server only offers authentication schemes grit does not speak (no `Basic`).
+    /// The server only offers authentication schemes grit does not implement
+    /// (for example `Digest` alone, or no recognized scheme).
     #[error("unsupported authentication scheme: {}", schemes.join(", "))]
     UnsupportedScheme {
         /// The `WWW-Authenticate` challenges the server sent.
         schemes: Vec<String>,
+    },
+    /// A chosen scheme could not run (no Kerberos ticket, GSS init failure, NTLM error, …).
+    #[error("authentication failed ({scheme}): {detail}")]
+    MechanismFailed {
+        /// Challenge scheme name (for example `negotiate` or `ntlm`).
+        scheme: String,
+        /// Mechanism-specific detail; safe for users (no secrets).
+        detail: String,
     },
     /// Credentials were sent and the server rejected them (`401` again).
     #[error("the server rejected the credentials")]
@@ -1016,53 +1045,6 @@ impl std::fmt::Display for FilterPhase {
     }
 }
 
-/// Sparse-checkout cone pattern parse warnings (non-fatal).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SparseCheckoutWarning {
-    /// A cone pattern line was not recognized.
-    UnrecognizedPattern {
-        /// Raw pattern text from the sparse-checkout file.
-        pattern: String,
-    },
-    /// A negative cone pattern line was not recognized.
-    UnrecognizedNegativePattern {
-        /// Raw negative pattern text from the sparse-checkout file.
-        pattern: String,
-    },
-    /// The same cone pattern appears more than once in the sparse-checkout file.
-    RepeatedPattern {
-        /// Duplicated pattern text.
-        pattern: String,
-    },
-    /// Cone pattern matching was disabled due to invalid sparse-checkout contents.
-    DisablingConePatternMatching,
-}
-
-impl SparseCheckoutWarning {
-    /// Human-readable body without a `warning:` prefix.
-    #[must_use]
-    pub fn body(&self) -> String {
-        match self {
-            Self::UnrecognizedPattern { pattern } => {
-                format!("unrecognized pattern: '{pattern}'")
-            }
-            Self::UnrecognizedNegativePattern { pattern } => {
-                format!("unrecognized negative pattern: '{pattern}'")
-            }
-            Self::RepeatedPattern { pattern } => format!(
-                "your sparse-checkout file may have issues: pattern '{pattern}' is repeated"
-            ),
-            Self::DisablingConePatternMatching => "disabling cone pattern matching".to_owned(),
-        }
-    }
-
-    /// Git-style `warning: …` line.
-    #[must_use]
-    pub fn format_line(&self) -> String {
-        crate::diagnostics::warning_line(&self.body())
-    }
-}
-
 /// Unified diff / patch application errors.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1514,11 +1496,14 @@ impl ObjectReadFailure {
 ///
 /// ```
 /// use grit_lib::error::{Error, ObjectError};
+/// use grit_lib::objects::ObjectId;
 ///
-/// let err = Error::Object(ObjectError::NotFound { name: "1234abcd".into() });
+/// let oid = ObjectId::from_hex("1234abcd00000000000000000000000000000000")?;
+/// let err = Error::Object(ObjectError::NotFound { oid });
 /// assert_eq!(err.area(), "object");
 /// assert_eq!(err.kind_name(), "object_not_found");
 /// assert!(matches!(err, Error::Object(ObjectError::NotFound { .. })));
+/// # Ok::<(), grit_lib::error::Error>(())
 /// ```
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -2000,6 +1985,12 @@ impl From<crate::refs::store::RefStoreError> for Error {
     }
 }
 
+impl From<crate::check_ref_format::RefNameError> for Error {
+    fn from(err: crate::check_ref_format::RefNameError) -> Self {
+        Self::Ref(RefError::InvalidName(err))
+    }
+}
+
 impl From<RefLockError> for Error {
     fn from(err: RefLockError) -> Self {
         Self::Ref(RefError::Lock(err))
@@ -2186,6 +2177,7 @@ impl From<crate::serve::ServeError> for Error {
     }
 }
 
+#[cfg(feature = "unstable-hosting")]
 impl From<crate::snapshot_checkout::CheckoutError> for Error {
     fn from(err: crate::snapshot_checkout::CheckoutError) -> Self {
         Self::Remote(crate::remote::RemoteError::Snapshot(err))
@@ -2234,7 +2226,7 @@ impl From<crate::bundle::BundleError> for Error {
         use crate::bundle::BundleError;
         match err {
             BundleError::Cancelled => Self::Cancelled,
-            BundleError::ObjectNotFound { name } => Self::Object(ObjectError::NotFound { name }),
+            BundleError::ObjectNotFound { oid } => Self::Object(ObjectError::NotFound { oid }),
             other => Self::Remote(crate::remote::RemoteError::Bundle(other)),
         }
     }

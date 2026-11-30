@@ -6,8 +6,9 @@
 
 use crate::error::RefError;
 use crate::error::{Error, Result};
-use crate::index::{entry_from_stat, Index, MODE_GITLINK, MODE_TREE};
+use crate::index::{entry_from_stat, Index};
 use crate::lockfile::LockWait;
+use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::path_validate::ProtectOptions;
 use crate::porcelain::checkout::checkout_between_trees_with_progress;
@@ -30,11 +31,28 @@ use std::time::SystemTime;
 
 /// Options for [`capture_workspace_snapshot`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WorkspaceCaptureOptions {
     /// Ref names (for example `refs/heads/main`) whose [`RawRef`] values are stored.
     pub refs: Vec<String>,
     /// When true, untracked worktree paths are included in [`WorkspaceSnapshot::worktree_tree`].
     pub include_untracked: bool,
+}
+
+impl WorkspaceCaptureOptions {
+    /// Sets [`refs`](Self::refs).
+    #[must_use]
+    pub fn with_refs(mut self, refs: Vec<String>) -> Self {
+        self.refs = refs;
+        self
+    }
+
+    /// Sets [`include_untracked`](Self::include_untracked).
+    #[must_use]
+    pub const fn with_include_untracked(mut self, include_untracked: bool) -> Self {
+        self.include_untracked = include_untracked;
+        self
+    }
 }
 
 /// Ref prefix for pins created by [`pin_workspace_snapshot`].
@@ -47,6 +65,7 @@ pub const WORKSPACE_SNAPSHOT_PIN_REF_PREFIX: &str = "refs/grit/workspace-snapsho
 /// A point-in-time workspace snapshot suitable for undo/redo in front ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct WorkspaceSnapshot {
     /// Resolved `HEAD` at capture time.
     pub head: HeadState,
@@ -73,7 +92,7 @@ pub struct WorkspaceRestoreOptions {}
 /// # Errors
 ///
 /// Returns [`crate::error::RefError::Invalid`] when `caller_id` produces an invalid refname.
-pub fn workspace_snapshot_pin_ref_name(caller_id: &str) -> Result<String> {
+pub(crate) fn workspace_snapshot_pin_ref_name(caller_id: &str) -> Result<String> {
     let name = format!("{WORKSPACE_SNAPSHOT_PIN_REF_PREFIX}{caller_id}");
     RefName::try_from(name.as_str()).map_err(|err| {
         Error::Ref(RefError::Invalid {
@@ -312,7 +331,7 @@ fn build_worktree_tree(repo: &Repository, include_untracked: bool) -> Result<Obj
     );
     for path_bytes in paths {
         if let Some(entry) = source.get(&path_bytes, 0) {
-            if entry.mode == MODE_GITLINK {
+            if entry.mode == FileMode::GITLINK {
                 out.add_or_replace(entry.clone());
                 continue;
             }
@@ -371,7 +390,7 @@ fn stage_worktree_path_for_tree(
     let recorded_mode = index.get(index_relpath, 0).map(|e| e.mode);
     let mode = crate::index::WorktreeModePolicy::from_config(rules.config())
         .index_mode_for_worktree(mode_from_metadata(&meta), recorded_mode);
-    if mode == MODE_TREE {
+    if mode == FileMode::TREE {
         return Ok(());
     }
     let file_attrs = rules.file_attrs(&attrs_path, false);
@@ -483,7 +502,7 @@ fn build_pre_restore_disk_tree(
     );
     for path_bytes in paths {
         if let Some(entry) = source.get(&path_bytes, 0) {
-            if entry.mode == MODE_GITLINK {
+            if entry.mode == FileMode::GITLINK {
                 out.add_or_replace(entry.clone());
                 continue;
             }
@@ -977,9 +996,16 @@ mod tests {
 
         let literal = Path::new(OsStr::from_bytes(b"grit+pathhex:6162"));
         let nested = Path::new(OsStr::from_bytes(b"dir/\xfe.txt"));
-        fs::create_dir_all(root.join("dir")).unwrap();
+        // APFS refuses non-UTF-8 names; the literal pathhex half still runs there.
+        let non_utf8 = crate::test_support::fs_probe::accepts_non_utf8_names(root);
+        if !non_utf8 {
+            eprintln!("skipping non-UTF-8 path: filesystem rejects non-UTF-8 file names");
+        }
         fs::write(root.join(literal), b"lit\n").unwrap();
-        fs::write(root.join(nested), b"nested\n").unwrap();
+        if non_utf8 {
+            fs::create_dir_all(root.join("dir")).unwrap();
+            fs::write(root.join(nested), b"nested\n").unwrap();
+        }
 
         let repo =
             Repository::discover(Some(root), &crate::environment::RepositoryOptions::empty())
@@ -994,8 +1020,10 @@ mod tests {
         .unwrap();
 
         fs::remove_file(root.join(literal)).unwrap();
-        fs::remove_file(root.join(nested)).unwrap();
-        let _ = fs::remove_dir(root.join("dir"));
+        if non_utf8 {
+            fs::remove_file(root.join(nested)).unwrap();
+            let _ = fs::remove_dir(root.join("dir"));
+        }
 
         restore_workspace_snapshot(
             &repo,
@@ -1007,7 +1035,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(fs::read(root.join(literal)).unwrap(), b"lit\n");
-        assert_eq!(fs::read(root.join(nested)).unwrap(), b"nested\n");
+        if non_utf8 {
+            assert_eq!(fs::read(root.join(nested)).unwrap(), b"nested\n");
+        }
         let pathhex_count = fs::read_dir(root)
             .unwrap()
             .filter_map(|e| e.ok())

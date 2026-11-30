@@ -19,8 +19,9 @@ use crate::hash::Parallelism;
 use crate::index::index_file_mtime;
 use crate::index::{
     entry_from_metadata, entry_from_stat, worktree_path_from_index_rel, Index, IndexEntry,
-    WorktreeModePolicy, MODE_GITLINK,
+    WorktreeModePolicy,
 };
+use crate::objects::FileMode;
 use crate::objects::{ObjectId, ObjectKind};
 use crate::odb::{WriteOptions, BULK_TRACKED_RESTAGE_LOOSE_WRITE};
 pub use crate::porcelain::bulk_index::IndexStagingThresholds;
@@ -201,7 +202,7 @@ pub(crate) fn stage_tracked_modifications_in_index_with_thresholds(
     let mut progress = crate::progress::NullProgress;
     let mut scope = ProgressScope::new(&mut progress, crate::progress::CancelToken::never_ref());
     stage_tracked_modifications_in_index_with_rules(
-        repo, work_tree, index_path, index, &mut rules, thresholds, None, &mut scope,
+        repo, work_tree, index_path, index, &mut rules, thresholds, None, None, &mut scope,
     )
 }
 
@@ -210,6 +211,9 @@ pub(crate) fn stage_tracked_modifications_in_index_with_thresholds(
 /// When `restrict_to_paths` is set, only those stage-0 index paths are stat-scanned (explicit
 /// `grit add` pathspecs on large trees). Each staged or removed path advances `scope`'s sink,
 /// and a cancel stops the scan with [`Error::Cancelled`], leaving `index` partly updated.
+///
+/// `icase_collisions` is a collision map the caller already built from `index` as passed in;
+/// it is used when its options match the scan's, so the grouping is not computed twice.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stage_tracked_modifications_in_index_with_rules(
     repo: &Repository,
@@ -219,6 +223,7 @@ pub(crate) fn stage_tracked_modifications_in_index_with_rules(
     rules: &mut WorktreeRules,
     thresholds: IndexStagingThresholds,
     restrict_to_paths: Option<&BTreeSet<String>>,
+    icase_collisions: Option<PrebuiltCollisionMap<'_>>,
     scope: &mut ProgressScope<'_>,
 ) -> Result<StageTrackedSummary> {
     let entry_count_at_start = index.entries.len();
@@ -237,6 +242,7 @@ pub(crate) fn stage_tracked_modifications_in_index_with_rules(
         parallel_restage,
         rules,
         restrict_to_paths,
+        icase_collisions,
         scope,
     );
     if bulk_untr_defer {
@@ -249,7 +255,10 @@ pub(crate) fn stage_tracked_modifications_in_index_with_rules(
 ///
 /// Required before writing the index when [`StageTrackedSummary::untracked_invalidation_deferred`]
 /// is true (see [`stage_tracked_modifications_in_index`]).
-pub fn replay_deferred_untracked_invalidations(index: &mut Index, summary: &StageTrackedSummary) {
+pub(crate) fn replay_deferred_untracked_invalidations(
+    index: &mut Index,
+    summary: &StageTrackedSummary,
+) {
     if !summary.untracked_invalidation_deferred {
         return;
     }
@@ -270,6 +279,13 @@ pub fn replay_deferred_untracked_invalidations(index: &mut Index, summary: &Stag
             root.valid = false;
         }
     }
+}
+
+/// A collision map built by the caller, with the options it was built for.
+#[derive(Clone, Copy)]
+pub(crate) struct PrebuiltCollisionMap<'a> {
+    pub options: crate::path_icase::WorktreePathCollisionOptions,
+    pub map: &'a crate::path_icase::IcaseCheckoutCollisionMap,
 }
 
 /// When `restrict` is `Some`, only paths in the set are scanned (including empty = no tracked scan).
@@ -293,6 +309,7 @@ fn stage_tracked_modifications_in_index_body(
     parallel_restage: bool,
     rules: &mut WorktreeRules,
     restrict_to_paths: Option<&BTreeSet<String>>,
+    prebuilt_collisions: Option<PrebuiltCollisionMap<'_>>,
     scope: &mut ProgressScope<'_>,
 ) -> Result<StageTrackedSummary> {
     let index_mtime = index_file_mtime(index_path);
@@ -311,7 +328,7 @@ fn stage_tracked_modifications_in_index_body(
     for e in &index.entries {
         if e.stage() != 0 {
             unmerged_paths.insert(e.path.clone());
-        } else if e.mode == MODE_GITLINK
+        } else if e.mode == FileMode::GITLINK
             || e.intent_to_add()
             || std::str::from_utf8(&e.path).is_err()
         {
@@ -329,12 +346,21 @@ fn stage_tracked_modifications_in_index_body(
         .snapshot()
         .ok()
         .is_some_and(|cfg| cfg.ignore_case());
-    let icase_collisions = if ignorecase {
-        Some(crate::path_icase::IcaseCheckoutCollisionMap::from_index(
-            work_tree, index, true,
-        ))
-    } else {
-        None
+    let collision_opts =
+        crate::path_icase::worktree_path_collision_options(ignorecase, precompose_unicode);
+    let built_collisions;
+    let icase_collisions = match prebuilt_collisions {
+        Some(prebuilt) if prebuilt.options == collision_opts => Some(prebuilt.map),
+        _ => {
+            built_collisions = collision_opts.active().then(|| {
+                crate::path_icase::IcaseCheckoutCollisionMap::from_index(
+                    work_tree,
+                    index,
+                    collision_opts,
+                )
+            });
+            built_collisions.as_ref()
+        }
     };
     for raw_path in &unmerged_paths {
         if !tracked_scan_includes_path(restrict_to_paths, raw_path) {
@@ -366,7 +392,7 @@ fn stage_tracked_modifications_in_index_body(
             index_mtime,
             mode_policy,
             precompose_unicode,
-            icase_collisions.as_ref(),
+            icase_collisions,
             &mut symlink_parent_cache,
             rules,
             &mut summary,
@@ -468,6 +494,7 @@ fn stage_tracked_modifications_in_index_body(
                     rel_path,
                     precompose_unicode,
                     ignorecase,
+                    None,
                 ) {
                     return true;
                 }
@@ -549,7 +576,7 @@ fn stage_tracked_modifications_in_index_body(
                     index_mtime,
                     mode_policy,
                     rules,
-                    icase_collisions: icase_collisions.as_ref(),
+                    icase_collisions,
                     fsmonitor_valid_updated: &mut fsmonitor_valid_updated,
                 };
                 let defer = parallel_restage.then_some(&mut deferred_restage);
@@ -577,7 +604,7 @@ fn stage_tracked_modifications_in_index_body(
             work_tree,
             precompose_unicode,
             ignorecase,
-            icase_collisions: icase_collisions.as_ref(),
+            icase_collisions,
         };
         let (deferred_modified, deferred_stat_refreshed) = restage_deferred_jobs(
             repo,
@@ -635,7 +662,7 @@ fn refresh_unmerged_tracked_path(
                 .find(|e| e.path == raw_path)
                 .map(|e| e.mode)
         })
-        .unwrap_or(0o100644);
+        .unwrap_or(FileMode::REGULAR);
     let index_relpath = crate::repo_relpath::storage_string(raw_path);
     match symlink_metadata_for_staging(&index_relpath, abs_path)? {
         Some(meta) => {
@@ -659,7 +686,7 @@ fn refresh_unmerged_tracked_path(
                     return Ok(());
                 }
             }
-            if idx_mode == MODE_GITLINK {
+            if idx_mode == FileMode::GITLINK {
                 let oid = if meta.is_dir() && !meta.file_type().is_symlink() {
                     match classify_embedded_git_repo_for_stage(index, &index_relpath, abs_path)? {
                         EmbeddedGitRepoStage::Gitlink(oid) => Some(oid),
@@ -809,8 +836,8 @@ struct DeferredRestageContext<'a> {
 
 const S_IFMT: u32 = 0o170000;
 
-fn git_entry_type(mode: u32) -> u32 {
-    mode & S_IFMT
+fn git_entry_type(mode: FileMode) -> u32 {
+    mode.bits() & S_IFMT
 }
 
 /// What refreshing one present tracked worktree path did to its index row.
@@ -853,7 +880,7 @@ fn refresh_present_tracked_path(
     let idx_oid = idx_e.oid;
 
     if stat.is_dir {
-        let is_gitlink = idx_mode == MODE_GITLINK;
+        let is_gitlink = idx_mode == FileMode::GITLINK;
         if !is_gitlink && !abs_path.join(".git").exists() {
             return Ok(PresentRefresh::Removed);
         }
@@ -1231,7 +1258,7 @@ fn stage_gitlink_from_stat(
     oid: ObjectId,
     index: &mut Index,
 ) -> Result<()> {
-    let mut entry = entry_from_stat(abs_path, raw_path, oid, MODE_GITLINK)?;
+    let mut entry = entry_from_stat(abs_path, raw_path, oid, FileMode::GITLINK)?;
     entry.size = 0;
     index.add_or_replace(entry);
     Ok(())
@@ -1242,7 +1269,7 @@ fn stage_blob_from_worktree(
     index: &mut Index,
     abs_path: &Path,
     raw_path: &[u8],
-    mode_override: Option<u32>,
+    mode_override: Option<FileMode>,
     rules: &mut WorktreeRules,
 ) -> Result<()> {
     let meta = fs::symlink_metadata(abs_path)?;
@@ -1256,7 +1283,7 @@ fn stage_blob_from_worktree(
         }
         #[cfg(not(unix))]
         {
-            crate::index::MODE_REGULAR
+            crate::objects::FileMode::REGULAR
         }
     });
     let entry = entry_from_stat(abs_path, raw_path, oid, mode)?;
@@ -1373,10 +1400,8 @@ mod tests {
     use std::io::Write;
 
     use crate::diff::{entry_is_racy, mode_from_metadata, stat_matches};
-    use crate::index::{
-        entry_from_metadata, index_file_mtime, Index, IndexEntry, MODE_EXECUTABLE, MODE_GITLINK,
-        MODE_REGULAR,
-    };
+    use crate::index::{entry_from_metadata, index_file_mtime, Index, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::{ObjectId, ObjectKind};
     use crate::odb::Odb;
     use crate::repo::{init_repository, Repository};
@@ -1901,7 +1926,7 @@ mod tests {
         let meta = fs::symlink_metadata(&file_path).unwrap();
         let stale_oid = repo.odb().hash(ObjectKind::Blob, content_a).expect("hash");
         let mut index = repo.load_index().unwrap();
-        let entry = entry_from_metadata(&meta, b"racy.txt", stale_oid, MODE_REGULAR);
+        let entry = entry_from_metadata(&meta, b"racy.txt", stale_oid, FileMode::REGULAR);
         assert!(stat_matches(&entry, &meta));
         assert!(entry_is_racy(&entry, Some(INDEX_MTIME)));
 
@@ -1938,7 +1963,7 @@ mod tests {
         let stale_oid = repo.odb().hash(ObjectKind::Blob, content_a).expect("hash");
 
         let mut index = Index::new();
-        let entry = entry_from_metadata(&meta, b"f.txt", stale_oid, MODE_REGULAR);
+        let entry = entry_from_metadata(&meta, b"f.txt", stale_oid, FileMode::REGULAR);
         assert!(stat_matches(&entry, &meta));
         assert!(entry_is_racy(&entry, Some(INDEX_MTIME)));
         index.add_or_replace(entry);
@@ -1999,7 +2024,7 @@ mod tests {
         assert_eq!(summary.modified, vec![b"run.sh".to_vec()]);
         let index = repo.load_index().unwrap();
         let e = index.entries.iter().find(|e| e.path == b"run.sh").unwrap();
-        assert_eq!(e.mode, MODE_EXECUTABLE);
+        assert_eq!(e.mode, FileMode::EXECUTABLE);
     }
 
     #[test]
@@ -2135,7 +2160,7 @@ mod tests {
         let abs = wt.join("run.sh");
         let meta = fs::symlink_metadata(&abs).unwrap();
         let mut entry = entry_from_stat(&abs, b"run.sh", oid, mode_from_metadata(&meta)).unwrap();
-        entry.mode = MODE_EXECUTABLE;
+        entry.mode = FileMode::EXECUTABLE;
         let mut index = Index::new();
         index.add_or_replace(entry);
         repo.write_index(&mut index).unwrap();
@@ -2148,7 +2173,7 @@ mod tests {
         );
         let loaded = repo.load_index().unwrap();
         let e = loaded.entries.iter().find(|e| e.path == b"run.sh").unwrap();
-        assert_eq!(e.mode, MODE_EXECUTABLE);
+        assert_eq!(e.mode, FileMode::EXECUTABLE);
     }
 
     #[test]
@@ -2159,6 +2184,10 @@ mod tests {
 
         let (_dir, repo) = init_repo();
         let wt = repo.work_tree().unwrap();
+        if !crate::test_support::fs_probe::accepts_non_utf8_names(wt) {
+            eprintln!("skipping: filesystem rejects non-UTF-8 file names");
+            return;
+        }
         let rel = b"\xff";
         let abs = wt.join(OsStr::from_bytes(rel));
         fs::write(&abs, b"v1").unwrap();
@@ -2277,7 +2306,7 @@ mod tests {
         fs::set_permissions(&blocked, fs::Permissions::from_mode(0o644)).unwrap();
     }
 
-    fn conflict_index_entry(path: &str, stage: u8, oid: ObjectId, mode: u32) -> IndexEntry {
+    fn conflict_index_entry(path: &str, stage: u8, oid: ObjectId, mode: FileMode) -> IndexEntry {
         let path_bytes = path.as_bytes().to_vec();
         IndexEntry {
             ctime_sec: 0,
@@ -2358,13 +2387,16 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("sub", 1, base_oid, MODE_GITLINK));
+            .push(conflict_index_entry("sub", 1, base_oid, FileMode::GITLINK));
         index
             .entries
-            .push(conflict_index_entry("sub", 2, ours_oid, MODE_GITLINK));
-        index
-            .entries
-            .push(conflict_index_entry("sub", 3, theirs_oid, MODE_GITLINK));
+            .push(conflict_index_entry("sub", 2, ours_oid, FileMode::GITLINK));
+        index.entries.push(conflict_index_entry(
+            "sub",
+            3,
+            theirs_oid,
+            FileMode::GITLINK,
+        ));
         repo.write_index(&mut index).unwrap();
         let index_path = repo.index_path();
         let index_before = fs::read(&index_path).unwrap();
@@ -2393,13 +2425,16 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("sub", 1, base_oid, MODE_GITLINK));
+            .push(conflict_index_entry("sub", 1, base_oid, FileMode::GITLINK));
         index
             .entries
-            .push(conflict_index_entry("sub", 2, ours_oid, MODE_GITLINK));
-        index
-            .entries
-            .push(conflict_index_entry("sub", 3, theirs_oid, MODE_GITLINK));
+            .push(conflict_index_entry("sub", 2, ours_oid, FileMode::GITLINK));
+        index.entries.push(conflict_index_entry(
+            "sub",
+            3,
+            theirs_oid,
+            FileMode::GITLINK,
+        ));
         repo.write_index(&mut index).unwrap();
 
         let summary = stage_tracked_modifications(&repo, wt).unwrap();
@@ -2411,7 +2446,7 @@ mod tests {
             "checked-out submodule should collapse unmerged gitlink stages"
         );
         let staged = index.get(b"sub", 0).expect("stage-0 gitlink");
-        assert_eq!(staged.mode, MODE_GITLINK);
+        assert_eq!(staged.mode, FileMode::GITLINK);
         assert_eq!(staged.oid, theirs_oid);
     }
 
@@ -2427,9 +2462,12 @@ mod tests {
         repo.reload_config().unwrap();
         let gitlink_oid = repo.odb().write(ObjectKind::Commit, b"tree 0000000000000000000000000000000000000000\nauthor t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\n\nsub\n").unwrap();
         let mut index = Index::new();
-        index
-            .entries
-            .push(conflict_index_entry("sub", 0, gitlink_oid, MODE_GITLINK));
+        index.entries.push(conflict_index_entry(
+            "sub",
+            0,
+            gitlink_oid,
+            FileMode::GITLINK,
+        ));
         repo.write_index(&mut index).unwrap();
 
         fs::write(wt.join("sub"), b"plain file\n").unwrap();
@@ -2440,7 +2478,8 @@ mod tests {
         let index = repo.load_index().unwrap();
         let staged = index.get(b"sub", 0).expect("stage-0 blob");
         assert_eq!(
-            staged.mode, MODE_REGULAR,
+            staged.mode,
+            FileMode::REGULAR,
             "core.filemode=false must not preserve gitlink mode on type change"
         );
         assert_ne!(staged.oid, gitlink_oid);
@@ -2462,13 +2501,13 @@ mod tests {
         let mut index = Index::new();
         index
             .entries
-            .push(conflict_index_entry("f", 1, base, MODE_REGULAR));
+            .push(conflict_index_entry("f", 1, base, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f", 2, ours, MODE_REGULAR));
+            .push(conflict_index_entry("f", 2, ours, FileMode::REGULAR));
         index
             .entries
-            .push(conflict_index_entry("f", 3, theirs, MODE_REGULAR));
+            .push(conflict_index_entry("f", 3, theirs, FileMode::REGULAR));
         repo.write_index(&mut index).unwrap();
 
         symlink(target, &link_path).unwrap();
@@ -2483,7 +2522,7 @@ mod tests {
         );
         let staged = index.get(b"f", 0).expect("stage-0 symlink");
         assert!(
-            staged.mode & 0o170000 == 0o120000,
+            staged.mode.is_symlink(),
             "expected symlink mode, got {:o}",
             staged.mode
         );

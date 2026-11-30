@@ -1,7 +1,8 @@
 //! Reachability root collection for fsck and garbage collection.
 
 use crate::error::Result;
-use crate::index::{CacheTreeNode, Index, MODE_GITLINK};
+use crate::index::{CacheTreeNode, Index};
+use crate::objects::FileMode;
 use crate::objects::ObjectId;
 use crate::reflog::{all_reflog_oids, reflog_oids_on_store};
 use crate::refs;
@@ -129,7 +130,7 @@ fn load_linked_worktree_index(repo: &Repository, admin_dir: &Path) -> Result<Ind
 
 fn collect_index_object_roots(index: &Index, out: &mut HashSet<ObjectId>) {
     for entry in index.entries() {
-        if entry.mode == MODE_GITLINK || entry.oid.is_zero() {
+        if entry.mode == FileMode::GITLINK || entry.oid.is_zero() {
             continue;
         }
         out.insert(entry.oid);
@@ -146,8 +147,8 @@ fn collect_index_object_roots(index: &Index, out: &mut HashSet<ObjectId>) {
 }
 
 /// Whether a resolve-undo stage mode names a blob in this object database (Git `S_ISREG`).
-fn is_reg_resolve_undo_mode(mode: u32) -> bool {
-    mode != 0 && (mode & 0o170000) == 0o100000
+fn is_reg_resolve_undo_mode(mode: crate::objects::FileMode) -> bool {
+    mode.is_regular()
 }
 
 fn collect_resolve_undo_oids(
@@ -256,15 +257,19 @@ mod tests {
 
         let linked_path = dir.path().join("linked");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked_path.clone(),
-                branch: Some(WorktreeBranch::Create("linked".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked_path.clone(),
+                    branch: Some(WorktreeBranch::Create("linked".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: false,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("linked");
 
         let linked_repo = Repository::discover(Some(&linked_path), &RepositoryOptions::empty())
@@ -312,15 +317,19 @@ mod tests {
 
         let linked_path = dir.path().join("linked");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked_path.clone(),
-                branch: Some(WorktreeBranch::Create("linked".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked_path.clone(),
+                    branch: Some(WorktreeBranch::Create("linked".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: false,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("linked");
 
         let linked_repo = Repository::discover(Some(&linked_path), &RepositoryOptions::empty())
@@ -347,7 +356,13 @@ mod tests {
 
         let mut opts = PruneOptions::default();
         opts.older_than = Some(SystemTime::now());
-        let stats = prune_loose_objects(&repo, &opts).expect("prune");
+        let stats = prune_loose_objects(
+            &repo,
+            &opts,
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .expect("prune");
         assert_eq!(stats.pruned, 0, "linked index blob must stay reachable");
 
         let status = Command::new("git")
@@ -439,7 +454,13 @@ mod tests {
 
         let mut opts = PruneOptions::default();
         opts.older_than = Some(SystemTime::now());
-        prune_loose_objects(&repo, &opts).expect("prune with gitlink REUC");
+        prune_loose_objects(
+            &repo,
+            &opts,
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .expect("prune with gitlink REUC");
 
         git(&["fsck", "--strict"]);
     }
@@ -453,15 +474,19 @@ mod tests {
         let linked_path = dir.path().join("linked");
         let entry = repo
             .worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked_path,
-                branch: Some(WorktreeBranch::Create("linked".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: true,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked_path,
+                    branch: Some(WorktreeBranch::Create("linked".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: true,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .expect("linked");
         assert!(!entry.admin_dir.join("index").exists());
         reachability_roots(&repo).expect("roots with missing linked index");

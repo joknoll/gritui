@@ -58,6 +58,7 @@ use crate::write_tree::{write_tree_update_index, WriteTreeFlags};
 
 /// How to handle a replay step whose merged tree matches `HEAD` (empty patch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ReplayEmptyPolicy {
     /// Stop the sequence and leave sequencer state for `--continue` / `--skip`.
     #[default]
@@ -70,6 +71,7 @@ pub enum ReplayEmptyPolicy {
 
 /// Per-sequence merge and message options (stored under `.git/sequencer/opts` for grit starts).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ReplayOptions {
     /// Parent number (1-based) when replaying merge commits (`-m`).
     pub mainline: Option<NonZeroU32>,
@@ -101,8 +103,60 @@ impl Default for ReplayOptions {
     }
 }
 
+impl ReplayOptions {
+    /// Sets [`mainline`](Self::mainline).
+    #[must_use]
+    pub fn with_mainline(mut self, mainline: Option<NonZeroU32>) -> Self {
+        self.mainline = mainline;
+        self
+    }
+
+    /// Sets [`record_origin`](Self::record_origin).
+    #[must_use]
+    pub const fn with_record_origin(mut self, record_origin: bool) -> Self {
+        self.record_origin = record_origin;
+        self
+    }
+
+    /// Sets [`no_commit`](Self::no_commit).
+    #[must_use]
+    pub const fn with_no_commit(mut self, no_commit: bool) -> Self {
+        self.no_commit = no_commit;
+        self
+    }
+
+    /// Sets [`empty`](Self::empty).
+    #[must_use]
+    pub fn with_empty(mut self, empty: ReplayEmptyPolicy) -> Self {
+        self.empty = empty;
+        self
+    }
+
+    /// Sets [`message_override`](Self::message_override).
+    #[must_use]
+    pub fn with_message_override(mut self, message_override: Option<String>) -> Self {
+        self.message_override = message_override;
+        self
+    }
+
+    /// Sets [`favor`](Self::favor).
+    #[must_use]
+    pub fn with_favor(mut self, favor: MergeFavor) -> Self {
+        self.favor = favor;
+        self
+    }
+
+    /// Sets [`conflict_style`](Self::conflict_style).
+    #[must_use]
+    pub fn with_conflict_style(mut self, conflict_style: ConflictStyle) -> Self {
+        self.conflict_style = conflict_style;
+        self
+    }
+}
+
 /// Inputs for [`start_replay_sequence`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ReplaySequenceRequest {
     /// Commits to replay, in apply order.
     pub commits: Vec<ObjectId>,
@@ -114,8 +168,60 @@ pub struct ReplaySequenceRequest {
     pub options: ReplayOptions,
 }
 
+impl ReplaySequenceRequest {
+    /// Creates a [`ReplaySequenceRequest`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `commits`: commits to replay, in apply order.
+    /// - `direction`: pick or revert semantics for every commit in `commits`.
+    /// - `committer`: committer for replay commits and reflog entries.
+    #[must_use]
+    pub fn new(
+        commits: Vec<ObjectId>,
+        direction: ReplayDirection,
+        committer: crate::ident::Signature,
+    ) -> Self {
+        Self {
+            commits,
+            direction,
+            committer,
+            options: Default::default(),
+        }
+    }
+
+    /// Sets [`commits`](Self::commits).
+    #[must_use]
+    pub fn with_commits(mut self, commits: Vec<ObjectId>) -> Self {
+        self.commits = commits;
+        self
+    }
+
+    /// Sets [`direction`](Self::direction).
+    #[must_use]
+    pub fn with_direction(mut self, direction: ReplayDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets [`committer`](Self::committer).
+    #[must_use]
+    pub fn with_committer(mut self, committer: crate::ident::Signature) -> Self {
+        self.committer = committer;
+        self
+    }
+
+    /// Sets [`options`](Self::options).
+    #[must_use]
+    pub fn with_options(mut self, options: ReplayOptions) -> Self {
+        self.options = options;
+        self
+    }
+}
+
 /// One commit produced by a replay step, paired with its source.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReplayCreated {
     /// Commit that was cherry-picked or reverted.
     pub source: ObjectId,
@@ -127,10 +233,37 @@ pub struct ReplayCreated {
     pub subject: String,
 }
 
+impl ReplayCreated {
+    /// Build a replayed-commit record.
+    ///
+    /// # Parameters
+    ///
+    /// - `source`: the commit that was replayed.
+    /// - `new_oid`: the commit the replay created.
+    /// - `change_id`: the new commit's change id, when it has one.
+    /// - `subject`: the new commit's subject line.
+    #[must_use]
+    pub fn new(
+        source: ObjectId,
+        new_oid: ObjectId,
+        change_id: Option<ChangeId>,
+        subject: impl Into<String>,
+    ) -> Self {
+        Self {
+            source,
+            new_oid,
+            change_id,
+            subject: subject.into(),
+        }
+    }
+}
+
 /// In-memory prediction of [`start_replay_sequence`] (no refs, index, worktree, or on-disk object writes).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SequencePrediction {
     /// Every step would apply cleanly; `tree` is the final tree after all commits.
+    #[non_exhaustive]
     Clean {
         /// Resulting tree OID after replaying the full sequence.
         tree: ObjectId,
@@ -138,6 +271,7 @@ pub enum SequencePrediction {
         dropped: Vec<ObjectId>,
     },
     /// The sequence would stop on merge conflicts at this commit.
+    #[non_exhaustive]
     Conflicts {
         /// Source commit that would conflict.
         commit: ObjectId,
@@ -147,6 +281,7 @@ pub enum SequencePrediction {
         conflicts: Vec<Conflict>,
     },
     /// The sequence would stop on an empty step when `empty` is [`ReplayEmptyPolicy::Stop`].
+    #[non_exhaustive]
     Empty {
         /// Source commit that would be empty.
         commit: ObjectId,
@@ -194,8 +329,10 @@ pub(crate) fn predict_replay_sequence(
 
 /// Result of starting or advancing a replay sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SequenceOutcome {
     /// Every requested step finished (commits may have been dropped per `empty`).
+    #[non_exhaustive]
     Completed {
         /// New commits created during this call, each paired with its source.
         created: Vec<ReplayCreated>,
@@ -205,6 +342,7 @@ pub enum SequenceOutcome {
         rerere: Vec<crate::rerere::RerereEvent>,
     },
     /// The current step stopped on merge conflicts.
+    #[non_exhaustive]
     Conflicts {
         /// Source commit being replayed.
         current: ObjectId,
@@ -220,6 +358,7 @@ pub enum SequenceOutcome {
         rerere: Vec<crate::rerere::RerereEvent>,
     },
     /// The current step is empty relative to `HEAD` and `empty` is [`ReplayEmptyPolicy::Stop`].
+    #[non_exhaustive]
     Empty {
         /// Source commit that would be empty.
         current: ObjectId,
@@ -258,7 +397,14 @@ pub(crate) fn commits_to_replay(repo: &Repository, specs: &[String]) -> Result<V
                 full_history: true,
                 ..RevListOptions::default()
             };
-            let walk = rev_list(repo, &positive, &negative, &walk_opts)?;
+            let walk = rev_list(
+                repo,
+                &positive,
+                &negative,
+                &walk_opts,
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
+            )?;
             let mut commits = walk.commits;
             commits.retain(|oid| *oid != exclude);
             if commits.is_empty() {
@@ -604,6 +750,7 @@ pub(crate) fn skip_replay_step(
 
 /// Whether [`abort_replay_sequence`] rewound the branch or only cleared replay metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplayAbortOutcome {
     /// Branch, index, and worktree were reset to the saved pre-replay head.
     Rewound,

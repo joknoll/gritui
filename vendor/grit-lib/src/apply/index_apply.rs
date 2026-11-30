@@ -3,14 +3,16 @@
 use super::blob_apply::{apply_patch_to_blob, BlobApplyOptions};
 use super::FilePatch;
 use crate::error::{ApplyError, Error};
-use crate::index::{Index, IndexEntry, MODE_REGULAR};
+use crate::index::{Index, IndexEntry};
 use crate::merge_diff::read_blob_at_path;
+use crate::objects::FileMode;
 use crate::objects::{ObjectId, ObjectKind};
 use crate::repo::Repository;
 use std::collections::BTreeMap;
 
 /// Options for [`apply_patch_to_index`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IndexApplyOptions {
     /// When true, validate and report paths without writing the index or objects.
     pub dry_run: bool,
@@ -20,8 +22,32 @@ pub struct IndexApplyOptions {
     pub head_tree_oid: Option<ObjectId>,
 }
 
+impl IndexApplyOptions {
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Sets [`reverse`](Self::reverse).
+    #[must_use]
+    pub const fn with_reverse(mut self, reverse: bool) -> Self {
+        self.reverse = reverse;
+        self
+    }
+
+    /// Sets [`head_tree_oid`](Self::head_tree_oid).
+    #[must_use]
+    pub const fn with_head_tree_oid(mut self, head_tree_oid: Option<ObjectId>) -> Self {
+        self.head_tree_oid = head_tree_oid;
+        self
+    }
+}
+
 /// Result of applying patches to the index.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct IndexApplyOutcome {
     /// New paths added to the index.
     pub added: Vec<String>,
@@ -65,7 +91,7 @@ enum PlannedChange {
     Upsert {
         path: String,
         oid: ObjectId,
-        mode: u32,
+        mode: FileMode,
         blob: Vec<u8>,
     },
     Remove {
@@ -378,7 +404,7 @@ fn resolve_mode(
     index: &Index,
     patch: &FilePatch,
     target: &str,
-) -> std::result::Result<u32, ApplyError> {
+) -> std::result::Result<FileMode, ApplyError> {
     if let Some(mode) = patch.new_mode.as_deref() {
         return parse_mode(mode);
     }
@@ -399,15 +425,17 @@ fn resolve_mode(
     if let Some(entry) = index.get(target.as_bytes(), 0) {
         return Ok(entry.mode);
     }
-    Ok(MODE_REGULAR)
+    Ok(FileMode::REGULAR)
 }
 
-fn parse_mode(mode: &str) -> std::result::Result<u32, ApplyError> {
+fn parse_mode(mode: &str) -> std::result::Result<FileMode, ApplyError> {
     let trimmed = mode.trim();
-    u32::from_str_radix(trimmed, 8).map_err(|e| ApplyError::Failed {
-        path: String::new(),
-        message: format!("invalid mode '{trimmed}': {e}"),
-    })
+    u32::from_str_radix(trimmed, 8)
+        .map(FileMode::new)
+        .map_err(|e| ApplyError::Failed {
+            path: String::new(),
+            message: format!("invalid mode '{trimmed}': {e}"),
+        })
 }
 
 fn hash_blob(repo: &Repository, data: &[u8]) -> std::result::Result<ObjectId, ApplyError> {
@@ -420,7 +448,7 @@ fn hash_blob(repo: &Repository, data: &[u8]) -> std::result::Result<ObjectId, Ap
         })
 }
 
-fn upsert_index_entry(index: &mut Index, path: &str, oid: ObjectId, mode: u32) {
+fn upsert_index_entry(index: &mut Index, path: &str, oid: ObjectId, mode: FileMode) {
     let path_bytes = path.as_bytes().to_vec();
     let flags = (path.len().min(0xfff) as u16) & 0x0fff;
     let entry = IndexEntry {
@@ -430,7 +458,11 @@ fn upsert_index_entry(index: &mut Index, path: &str, oid: ObjectId, mode: u32) {
         mtime_nsec: 0,
         dev: 0,
         ino: 0,
-        mode: if mode == 0 { MODE_REGULAR } else { mode },
+        mode: if mode == FileMode::ABSENT {
+            FileMode::REGULAR
+        } else {
+            mode
+        },
         uid: 0,
         gid: 0,
         size: 0,
@@ -522,7 +554,7 @@ mod tests {
         let mut index = Index::new();
         for (path, data) in files {
             let oid = repo.odb().write(ObjectKind::Blob, data).unwrap();
-            upsert_index_entry(&mut index, path, oid, MODE_REGULAR);
+            upsert_index_entry(&mut index, path, oid, FileMode::REGULAR);
         }
         (dir, repo, index)
     }

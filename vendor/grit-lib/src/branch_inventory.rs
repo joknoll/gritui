@@ -19,6 +19,7 @@ use crate::worktree::list_worktrees;
 
 /// Which branches to include in [`list_branches`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum BranchScope {
     /// Local branches only (`refs/heads/*`).
     #[default]
@@ -31,6 +32,7 @@ pub enum BranchScope {
 
 /// How much object data [`list_branches`] loads per branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum BranchDetail {
     /// Ref names and oids only; no commit objects read for branch fields.
     #[default]
@@ -41,6 +43,7 @@ pub enum BranchDetail {
 
 /// Query for [`list_branches`]: scope plus shared ref patterns, sort, and limit.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct BranchListQuery {
     /// Local, remote, or both.
     pub scope: BranchScope,
@@ -48,8 +51,26 @@ pub struct BranchListQuery {
     pub refs: RefQuery,
 }
 
+impl BranchListQuery {
+    /// Sets [`scope`](Self::scope).
+    #[must_use]
+    pub fn with_scope(mut self, scope: BranchScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// Sets [`refs`](Self::refs).
+    #[must_use]
+    pub fn with_refs(mut self, refs: RefQuery) -> Self {
+        self.refs = refs;
+        self
+    }
+}
+
 /// Upstream of a local branch when `branch.<name>.merge` / `.remote` is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct UpstreamStatus {
     /// Full upstream ref (`refs/remotes/...` or `refs/heads/...`).
     pub full_ref: String,
@@ -69,6 +90,7 @@ pub struct UpstreamStatus {
 
 /// One row from [`list_branches`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BranchSummary {
     /// Short display name (`main`, `origin/main`, …).
     pub name: String,
@@ -88,6 +110,31 @@ pub struct BranchSummary {
     pub upstream: Option<UpstreamStatus>,
     /// Linked worktree path when this branch is checked out there (Git `worktreepath`).
     pub worktree: Option<PathBuf>,
+}
+
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for BranchSummary {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let committer_time = self
+            .committer_time
+            .map(crate::serde_format::offset_date_time_rfc3339);
+        let mut out = serializer.serialize_struct("BranchSummary", 10)?;
+        out.serialize_field("name", &self.name)?;
+        out.serialize_field("full_ref", &self.full_ref)?;
+        out.serialize_field("is_remote", &self.is_remote)?;
+        out.serialize_field("current", &self.current)?;
+        out.serialize_field("oid", &self.oid)?;
+        out.serialize_field("subject", &self.subject)?;
+        out.serialize_field("committer_time", &committer_time)?;
+        out.serialize_field("upstream", &self.upstream)?;
+        out.serialize_field("worktree", &self.worktree)?;
+        out.end()
+    }
 }
 
 /// Configured upstream for local branch `branch` (short name, no `refs/heads/`).

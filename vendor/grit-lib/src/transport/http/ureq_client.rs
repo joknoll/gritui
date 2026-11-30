@@ -24,10 +24,15 @@
 //! [`UreqHttpClient::from_config`] reads the Git HTTP config that controls
 //! request shaping, lifted from the CLI's `http_client.rs`:
 //!
-//! * **Proxy** — `http.proxy` (or the `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`
-//!   environment, honored by `ureq` itself) routes requests through an HTTP(S)
-//!   proxy via [`ureq::Proxy`]. `http://user:pass@host:port` proxy auth is
-//!   forwarded by `ureq`.
+//! * **Proxy** — `http.proxy`, URL-scoped `http.<url>.proxy`, and the usual proxy
+//!   environment variables (`http_proxy` / `HTTP_PROXY`, `https_proxy` /
+//!   `HTTPS_PROXY`, `all_proxy` / `ALL_PROXY`, `NO_PROXY` / `no_proxy`) are
+//!   resolved **per request URL** and applied on each call (not on the shared
+//!   [`ureq::Agent`], so an empty `http.proxy` can disable proxying without
+//!   losing env-only settings on other requests). Supported schemes are HTTP(S)
+//!   CONNECT and SOCKS4/SOCKS4A/SOCKS5/SOCKS5H (`socks-proxy` feature). A bare
+//!   `host:port` is HTTP. `http://user:pass@host:port` proxy auth is forwarded by
+//!   `ureq`.
 //! * **Cookies** — `http.cookieFile` is parsed (Netscape and `Set-Cookie:`
 //!   formats) and a matching `Cookie:` header is sent on each request; with
 //!   `http.saveCookies=true` any `Set-Cookie` from the response is appended back
@@ -37,14 +42,19 @@
 //!   resets the accumulated list, matching Git. Lifts `extra_headers_for_url`.
 //!
 //! Deliberately omitted vs. the CLI client (and noted for parity): the
-//! absolute-form-through-proxy `HttpForward` path and the SOCKS-over-Unix tunnel
-//! (`socks*://localhost/path.sock`) — `ureq`'s built-in SOCKS support is not
-//! compiled in here, so a SOCKS proxy URL is rejected with a clear error rather
-//! than silently mishandled. Also omitted: custom CA bundles, gzip request
-//! bodies, and `GIT_TRACE_CURL`. Embedders that need those should implement
-//! [`HttpClient`] over their own stack. Askpass (`GIT_ASKPASS`, `core.askPass`)
-//! is the credential provider's job; see
+//! absolute-form-through-proxy `HttpForward` path and a SOCKS URL whose path is not
+//! empty (for example `socks5h://localhost/tunnel.sock`) — those are rejected with
+//! a clear error. Also omitted: gzip request bodies and `GIT_TRACE_CURL`.
+//! Askpass (`GIT_ASKPASS`, `core.askPass`) is the credential provider's job; see
 //! [`HelperCredentialProvider::with_askpass`](credentials::HelperCredentialProvider::with_askpass).
+//!
+//! ## TLS (`http.ssl*` and `GIT_SSL_*`)
+//!
+//! Per-request TLS honors Git's `http.sslVerify`, `http.sslCAInfo`, `http.sslCAPath`,
+//! `http.sslCert`, `http.sslKey`, and `http.sslBackend` (including URL-scoped
+//! `http.<url>.*` forms) with env overrides (`GIT_SSL_NO_VERIFY`, `GIT_SSL_CAINFO`,
+//! `GIT_SSL_CAPATH`, `GIT_SSL_CERT`, `GIT_SSL_KEY`). The default trust store is the
+//! OS verifier (`RootCerts::PlatformVerifier`), not the Mozilla WebPKI bundle alone.
 
 use std::env;
 use std::io::{self, Read};
@@ -112,6 +122,19 @@ struct InitialAuth {
     from_complete_url_userinfo: bool,
 }
 
+/// Describes the HTTP method and optional POST body for auth retry / pinned auth.
+struct AuthRetrySpec<'a> {
+    method: &'static str,
+    post: Option<PostRetrySpec<'a>>,
+}
+
+struct PostRetrySpec<'a> {
+    content_type: &'a str,
+    accept: &'a str,
+    body: &'a [u8],
+    git_protocol: Option<&'a str>,
+}
+
 /// `UreqHttpClient` struct.
 pub struct UreqHttpClient {
     agent: ureq::Agent,
@@ -133,12 +156,16 @@ pub struct UreqHttpClient {
     save_cookies: bool,
     /// Configured `http.extraHeader` rules (optionally URL-scoped).
     extra_headers: Vec<ExtraHeaderRule>,
-    /// Merged Git config used for credential URL matching.
+    /// Merged Git config for credentials, proxy resolution, and HTTP TLS settings.
     credential_config: ConfigSet,
+    /// Environment snapshot for proxy env vars and `GIT_SSL_*` path expansion.
+    proxy_environment: Environment,
     /// HTTP read timeouts and low-speed abort thresholds (`http.*` config).
     transport_timeouts: HttpTransportTimeouts,
     /// Per-fetch cancel, checked during timed-out socket reads.
     operation_cancel: Mutex<Option<std::sync::Arc<crate::progress::CancelToken>>>,
+    auth_settings: super::auth_exchange::HttpAuthSettings,
+    pinned_pool: super::pinned::PinnedPool,
 }
 
 impl UreqHttpClient {
@@ -161,8 +188,11 @@ impl UreqHttpClient {
             save_cookies: false,
             extra_headers: Vec::new(),
             credential_config: ConfigSet::default(),
+            proxy_environment: Environment::empty(),
             transport_timeouts: HttpTransportTimeouts::default(),
             operation_cancel: Mutex::new(None),
+            auth_settings: super::auth_exchange::HttpAuthSettings::default(),
+            pinned_pool: super::pinned::PinnedPool::default(),
         }
     }
 
@@ -176,24 +206,21 @@ impl UreqHttpClient {
     }
 
     /// Build a client from merged Git config, honoring the request-shaping HTTP
-    /// settings: `http.proxy` (HTTP/HTTPS proxy), `http.cookieFile` +
+    /// settings: `http.proxy` / `http.<url>.proxy` (HTTP, HTTPS, or SOCKS), `http.cookieFile` +
     /// `http.saveCookies` (cookie jar), and `http.extraHeader` (custom request
     /// headers), `protocol.version` (default `Git-Protocol` header), and
     /// `http.timeout` / low-speed limits for response-body reads.
     ///
     /// # Errors
     ///
-    /// Returns an error if `http.proxy` names a proxy scheme that this client
-    /// cannot honor (e.g. a SOCKS proxy, which `ureq`'s built-in SOCKS support is
-    /// not compiled in for here), `protocol.version` is invalid, or the cookie
-    /// file cannot be read.
+    /// Returns an error if `protocol.version` is invalid or the cookie file cannot
+    /// be read. Invalid `http.proxy` values are reported when a request is made.
     ///
     /// `GIT_HTTP_LOW_SPEED_LIMIT` / `GIT_HTTP_LOW_SPEED_TIME` are read from `environment`;
     /// pass [`Environment::empty`] to use only the config.
     pub fn from_config(config: &ConfigSet, environment: &Environment) -> Result<Self> {
-        let proxy = build_proxy(config)?;
         let transport_timeouts = HttpTransportTimeouts::from_config(config, environment);
-        let agent = agent_from_timeouts(proxy, &transport_timeouts);
+        let agent = agent_from_timeouts(None, &transport_timeouts);
         let mut client = Self::with_agent(agent);
 
         if let Some(header) = client_git_protocol_header_from_config(config)? {
@@ -218,6 +245,9 @@ impl UreqHttpClient {
         // Extra headers (`http.extraHeader`, optionally URL-scoped).
         client.extra_headers = extra_header_rules_from_config(config);
         client.credential_config = config.clone();
+        client.proxy_environment = environment.clone();
+        client.auth_settings =
+            super::auth_exchange::HttpAuthSettings::from_config(config, environment);
 
         Ok(client)
     }
@@ -269,6 +299,14 @@ impl UreqHttpClient {
                 from_complete_url_userinfo: false,
             };
         }
+        if let Ok(Some(header)) =
+            super::auth_exchange::empty_auth_first_header(&self.auth_settings, url)
+        {
+            return InitialAuth {
+                header: Some(header),
+                from_complete_url_userinfo: false,
+            };
+        }
         let repo = repo_url_from_request_url(url);
         let Some(cred) = Credential::from_url(repo, &self.credential_config) else {
             return InitialAuth {
@@ -299,12 +337,19 @@ impl UreqHttpClient {
     ///
     /// Wrong complete URL userinfo is rejected immediately; otherwise a missing
     /// provider yields [`AuthFailure::NoCredentialProvider`].
-    fn fail_initial_401_before_helper(&self, url: &str, initial: &InitialAuth) -> Result<()> {
+    fn fail_initial_401_before_helper(
+        &self,
+        url: &str,
+        initial: &InitialAuth,
+        challenges: &[super::auth::AuthChallenge],
+    ) -> Result<()> {
         if initial.from_complete_url_userinfo {
             self.clear_auth_header();
             return Err(auth_error(url, AuthFailure::Rejected));
         }
-        if self.credentials.is_none() {
+        if self.credentials.is_none()
+            && !super::auth_exchange::may_try_empty_negotiate(&self.auth_settings, challenges)
+        {
             self.clear_auth_header();
             return Err(auth_error(url, AuthFailure::NoCredentialProvider));
         }
@@ -391,6 +436,22 @@ impl UreqHttpClient {
     /// Persist any `Set-Cookie` from a response back to the cookie file
     /// (`http.saveCookies`). Lifts the CLI's `save_response_cookies`: appends one
     /// `Set-Cookie: <value>` line per cookie, in Git's cookie-file format.
+    fn request_proxy(&self, request_url: &str) -> Result<Option<ureq::Proxy>> {
+        resolve_proxy_for_url(
+            &self.credential_config,
+            &self.proxy_environment,
+            request_url,
+        )
+    }
+
+    fn with_request_proxy<B>(
+        &self,
+        req: ureq::RequestBuilder<B>,
+        proxy: Option<ureq::Proxy>,
+    ) -> ureq::RequestBuilder<B> {
+        req.config().proxy(proxy).build()
+    }
+
     fn save_response_cookies(&self, set_cookies: &[String]) {
         if !self.save_cookies {
             return;
@@ -428,11 +489,64 @@ impl Default for UreqHttpClient {
     }
 }
 
+/// Outbound `Authorization` and `Proxy-Authorization` headers for one request.
+#[derive(Clone, Copy, Default)]
+struct RequestAuth<'a> {
+    authorization: Option<&'a str>,
+    proxy_authorization: Option<&'a str>,
+}
+
+fn request_auth_for_initial(initial: &InitialAuth) -> RequestAuth<'_> {
+    RequestAuth {
+        authorization: initial.header.as_deref(),
+        proxy_authorization: None,
+    }
+}
+
+fn response_needs_auth_retry(status: u16) -> bool {
+    matches!(status, 401 | 407)
+}
+
+fn auth_challenges_from_head(
+    head: &RawResponseHead,
+) -> Option<(Vec<super::auth::AuthChallenge>, bool)> {
+    if head.status == 401 {
+        Some((
+            super::auth::parse_authenticate_headers(&head.www_authenticate),
+            false,
+        ))
+    } else if head.status == 407 {
+        Some((
+            super::auth::parse_authenticate_headers(&head.proxy_authenticate),
+            true,
+        ))
+    } else {
+        None
+    }
+}
+
+fn auth_challenges_from_raw(resp: &RawResponse) -> Option<(Vec<super::auth::AuthChallenge>, bool)> {
+    if resp.status == 401 {
+        Some((
+            super::auth::parse_authenticate_headers(&resp.www_authenticate),
+            false,
+        ))
+    } else if resp.status == 407 {
+        Some((
+            super::auth::parse_authenticate_headers(&resp.proxy_authenticate),
+            true,
+        ))
+    } else {
+        None
+    }
+}
+
 /// A raw HTTP response captured from ureq (success or error status).
 struct RawResponse {
     status: u16,
     content_type: Option<String>,
     www_authenticate: Vec<String>,
+    proxy_authenticate: Vec<String>,
     set_cookie: Vec<String>,
     body: Vec<u8>,
     /// The final URL after any redirects ureq followed (from `Response::get_url`).
@@ -445,8 +559,8 @@ fn default_user_agent() -> String {
 
 /// Git-shaped HTTP timeouts and optional low-speed abort thresholds (`http.*` config).
 #[derive(Clone)]
-struct HttpTransportTimeouts {
-    connect: Duration,
+pub(crate) struct HttpTransportTimeouts {
+    pub(crate) connect: Duration,
     /// Whole-request ceiling (`http.timeout`, Git default 600s; `None` when disabled).
     global: Option<Duration>,
     low_speed: Option<LowSpeedSettings>,
@@ -458,6 +572,12 @@ struct HttpTransportTimeouts {
 struct LowSpeedSettings {
     bytes_per_second: u64,
     window: Duration,
+}
+
+impl HttpTransportTimeouts {
+    pub(crate) fn per_read(&self) -> Option<Duration> {
+        self.low_speed.as_ref().map(|l| l.window).or(self.global)
+    }
 }
 
 impl Default for HttpTransportTimeouts {
@@ -639,29 +759,555 @@ impl<R: Read> Read for LowSpeedReader<R> {
     }
 }
 
-/// Build a [`ureq::Agent`] with default Git-shaped timeouts and an optional proxy.
-fn default_agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
-    agent_from_timeouts(proxy, &HttpTransportTimeouts::default())
+/// Build a [`ureq::Agent`] with default Git-shaped timeouts (proxy is per-request).
+fn default_agent(_proxy: Option<ureq::Proxy>) -> ureq::Agent {
+    agent_from_timeouts(None, &HttpTransportTimeouts::default())
 }
 
-fn agent_tls_config() -> ureq::tls::TlsConfig {
+fn default_compiled_tls_provider() -> ureq::tls::TlsProvider {
     #[cfg(feature = "http-ureq-native-tls")]
     {
-        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build()
+        ureq::tls::TlsProvider::NativeTls
     }
     #[cfg(not(feature = "http-ureq-native-tls"))]
     {
-        use ureq::tls::{TlsConfig, TlsProvider};
-        TlsConfig::builder().provider(TlsProvider::Rustls).build()
+        ureq::tls::TlsProvider::Rustls
+    }
+}
+
+fn agent_tls_config() -> ureq::tls::TlsConfig {
+    use ureq::tls::{RootCerts, TlsConfig};
+    TlsConfig::builder()
+        .provider(default_compiled_tls_provider())
+        .root_certs(RootCerts::PlatformVerifier)
+        .build()
+}
+
+fn is_https_url(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
+}
+
+/// Best-matching value for `http[.<url>].<variable>` (empty values mean unset).
+fn effective_http_value(config: &ConfigSet, variable: &str, repo_url: &str) -> Option<String> {
+    let entries = config::get_urlmatch_entries(config.entries(), "http", variable, repo_url);
+    let entry = entries.last()?;
+    let raw = entry.value.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+/// Git env SSL path override: `None` means the variable is unset (fall back to config);
+/// `Some(None)` means it is set but empty (replace config with unset); `Some(Some(p))` is the path.
+fn env_ssl_path(environment: &Environment, name: &str) -> Option<Option<PathBuf>> {
+    environment.var_os(name)?;
+    let raw = environment.var(name).unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(None);
+    }
+    Some(Some(PathBuf::from(config::parse_path(
+        environment,
+        trimmed,
+    ))))
+}
+
+fn resolve_ssl_path(
+    environment: &Environment,
+    env_name: &str,
+    config: &ConfigSet,
+    config_var: &str,
+    repo_url: &str,
+) -> Option<PathBuf> {
+    match env_ssl_path(environment, env_name) {
+        Some(None) => None,
+        Some(Some(path)) => Some(path),
+        None => effective_http_value(config, config_var, repo_url)
+            .map(|v| PathBuf::from(config::parse_path(environment, &v))),
+    }
+}
+
+fn load_pem_trust_roots(path: &std::path::Path) -> Result<Vec<ureq::tls::Certificate<'static>>> {
+    use ureq::tls::{parse_pem, PemItem};
+    let bytes = std::fs::read(path).map_err(|e| {
+        Error::Remote(RemoteError::Http {
+            detail: format!("http.sslCAInfo '{}': {e}", path.display()),
+        })
+    })?;
+    let mut roots = Vec::new();
+    for item in parse_pem(&bytes) {
+        let item = item.map_err(|e| {
+            Error::Remote(RemoteError::Http {
+                detail: format!("http.sslCAInfo '{}': {e}", path.display()),
+            })
+        })?;
+        if let PemItem::Certificate(cert) = item {
+            roots.push(cert.to_owned());
+        }
+    }
+    Ok(roots)
+}
+
+fn load_pem_trust_roots_from_dir(
+    dir: &std::path::Path,
+) -> Result<Vec<ureq::tls::Certificate<'static>>> {
+    let mut roots = Vec::new();
+    let read_dir = std::fs::read_dir(dir).map_err(|e| {
+        Error::Remote(RemoteError::Http {
+            detail: format!("http.sslCAPath '{}': {e}", dir.display()),
+        })
+    })?;
+    for entry in read_dir {
+        let entry = entry.map_err(|e| {
+            Error::Remote(RemoteError::Http {
+                detail: format!("http.sslCAPath '{}': {e}", dir.display()),
+            })
+        })?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        roots.extend(load_pem_trust_roots(&path)?);
+    }
+    Ok(roots)
+}
+
+fn pem_looks_encrypted(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .is_some_and(|s| s.contains("ENCRYPTED"))
+}
+
+fn client_cert_password_protected(
+    config: &ConfigSet,
+    environment: &Environment,
+    repo_url: &str,
+) -> bool {
+    if environment
+        .var_os("GIT_SSL_CERT_PASSWORD_PROTECTED")
+        .is_some()
+    {
+        return true;
+    }
+    effective_http_value(config, "sslCertPasswordProtected", repo_url)
+        .is_some_and(|v| config::parse_bool(&v).unwrap_or(false))
+}
+
+fn resolve_tls_provider(backend: Option<&str>) -> Result<ureq::tls::TlsProvider> {
+    let Some(raw) = backend else {
+        return Ok(default_compiled_tls_provider());
+    };
+    let backend = raw.trim().to_ascii_lowercase();
+    if backend.is_empty() {
+        return Ok(default_compiled_tls_provider());
+    }
+    match backend.as_str() {
+        "openssl" => Ok(ureq::tls::TlsProvider::Rustls),
+        "schannel" | "secure-transport" => {
+            #[cfg(feature = "http-ureq-native-tls")]
+            {
+                Ok(ureq::tls::TlsProvider::NativeTls)
+            }
+            #[cfg(not(feature = "http-ureq-native-tls"))]
+            {
+                Err(Error::Remote(RemoteError::Http {
+                    detail: format!(
+                        "http.sslBackend={raw}: native TLS is not compiled into this build"
+                    ),
+                }))
+            }
+        }
+        other => Err(Error::Remote(RemoteError::Http {
+            detail: format!("http.sslBackend={other}: unsupported or unavailable TLS backend"),
+        })),
+    }
+}
+
+fn load_client_cert(
+    config: &ConfigSet,
+    environment: &Environment,
+    repo_url: &str,
+) -> Result<Option<ureq::tls::ClientCert>> {
+    if client_cert_password_protected(config, environment, repo_url) {
+        return Err(Error::Remote(RemoteError::Http {
+            detail:
+                "password-protected SSL client keys are not supported (http.sslCertPasswordProtected)"
+                    .to_owned(),
+        }));
+    }
+    let cert_path = resolve_ssl_path(environment, "GIT_SSL_CERT", config, "sslCert", repo_url);
+    let key_path = resolve_ssl_path(environment, "GIT_SSL_KEY", config, "sslKey", repo_url);
+    let Some(cert_path) = cert_path else {
+        return Ok(None);
+    };
+    let cert_bytes = std::fs::read(&cert_path).map_err(|e| {
+        Error::Remote(RemoteError::Http {
+            detail: format!("http.sslCert '{}': {e}", cert_path.display()),
+        })
+    })?;
+    if pem_looks_encrypted(&cert_bytes) {
+        return Err(Error::Remote(RemoteError::Http {
+            detail: "encrypted SSL client keys are not supported".to_owned(),
+        }));
+    }
+    let key_bytes = if let Some(key_path) = key_path {
+        std::fs::read(&key_path).map_err(|e| {
+            Error::Remote(RemoteError::Http {
+                detail: format!("http.sslKey '{}': {e}", key_path.display()),
+            })
+        })?
+    } else {
+        cert_bytes.clone()
+    };
+    if pem_looks_encrypted(&key_bytes) {
+        return Err(Error::Remote(RemoteError::Http {
+            detail: "encrypted SSL client keys are not supported".to_owned(),
+        }));
+    }
+    use ureq::tls::{parse_pem, ClientCert, PemItem, PrivateKey};
+    let mut chain = Vec::new();
+    for item in parse_pem(&cert_bytes) {
+        let item = item.map_err(|e| {
+            Error::Remote(RemoteError::Http {
+                detail: format!("http.sslCert '{}': {e}", cert_path.display()),
+            })
+        })?;
+        if let PemItem::Certificate(cert) = item {
+            chain.push(cert.to_owned());
+        }
+    }
+    if chain.is_empty() {
+        return Err(Error::Remote(RemoteError::Http {
+            detail: format!(
+                "http.sslCert '{}': no client certificate found in PEM data",
+                cert_path.display()
+            ),
+        }));
+    }
+    let private_key = PrivateKey::from_pem(&key_bytes).map_err(|e| {
+        Error::Remote(RemoteError::Http {
+            detail: format!("http.sslKey: {e}"),
+        })
+    })?;
+    match client_key_match_result(&chain, &private_key) {
+        ClientKeyMatch::Match => {}
+        ClientKeyMatch::Mismatch => {
+            return Err(Error::Remote(RemoteError::Http {
+                detail: "http.sslCert and http.sslKey do not match".to_owned(),
+            }));
+        }
+        ClientKeyMatch::Unknown => {
+            return Err(Error::Remote(RemoteError::Http {
+                detail: "http.sslCert and http.sslKey could not be validated as a matching pair"
+                    .to_owned(),
+            }));
+        }
+    }
+    Ok(Some(ClientCert::new_with_certs(&chain, private_key)))
+}
+
+enum ClientKeyMatch {
+    Match,
+    Mismatch,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PublicKeyAlgorithm {
+    Rsa,
+    Ec,
+    Unknown,
+}
+
+const EC_PUBLIC_KEY_OID: &[u8] = &[0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+const EC_NAMED_CURVE_OID_PREFIX: &[u8] = &[0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03];
+const RSA_ENCRYPTION_OID: &[u8] = &[
+    0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01,
+];
+
+fn detect_public_key_algorithm(der: &[u8]) -> PublicKeyAlgorithm {
+    if der
+        .windows(EC_PUBLIC_KEY_OID.len())
+        .any(|w| w == EC_PUBLIC_KEY_OID)
+        || der
+            .windows(EC_NAMED_CURVE_OID_PREFIX.len())
+            .any(|w| w == EC_NAMED_CURVE_OID_PREFIX)
+    {
+        PublicKeyAlgorithm::Ec
+    } else if der
+        .windows(RSA_ENCRYPTION_OID.len())
+        .any(|w| w == RSA_ENCRYPTION_OID)
+    {
+        PublicKeyAlgorithm::Rsa
+    } else {
+        PublicKeyAlgorithm::Unknown
+    }
+}
+
+/// Compare the leaf certificate SPKI with the private key (RSA modulus or EC public point).
+fn client_key_match_result(
+    chain: &[ureq::tls::Certificate<'static>],
+    key: &ureq::tls::PrivateKey<'static>,
+) -> ClientKeyMatch {
+    let cert_der = chain[0].der();
+    let key_der = key.der();
+    let cert_alg = detect_public_key_algorithm(cert_der);
+    let key_alg = detect_public_key_algorithm(key_der);
+
+    match (cert_alg, key_alg) {
+        (PublicKeyAlgorithm::Rsa, PublicKeyAlgorithm::Rsa) => {
+            match (
+                rsa_modulus_from_cert_spki(cert_der),
+                rsa_modulus_from_private_key(key_der),
+            ) {
+                (Some(cert_mod), Some(key_mod)) => {
+                    if cert_mod == key_mod {
+                        ClientKeyMatch::Match
+                    } else {
+                        ClientKeyMatch::Mismatch
+                    }
+                }
+                _ => ClientKeyMatch::Unknown,
+            }
+        }
+        (PublicKeyAlgorithm::Ec, PublicKeyAlgorithm::Ec) => {
+            match (
+                ec_public_point_from_cert_spki(cert_der),
+                ec_public_point_from_private_key(key_der),
+            ) {
+                (Some(cert_point), Some(key_point)) => {
+                    if cert_point == key_point {
+                        ClientKeyMatch::Match
+                    } else {
+                        ClientKeyMatch::Mismatch
+                    }
+                }
+                _ => ClientKeyMatch::Unknown,
+            }
+        }
+        (PublicKeyAlgorithm::Unknown, PublicKeyAlgorithm::Unknown) => ClientKeyMatch::Unknown,
+        _ => ClientKeyMatch::Mismatch,
+    }
+}
+
+fn bit_string_payload_without_unused_bits(bit_string_tlv: &[u8]) -> Option<Vec<u8>> {
+    if bit_string_tlv.first() != Some(&0x03) {
+        return None;
+    }
+    let (body_start, body_len) = der_content_slice(bit_string_tlv, 1)?;
+    let body = bit_string_tlv.get(body_start..body_start + body_len)?;
+    body.get(1..).map(<[u8]>::to_vec)
+}
+
+fn spki_public_key_after_oid(der: &[u8], algorithm_oid: &[u8]) -> Option<Vec<u8>> {
+    let oid_pos = der
+        .windows(algorithm_oid.len())
+        .position(|w| w == algorithm_oid)?;
+    let mut pos = oid_pos + algorithm_oid.len();
+    while pos < der.len() {
+        let (tag, body_start, body_len) = der_tlv_at(der, pos)?;
+        if tag == 0x03 {
+            return bit_string_payload_without_unused_bits(der.get(pos..)?);
+        }
+        pos = body_start + body_len;
+    }
+    None
+}
+
+fn ec_public_point_from_cert_spki(cert_der: &[u8]) -> Option<Vec<u8>> {
+    spki_public_key_after_oid(cert_der, EC_PUBLIC_KEY_OID)
+}
+
+fn ec_public_point_from_private_key(key_der: &[u8]) -> Option<Vec<u8>> {
+    if let Some(inner) = pkcs8_private_key_octets(key_der) {
+        if let Some(point) = ec_public_point_from_ec_private_key(&inner) {
+            return Some(point);
+        }
+    }
+    ec_public_point_from_ec_private_key(key_der).or_else(|| ec_public_point_a1_bit_string(key_der))
+}
+
+fn ec_public_point_a1_bit_string(der: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0usize;
+    let mut found = None;
+    while pos < der.len() {
+        let (tag, body_start, body_len) = der_tlv_at(der, pos)?;
+        if tag == 0xA1 {
+            let inner = der.get(body_start..body_start + body_len)?;
+            if inner.first() == Some(&0x03) {
+                found = bit_string_payload_without_unused_bits(inner);
+            }
+        } else if tag & 0x20 != 0 {
+            found = found.or_else(|| {
+                ec_public_point_a1_bit_string(der.get(body_start..body_start + body_len)?)
+            });
+        }
+        pos = body_start + body_len;
+    }
+    found
+}
+
+fn ec_public_point_from_ec_private_key(ec_private_key: &[u8]) -> Option<Vec<u8>> {
+    let (_, seq_start, seq_len) = der_tlv_at(ec_private_key, 0)?;
+    let mut pos = seq_start;
+    let end = seq_start + seq_len;
+    while pos < end {
+        let (tag, body_start, body_len) = der_tlv_at(ec_private_key, pos)?;
+        if tag == 0xA1 {
+            let body = ec_private_key.get(body_start..body_start + body_len)?;
+            if body.first() == Some(&0x03) {
+                return bit_string_payload_without_unused_bits(body);
+            }
+        }
+        pos = body_start + body_len;
+    }
+    None
+}
+
+fn rsa_modulus_from_cert_spki(cert_der: &[u8]) -> Option<Vec<u8>> {
+    let pkcs1 = extract_subject_public_key_pkcs1(cert_der)?;
+    der_integers(&pkcs1).into_iter().next()
+}
+
+fn rsa_modulus_from_private_key(key_der: &[u8]) -> Option<Vec<u8>> {
+    let pkcs1 = pkcs8_private_key_octets(key_der).unwrap_or_else(|| key_der.to_vec());
+    der_integers(&pkcs1).into_iter().nth(1)
+}
+
+fn extract_subject_public_key_pkcs1(cert_der: &[u8]) -> Option<Vec<u8>> {
+    spki_public_key_after_oid(cert_der, RSA_ENCRYPTION_OID)
+}
+
+fn pkcs8_private_key_octets(key_der: &[u8]) -> Option<Vec<u8>> {
+    let (_, start, len) = der_tlv_at(key_der, 0)?;
+    let mut pos = start;
+    let end = start + len;
+    let mut index = 0usize;
+    while pos < end {
+        let (tag, body_start, body_len) = der_tlv_at(key_der, pos)?;
+        if tag == 0x04 && index == 1 {
+            return key_der
+                .get(body_start..body_start + body_len)
+                .map(<[u8]>::to_vec);
+        }
+        index += 1;
+        pos = body_start + body_len;
+    }
+    None
+}
+
+fn der_tlv_at(data: &[u8], pos: usize) -> Option<(u8, usize, usize)> {
+    let tag = *data.get(pos)?;
+    let (body_start, body_len) = der_content_slice(data, pos + 1)?;
+    if body_start + body_len > data.len() {
+        return None;
+    }
+    Some((tag, body_start, body_len))
+}
+
+fn der_content_slice(data: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let len_byte = *data.get(pos)?;
+    if len_byte & 0x80 == 0 {
+        return Some((pos + 1, usize::from(len_byte)));
+    }
+    let nbytes = usize::from(len_byte & 0x7f);
+    let mut len = 0usize;
+    for i in 0..nbytes {
+        len = (len << 8) | usize::from(*data.get(pos + 1 + i)?);
+    }
+    Some((pos + 1 + nbytes, len))
+}
+
+fn der_integers(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    collect_der_integers(data, &mut out);
+    out
+}
+
+fn collect_der_integers(data: &[u8], out: &mut Vec<Vec<u8>>) {
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some((tag, body_start, body_len)) = der_tlv_at(data, pos) else {
+            break;
+        };
+        let body = &data[body_start..body_start + body_len];
+        if tag == 0x02 {
+            out.push(body.to_vec());
+        } else {
+            collect_der_integers(body, out);
+        }
+        pos = body_start + body_len;
+    }
+}
+
+fn tls_config_for_repo_url(
+    config: &ConfigSet,
+    environment: &Environment,
+    repo_url: &str,
+) -> Result<ureq::tls::TlsConfig> {
+    use ureq::tls::{RootCerts, TlsConfig};
+
+    let verify = if environment.var_os("GIT_SSL_NO_VERIFY").is_some() {
+        false
+    } else if let Some(raw) = effective_http_value(config, "sslVerify", repo_url) {
+        config::parse_bool(&raw).map_err(|e| {
+            Error::Remote(RemoteError::Http {
+                detail: format!("http.sslVerify: {e}"),
+            })
+        })?
+    } else {
+        true
+    };
+
+    let backend = effective_http_value(config, "sslBackend", repo_url);
+    let provider = resolve_tls_provider(backend.as_deref())?;
+
+    let ca_info = resolve_ssl_path(environment, "GIT_SSL_CAINFO", config, "sslCAInfo", repo_url);
+    let ca_path = resolve_ssl_path(environment, "GIT_SSL_CAPATH", config, "sslCAPath", repo_url);
+
+    let mut root_certs = Vec::new();
+    if let Some(path) = ca_info {
+        root_certs.extend(load_pem_trust_roots(&path)?);
+    }
+    if let Some(dir) = ca_path {
+        root_certs.extend(load_pem_trust_roots_from_dir(&dir)?);
+    }
+
+    let mut builder = TlsConfig::builder().provider(provider);
+    if !verify {
+        builder = builder.disable_verification(true);
+    }
+    if !root_certs.is_empty() {
+        builder = builder.root_certs(RootCerts::new_with_certs(&root_certs));
+    } else if verify {
+        builder = builder.root_certs(RootCerts::PlatformVerifier);
+    }
+    if let Some(client_cert) = load_client_cert(config, environment, repo_url)? {
+        builder = builder.client_cert(Some(client_cert));
+    }
+    Ok(builder.build())
+}
+
+impl UreqHttpClient {
+    fn apply_tls_for_url<B>(
+        &self,
+        req: ureq::RequestBuilder<B>,
+        request_url: &str,
+    ) -> Result<ureq::RequestBuilder<B>> {
+        if !is_https_url(request_url) {
+            return Ok(req);
+        }
+        let repo_url = repo_url_from_request_url(request_url);
+        let tls =
+            tls_config_for_repo_url(&self.credential_config, &self.proxy_environment, repo_url)?;
+        Ok(req.config().tls_config(tls).build())
     }
 }
 
 fn agent_from_timeouts(
-    proxy: Option<ureq::Proxy>,
+    _proxy: Option<ureq::Proxy>,
     timeouts: &HttpTransportTimeouts,
 ) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
@@ -681,58 +1327,159 @@ fn agent_from_timeouts(
         // transport errors (ureq's default surfaces them as `Error::StatusCode`).
         .http_status_as_error(false)
         .tls_config(agent_tls_config())
-        .proxy(proxy)
+        .proxy(None)
         .build()
         .new_agent()
 }
 
-/// Resolve `http.proxy` into a [`ureq::Proxy`], or `None` for the direct path.
-///
-/// `ureq` itself honors the `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`
-/// environment when no explicit proxy is set on the agent, so we only build a
-/// proxy object for the explicit `http.proxy` config. SOCKS proxies (and the
-/// `socks*://localhost/path.sock` Unix-socket form) are rejected here: `ureq`'s
-/// SOCKS support is not compiled in for this build, so honoring them would
-/// silently fail at request time — fail loudly instead. Lifts the relevant parts
-/// of the CLI's `build_transport` / `build_transport_from_proxy`.
-fn build_proxy(config: &ConfigSet) -> Result<Option<ureq::Proxy>> {
-    let Some(raw) = config.value("http.proxy") else {
-        return Ok(None);
+fn no_proxy_expressions(environment: &Environment) -> Vec<String> {
+    let Some(raw) = environment
+        .var("NO_PROXY")
+        .or_else(|| environment.var("no_proxy"))
+    else {
+        return Vec::new();
     };
-    let raw = raw.trim();
-    if raw.is_empty() {
-        // An empty `http.proxy` disables proxying (Git's "no proxy" override);
-        // do NOT fall back to the environment.
-        return Ok(None);
-    }
-    let with_scheme = if raw.contains("://") {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn normalize_proxy_url(raw: &str) -> String {
+    if raw.contains("://") {
         raw.to_string()
     } else {
         format!("http://{raw}")
-    };
-    let scheme = with_scheme
+    }
+}
+
+fn proxy_scheme(raw: &str) -> String {
+    normalize_proxy_url(raw)
         .split_once("://")
-        .map(|(s, _)| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if scheme.starts_with("socks") {
+        .map(|(scheme, _)| scheme.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn socks_proxy_has_unsupported_path(with_scheme: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(with_scheme) else {
+        return false;
+    };
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !scheme.starts_with("socks") {
+        return false;
+    }
+    let path = parsed.path();
+    !path.is_empty() && path != "/"
+}
+
+fn ureq_proxy_from_raw(raw: &str, no_proxy: &[String]) -> Result<ureq::Proxy> {
+    let raw = raw.trim();
+    let with_scheme = normalize_proxy_url(raw);
+    let scheme = proxy_scheme(raw);
+    if socks_proxy_has_unsupported_path(&with_scheme) {
         return Err(Error::Remote(RemoteError::Http {
-            detail: format!(
-            "http.proxy '{raw}': SOCKS proxies are not supported by the default ureq HTTP client; \
-             implement a custom HttpClient or use an HTTP proxy"
-        ),
+            detail: format!("proxy URL '{raw}': SOCKS over a Unix socket path is not supported"),
         }));
     }
-    if scheme != "http" && scheme != "https" {
+    if scheme != "http"
+        && scheme != "https"
+        && scheme != "socks"
+        && scheme != "socks4"
+        && scheme != "socks4a"
+        && scheme != "socks5"
+        && scheme != "socks5h"
+    {
         return Err(Error::Remote(RemoteError::Http {
-            detail: format!("http.proxy '{raw}': unsupported proxy scheme '{scheme}'"),
+            detail: format!("proxy '{raw}': unsupported proxy scheme '{scheme}'"),
         }));
     }
-    let proxy = ureq::Proxy::new(&with_scheme).map_err(|e| {
+    let base = ureq::Proxy::new(&with_scheme).map_err(|e| {
         Error::Remote(RemoteError::Http {
-            detail: format!("invalid http.proxy '{raw}': {e}"),
+            detail: format!("invalid proxy '{raw}': {e}"),
         })
     })?;
-    Ok(Some(proxy))
+    let mut builder = ureq::Proxy::builder(base.protocol())
+        .host(base.host())
+        .port(base.port())
+        .resolve_target(base.resolve_target());
+    if let Some(user) = base.username() {
+        builder = builder.username(user);
+    }
+    if let Some(pass) = base.password() {
+        builder = builder.password(pass);
+    }
+    for expr in no_proxy {
+        builder = builder.no_proxy(expr);
+    }
+    builder.build().map_err(|e| {
+        Error::Remote(RemoteError::Http {
+            detail: format!("invalid proxy '{raw}': {e}"),
+        })
+    })
+}
+
+/// Config override for `http.proxy` / `http.<url>.proxy` for a single request URL.
+///
+/// * `None` — no config key applies; fall back to the environment.
+/// * `Some(None)` — empty winning value disables proxying (including env).
+/// * `Some(Some(url))` — use this proxy URL.
+fn config_proxy_override(config: &ConfigSet, request_url: &str) -> Option<Option<String>> {
+    let matches = config::get_urlmatch_entries(config.entries(), "http", "proxy", request_url);
+    let entry = matches.last()?;
+    let raw = entry.value.as_deref().unwrap_or("").trim();
+    if raw.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(raw.to_owned()))
+    }
+}
+
+fn env_proxy_raw(request_url: &str, environment: &Environment) -> Option<String> {
+    let is_https = request_url
+        .split(':')
+        .next()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"));
+    let primary = if is_https {
+        ["https_proxy", "HTTPS_PROXY"]
+    } else {
+        ["http_proxy", "HTTP_PROXY"]
+    };
+    for key in primary {
+        if let Some(value) = environment.var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    for key in ["all_proxy", "ALL_PROXY"] {
+        if let Some(value) = environment.var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_proxy_for_url(
+    config: &ConfigSet,
+    environment: &Environment,
+    request_url: &str,
+) -> Result<Option<ureq::Proxy>> {
+    let no_proxy = no_proxy_expressions(environment);
+    let override_value = config_proxy_override(config, request_url);
+    let raw = match override_value {
+        Some(None) => return Ok(None),
+        Some(Some(url)) => url,
+        None => match env_proxy_raw(request_url, environment) {
+            Some(url) => url,
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(ureq_proxy_from_raw(&raw, &no_proxy)?))
 }
 
 /// The target [`Credential`] for a smart-HTTP request URL.
@@ -741,7 +1488,7 @@ fn build_proxy(config: &ConfigSet) -> Result<Option<ureq::Proxy>> {
 /// its query and `/info/refs` or service suffix), so `credential.<url>.*`
 /// config and `credential.useHttpPath` see the repository path that helpers
 /// such as `git-credential-store` key entries on.
-fn credential_for_url(url: &str, config: &ConfigSet) -> Option<Credential> {
+pub(crate) fn credential_for_url(url: &str, config: &ConfigSet) -> Option<Credential> {
     Credential::from_url(repo_url_from_request_url(url), config)
 }
 
@@ -794,18 +1541,22 @@ impl UreqHttpClient {
         &self,
         url: &str,
         git_protocol: Option<&str>,
-        auth: Option<&str>,
+        auth: RequestAuth<'_>,
     ) -> Result<RawResponse> {
         let cancel = self.operation_cancel_ref();
         let cancel_ref = cancel.as_deref();
+        let proxy = self.request_proxy(url)?;
         let result = retry_interrupted(true, cancel_ref, || {
             let mut req = self.agent.get(url).header("User-Agent", &self.user_agent);
             if let Some(v) = resolve_git_protocol_header(git_protocol, self.git_protocol.as_deref())
             {
                 req = req.header("Git-Protocol", v);
             }
-            if let Some(a) = auth {
+            if let Some(a) = auth.authorization {
                 req = req.header("Authorization", a);
+            }
+            if let Some(a) = auth.proxy_authorization {
+                req = req.header("Proxy-Authorization", a);
             }
             if let Some(cookie) = self.cookie_header_for_url(url) {
                 req = req.header("Cookie", &cookie);
@@ -813,7 +1564,10 @@ impl UreqHttpClient {
             for (name, value) in self.extra_headers_for_url(url) {
                 req = req.header(&name, &value);
             }
-            req.call()
+            let req = self
+                .apply_tls_for_url(req, url)
+                .map_err(map_config_err_to_ureq)?;
+            self.with_request_proxy(req, proxy.clone()).call()
         });
         finish(url, result, &self.effective_timeouts())
     }
@@ -825,8 +1579,9 @@ impl UreqHttpClient {
         content_type: &str,
         accept: &str,
         git_protocol: Option<&str>,
-        auth: Option<&str>,
-    ) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        auth: RequestAuth<'_>,
+        proxy: Option<ureq::Proxy>,
+    ) -> Result<ureq::RequestBuilder<ureq::typestate::WithBody>> {
         let mut req = self
             .agent
             .post(url)
@@ -836,8 +1591,11 @@ impl UreqHttpClient {
         if let Some(v) = resolve_git_protocol_header(git_protocol, self.git_protocol.as_deref()) {
             req = req.header("Git-Protocol", v);
         }
-        if let Some(a) = auth {
+        if let Some(a) = auth.authorization {
             req = req.header("Authorization", a);
+        }
+        if let Some(a) = auth.proxy_authorization {
+            req = req.header("Proxy-Authorization", a);
         }
         if let Some(cookie) = self.cookie_header_for_url(url) {
             req = req.header("Cookie", &cookie);
@@ -845,7 +1603,8 @@ impl UreqHttpClient {
         for (name, value) in self.extra_headers_for_url(url) {
             req = req.header(&name, &value);
         }
-        req
+        let req = self.apply_tls_for_url(req, url)?;
+        Ok(self.with_request_proxy(req, proxy))
     }
 
     fn do_post_open(
@@ -855,13 +1614,15 @@ impl UreqHttpClient {
         accept: &str,
         body: &[u8],
         git_protocol: Option<&str>,
-        auth: Option<&str>,
+        auth: RequestAuth<'_>,
     ) -> Result<(RawResponseHead, LowSpeedReader<Box<dyn Read + Send>>)> {
         let idempotent = content_type == "application/x-git-upload-pack-request";
         let cancel = self.operation_cancel_ref();
         let cancel_ref = cancel.as_deref();
+        let proxy = self.request_proxy(url)?;
         let result = retry_interrupted(idempotent, cancel_ref, || {
-            self.post_request(url, content_type, accept, git_protocol, auth)
+            self.post_request(url, content_type, accept, git_protocol, auth, proxy.clone())
+                .map_err(map_config_err_to_ureq)?
                 .send(body)
         });
         match result {
@@ -877,15 +1638,17 @@ impl UreqHttpClient {
         accept: &str,
         body: &[u8],
         git_protocol: Option<&str>,
-        auth: Option<&str>,
+        auth: RequestAuth<'_>,
     ) -> Result<RawResponse> {
         // A fetch negotiation request only reads from the server, so it is safe to resend; a
         // push (receive-pack) request is not.
         let idempotent = content_type == "application/x-git-upload-pack-request";
         let cancel = self.operation_cancel_ref();
         let cancel_ref = cancel.as_deref();
+        let proxy = self.request_proxy(url)?;
         let result = retry_interrupted(idempotent, cancel_ref, || {
-            self.post_request(url, content_type, accept, git_protocol, auth)
+            self.post_request(url, content_type, accept, git_protocol, auth, proxy.clone())
+                .map_err(map_config_err_to_ureq)?
                 .send(body)
         });
         finish(url, result, &self.effective_timeouts())
@@ -906,9 +1669,9 @@ impl UreqHttpClient {
             accept,
             body,
             git_protocol,
-            initial_auth.header.as_deref(),
+            request_auth_for_initial(&initial_auth),
         )?;
-        if head.status != 401 {
+        if !response_needs_auth_retry(head.status) {
             self.invalidate_auth_on_cross_origin_redirect(url, &head.final_url);
             self.save_response_cookies(&head.set_cookie);
             if head.status >= 400 {
@@ -918,16 +1681,44 @@ impl UreqHttpClient {
             return Ok(reader);
         }
         drain_response_body(reader);
-        self.fail_initial_401_before_helper(url, &initial_auth)?;
+        let Some((challenges, proxy_challenge)) = auth_challenges_from_head(&head) else {
+            return Err(http_status_error(url, head.status));
+        };
+        let spec = AuthRetrySpec {
+            method: "POST",
+            post: Some(PostRetrySpec {
+                content_type,
+                accept,
+                body,
+                git_protocol,
+            }),
+        };
+        if let Some(buf) =
+            self.try_pinned_auth_challenge(url, &spec, &initial_auth, &challenges, proxy_challenge)?
+        {
+            let timeouts = self.effective_timeouts();
+            return Ok(LowSpeedReader::new(
+                Box::new(std::io::Cursor::new(buf)) as Box<dyn Read + Send>,
+                &timeouts,
+            ));
+        }
+        self.fail_initial_401_before_helper(url, &initial_auth, &challenges)?;
         let provider = self
             .credentials
             .as_ref()
             .ok_or_else(|| auth_error(url, AuthFailure::NoCredentialProvider))?;
-        if !offers_basic(&head.www_authenticate) {
+        let auth_headers = if proxy_challenge {
+            &head.proxy_authenticate
+        } else {
+            &head.www_authenticate
+        };
+        if !offers_basic(auth_headers)
+            && !super::auth::offers_scheme(&challenges, super::auth::AuthScheme::Basic)
+        {
             return Err(auth_error(
                 url,
                 AuthFailure::UnsupportedScheme {
-                    schemes: head.www_authenticate.clone(),
+                    schemes: super::auth::challenge_scheme_names(&challenges),
                 },
             ));
         }
@@ -941,9 +1732,20 @@ impl UreqHttpClient {
         let Some(header) = basic_auth_header(&cred) else {
             return Err(auth_error(&auth_url, AuthFailure::UnusableCredentials));
         };
+        let retry_auth = if proxy_challenge {
+            RequestAuth {
+                authorization: None,
+                proxy_authorization: Some(&header),
+            }
+        } else {
+            RequestAuth {
+                authorization: Some(&header),
+                proxy_authorization: None,
+            }
+        };
         let (retry_head, retry_reader) =
-            self.do_post_open(url, content_type, accept, body, git_protocol, Some(&header))?;
-        if retry_head.status == 401 {
+            self.do_post_open(url, content_type, accept, body, git_protocol, retry_auth)?;
+        if response_needs_auth_retry(retry_head.status) {
             let _ = provider.reject(&cred);
             self.clear_auth_header();
             drain_response_body(retry_reader);
@@ -970,11 +1772,15 @@ impl UreqHttpClient {
         &self,
         mut req: ureq::RequestBuilder<B>,
         request: &HttpRequest<'_>,
-        auth: Option<&str>,
-    ) -> ureq::RequestBuilder<B> {
+        auth: RequestAuth<'_>,
+        proxy: Option<ureq::Proxy>,
+    ) -> Result<ureq::RequestBuilder<B>> {
         req = req.header("User-Agent", &self.user_agent);
-        if let Some(a) = auth {
+        if let Some(a) = auth.authorization {
             req = req.header("Authorization", a);
+        }
+        if let Some(a) = auth.proxy_authorization {
+            req = req.header("Proxy-Authorization", a);
         }
         if let Some(cookie) = self.cookie_header_for_url(request.url) {
             req = req.header("Cookie", &cookie);
@@ -988,7 +1794,8 @@ impl UreqHttpClient {
         if request.long_running {
             req = req.config().timeout_global(None).build();
         }
-        req
+        let req = self.apply_tls_for_url(req, request.url)?;
+        Ok(self.with_request_proxy(req, proxy))
     }
 
     fn effective_timeouts(&self) -> HttpTransportTimeouts {
@@ -1009,7 +1816,7 @@ impl UreqHttpClient {
     fn do_send(
         &self,
         request: &HttpRequest<'_>,
-        auth: Option<&str>,
+        auth: RequestAuth<'_>,
     ) -> Result<(RawResponseHead, HttpResponse)> {
         let url = request.url;
         // Only reads may be resent after an interrupted socket call.
@@ -1027,20 +1834,36 @@ impl UreqHttpClient {
         if request.long_running {
             timeouts.global = None;
         }
+        let proxy = self.request_proxy(url)?;
         let result = retry_interrupted(idempotent, cancel_ref, || match request.method {
-            HttpMethod::Get => self.decorate(self.agent.get(url), request, auth).call(),
-            HttpMethod::Head => self.decorate(self.agent.head(url), request, auth).call(),
+            HttpMethod::Get => self
+                .decorate(self.agent.get(url), request, auth, proxy.clone())
+                .map_err(map_config_err_to_ureq)?
+                .call(),
+            HttpMethod::Head => self
+                .decorate(self.agent.head(url), request, auth, proxy.clone())
+                .map_err(map_config_err_to_ureq)?
+                .call(),
             HttpMethod::Post => self
-                .decorate(self.agent.post(url), request, auth)
+                .decorate(self.agent.post(url), request, auth, proxy.clone())
+                .map_err(map_config_err_to_ureq)?
                 .send(request.body),
             HttpMethod::Patch => self
-                .decorate(self.agent.patch(url), request, auth)
+                .decorate(self.agent.patch(url), request, auth, proxy.clone())
+                .map_err(map_config_err_to_ureq)?
                 .send(request.body),
             HttpMethod::Put => self
-                .decorate(self.agent.put(url), request, auth)
+                .decorate(self.agent.put(url), request, auth, proxy.clone())
+                .map_err(map_config_err_to_ureq)?
                 .send(request.body),
             HttpMethod::Delete => self
-                .decorate(self.agent.delete(url).force_send_body(), request, auth)
+                .decorate(
+                    self.agent.delete(url).force_send_body(),
+                    request,
+                    auth,
+                    proxy.clone(),
+                )
+                .map_err(map_config_err_to_ureq)?
                 .send(request.body),
         });
         let resp = result.map_err(|e| map_ureq_transport_error(url, e, &timeouts))?;
@@ -1067,24 +1890,85 @@ impl UreqHttpClient {
     fn send_with_auth_retry(&self, request: &HttpRequest<'_>) -> Result<HttpResponse> {
         let url = request.url;
         let initial_auth = self.auth_header_for_url(url);
-        let (head, response) = self.do_send(request, initial_auth.header.as_deref())?;
-        if head.status != 401 {
+        let (head, response) = self.do_send(request, request_auth_for_initial(&initial_auth))?;
+        if !response_needs_auth_retry(head.status) {
             self.invalidate_auth_on_cross_origin_redirect(url, &head.final_url);
             self.save_response_cookies(&head.set_cookie);
             return Ok(response);
         }
         let mut body = response.body;
         let _ = std::io::copy(&mut body, &mut io::sink());
-        self.fail_initial_401_before_helper(url, &initial_auth)?;
+        let Some((challenges, proxy_challenge)) = auth_challenges_from_head(&head) else {
+            return Err(http_status_error(url, head.status));
+        };
+        let git_proto = request
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Git-Protocol"))
+            .map(|(_, v)| v.as_str());
+        let spec = AuthRetrySpec {
+            method: match request.method {
+                HttpMethod::Get => "GET",
+                HttpMethod::Post => "POST",
+                HttpMethod::Head => "HEAD",
+                HttpMethod::Put => "PUT",
+                HttpMethod::Patch => "PATCH",
+                HttpMethod::Delete => "DELETE",
+            },
+            post: match request.method {
+                HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch => {
+                    let ct = request
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("application/octet-stream");
+                    let accept = request
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("Accept"))
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("*/*");
+                    Some(PostRetrySpec {
+                        content_type: ct,
+                        accept,
+                        body: request.body,
+                        git_protocol: git_proto,
+                    })
+                }
+                _ => None,
+            },
+        };
+        if let Some(buf) =
+            self.try_pinned_auth_challenge(url, &spec, &initial_auth, &challenges, proxy_challenge)?
+        {
+            let timeouts = self.effective_timeouts();
+            return Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Box::new(LowSpeedReader::new(
+                    Box::new(std::io::Cursor::new(buf)) as Box<dyn Read + Send>,
+                    &timeouts,
+                )),
+            });
+        }
+        self.fail_initial_401_before_helper(url, &initial_auth, &challenges)?;
         let provider = self
             .credentials
             .as_ref()
             .ok_or_else(|| auth_error(url, AuthFailure::NoCredentialProvider))?;
-        if !offers_basic(&head.www_authenticate) {
+        let auth_headers = if proxy_challenge {
+            &head.proxy_authenticate
+        } else {
+            &head.www_authenticate
+        };
+        if !offers_basic(auth_headers)
+            && !super::auth::offers_scheme(&challenges, super::auth::AuthScheme::Basic)
+        {
             return Err(auth_error(
                 url,
                 AuthFailure::UnsupportedScheme {
-                    schemes: head.www_authenticate.clone(),
+                    schemes: super::auth::challenge_scheme_names(&challenges),
                 },
             ));
         }
@@ -1097,8 +1981,19 @@ impl UreqHttpClient {
         let Some(header) = basic_auth_header(&cred) else {
             return Err(auth_error(url, AuthFailure::UnusableCredentials));
         };
-        let (retry_head, retry) = self.do_send(request, Some(&header))?;
-        if retry_head.status == 401 {
+        let retry_auth = if proxy_challenge {
+            RequestAuth {
+                authorization: None,
+                proxy_authorization: Some(&header),
+            }
+        } else {
+            RequestAuth {
+                authorization: Some(&header),
+                proxy_authorization: None,
+            }
+        };
+        let (retry_head, retry) = self.do_send(request, retry_auth)?;
+        if response_needs_auth_retry(retry_head.status) {
             let _ = provider.reject(&cred);
             self.clear_auth_header();
             return Err(auth_error(url, AuthFailure::Rejected));
@@ -1113,15 +2008,88 @@ impl UreqHttpClient {
         Ok(retry)
     }
 
+    fn pinned_headers_for_spec(
+        &self,
+        url: &str,
+        spec: &AuthRetrySpec<'_>,
+    ) -> Vec<(String, String)> {
+        let git_protocol = spec.post.as_ref().and_then(|p| p.git_protocol);
+        let mut headers = pinned_extra_headers(self, url, git_protocol);
+        if let Some(post) = &spec.post {
+            headers.push(("Content-Type".to_owned(), post.content_type.to_owned()));
+            headers.push(("Accept".to_owned(), post.accept.to_owned()));
+        }
+        headers
+    }
+
+    fn run_pinned_auth(
+        &self,
+        url: &str,
+        spec: &AuthRetrySpec<'_>,
+        scheme: super::auth::AuthScheme,
+    ) -> Result<Vec<u8>> {
+        let path = url_path_and_query(url)?;
+        let headers = self.pinned_headers_for_spec(url, spec);
+        let body = spec.post.as_ref().map(|p| p.body);
+        let request = super::auth_exchange::PinnedAuthRequest {
+            pool: &self.pinned_pool,
+            settings: &self.auth_settings,
+            timeouts: &self.transport_timeouts,
+            url,
+            method: spec.method,
+            path_query: &path,
+            extra_headers: &headers,
+            body,
+            provider: self.credentials.as_deref(),
+            credential_config: &self.credential_config,
+            scheme,
+        };
+        super::auth_exchange::pinned_request_with_auth(&request)
+    }
+
+    fn try_pinned_auth_challenge(
+        &self,
+        url: &str,
+        spec: &AuthRetrySpec<'_>,
+        initial: &InitialAuth,
+        challenges: &[super::auth::AuthChallenge],
+        proxy_challenge: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let picked = if proxy_challenge {
+            let method = self
+                .auth_settings
+                .proxy_auth_method_for_url(&self.credential_config, url);
+            super::auth::select_proxy_scheme(challenges, method)
+        } else {
+            super::auth::select_server_scheme(challenges)
+        };
+        let Some(scheme) =
+            picked.filter(|s| super::auth_exchange::scheme_needs_pinned_connection(*s))
+        else {
+            return Ok(None);
+        };
+        if scheme == super::auth::AuthScheme::Ntlm
+            || !super::auth_exchange::may_try_empty_negotiate(&self.auth_settings, challenges)
+        {
+            self.fail_initial_401_before_helper(url, initial, challenges)?;
+        }
+        Ok(Some(self.run_pinned_auth(url, spec, scheme)?))
+    }
+
     /// Run `attempt` (a GET or POST closure) with auth-retry on 401, returning
     /// the response body and the final URL after any followed redirects.
-    fn with_auth_retry<F>(&self, url: &str, attempt: F) -> Result<(Vec<u8>, String)>
+    fn with_auth_retry<F>(
+        &self,
+        url: &str,
+        spec: AuthRetrySpec<'_>,
+        attempt: F,
+    ) -> Result<(Vec<u8>, String)>
     where
-        F: Fn(&str, Option<&str>) -> Result<RawResponse>,
+        F: Fn(&str, RequestAuth<'_>) -> Result<RawResponse>,
     {
         let initial_auth = self.auth_header_for_url(url);
-        let first = attempt(url, initial_auth.header.as_deref())?;
-        if first.status != 401 {
+        let first = attempt(url, request_auth_for_initial(&initial_auth))?;
+        if !response_needs_auth_retry(first.status) {
             self.invalidate_auth_on_cross_origin_redirect(url, &first.final_url);
             self.save_response_cookies(&first.set_cookie);
             return finalize_status(
@@ -1132,19 +2100,31 @@ impl UreqHttpClient {
                 first.final_url,
             );
         }
-        // 401: need credentials. Without a provider, surface a typed auth error
-        // (so embedders can detect it and e.g. fall back to a subprocess path)
-        // rather than a generic message — and never block.
-        self.fail_initial_401_before_helper(url, &initial_auth)?;
+        let Some((challenges, proxy_challenge)) = auth_challenges_from_raw(&first) else {
+            return Err(http_status_error(url, first.status));
+        };
+        if let Some(body) =
+            self.try_pinned_auth_challenge(url, &spec, &initial_auth, &challenges, proxy_challenge)?
+        {
+            return finalize_status(url, 200, None, body, url.to_owned());
+        }
+        self.fail_initial_401_before_helper(url, &initial_auth, &challenges)?;
         let provider = self
             .credentials
             .as_ref()
             .ok_or_else(|| auth_error(url, AuthFailure::NoCredentialProvider))?;
-        if !offers_basic(&first.www_authenticate) {
+        let auth_headers = if proxy_challenge {
+            &first.proxy_authenticate
+        } else {
+            &first.www_authenticate
+        };
+        if !offers_basic(auth_headers)
+            && !super::auth::offers_scheme(&challenges, super::auth::AuthScheme::Basic)
+        {
             return Err(auth_error(
                 url,
                 AuthFailure::UnsupportedScheme {
-                    schemes: first.www_authenticate.clone(),
+                    schemes: super::auth::challenge_scheme_names(&challenges),
                 },
             ));
         }
@@ -1161,8 +2141,19 @@ impl UreqHttpClient {
         let Some(header) = basic_auth_header(&cred) else {
             return Err(auth_error(&auth_url, AuthFailure::UnusableCredentials));
         };
-        let retry = attempt(&auth_url, Some(&header))?;
-        if retry.status == 401 {
+        let retry_auth = if proxy_challenge {
+            RequestAuth {
+                authorization: None,
+                proxy_authorization: Some(&header),
+            }
+        } else {
+            RequestAuth {
+                authorization: Some(&header),
+                proxy_authorization: None,
+            }
+        };
+        let retry = attempt(&auth_url, retry_auth)?;
+        if response_needs_auth_retry(retry.status) {
             // Credentials were supplied but rejected: erase them and surface a
             // typed auth error.
             let _ = provider.reject(&cred);
@@ -1198,8 +2189,15 @@ impl HttpClient for UreqHttpClient {
     }
 
     fn get(&self, url: &str, git_protocol: Option<&str>) -> crate::error::Result<Vec<u8>> {
-        self.with_auth_retry(url, |target, auth| self.do_get(target, git_protocol, auth))
-            .map(|(body, _)| body)
+        self.with_auth_retry(
+            url,
+            AuthRetrySpec {
+                method: "GET",
+                post: None,
+            },
+            |target, auth| self.do_get(target, git_protocol, auth),
+        )
+        .map(|(body, _)| body)
     }
 
     fn post(
@@ -1210,9 +2208,19 @@ impl HttpClient for UreqHttpClient {
         body: &[u8],
         git_protocol: Option<&str>,
     ) -> crate::error::Result<Vec<u8>> {
-        self.with_auth_retry(url, |target, auth| {
-            self.do_post(target, content_type, accept, body, git_protocol, auth)
-        })
+        self.with_auth_retry(
+            url,
+            AuthRetrySpec {
+                method: "POST",
+                post: Some(PostRetrySpec {
+                    content_type,
+                    accept,
+                    body,
+                    git_protocol,
+                }),
+            },
+            |target, auth| self.do_post(target, content_type, accept, body, git_protocol, auth),
+        )
         .map(|(body, _)| body)
     }
 
@@ -1242,14 +2250,16 @@ impl HttpClient for UreqHttpClient {
         git_protocol: Option<&str>,
     ) -> crate::error::Result<Box<dyn Read + Send>> {
         let auth = self.auth_header_for_url(url);
+        let proxy = self.request_proxy(url)?;
         let result = self
             .post_request(
                 url,
                 content_type,
                 accept,
                 git_protocol,
-                auth.header.as_deref(),
-            )
+                request_auth_for_initial(&auth),
+                proxy,
+            )?
             .send(ureq::SendBody::from_reader(body));
         let (head, reader) = match result {
             Ok(resp) => open_response_body(resp, &self.effective_timeouts())?,
@@ -1276,8 +2286,15 @@ impl HttpClient for UreqHttpClient {
         url: &str,
         git_protocol: Option<&str>,
     ) -> crate::error::Result<(Vec<u8>, Option<String>)> {
-        self.with_auth_retry(url, |target, auth| self.do_get(target, git_protocol, auth))
-            .map(|(body, final_url)| (body, Some(final_url)))
+        self.with_auth_retry(
+            url,
+            AuthRetrySpec {
+                method: "GET",
+                post: None,
+            },
+            |target, auth| self.do_get(target, git_protocol, auth),
+        )
+        .map(|(body, final_url)| (body, Some(final_url)))
     }
 
     fn git_protocol_header(&self) -> Option<&str> {
@@ -1356,6 +2373,7 @@ fn read_response(
         status: head.status,
         content_type: head.content_type,
         www_authenticate: head.www_authenticate,
+        proxy_authenticate: head.proxy_authenticate,
         set_cookie: head.set_cookie,
         body,
         final_url: head.final_url,
@@ -1367,6 +2385,7 @@ struct RawResponseHead {
     status: u16,
     content_type: Option<String>,
     www_authenticate: Vec<String>,
+    proxy_authenticate: Vec<String>,
     set_cookie: Vec<String>,
     final_url: String,
 }
@@ -1384,6 +2403,7 @@ fn open_response_body(
         .and_then(|value| value.to_str().ok())
         .map(super::http_content_type_media_type);
     let www_authenticate = header_values(resp.headers(), "WWW-Authenticate");
+    let proxy_authenticate = header_values(resp.headers(), "Proxy-Authenticate");
     let set_cookie = header_values(resp.headers(), "Set-Cookie");
     let reader = resp.into_body().into_reader();
     // Side-band demux already reads in 1 MiB chunks; skip an extra BufReader layer
@@ -1393,6 +2413,7 @@ fn open_response_body(
             status,
             content_type,
             www_authenticate,
+            proxy_authenticate,
             set_cookie,
             final_url,
         },
@@ -1406,6 +2427,42 @@ fn drain_response_body(mut reader: LowSpeedReader<Box<dyn Read + Send>>) {
 
 /// Collect all values for a header as owned UTF-8 strings (skipping any that
 /// aren't valid UTF-8).
+fn url_path_and_query(url: &str) -> Result<String> {
+    let parsed = url::Url::parse(url).map_err(|e| {
+        Error::Remote(RemoteError::Unreadable {
+            url: Some(repository_url_for_display(url)),
+            reason: RemoteUnreadableReason::Transport {
+                detail: e.to_string(),
+            },
+        })
+    })?;
+    let mut path = parsed.path().to_owned();
+    if path.is_empty() {
+        path.push('/');
+    }
+    if let Some(q) = parsed.query() {
+        path.push('?');
+        path.push_str(q);
+    }
+    Ok(path)
+}
+
+fn pinned_extra_headers(
+    client: &UreqHttpClient,
+    url: &str,
+    git_protocol: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut headers = vec![("User-Agent".to_owned(), client.user_agent.clone())];
+    if let Some(v) = resolve_git_protocol_header(git_protocol, client.git_protocol.as_deref()) {
+        headers.push(("Git-Protocol".to_owned(), v.to_owned()));
+    }
+    if let Some(cookie) = client.cookie_header_for_url(url) {
+        headers.push(("Cookie".to_owned(), cookie));
+    }
+    headers.extend(client.extra_headers_for_url(url));
+    headers
+}
+
 fn header_values(headers: &ureq::http::HeaderMap, name: &str) -> Vec<String> {
     headers
         .get_all(name)
@@ -1483,6 +2540,13 @@ fn map_http_read_error(url: &str, err: std::io::Error, timeouts: &HttpTransportT
     } else {
         http_transport_error(url, err)
     }
+}
+
+fn map_config_err_to_ureq(err: Error) -> ureq::Error {
+    ureq::Error::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        err.to_string(),
+    ))
 }
 
 fn http_status_error(url: &str, status: u16) -> Error {
@@ -1901,6 +2965,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             };
+            // BSD sockets inherit O_NONBLOCK from the listener; reads below rely on timeouts.
+            stream.set_nonblocking(false).ok();
             count.fetch_add(1, Ordering::Relaxed);
             serve_delayed_http(&mut stream, delay, status, body);
             return;
@@ -2050,17 +3116,105 @@ mod tests {
     }
 
     #[test]
-    fn socks_proxy_is_rejected_clearly() {
-        let mut cfg = ConfigSet::new();
-        cfg.add_command_override("http.proxy", "socks5://localhost:1080")
-            .unwrap();
-        match UreqHttpClient::from_config(&cfg, &Environment::empty()) {
-            Ok(_) => panic!("SOCKS proxy must be rejected, not silently accepted"),
-            Err(e) => {
-                let msg = format!("{e}");
-                assert!(msg.contains("SOCKS"), "expected a clear SOCKS error: {msg}");
-            }
+    fn socks_schemes_set_resolve_target_like_git() {
+        use ureq::ProxyProtocol;
+        for (raw, proto, resolve_locally) in [
+            ("socks4://127.0.0.1:1080", ProxyProtocol::Socks4, true),
+            ("socks4a://127.0.0.1:1080", ProxyProtocol::Socks4A, false),
+            ("socks5://127.0.0.1:1080", ProxyProtocol::Socks5, true),
+            ("socks5h://127.0.0.1:1080", ProxyProtocol::Socks5h, false),
+            ("socks://127.0.0.1:1080", ProxyProtocol::Socks5, true),
+        ] {
+            let proxy = ureq_proxy_from_raw(raw, &[]).expect(raw);
+            assert_eq!(proxy.protocol(), proto, "{raw}");
+            assert_eq!(proxy.resolve_target(), resolve_locally, "{raw}");
         }
+    }
+
+    #[test]
+    fn socks_proxy_with_path_is_rejected() {
+        let err =
+            ureq_proxy_from_raw("socks5h://127.0.0.1:1080/tunnel.sock", &[]).expect_err("path");
+        let msg = format!("{err}");
+        assert!(msg.contains("Unix socket path"), "{msg}");
+    }
+
+    #[test]
+    fn url_scoped_proxy_wins_over_global_config() {
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.proxy", "http://global:1")
+            .unwrap();
+        cfg.add_command_override("http.http://example.com.proxy", "http://scoped:9")
+            .unwrap();
+        let proxy = resolve_proxy_for_url(
+            &cfg,
+            &Environment::empty(),
+            "http://example.com/repo.git/info/refs",
+        )
+        .expect("resolve")
+        .expect("some proxy");
+        assert_eq!(proxy.host(), "scoped");
+        assert_eq!(proxy.port(), 9);
+    }
+
+    #[test]
+    fn empty_http_proxy_disables_env_proxy() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.proxy", "").unwrap();
+        let env = Environment::from_vars(
+            [(
+                OsString::from("http_proxy"),
+                OsString::from("http://127.0.0.1:3128"),
+            )],
+            PathBuf::from("/tmp"),
+        );
+        let resolved =
+            resolve_proxy_for_url(&cfg, &env, "http://example.com/repo.git").expect("resolve");
+        assert!(resolved.is_none());
+    }
+
+    #[test]
+    fn no_proxy_expressions_attach_to_built_proxy() {
+        let proxy =
+            ureq_proxy_from_raw("http://127.0.0.1:3128", &["localhost".to_owned()]).expect("proxy");
+        let bypass: ureq::http::Uri = "http://localhost/repo.git".parse().expect("uri");
+        let proxied: ureq::http::Uri = "http://example.com/repo.git".parse().expect("uri");
+        assert!(proxy.is_no_proxy(&bypass));
+        assert!(!proxy.is_no_proxy(&proxied));
+    }
+
+    #[test]
+    fn env_proxy_uses_scheme_specific_before_all_proxy() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        let cfg = ConfigSet::new();
+        let env = Environment::from_vars(
+            [
+                (
+                    OsString::from("http_proxy"),
+                    OsString::from("http://127.0.0.1:3128"),
+                ),
+                (
+                    OsString::from("ALL_PROXY"),
+                    OsString::from("socks5://127.0.0.1:1080"),
+                ),
+            ],
+            PathBuf::from("/tmp"),
+        );
+        let http = resolve_proxy_for_url(&cfg, &env, "http://x.test/")
+            .expect("resolve")
+            .expect("proxy");
+        assert_eq!(http.protocol(), ureq::ProxyProtocol::Http);
+        assert_eq!(http.port(), 3128);
+
+        let https = resolve_proxy_for_url(&cfg, &env, "https://secure.example/repo.git")
+            .expect("resolve")
+            .expect("proxy");
+        assert_eq!(https.protocol(), ureq::ProxyProtocol::Socks5);
     }
 
     #[test]
@@ -2077,7 +3231,8 @@ mod tests {
     fn empty_proxy_disables_proxying() {
         let mut cfg = ConfigSet::new();
         cfg.add_command_override("http.proxy", "").unwrap();
-        let proxy = build_proxy(&cfg).expect("empty proxy ok");
+        let proxy = resolve_proxy_for_url(&cfg, &Environment::empty(), "http://example.com/")
+            .expect("empty proxy ok");
         assert!(proxy.is_none(), "empty http.proxy must disable proxying");
     }
 
@@ -2183,23 +3338,385 @@ mod tests {
     #[cfg(feature = "http-ureq-native-tls")]
     #[test]
     fn agent_tls_provider_is_native_when_native_tls_feature_enabled() {
-        use ureq::tls::TlsProvider;
+        use ureq::tls::{RootCerts, TlsProvider};
 
         let agent = super::agent_from_timeouts(None, &HttpTransportTimeouts::default());
+        let tls = agent.config().tls_config();
         assert_eq!(
-            agent.config().tls_config().provider(),
+            tls.provider(),
             TlsProvider::NativeTls,
             "http-ureq-native-tls must select ureq NativeTls (Secure Transport on macOS)"
         );
+        assert!(matches!(tls.root_certs(), RootCerts::PlatformVerifier));
     }
 
     #[cfg(all(feature = "http-ureq", not(feature = "http-ureq-native-tls")))]
     #[test]
     fn agent_tls_provider_is_rustls_without_native_tls_feature() {
-        use ureq::tls::TlsProvider;
+        use ureq::tls::{RootCerts, TlsProvider};
 
         let agent = super::agent_from_timeouts(None, &HttpTransportTimeouts::default());
-        assert_eq!(agent.config().tls_config().provider(), TlsProvider::Rustls);
+        let tls = agent.config().tls_config();
+        assert_eq!(tls.provider(), TlsProvider::Rustls);
+        assert!(
+            matches!(tls.root_certs(), RootCerts::PlatformVerifier),
+            "default agent must trust the OS certificate store"
+        );
+    }
+
+    #[test]
+    fn ssl_verify_precedence_global_url_scoped_then_env() {
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslVerify", "true")
+            .expect("global");
+        cfg.add_command_override("http.https://example.com/.sslVerify", "true")
+            .expect("url");
+        let env = Environment::empty();
+        let tls = super::tls_config_for_repo_url(&cfg, &env, "https://example.com/repo.git")
+            .expect("tls");
+        assert!(!tls.disable_verification());
+
+        cfg.add_command_override("http.https://example.com/.sslVerify", "false")
+            .expect("scoped off");
+        let tls = super::tls_config_for_repo_url(&cfg, &env, "https://example.com/repo.git")
+            .expect("tls");
+        assert!(tls.disable_verification());
+
+        let env = Environment::from_vars(
+            [("GIT_SSL_NO_VERIFY", "1")]
+                .into_iter()
+                .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v))),
+            std::env::current_dir().unwrap_or_default(),
+        );
+        cfg.add_command_override("http.sslVerify", "true")
+            .expect("global on");
+        let tls =
+            super::tls_config_for_repo_url(&cfg, &env, "https://other.test/r.git").expect("tls");
+        assert!(
+            tls.disable_verification(),
+            "GIT_SSL_NO_VERIFY must disable verification regardless of value"
+        );
+    }
+
+    #[test]
+    fn ssl_ca_info_env_overrides_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("ca.pem");
+        let openssl = std::process::Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-keyout",
+                ca.to_str().expect("path"),
+                "-out",
+                ca.to_str().expect("path"),
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                "/CN=TestCA",
+            ])
+            .status()
+            .expect("spawn openssl");
+        if !openssl.success() {
+            eprintln!("openssl unavailable, skipping ssl_ca_info_env_overrides_config");
+            return;
+        }
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCAInfo", "/wrong/ca.pem")
+            .expect("cfg");
+        let env = Environment::from_vars(
+            [("GIT_SSL_CAINFO", ca.to_str().expect("utf8 path"))]
+                .into_iter()
+                .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v))),
+            dir.path().to_path_buf(),
+        );
+        let tls =
+            super::tls_config_for_repo_url(&cfg, &env, "https://example.com/r.git").expect("tls");
+        use ureq::tls::RootCerts;
+        assert!(matches!(tls.root_certs(), RootCerts::Specific(_)));
+    }
+
+    #[test]
+    fn ssl_verify_false_disables_verification() {
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslVerify", "false")
+            .expect("off");
+        let tls = super::tls_config_for_repo_url(
+            &cfg,
+            &Environment::empty(),
+            "https://example.com/r.git",
+        )
+        .expect("tls");
+        assert!(tls.disable_verification());
+    }
+
+    fn env_with_empty(var: &str, dir: &std::path::Path) -> Environment {
+        Environment::from_vars(
+            [(var, "")]
+                .into_iter()
+                .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v))),
+            dir.to_path_buf(),
+        )
+    }
+
+    #[test]
+    fn empty_git_ssl_cainfo_unsets_configured_bundle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("ca.pem");
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCAInfo", ca.to_str().expect("utf8"))
+            .expect("cfg");
+        use ureq::tls::RootCerts;
+        let tls = super::tls_config_for_repo_url(
+            &cfg,
+            &env_with_empty("GIT_SSL_CAINFO", dir.path()),
+            "https://example.com/r.git",
+        )
+        .expect("tls");
+        assert!(matches!(tls.root_certs(), RootCerts::PlatformVerifier));
+    }
+
+    #[test]
+    fn empty_git_ssl_capath_unsets_configured_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCAPath", dir.path().to_str().expect("dir"))
+            .expect("capath");
+        use ureq::tls::RootCerts;
+        let tls = super::tls_config_for_repo_url(
+            &cfg,
+            &env_with_empty("GIT_SSL_CAPATH", dir.path()),
+            "https://example.com/r.git",
+        )
+        .expect("tls");
+        assert!(matches!(tls.root_certs(), RootCerts::PlatformVerifier));
+    }
+
+    #[test]
+    fn empty_git_ssl_cert_unsets_configured_client_cert() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pem = dir.path().join("client.pem");
+        std::fs::write(&pem, b"x").expect("write");
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCert", pem.to_str().expect("pem"))
+            .expect("cert");
+        assert!(super::load_client_cert(
+            &cfg,
+            &env_with_empty("GIT_SSL_CERT", dir.path()),
+            "https://example.com/r.git",
+        )
+        .expect("cert")
+        .is_none());
+    }
+
+    #[test]
+    fn empty_git_ssl_key_unsets_configured_client_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pem = dir.path().join("client.pem");
+        std::fs::write(&pem, b"x").expect("write");
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslKey", pem.to_str().expect("pem"))
+            .expect("key");
+        assert!(super::load_client_cert(
+            &cfg,
+            &env_with_empty("GIT_SSL_KEY", dir.path()),
+            "https://example.com/r.git",
+        )
+        .expect("cert")
+        .is_none());
+    }
+
+    #[test]
+    fn client_cert_rejects_key_only_pem_without_certificate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("key.pem");
+        let status = std::process::Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key_path)
+            .arg("2048")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("openssl");
+        if !status.success() {
+            return;
+        }
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCert", key_path.to_str().expect("path"))
+            .expect("cfg");
+        let err = super::load_client_cert(&cfg, &Environment::empty(), "https://example.com/r.git")
+            .expect_err("key-only PEM must not build a client cert");
+        assert!(
+            matches!(err, Error::Remote(RemoteError::Http { .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn client_cert_rejects_mismatched_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cert_path = dir.path().join("cert.pem");
+        let key_path = dir.path().join("wrong-key.pem");
+        let right_key = dir.path().join("right-key.pem");
+        for (out, name) in [(&right_key, "right"), (&key_path, "wrong")] {
+            let ok = std::process::Command::new("openssl")
+                .args(["genrsa", "-out"])
+                .arg(out)
+                .arg("2048")
+                .status()
+                .expect("openssl genrsa");
+            if !ok.success() {
+                return;
+            }
+            let _ = name;
+        }
+        let sign = std::process::Command::new("openssl")
+            .args(["req", "-new", "-key"])
+            .arg(&right_key)
+            .args(["-x509", "-days", "1", "-subj", "/CN=test", "-out"])
+            .arg(&cert_path)
+            .status()
+            .expect("openssl req");
+        if !sign.success() {
+            return;
+        }
+        let cert_bytes = std::fs::read(&cert_path).expect("cert");
+        let wrong_key_bytes = std::fs::read(&key_path).expect("wrong key");
+        use ureq::tls::{Certificate, PrivateKey};
+        let cert = Certificate::from_pem(&cert_bytes).expect("parse cert");
+        let wrong = PrivateKey::from_pem(&wrong_key_bytes).expect("parse wrong key");
+        let cert_mod = super::rsa_modulus_from_cert_spki(cert.der());
+        let key_mod = super::rsa_modulus_from_private_key(wrong.der());
+        assert!(
+            cert_mod.is_some() && key_mod.is_some() && cert_mod != key_mod,
+            "test fixture must produce distinct moduli: cert={cert_mod:?} key={key_mod:?}"
+        );
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCert", cert_path.to_str().expect("cert"))
+            .expect("cert");
+        cfg.add_command_override("http.sslKey", key_path.to_str().expect("key"))
+            .expect("key");
+        let err = super::load_client_cert(&cfg, &Environment::empty(), "https://example.com/r.git")
+            .expect_err("mismatched key");
+        assert!(
+            matches!(err, Error::Remote(RemoteError::Http { .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn client_cert_rejects_mismatched_ecdsa_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cert_path = dir.path().join("cert.pem");
+        let wrong_key_path = dir.path().join("wrong.key");
+        let sign_key_path = dir.path().join("sign.key");
+        for (out, args) in [
+            (
+                &sign_key_path,
+                [
+                    "ecparam",
+                    "-name",
+                    "prime256v1",
+                    "-genkey",
+                    "-noout",
+                    "-out",
+                ],
+            ),
+            (
+                &wrong_key_path,
+                [
+                    "ecparam",
+                    "-name",
+                    "prime256v1",
+                    "-genkey",
+                    "-noout",
+                    "-out",
+                ],
+            ),
+        ] {
+            let mut cmd = std::process::Command::new("openssl");
+            cmd.args(args).arg(out);
+            if !cmd.status().expect("openssl ecparam").success() {
+                return;
+            }
+        }
+        let sign = std::process::Command::new("openssl")
+            .args(["req", "-new", "-x509", "-key"])
+            .arg(&sign_key_path)
+            .args(["-subj", "/CN=test", "-days", "1", "-out"])
+            .arg(&cert_path)
+            .status()
+            .expect("openssl req");
+        if !sign.success() {
+            return;
+        }
+        let cert_bytes = std::fs::read(&cert_path).expect("cert");
+        let wrong_key_bytes = std::fs::read(&wrong_key_path).expect("wrong key");
+        use ureq::tls::{Certificate, PrivateKey};
+        let cert = Certificate::from_pem(&cert_bytes).expect("parse cert");
+        let wrong = PrivateKey::from_pem(&wrong_key_bytes).expect("parse wrong key");
+        let cert_point = super::ec_public_point_from_cert_spki(cert.der());
+        let key_point = super::ec_public_point_from_private_key(wrong.der());
+        assert!(
+            cert_point.is_some() && key_point.is_some() && cert_point != key_point,
+            "fixture must be prime256v1 with distinct public points: cert={cert_point:?} key={key_point:?}"
+        );
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCert", cert_path.to_str().expect("cert"))
+            .expect("cert");
+        cfg.add_command_override("http.sslKey", wrong_key_path.to_str().expect("key"))
+            .expect("key");
+        let err = super::load_client_cert(&cfg, &Environment::empty(), "https://example.com/r.git")
+            .expect_err("mismatched ecdsa key");
+        assert!(
+            matches!(err, Error::Remote(RemoteError::Http { .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn client_cert_accepts_matching_ecdsa_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("client.key");
+        let cert_path = dir.path().join("cert.pem");
+        let ok = std::process::Command::new("openssl")
+            .args([
+                "ecparam",
+                "-name",
+                "prime256v1",
+                "-genkey",
+                "-noout",
+                "-out",
+            ])
+            .arg(&key_path)
+            .status()
+            .expect("openssl ecparam");
+        if !ok.success() {
+            return;
+        }
+        let sign = std::process::Command::new("openssl")
+            .args(["req", "-new", "-x509", "-key"])
+            .arg(&key_path)
+            .args(["-subj", "/CN=test", "-days", "1", "-out"])
+            .arg(&cert_path)
+            .status()
+            .expect("openssl req");
+        if !sign.success() {
+            return;
+        }
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("http.sslCert", cert_path.to_str().expect("cert"))
+            .expect("cert");
+        cfg.add_command_override("http.sslKey", key_path.to_str().expect("key"))
+            .expect("key");
+        assert!(
+            super::load_client_cert(&cfg, &Environment::empty(), "https://example.com/r.git")
+                .expect("matching ecdsa pair")
+                .is_some()
+        );
     }
 
     #[test]

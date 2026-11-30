@@ -24,7 +24,9 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::error::{Error, Result};
-use crate::objects::{parse_commit, parse_tag, ObjectId, ObjectKind, OidHashSet, TreeRefIter};
+use crate::objects::{
+    parse_commit, parse_tag, FileMode, ObjectId, ObjectKind, OidHashSet, TreeRefIter,
+};
 use crate::odb::store::PrunableObjectStore;
 use crate::odb::{Odb, PruneTarget};
 use crate::refs::store::{Expected, RawRef, RefUpdate, RefUpdateFlags};
@@ -32,6 +34,8 @@ use crate::refs::{self, Ref};
 
 /// Result of a loose-object prune.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PruneStats {
     /// Number of loose objects deleted.
     pub pruned: usize,
@@ -113,21 +117,27 @@ pub fn prune_loose_unreachable_with_dry_run(
         &LazyReachable::new(odb, reachable_roots, &shallow),
         keep_newer_than,
         dry_run,
+        crate::progress::CancelToken::never_ref(),
     )
 }
 
 /// [`prune_loose_unreachable_with_dry_run`] sharing `reachable` with the other steps of a
 /// maintenance run, so one run walks the object graph at most once.
+///
+/// `cancel` is polled before the reachability walk and between batches of deletions.
 pub(crate) fn prune_loose_unreachable_with(
     odb: &Odb,
     reachable: &LazyReachable<'_>,
     keep_newer_than: Option<SystemTime>,
     dry_run: bool,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<PruneStats> {
     match odb.prune_target()? {
-        PruneTarget::Files => prune_files_unreachable(odb, reachable, keep_newer_than, dry_run),
+        PruneTarget::Files => {
+            prune_files_unreachable(odb, reachable, keep_newer_than, dry_run, cancel)
+        }
         PruneTarget::Store(store) => {
-            prune_store_unreachable(odb, store, reachable, keep_newer_than, dry_run)
+            prune_store_unreachable(odb, store, reachable, keep_newer_than, dry_run, cancel)
         }
     }
 }
@@ -145,6 +155,7 @@ fn prune_store_unreachable(
     reachable: &LazyReachable<'_>,
     keep_newer_than: Option<SystemTime>,
     dry_run: bool,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<PruneStats> {
     let mut stats = PruneStats::default();
     let mut listed = Vec::new();
@@ -171,7 +182,9 @@ fn prune_store_unreachable(
         return Ok(stats);
     }
 
+    cancel.poll_result()?;
     let reachable = reachable.get()?;
+    cancel.poll_result()?;
     let (kept, unreachable): (Vec<_>, Vec<_>) = candidates
         .into_iter()
         .partition(|oid| reachable.contains(oid));
@@ -180,14 +193,20 @@ fn prune_store_unreachable(
         stats.pruned += unreachable.len();
         return Ok(stats);
     }
+    let mut removed = Ok(());
     for batch in unreachable.chunks(PRUNE_REMOVE_BATCH) {
+        if let Err(err) = cancel.poll_result() {
+            removed = Err(err);
+            break;
+        }
         stats.pruned += store.remove(batch)?;
     }
+    // Flush what was removed even when cancelled, so the store is consistent.
     store.flush()?;
     if !unreachable.is_empty() {
         odb.forget_session_reads();
     }
-    Ok(stats)
+    removed.map(|()| stats)
 }
 
 /// Prune unreachable loose object files of a files-backed primary.
@@ -196,6 +215,7 @@ fn prune_files_unreachable(
     reachable: &LazyReachable<'_>,
     keep_newer_than: Option<SystemTime>,
     dry_run: bool,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<PruneStats> {
     let mut stats = PruneStats::default();
 
@@ -221,8 +241,12 @@ fn prune_files_unreachable(
         return Ok(stats);
     }
 
+    cancel.poll_result()?;
     let reachable = reachable.get()?;
-    for (oid, path) in candidates {
+    for (n, (oid, path)) in candidates.into_iter().enumerate() {
+        if n % crate::progress::CANCEL_POLL_STRIDE == 0 {
+            cancel.poll_result()?;
+        }
         if reachable.contains(&oid) {
             stats.kept += 1;
             continue;
@@ -337,10 +361,6 @@ impl<'a> LazyReachable<'a> {
     }
 }
 
-/// File type bits of a tree entry mode, and the value that marks a directory.
-pub(crate) const S_IFMT: u32 = 0o170000;
-pub(crate) const S_IFDIR: u32 = 0o040000;
-
 /// Compute the full object closure reachable from `roots` (commits → parents and
 /// tree, trees → entries, tags → target). Mirrors the reachability walk used by
 /// the transfer pack builder, but specialized for prune (no exclusion set).
@@ -377,7 +397,7 @@ fn reachable_closure(
         }
         let obj = odb
             .try_read_once(&oid)?
-            .ok_or_else(|| Error::Object(ObjectError::NotFound { name: oid.to_hex() }))?;
+            .ok_or_else(|| Error::Object(ObjectError::NotFound { oid }))?;
         match obj.kind {
             ObjectKind::Commit => {
                 let commit = parse_commit(&obj.data)?;
@@ -396,7 +416,7 @@ fn reachable_closure(
                 for entry in TreeRefIter::with_oid_len(&obj.data, oid_len) {
                     let entry = entry?;
                     // Skip submodule (gitlink) entries.
-                    if entry.mode == 0o160000 {
+                    if entry.mode == FileMode::GITLINK {
                         continue;
                     }
                     if !seen.insert(entry.oid) {
@@ -407,7 +427,7 @@ fn reachable_closure(
                     }
                     // Classify by file type bits, as Git does, so non-canonical directory
                     // modes from old trees still count as trees.
-                    if entry.mode & S_IFMT == S_IFDIR {
+                    if entry.mode.is_tree() {
                         queue.push_back(entry.oid);
                     } else {
                         blobs.push(entry.oid);
@@ -441,7 +461,7 @@ fn require_objects_exist(odb: &Odb, oids: &[ObjectId], promised: &HashSet<Object
         }
         let packed = indexes.iter().any(|idx| idx.find_position(oid).is_some());
         if !packed && !odb.contains(oid)? {
-            return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+            return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
         }
     }
     Ok(())
@@ -496,6 +516,7 @@ pub fn remote_default_branch_local(remote_git_dir: &Path) -> Result<Option<Strin
 
 /// A single ref change in an [`update_refs`] batch transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RefTransactionItem {
     /// Full ref name (e.g. `refs/heads/main`).
     pub name: String,
@@ -511,6 +532,46 @@ pub struct RefTransactionItem {
     /// `None` — callers that need create-only semantics check existence
     /// themselves; matching jj's transaction model where `None` means "any".
     pub expected_old: Option<ObjectId>,
+}
+
+impl RefTransactionItem {
+    /// Creates a [`RefTransactionItem`] from its required fields.
+    ///
+    /// The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: full ref name (for example `refs/heads/main`).
+    /// - `new_oid`: new value to write, or `None` to delete the ref.
+    #[must_use]
+    pub fn new(name: impl Into<String>, new_oid: Option<ObjectId>) -> Self {
+        Self {
+            name: name.into(),
+            new_oid,
+            expected_old: None,
+        }
+    }
+
+    /// Sets [`name`](Self::name).
+    #[must_use]
+    pub fn with_name(mut self, name: String) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets [`new_oid`](Self::new_oid).
+    #[must_use]
+    pub const fn with_new_oid(mut self, new_oid: Option<ObjectId>) -> Self {
+        self.new_oid = new_oid;
+        self
+    }
+
+    /// Sets [`expected_old`](Self::expected_old).
+    #[must_use]
+    pub const fn with_expected_old(mut self, expected_old: Option<ObjectId>) -> Self {
+        self.expected_old = expected_old;
+        self
+    }
 }
 
 /// Apply a batch of ref create/update/delete operations transactionally with

@@ -21,12 +21,13 @@ use crate::diff::{detect_renames, diff_trees, diff_trees_for_pathspecs, DiffStat
 use crate::error::{Error, Result};
 use crate::ident::committer_unix_seconds_for_ordering;
 use crate::ignore::{parse_sparse_patterns_from_blob, ParsedSparsePatterns};
-use crate::index::{CacheTreeNode, Index, MODE_GITLINK, MODE_TREE};
+use crate::index::{CacheTreeNode, Index};
 use crate::log_walk::WalkedCommits;
 use crate::merge_base::{
     commits_reachable_excluding_ancestors_of_with_graph, RangeWalkHide,
     ReachableWalkCommitterCutoffs,
 };
+use crate::objects::FileMode;
 
 /// Excluded commits for a rev walk: either an explicit set (promisor, first-parent frontier)
 /// or a painted range hide predicate.
@@ -64,10 +65,12 @@ use crate::odb::store::ObjectStore;
 use crate::pack_bitmap::BitmapIndex;
 use crate::patch_ids::{compute_patch_id, compute_patch_id_for_paths};
 use crate::pathspec::{pathspec_has_attr_magic, PathspecMatcher};
-use crate::progress::{poll_watch, CancelToken};
+use crate::progress::{
+    poll_watch, CancelToken, HistoryWalkStride, HistoryWalkStrideState, ProgressPhase, ProgressSink,
+};
 
-fn cancel_watch_for_walk(cancel: &Option<CancelToken>) -> Option<Arc<AtomicBool>> {
-    cancel.as_ref().map(CancelToken::watch_arc)
+fn cancel_watch_for_walk(cancel: &CancelToken) -> Arc<AtomicBool> {
+    cancel.watch_arc()
 }
 use crate::reflog::{read_reflog_on_store, reflog_refs_on_store};
 use crate::refs;
@@ -95,6 +98,7 @@ impl Default for RevListWalkContext {
 
 /// Behavior when reachable objects are missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MissingAction {
     /// Fail traversal when a referenced object is missing.
     Error,
@@ -146,6 +150,7 @@ pub enum FilterObjectKind {
 
 /// Object filter specification for `--filter=`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectFilter {
     /// `blob:none` — omit all blobs.
     BlobNone,
@@ -498,6 +503,7 @@ fn url_decode(s: &str) -> String {
 
 /// Ordering mode for commit output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OrderingMode {
     /// Ungated committer-date priority queue (default `rev-list` / `log` when no ordering flags).
     ///
@@ -522,6 +528,7 @@ pub enum OrderingMode {
 /// the smaller [`crate::revwalk::RevWalkListOptions`], which also handles several tokens,
 /// ref selections (`--all`, `--branches`), and path limits, and is translated into these options.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RevListOptions {
     /// Include all refs (`--all`) as positive tips.
     pub all_refs: bool,
@@ -667,9 +674,6 @@ pub struct RevListOptions {
     /// Follow renames when history is limited to a single literal file path (Git `log --follow`).
     /// Requires exactly one plain file pathspec in [`Self::paths`].
     pub follow: bool,
-    /// When set, filtered object walks stop with [`Error::Cancelled`] once cancelled.
-    #[doc(hidden)]
-    pub cancel: Option<crate::progress::CancelToken>,
 }
 
 impl RevListOptions {
@@ -690,6 +694,452 @@ impl RevListOptions {
         {
             self.use_commit_graph_bloom = true;
         }
+    }
+
+    /// Sets [`all_refs`](Self::all_refs).
+    #[must_use]
+    pub const fn with_all_refs(mut self, all_refs: bool) -> Self {
+        self.all_refs = all_refs;
+        self
+    }
+
+    /// Sets [`first_parent`](Self::first_parent).
+    #[must_use]
+    pub const fn with_first_parent(mut self, first_parent: bool) -> Self {
+        self.first_parent = first_parent;
+        self
+    }
+
+    /// Sets [`ancestry_path`](Self::ancestry_path).
+    #[must_use]
+    pub const fn with_ancestry_path(mut self, ancestry_path: bool) -> Self {
+        self.ancestry_path = ancestry_path;
+        self
+    }
+
+    /// Sets [`ancestry_path_bottoms`](Self::ancestry_path_bottoms).
+    #[must_use]
+    pub fn with_ancestry_path_bottoms(mut self, ancestry_path_bottoms: Vec<ObjectId>) -> Self {
+        self.ancestry_path_bottoms = ancestry_path_bottoms;
+        self
+    }
+
+    /// Sets [`simplify_by_decoration`](Self::simplify_by_decoration).
+    #[must_use]
+    pub const fn with_simplify_by_decoration(mut self, simplify_by_decoration: bool) -> Self {
+        self.simplify_by_decoration = simplify_by_decoration;
+        self
+    }
+
+    /// Sets [`simplify_by_decoration_oids`](Self::simplify_by_decoration_oids).
+    #[must_use]
+    pub fn with_simplify_by_decoration_oids(
+        mut self,
+        simplify_by_decoration_oids: HashSet<ObjectId>,
+    ) -> Self {
+        self.simplify_by_decoration_oids = simplify_by_decoration_oids;
+        self
+    }
+
+    /// Sets [`quiet`](Self::quiet).
+    #[must_use]
+    pub const fn with_quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
+
+    /// Sets [`count`](Self::count).
+    #[must_use]
+    pub const fn with_count(mut self, count: bool) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// Sets [`skip`](Self::skip).
+    #[must_use]
+    pub const fn with_skip(mut self, skip: usize) -> Self {
+        self.skip = skip;
+        self
+    }
+
+    /// Sets [`max_count`](Self::max_count).
+    #[must_use]
+    pub const fn with_max_count(mut self, max_count: Option<usize>) -> Self {
+        self.max_count = max_count;
+        self
+    }
+
+    /// Sets [`ordering`](Self::ordering).
+    #[must_use]
+    pub fn with_ordering(mut self, ordering: OrderingMode) -> Self {
+        self.ordering = ordering;
+        self
+    }
+
+    /// Sets [`reverse`](Self::reverse).
+    #[must_use]
+    pub const fn with_reverse(mut self, reverse: bool) -> Self {
+        self.reverse = reverse;
+        self
+    }
+
+    /// Sets [`maximal_only`](Self::maximal_only).
+    #[must_use]
+    pub const fn with_maximal_only(mut self, maximal_only: bool) -> Self {
+        self.maximal_only = maximal_only;
+        self
+    }
+
+    /// Sets [`objects`](Self::objects).
+    #[must_use]
+    pub const fn with_objects(mut self, objects: bool) -> Self {
+        self.objects = objects;
+        self
+    }
+
+    /// Sets [`no_object_names`](Self::no_object_names).
+    #[must_use]
+    pub const fn with_no_object_names(mut self, no_object_names: bool) -> Self {
+        self.no_object_names = no_object_names;
+        self
+    }
+
+    /// Sets [`boundary`](Self::boundary).
+    #[must_use]
+    pub const fn with_boundary(mut self, boundary: bool) -> Self {
+        self.boundary = boundary;
+        self
+    }
+
+    /// Sets [`left_right`](Self::left_right).
+    #[must_use]
+    pub const fn with_left_right(mut self, left_right: bool) -> Self {
+        self.left_right = left_right;
+        self
+    }
+
+    /// Sets [`left_right_explicit`](Self::left_right_explicit).
+    #[must_use]
+    pub const fn with_left_right_explicit(mut self, left_right_explicit: bool) -> Self {
+        self.left_right_explicit = left_right_explicit;
+        self
+    }
+
+    /// Sets [`left_only`](Self::left_only).
+    #[must_use]
+    pub const fn with_left_only(mut self, left_only: bool) -> Self {
+        self.left_only = left_only;
+        self
+    }
+
+    /// Sets [`right_only`](Self::right_only).
+    #[must_use]
+    pub const fn with_right_only(mut self, right_only: bool) -> Self {
+        self.right_only = right_only;
+        self
+    }
+
+    /// Sets [`cherry_mark`](Self::cherry_mark).
+    #[must_use]
+    pub const fn with_cherry_mark(mut self, cherry_mark: bool) -> Self {
+        self.cherry_mark = cherry_mark;
+        self
+    }
+
+    /// Sets [`cherry_pick`](Self::cherry_pick).
+    #[must_use]
+    pub const fn with_cherry_pick(mut self, cherry_pick: bool) -> Self {
+        self.cherry_pick = cherry_pick;
+        self
+    }
+
+    /// Sets [`min_parents`](Self::min_parents).
+    #[must_use]
+    pub const fn with_min_parents(mut self, min_parents: Option<usize>) -> Self {
+        self.min_parents = min_parents;
+        self
+    }
+
+    /// Sets [`max_parents`](Self::max_parents).
+    #[must_use]
+    pub const fn with_max_parents(mut self, max_parents: Option<usize>) -> Self {
+        self.max_parents = max_parents;
+        self
+    }
+
+    /// Sets [`symmetric_left`](Self::symmetric_left).
+    #[must_use]
+    pub const fn with_symmetric_left(mut self, symmetric_left: Option<ObjectId>) -> Self {
+        self.symmetric_left = symmetric_left;
+        self
+    }
+
+    /// Sets [`symmetric_right`](Self::symmetric_right).
+    #[must_use]
+    pub const fn with_symmetric_right(mut self, symmetric_right: Option<ObjectId>) -> Self {
+        self.symmetric_right = symmetric_right;
+        self
+    }
+
+    /// Sets [`paths`](Self::paths).
+    #[must_use]
+    pub fn with_paths(mut self, paths: Vec<String>) -> Self {
+        self.paths = paths;
+        self
+    }
+
+    /// Sets [`full_history`](Self::full_history).
+    #[must_use]
+    pub const fn with_full_history(mut self, full_history: bool) -> Self {
+        self.full_history = full_history;
+        self
+    }
+
+    /// Sets [`parent_rewrite`](Self::parent_rewrite).
+    #[must_use]
+    pub const fn with_parent_rewrite(mut self, parent_rewrite: bool) -> Self {
+        self.parent_rewrite = parent_rewrite;
+        self
+    }
+
+    /// Sets [`sparse`](Self::sparse).
+    #[must_use]
+    pub const fn with_sparse(mut self, sparse: bool) -> Self {
+        self.sparse = sparse;
+        self
+    }
+
+    /// Sets [`simplify_merges`](Self::simplify_merges).
+    #[must_use]
+    pub const fn with_simplify_merges(mut self, simplify_merges: bool) -> Self {
+        self.simplify_merges = simplify_merges;
+        self
+    }
+
+    /// Sets [`preserve_simplify_merges_graph_merges`](Self::preserve_simplify_merges_graph_merges).
+    #[must_use]
+    pub const fn with_preserve_simplify_merges_graph_merges(
+        mut self,
+        preserve_simplify_merges_graph_merges: bool,
+    ) -> Self {
+        self.preserve_simplify_merges_graph_merges = preserve_simplify_merges_graph_merges;
+        self
+    }
+
+    /// Sets [`show_pulls`](Self::show_pulls).
+    #[must_use]
+    pub const fn with_show_pulls(mut self, show_pulls: bool) -> Self {
+        self.show_pulls = show_pulls;
+        self
+    }
+
+    /// Sets [`exclude_first_parent_only`](Self::exclude_first_parent_only).
+    #[must_use]
+    pub const fn with_exclude_first_parent_only(mut self, exclude_first_parent_only: bool) -> Self {
+        self.exclude_first_parent_only = exclude_first_parent_only;
+        self
+    }
+
+    /// Sets [`filter`](Self::filter).
+    #[must_use]
+    pub fn with_filter(mut self, filter: Option<ObjectFilter>) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Sets [`filter_raw_specs`](Self::filter_raw_specs).
+    #[must_use]
+    pub fn with_filter_raw_specs(mut self, filter_raw_specs: Vec<String>) -> Self {
+        self.filter_raw_specs = filter_raw_specs;
+        self
+    }
+
+    /// Sets [`filter_provided_objects`](Self::filter_provided_objects).
+    #[must_use]
+    pub const fn with_filter_provided_objects(mut self, filter_provided_objects: bool) -> Self {
+        self.filter_provided_objects = filter_provided_objects;
+        self
+    }
+
+    /// Sets [`filter_print_omitted`](Self::filter_print_omitted).
+    #[must_use]
+    pub const fn with_filter_print_omitted(mut self, filter_print_omitted: bool) -> Self {
+        self.filter_print_omitted = filter_print_omitted;
+        self
+    }
+
+    /// Sets [`in_commit_order`](Self::in_commit_order).
+    #[must_use]
+    pub const fn with_in_commit_order(mut self, in_commit_order: bool) -> Self {
+        self.in_commit_order = in_commit_order;
+        self
+    }
+
+    /// Sets [`no_kept_objects`](Self::no_kept_objects).
+    #[must_use]
+    pub const fn with_no_kept_objects(mut self, no_kept_objects: bool) -> Self {
+        self.no_kept_objects = no_kept_objects;
+        self
+    }
+
+    /// Sets [`missing_action`](Self::missing_action).
+    #[must_use]
+    pub fn with_missing_action(mut self, missing_action: MissingAction) -> Self {
+        self.missing_action = missing_action;
+        self
+    }
+
+    /// Sets [`exclude_promisor_objects`](Self::exclude_promisor_objects).
+    #[must_use]
+    pub const fn with_exclude_promisor_objects(mut self, exclude_promisor_objects: bool) -> Self {
+        self.exclude_promisor_objects = exclude_promisor_objects;
+        self
+    }
+
+    /// Sets [`ignore_missing`](Self::ignore_missing).
+    #[must_use]
+    pub const fn with_ignore_missing(mut self, ignore_missing: bool) -> Self {
+        self.ignore_missing = ignore_missing;
+        self
+    }
+
+    /// Sets [`use_bitmap_index`](Self::use_bitmap_index).
+    #[must_use]
+    pub const fn with_use_bitmap_index(mut self, use_bitmap_index: bool) -> Self {
+        self.use_bitmap_index = use_bitmap_index;
+        self
+    }
+
+    /// Sets [`unpacked_only`](Self::unpacked_only).
+    #[must_use]
+    pub const fn with_unpacked_only(mut self, unpacked_only: bool) -> Self {
+        self.unpacked_only = unpacked_only;
+        self
+    }
+
+    /// Sets [`bitmap_oid_only_objects`](Self::bitmap_oid_only_objects).
+    #[must_use]
+    pub const fn with_bitmap_oid_only_objects(mut self, bitmap_oid_only_objects: bool) -> Self {
+        self.bitmap_oid_only_objects = bitmap_oid_only_objects;
+        self
+    }
+
+    /// Sets [`path_graph_reorder`](Self::path_graph_reorder).
+    #[must_use]
+    pub const fn with_path_graph_reorder(mut self, path_graph_reorder: bool) -> Self {
+        self.path_graph_reorder = path_graph_reorder;
+        self
+    }
+
+    /// Sets [`until_cutoff`](Self::until_cutoff).
+    #[must_use]
+    pub const fn with_until_cutoff(mut self, until_cutoff: Option<i64>) -> Self {
+        self.until_cutoff = until_cutoff;
+        self
+    }
+
+    /// Sets [`since_cutoff`](Self::since_cutoff).
+    #[must_use]
+    pub const fn with_since_cutoff(mut self, since_cutoff: Option<i64>) -> Self {
+        self.since_cutoff = since_cutoff;
+        self
+    }
+
+    /// Sets [`include_reflog_entries`](Self::include_reflog_entries).
+    #[must_use]
+    pub const fn with_include_reflog_entries(mut self, include_reflog_entries: bool) -> Self {
+        self.include_reflog_entries = include_reflog_entries;
+        self
+    }
+
+    /// Sets [`include_indexed_objects`](Self::include_indexed_objects).
+    #[must_use]
+    pub const fn with_include_indexed_objects(mut self, include_indexed_objects: bool) -> Self {
+        self.include_indexed_objects = include_indexed_objects;
+        self
+    }
+
+    /// Sets [`exclude_indexed_objects`](Self::exclude_indexed_objects).
+    #[must_use]
+    pub const fn with_exclude_indexed_objects(mut self, exclude_indexed_objects: bool) -> Self {
+        self.exclude_indexed_objects = exclude_indexed_objects;
+        self
+    }
+
+    /// Sets [`use_commit_graph`](Self::use_commit_graph).
+    #[must_use]
+    pub const fn with_use_commit_graph(mut self, use_commit_graph: bool) -> Self {
+        self.use_commit_graph = use_commit_graph;
+        self
+    }
+
+    /// Sets [`use_commit_graph_bloom`](Self::use_commit_graph_bloom).
+    #[must_use]
+    pub const fn with_use_commit_graph_bloom(mut self, use_commit_graph_bloom: bool) -> Self {
+        self.use_commit_graph_bloom = use_commit_graph_bloom;
+        self
+    }
+
+    /// Sets [`commit_graph_read_changed_paths`](Self::commit_graph_read_changed_paths).
+    #[must_use]
+    pub const fn with_commit_graph_read_changed_paths(
+        mut self,
+        commit_graph_read_changed_paths: bool,
+    ) -> Self {
+        self.commit_graph_read_changed_paths = commit_graph_read_changed_paths;
+        self
+    }
+
+    /// Sets [`commit_graph_changed_paths_version`](Self::commit_graph_changed_paths_version).
+    #[must_use]
+    pub const fn with_commit_graph_changed_paths_version(
+        mut self,
+        commit_graph_changed_paths_version: i32,
+    ) -> Self {
+        self.commit_graph_changed_paths_version = commit_graph_changed_paths_version;
+        self
+    }
+
+    /// Sets [`bloom_stats`](Self::bloom_stats).
+    #[must_use]
+    pub fn with_bloom_stats(mut self, bloom_stats: Option<BloomWalkStatsHandle>) -> Self {
+        self.bloom_stats = bloom_stats;
+        self
+    }
+
+    /// Sets [`paths_resolved_from_argv`](Self::paths_resolved_from_argv).
+    #[must_use]
+    pub const fn with_paths_resolved_from_argv(mut self, paths_resolved_from_argv: bool) -> Self {
+        self.paths_resolved_from_argv = paths_resolved_from_argv;
+        self
+    }
+
+    /// Sets [`commit_filter`](Self::commit_filter).
+    #[must_use]
+    pub fn with_commit_filter(mut self, commit_filter: Option<Arc<CommitFilter>>) -> Self {
+        self.commit_filter = commit_filter;
+        self
+    }
+
+    /// Sets [`pickaxe`](Self::pickaxe).
+    #[must_use]
+    pub fn with_pickaxe(mut self, pickaxe: Option<Arc<crate::diff::Pickaxe>>) -> Self {
+        self.pickaxe = pickaxe;
+        self
+    }
+
+    /// Sets [`retain_commit_data`](Self::retain_commit_data).
+    #[must_use]
+    pub const fn with_retain_commit_data(mut self, retain_commit_data: bool) -> Self {
+        self.retain_commit_data = retain_commit_data;
+        self
+    }
+
+    /// Sets [`follow`](Self::follow).
+    #[must_use]
+    pub const fn with_follow(mut self, follow: bool) -> Self {
+        self.follow = follow;
+        self
     }
 }
 
@@ -758,13 +1208,13 @@ impl Default for RevListOptions {
             pickaxe: None,
             retain_commit_data: false,
             follow: false,
-            cancel: None,
         }
     }
 }
 
 /// Parents and subjects collected during a bounded `--graph` rev-list walk.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct LogGraphLinkage {
     /// Display parent lists keyed by commit id.
     pub parents: HashMap<ObjectId, Vec<ObjectId>>,
@@ -774,6 +1224,7 @@ pub struct LogGraphLinkage {
 
 /// Final commit selection result.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RevListResult {
     /// Selected commits in final output order, after skip/max/reverse.
     pub commits: Vec<ObjectId>,
@@ -830,6 +1281,36 @@ pub struct RevListResult {
     pub commit_data: WalkedCommits,
 }
 
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for RevListResult {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let mut out = serializer.serialize_struct("RevListResult", 11)?;
+        out.serialize_field("commits", &self.commits)?;
+        out.serialize_field("objects", &self.objects)?;
+        out.serialize_field("omitted_objects", &self.omitted_objects)?;
+        out.serialize_field("missing_objects", &self.missing_objects)?;
+        out.serialize_field("boundary_commits", &self.boundary_commits)?;
+        out.serialize_field("left_right_map", &self.left_right_map)?;
+        out.serialize_field("cherry_equivalent", &self.cherry_equivalent)?;
+        out.serialize_field("cherry_matches", &self.cherry_matches)?;
+        out.serialize_field("reachable_commit_count", &self.reachable_commit_count)?;
+        out.serialize_field(
+            "reachable_non_commit_object_count",
+            &self.reachable_non_commit_object_count,
+        )?;
+        out.serialize_field(
+            "tip_annotated_tag_by_commit",
+            &self.tip_annotated_tag_by_commit,
+        )?;
+        out.end()
+    }
+}
+
 impl RevListResult {
     /// Commit count for `--count` (fast path or [`Self::commits`] length).
     #[must_use]
@@ -871,6 +1352,8 @@ impl RevListResult {
 /// commits on one side share the patch-id, the group stays many-to-many: no commit is
 /// paired with a particular counterpart.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct CherryMatch {
     /// The shared stable patch-id (path-limited when the walk has paths).
     pub patch_id: ObjectId,
@@ -1080,7 +1563,7 @@ fn retain_maximal_commits(
 ///
 /// # Errors
 ///
-/// Returns [`crate::error::ObjectError::NotFound`] / [`crate::error::RefError::Invalid`] for bad revision
+/// Returns [`crate::error::RevisionError::NotFound`] / [`crate::error::RefError::Invalid`] for bad revision
 /// specs, [`RevListError::UnexpandedSymmetricRange`] for a raw `A...B` spec, and
 /// [`crate::error::ObjectError::Corrupt`] for non-commit or malformed commit data.
 pub(crate) fn rev_list(
@@ -1088,6 +1571,8 @@ pub(crate) fn rev_list(
     positive_specs: &[String],
     negative_specs: &[String],
     options: &RevListOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<RevListResult> {
     rev_list_with_context(
         repo,
@@ -1095,6 +1580,8 @@ pub(crate) fn rev_list(
         negative_specs,
         options,
         RevListWalkContext::default(),
+        progress,
+        cancel,
     )
 }
 
@@ -1104,8 +1591,12 @@ pub(crate) fn rev_list_with_context(
     negative_specs: &[String],
     options: &RevListOptions,
     context: RevListWalkContext,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<RevListResult> {
     crate::trace::trace_span!("grit.revwalk.setup");
+    let mut walk_stride = HistoryWalkStrideState::default();
+    let cancel_watch = cancel_watch_for_walk(cancel);
     if let Some(spec) = positive_specs
         .iter()
         .chain(negative_specs)
@@ -1261,17 +1752,30 @@ pub(crate) fn rev_list_with_context(
         options,
         &repo_config,
         context,
+        progress,
+        cancel,
     )? {
+        if walk_stride.started {
+            progress.finish();
+        }
+        return Ok(result);
+    }
+
+    if let Some(result) = try_bounded_parent_filter_limit_list(
+        repo, &include, &exclude, options, context, progress, cancel,
+    )? {
+        if walk_stride.started {
+            progress.finish();
+        }
         return Ok(result);
     }
 
     if let Some(result) =
-        try_bounded_parent_filter_limit_list(repo, &include, &exclude, options, context)?
+        try_bounded_limit_list(repo, &include, &exclude, options, context, progress, cancel)?
     {
-        return Ok(result);
-    }
-
-    if let Some(result) = try_bounded_limit_list(repo, &include, &exclude, options, context)? {
+        if walk_stride.started {
+            progress.finish();
+        }
         return Ok(result);
     }
 
@@ -1620,6 +2124,9 @@ pub(crate) fn rev_list_with_context(
                     &traversable,
                     &included,
                     false,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
                 )?
             } else if dense_path_limited && !include.is_empty() {
                 date_order_walk_through_dropped(
@@ -1628,9 +2135,21 @@ pub(crate) fn rev_list_with_context(
                     &dense_traversable,
                     &included,
                     false,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
                 )?
             } else {
-                date_order_walk_through_dropped(&mut graph, &include, &included, &included, false)?
+                date_order_walk_through_dropped(
+                    &mut graph,
+                    &include,
+                    &included,
+                    &included,
+                    false,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
+                )?
             }
         }
         OrderingMode::DateOrderWalk | OrderingMode::AuthorDateWalk => {
@@ -1648,6 +2167,9 @@ pub(crate) fn rev_list_with_context(
                     &traversable,
                     &included,
                     author_dates,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
                 )?
             } else if dense_path_limited && !include.is_empty() {
                 // Path-limiting may have dropped the user tips from `included`; traverse the full
@@ -1659,9 +2181,20 @@ pub(crate) fn rev_list_with_context(
                     &dense_traversable,
                     &included,
                     author_dates,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
                 )?
             } else {
-                date_order_walk(&mut graph, &included, &include, author_dates)?
+                date_order_walk(
+                    &mut graph,
+                    &included,
+                    &include,
+                    author_dates,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
+                )?
             }
         }
         OrderingMode::Topo => graph_order_topo_sort(&mut graph, &included, &discovery_order)?,
@@ -1740,8 +2273,15 @@ pub(crate) fn rev_list_with_context(
             let mut dense_opts = options.clone();
             dense_opts.sparse = false;
             dense_opts.path_graph_reorder = false;
-            let dense_result =
-                rev_list_with_context(repo, positive_specs, negative_specs, &dense_opts, context)?;
+            let dense_result = rev_list_with_context(
+                repo,
+                positive_specs,
+                negative_specs,
+                &dense_opts,
+                context,
+                progress,
+                cancel,
+            )?;
             let dense_ordered = reorder_path_limited_graph_commits(
                 repo,
                 &dense_result.commits,
@@ -2004,6 +2544,8 @@ pub(crate) fn rev_list_with_context(
     let (objects, omitted_objects, missing_objects, per_commit_object_counts, object_segments) =
         if options.objects {
             repo.odb().with_pack_read_context(|| {
+                let cancel = Some(cancel_watch.clone());
+                let mut object_walk_tree_state = TreeWalkState::new(cancel.clone());
                 let excluded_object_ids = excluded_object_root_ids(
                     repo,
                     &negative_object_roots,
@@ -2012,7 +2554,8 @@ pub(crate) fn rev_list_with_context(
                     skip_trees,
                     omit_object_paths,
                     collect_tree_omits,
-                    cancel_watch_for_walk(&options.cancel),
+                    cancel.clone(),
+                    &mut object_walk_tree_state,
                 )?;
                 let filter_provided = options.filter_provided_objects;
                 let (mut objs, mut omit, mut miss, mut counts, mut segments) =
@@ -2031,7 +2574,8 @@ pub(crate) fn rev_list_with_context(
                             omit_object_paths,
                             packed_set.as_ref(),
                             collect_tree_omits,
-                            cancel_watch_for_walk(&options.cancel),
+                            cancel.clone(),
+                            &mut object_walk_tree_state,
                         )?;
                         (o, om, mi, c, Vec::<Vec<(ObjectId, String)>>::new())
                     } else {
@@ -2049,7 +2593,8 @@ pub(crate) fn rev_list_with_context(
                             omit_object_paths,
                             packed_set.as_ref(),
                             collect_tree_omits,
-                            cancel_watch_for_walk(&options.cancel),
+                            cancel,
+                            &mut object_walk_tree_state,
                         )?;
                         (o, om, mi, Vec::new(), segments)
                     };
@@ -2158,6 +2703,9 @@ pub(crate) fn rev_list_with_context(
         None
     };
 
+    if walk_stride.started {
+        progress.finish();
+    }
     Ok(RevListResult {
         commits: ordered,
         objects,
@@ -2289,7 +2837,7 @@ fn indexed_object_roots(repo: &Repository) -> Result<Vec<RootObject>> {
     let idx = Index::load(&index_path)?;
     let mut roots = Vec::new();
     for e in &idx.entries {
-        if e.stage() != 0 || e.mode == MODE_GITLINK || e.mode == MODE_TREE {
+        if e.stage() != 0 || e.mode == FileMode::GITLINK || e.mode == FileMode::TREE {
             continue;
         }
         let path_str = String::from_utf8_lossy(&e.path).into_owned();
@@ -2498,7 +3046,9 @@ fn resolve_specs_with_options(
         let oid = match resolve_revision_for_range_end(repo, spec) {
             Ok(oid) => oid,
             Err(
-                Error::Object(ObjectError::NotFound { .. }) | Error::Ref(RefError::Invalid { .. }),
+                Error::Object(ObjectError::NotFound { .. })
+                | Error::Revision(crate::error::RevisionError::NotFound { .. })
+                | Error::Ref(RefError::Invalid { .. }),
             ) if ignore_missing => continue,
             Err(err) => return Err(err),
         };
@@ -2630,6 +3180,7 @@ fn resolve_specs_for_objects_with_options(
                     Ok(oid) => oid,
                     Err(
                         Error::Object(ObjectError::NotFound { .. })
+                        | Error::Revision(crate::error::RevisionError::NotFound { .. })
                         | Error::Ref(RefError::Invalid { .. }),
                     ) if ignore_missing => {
                         continue;
@@ -2640,6 +3191,7 @@ fn resolve_specs_for_objects_with_options(
                     Ok(oid) => oid,
                     Err(
                         Error::Object(ObjectError::NotFound { .. })
+                        | Error::Revision(crate::error::RevisionError::NotFound { .. })
                         | Error::Ref(RefError::Invalid { .. }),
                     ) if ignore_missing => {
                         continue;
@@ -2669,7 +3221,9 @@ fn resolve_specs_for_objects_with_options(
         let oid = match resolve_revision_for_range_end(repo, spec) {
             Ok(oid) => oid,
             Err(
-                Error::Object(ObjectError::NotFound { .. }) | Error::Ref(RefError::Invalid { .. }),
+                Error::Object(ObjectError::NotFound { .. })
+                | Error::Revision(crate::error::RevisionError::NotFound { .. })
+                | Error::Ref(RefError::Invalid { .. }),
             ) if ignore_missing => continue,
             Err(err) => return Err(err),
         };
@@ -2866,12 +3420,16 @@ fn walk_closure_ordered_with_missing(
 /// (e.g. merges) without emitting them, and emits only commits in `emit`. Unlike [`date_order_walk`]
 /// this imposes no topological gating, so a tip that is also an ancestor (and has a later date than
 /// its descendants) is emitted in date order — matching `git rev-list --all --no-merges` (t6009).
+#[expect(clippy::too_many_arguments)]
 fn date_order_walk_through_dropped(
     graph: &mut CommitGraph<'_>,
     tips: &[ObjectId],
     traversable: &HashSet<ObjectId>,
     emit: &HashSet<ObjectId>,
     author_dates: bool,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+    walk_stride: &mut HistoryWalkStrideState,
 ) -> Result<Vec<ObjectId>> {
     let mut heap = BinaryHeap::new();
     let mut queued: HashSet<ObjectId> = HashSet::new();
@@ -2892,6 +3450,7 @@ fn date_order_walk_through_dropped(
     let mut emitted = HashSet::new();
     let mut out = Vec::with_capacity(emit.len());
     while let Some(item) = heap.pop() {
+        HistoryWalkStride::poll(progress, cancel, ProgressPhase::WalkingHistory, walk_stride)?;
         if emit.contains(&item.oid) && emitted.insert(item.oid) {
             out.push(item.oid);
         }
@@ -2925,6 +3484,9 @@ pub(crate) fn date_order_walk(
     selected: &HashSet<ObjectId>,
     tip_order: &[ObjectId],
     author_dates: bool,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+    walk_stride: &mut HistoryWalkStrideState,
 ) -> Result<Vec<ObjectId>> {
     let mut unfinished_children: HashMap<ObjectId, usize> =
         selected.iter().map(|&oid| (oid, 0usize)).collect();
@@ -2980,6 +3542,7 @@ pub(crate) fn date_order_walk(
     let mut emitted = HashSet::new();
     let mut out = Vec::with_capacity(selected.len());
     while let Some(item) = heap.pop() {
+        HistoryWalkStride::poll(progress, cancel, ProgressPhase::WalkingHistory, walk_stride)?;
         if !emitted.insert(item.oid) {
             continue;
         }
@@ -3285,13 +3848,13 @@ fn commit_path_treesame_to_relevant_parents(
     }
     let mut tree_buf = Vec::new();
     let commit = load_commit(repo, oid)?;
-    let commit_map: HashMap<String, (ObjectId, u32)> =
+    let commit_map: HashMap<String, (ObjectId, FileMode)> =
         flatten_tree_with_mode(repo, commit.tree, "", &mut tree_buf)?
             .into_iter()
             .collect();
     for parent_oid in relevant {
         let parent = load_commit(repo, parent_oid)?;
-        let parent_map: HashMap<String, (ObjectId, u32)> =
+        let parent_map: HashMap<String, (ObjectId, FileMode)> =
             flatten_tree_with_mode(repo, parent.tree, "", &mut tree_buf)?
                 .into_iter()
                 .collect();
@@ -3612,7 +4175,7 @@ fn path_merge_survives_simplify(
     if commit.parents.len() <= 1 {
         return Ok(false);
     }
-    let commit_map: HashMap<String, (ObjectId, u32)> =
+    let commit_map: HashMap<String, (ObjectId, FileMode)> =
         flatten_tree_with_mode(repo, commit.tree, "", &mut tree_buf)?
             .into_iter()
             .collect();
@@ -3622,7 +4185,7 @@ fn path_merge_survives_simplify(
     let mut differing_parent_oids = Vec::new();
     for (nth, parent_oid) in commit.parents.iter().enumerate() {
         let parent = load_commit(repo, *parent_oid)?;
-        let parent_map: HashMap<String, (ObjectId, u32)> =
+        let parent_map: HashMap<String, (ObjectId, FileMode)> =
             flatten_tree_with_mode(repo, parent.tree, "", &mut tree_buf)?
                 .into_iter()
                 .collect();
@@ -3692,13 +4255,13 @@ fn path_treesame_parents(
 
     let mut tree_buf = Vec::new();
     let commit = load_commit(repo, oid)?;
-    let commit_map: HashMap<String, (ObjectId, u32)> =
+    let commit_map: HashMap<String, (ObjectId, FileMode)> =
         flatten_tree_with_mode(repo, commit.tree, "", &mut tree_buf)?
             .into_iter()
             .collect();
     for parent_oid in parents {
         let parent = load_commit(repo, *parent_oid)?;
-        let parent_map: HashMap<String, (ObjectId, u32)> =
+        let parent_map: HashMap<String, (ObjectId, FileMode)> =
             flatten_tree_with_mode(repo, parent.tree, "", &mut tree_buf)?
                 .into_iter()
                 .collect();
@@ -4316,7 +4879,7 @@ const COMPONENT_CACHE_MAX_ENTRIES: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CachedTreeChild {
-    Found { oid: ObjectId, mode: u32 },
+    Found { oid: ObjectId, mode: FileMode },
     Missing,
 }
 
@@ -4601,7 +5164,7 @@ fn literal_path_leaf_at_tree(
     tree: ObjectId,
     literal_path: &str,
     cache: &mut DenseWalkCache,
-) -> Result<Option<(ObjectId, u32)>> {
+) -> Result<Option<(ObjectId, FileMode)>> {
     let path_trimmed = literal_path.trim_end_matches('/');
     let parts: Vec<&str> = path_trimmed.split('/').filter(|p| !p.is_empty()).collect();
     if parts.is_empty() {
@@ -5203,7 +5766,7 @@ impl<'a> RevPathspecCheck<'a> {
         self.specs
     }
 
-    fn path_matches(&self, path: &str, mode: u32) -> bool {
+    fn path_matches(&self, path: &str, mode: FileMode) -> bool {
         if let Some(m) = &self.attr {
             m.matches_entry(path, mode)
         } else {
@@ -5211,7 +5774,7 @@ impl<'a> RevPathspecCheck<'a> {
         }
     }
 
-    fn entry_is_relevant(&self, path: &str, is_tree: bool, mode: u32) -> bool {
+    fn entry_is_relevant(&self, path: &str, is_tree: bool, mode: FileMode) -> bool {
         if !is_tree && self.path_matches(path, mode) {
             return true;
         }
@@ -5220,8 +5783,8 @@ impl<'a> RevPathspecCheck<'a> {
 }
 
 fn path_differs_for_specs(
-    current: &HashMap<String, (ObjectId, u32)>,
-    parent: &HashMap<String, (ObjectId, u32)>,
+    current: &HashMap<String, (ObjectId, FileMode)>,
+    parent: &HashMap<String, (ObjectId, FileMode)>,
     paths: &RevPathspecCheck<'_>,
 ) -> bool {
     let mut union = std::collections::BTreeSet::new();
@@ -5233,7 +5796,7 @@ fn path_differs_for_specs(
             .get(&path)
             .or_else(|| parent.get(&path))
             .map(|(_, m)| *m)
-            .unwrap_or(0o100644);
+            .unwrap_or(FileMode::REGULAR);
         if !paths.path_matches(&path, mode) {
             continue;
         }
@@ -5244,8 +5807,8 @@ fn path_differs_for_specs(
     false
 }
 
-fn is_tree_mode(mode: u32) -> bool {
-    mode == 0o040000
+fn is_tree_mode(mode: FileMode) -> bool {
+    mode == FileMode::TREE
 }
 
 fn read_parsed_tree(repo: &Repository, tree_oid: ObjectId) -> Result<Vec<TreeEntry>> {
@@ -5563,7 +6126,7 @@ fn trees_differ_at_literal_path(
                 tree_oids_at_literal_prefix_pair(repo, old_o, new_o, dir, cache)?;
             let leaf_entry = |tree: Option<ObjectId>,
                               cache: &mut DenseWalkCache|
-             -> Result<Option<(ObjectId, u32)>> {
+             -> Result<Option<(ObjectId, FileMode)>> {
                 let Some(oid) = tree else {
                     return Ok(None);
                 };
@@ -6047,6 +6610,7 @@ fn try_rev_list_accelerated(
     };
 
     let skip_trees = skip_tree_descent_for_object_type_filter(options.filter.as_ref());
+    let mut object_walk_tree_state = TreeWalkState::new(None);
     let excluded_object_ids = excluded_object_root_ids(
         repo,
         negative_object_roots,
@@ -6056,6 +6620,7 @@ fn try_rev_list_accelerated(
         true,
         false,
         None,
+        &mut object_walk_tree_state,
     )?;
 
     let (commit_count, non_commit_count) = if excluded_object_ids.is_empty() {
@@ -6185,6 +6750,7 @@ where
     };
 
     let skip_trees = skip_tree_descent_for_object_type_filter(options.filter.as_ref());
+    let mut object_walk_tree_state = TreeWalkState::new(None);
     let excluded_object_ids = excluded_object_root_ids(
         repo,
         &[],
@@ -6194,6 +6760,7 @@ where
         true,
         false,
         None,
+        &mut object_walk_tree_state,
     )?;
 
     for oid in reachable.iter_by_kind(ObjectKind::Commit) {
@@ -6270,6 +6837,7 @@ pub(crate) fn try_bitmap_reachable_commit_set_for_specs(
     }
 
     let skip_trees = skip_tree_descent_for_object_type_filter(options.filter.as_ref());
+    let mut object_walk_tree_state = TreeWalkState::new(None);
     let excluded_object_ids = excluded_object_root_ids(
         repo,
         &[],
@@ -6279,6 +6847,7 @@ pub(crate) fn try_bitmap_reachable_commit_set_for_specs(
         true,
         false,
         None,
+        &mut object_walk_tree_state,
     )?;
     if !excluded_object_ids.is_empty() {
         return Ok(None);
@@ -6421,12 +6990,16 @@ fn retain_commit_payload_standalone(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn streaming_date_walk<'r>(
     graph: &mut CommitGraph<'r>,
     include: &[ObjectId],
     excluded: &RangeWalkHide,
     author_dates: bool,
     since_cutoff: Option<i64>,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+    walk_stride: &mut HistoryWalkStrideState,
     mut visit: impl FnMut(&mut CommitGraph<'r>, ObjectId) -> Result<WalkControl>,
 ) -> Result<()> {
     let mut heap = BinaryHeap::new();
@@ -6444,6 +7017,7 @@ fn streaming_date_walk<'r>(
         next_seq += 1;
     }
     while let Some(CommitDateKey { oid, date, .. }) = heap.pop() {
+        HistoryWalkStride::poll(progress, cancel, ProgressPhase::WalkingHistory, walk_stride)?;
         if visit(graph, oid)? == WalkControl::Stop {
             break;
         }
@@ -6490,6 +7064,7 @@ pub(crate) struct CommitStreamParams {
 
 /// How much of each commit object a walk reads and hands back to its caller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommitExtent {
     /// The whole commit object payload.
     #[default]
@@ -6525,6 +7100,7 @@ pub(crate) struct CommitStream<'repo> {
     seen: usize,
     emitted: usize,
     errored: Option<Error>,
+    cancel: CancelToken,
     _pack: crate::pack_store::PackReadContextGuard,
 }
 
@@ -6564,6 +7140,13 @@ impl Iterator for CommitStream<'_> {
             return Some(Err(err));
         }
         loop {
+            if self
+                .emitted
+                .is_multiple_of(crate::progress::CANCEL_POLL_STRIDE)
+                && self.cancel.poll().is_err()
+            {
+                return Some(Err(Error::Cancelled));
+            }
             let CommitDateKey { oid, date, .. } = self.heap.pop()?;
             if self
                 .until
@@ -6621,7 +7204,11 @@ pub(crate) fn open_commit_stream<'repo>(
     include: &[ObjectId],
     exclude: &[ObjectId],
     params: &CommitStreamParams,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<CommitStream<'repo>> {
+    let _ = progress;
+    let cancel = cancel.clone();
     if include.is_empty() {
         return Ok(CommitStream {
             graph: CommitGraph::with_commit_graph(repo, params.first_parent, true),
@@ -6637,6 +7224,7 @@ pub(crate) fn open_commit_stream<'repo>(
             seen: 0,
             emitted: 0,
             errored: None,
+            cancel,
             _pack: repo.odb().pack_read_context_guard(),
         });
     }
@@ -6661,6 +7249,7 @@ pub(crate) fn open_commit_stream<'repo>(
         seen: 0,
         emitted: 0,
         errored: None,
+        cancel,
         _pack: pack,
     };
     for &tip in include {
@@ -6685,6 +7274,7 @@ fn can_use_bounded_commit_filter_list(options: &RevListOptions) -> bool {
         && plain_commit_walk(&stripped, false)
 }
 
+#[expect(clippy::too_many_arguments)]
 fn try_bounded_commit_filter_limit_list(
     repo: &Repository,
     include: &[ObjectId],
@@ -6692,7 +7282,10 @@ fn try_bounded_commit_filter_limit_list(
     options: &RevListOptions,
     repo_config: &ConfigSet,
     context: RevListWalkContext,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<Option<RevListResult>> {
+    let mut walk_stride = HistoryWalkStrideState::default();
     let filter = options.commit_filter.as_ref().filter(|f| f.is_active());
     let pickaxe = options.pickaxe.as_ref();
     let pickaxe_renames = PickaxeRenames::from_config(repo_config);
@@ -6757,6 +7350,9 @@ fn try_bounded_commit_filter_limit_list(
                     &excluded,
                     author_dates,
                     since_frontier,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
                     |graph, oid| {
                         let mut consider = true;
                         if since.is_some() || until.is_some() {
@@ -6869,7 +7465,10 @@ fn try_bounded_parent_filter_limit_list(
     exclude: &[ObjectId],
     options: &RevListOptions,
     context: RevListWalkContext,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<Option<RevListResult>> {
+    let mut walk_stride = HistoryWalkStrideState::default();
     if include.is_empty() || !can_use_bounded_parent_filter_limit_list(options) {
         return Ok(None);
     }
@@ -6899,26 +7498,36 @@ fn try_bounded_parent_filter_limit_list(
         let walk_extent = context.retained_commit_extent;
         graph.keep_unreleased_commit_bytes(walk_extent);
         let mut matched_seen = 0usize;
-        streaming_date_walk(&mut graph, include, &excluded, false, None, |graph, oid| {
-            let parent_count = graph.parent_count_for_filter(oid)?;
-            if parent_count >= min_p && parent_count <= max_p {
-                matched_seen += 1;
-                if matched_seen > options.skip && max_count.is_none_or(|m| ordered.len() < m) {
-                    ordered.push(oid);
-                    if options.retain_commit_data {
-                        let payload =
-                            retain_commit_payload_for_list(repo, graph, oid, walk_extent)?;
-                        commit_data.insert(oid, &payload);
+        streaming_date_walk(
+            &mut graph,
+            include,
+            &excluded,
+            false,
+            None,
+            progress,
+            cancel,
+            &mut walk_stride,
+            |graph, oid| {
+                let parent_count = graph.parent_count_for_filter(oid)?;
+                if parent_count >= min_p && parent_count <= max_p {
+                    matched_seen += 1;
+                    if matched_seen > options.skip && max_count.is_none_or(|m| ordered.len() < m) {
+                        ordered.push(oid);
+                        if options.retain_commit_data {
+                            let payload =
+                                retain_commit_payload_for_list(repo, graph, oid, walk_extent)?;
+                            commit_data.insert(oid, &payload);
+                        }
                     }
                 }
-            }
-            graph.release_commit_bytes(oid);
-            Ok(if max_count.is_some_and(|m| ordered.len() >= m) {
-                WalkControl::Stop
-            } else {
-                WalkControl::Continue
-            })
-        })?;
+                graph.release_commit_bytes(oid);
+                Ok(if max_count.is_some_and(|m| ordered.len() >= m) {
+                    WalkControl::Stop
+                } else {
+                    WalkControl::Continue
+                })
+            },
+        )?;
         Ok(())
     })?;
 
@@ -7165,6 +7774,8 @@ fn try_bounded_limit_list(
     exclude: &[ObjectId],
     options: &RevListOptions,
     context: RevListWalkContext,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<Option<RevListResult>> {
     // Excluded tips bound the walk on their own: painting the hide side stops at the merge-base
     // frontier, so even an unlimited `A..B` only visits the range instead of both closures.
@@ -7189,10 +7800,14 @@ fn try_bounded_limit_list(
         )?));
     }
     if can_stream_default_order(exclude, options) {
-        return streaming_default_order_list(repo, include, options, context).map(Some);
+        return streaming_default_order_list(repo, include, options, context, progress, cancel)
+            .map(Some);
     }
     if can_stream_since_cutoff_order(exclude, options) {
-        return streaming_since_cutoff_bounded_list(repo, include, options, context).map(Some);
+        return streaming_since_cutoff_bounded_list(
+            repo, include, options, context, progress, cancel,
+        )
+        .map(Some);
     }
     let need = options
         .skip
@@ -7260,7 +7875,10 @@ fn streaming_default_order_list(
     include: &[ObjectId],
     options: &RevListOptions,
     context: RevListWalkContext,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<RevListResult> {
+    let mut walk_stride = HistoryWalkStrideState::default();
     let max_count = options.max_count.unwrap_or(usize::MAX);
     let mut ordered = Vec::with_capacity(max_count.min(4096));
     let mut commit_data = WalkedCommits::default();
@@ -7278,6 +7896,9 @@ fn streaming_default_order_list(
                 &RangeWalkHide::empty(),
                 false,
                 None,
+                progress,
+                cancel,
+                &mut walk_stride,
                 |g, oid| {
                     seen += 1;
                     if seen > options.skip {
@@ -7313,7 +7934,10 @@ fn streaming_since_cutoff_bounded_list(
     include: &[ObjectId],
     options: &RevListOptions,
     context: RevListWalkContext,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<RevListResult> {
+    let mut walk_stride = HistoryWalkStrideState::default();
     let max_count = options.max_count;
     let mut ordered = Vec::with_capacity(max_count.unwrap_or(64).min(4096));
     let (match_count, commit_data) =
@@ -7336,6 +7960,9 @@ fn streaming_since_cutoff_bounded_list(
                     &RangeWalkHide::empty(),
                     false,
                     since,
+                    progress,
+                    cancel,
+                    &mut walk_stride,
                     |g, oid| {
                         let ts = g.committer_time(oid);
                         let in_window =
@@ -8645,7 +9272,14 @@ pub(crate) fn upload_pack_shallow_rev_list_state(
         ..Default::default()
     };
 
-    let res = rev_list(repo, &positive, &negative, &options)?;
+    let res = rev_list(
+        repo,
+        &positive,
+        &negative,
+        &options,
+        &mut crate::progress::NullProgress,
+        crate::progress::CancelToken::never_ref(),
+    )?;
     let included: HashSet<ObjectId> = res.commits.iter().copied().collect();
     let border_commits = border_commits_for_included(repo, &included);
     let border_set: HashSet<ObjectId> = border_commits.iter().copied().collect();
@@ -8718,56 +9352,6 @@ fn commit_parent_trees(
     Ok(out)
 }
 
-fn tree_oid_at_path(
-    repo: &Repository,
-    tree_state: &mut TreeWalkState,
-    root_tree: ObjectId,
-    path_prefix: &str,
-) -> Result<Option<ObjectId>> {
-    if path_prefix.is_empty() {
-        return Ok(Some(root_tree));
-    }
-    let mut current = root_tree;
-    for component in path_prefix.split('/').filter(|part| !part.is_empty()) {
-        let blob = tree_state.tree_blob(repo, current)?;
-        let oid_len = tree_state.oid_len(repo);
-        let mut found = None;
-        for entry in TreeRefIter::with_oid_len(blob.as_slice(), oid_len) {
-            let entry = entry?;
-            if entry.mode == MODE_TREE && String::from_utf8_lossy(entry.name) == component {
-                found = Some(entry.oid);
-                break;
-            }
-        }
-        let Some(next) = found else {
-            return Ok(None);
-        };
-        current = next;
-    }
-    Ok(Some(current))
-}
-
-fn subtree_unchanged_in_all_parents(
-    repo: &Repository,
-    tree_state: &mut TreeWalkState,
-    parent_roots: &[ObjectId],
-    path_prefix: &str,
-    tree_oid: ObjectId,
-) -> Result<bool> {
-    if parent_roots.is_empty() {
-        return Ok(false);
-    }
-    for &root in parent_roots {
-        let Some(parent_tree) = tree_oid_at_path(repo, tree_state, root, path_prefix)? else {
-            return Ok(false);
-        };
-        if parent_tree != tree_oid {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// The directory at one path in every parent commit's tree, indexed by entry name.
 ///
 /// Lets the object walk ask, for every entry of a tree, whether all parents hold the same
@@ -8779,19 +9363,26 @@ struct ParentDirEntries {
 }
 
 impl ParentDirEntries {
-    fn load(
+    fn load_dir_trees(
         repo: &Repository,
         tree_state: &mut TreeWalkState,
-        parent_roots: &[ObjectId],
-        path_prefix: &str,
+        parent_dir_trees: &[Option<ObjectId>],
     ) -> Result<Self> {
-        let mut dirs = Vec::with_capacity(parent_roots.len());
-        for &root in parent_roots {
-            let Some(dir_tree) = tree_oid_at_path(repo, tree_state, root, path_prefix)? else {
+        let mut dirs = Vec::with_capacity(parent_dir_trees.len());
+        for dir_tree in parent_dir_trees {
+            let Some(dir_tree) = dir_tree else {
                 dirs.push(None);
                 continue;
             };
-            let blob = tree_state.tree_blob(repo, dir_tree)?;
+            let Ok(kind) = repo.odb().read_info(dir_tree).map(|i| i.kind) else {
+                dirs.push(None);
+                continue;
+            };
+            if kind != ObjectKind::Tree {
+                dirs.push(None);
+                continue;
+            }
+            let blob = tree_state.tree_blob(repo, *dir_tree)?;
             let oid_len = tree_state.oid_len(repo);
             let mut entries = HashMap::new();
             for entry in TreeRefIter::with_oid_len(blob.as_slice(), oid_len) {
@@ -8803,6 +9394,13 @@ impl ParentDirEntries {
             dirs.push(Some(entries));
         }
         Ok(Self { dirs })
+    }
+
+    fn child_parent_dir_trees(&self, name: &str) -> Vec<Option<ObjectId>> {
+        self.dirs
+            .iter()
+            .map(|dir| dir.as_ref().and_then(|entries| entries.get(name).copied()))
+            .collect()
     }
 
     /// Whether every parent's directory holds `oid` under `name` (false with no parents).
@@ -8829,6 +9427,21 @@ struct TreeWalkState {
     sparse_match_cache: HashMap<String, bool>,
     /// Subtrees fully enumerated for sparse at `(tree_oid, prefix)` on this walk.
     sparse_complete_trees: HashSet<(ObjectId, String)>,
+    /// Trees whose descendant closure was fully listed (unfiltered / non-depth-sensitive walks).
+    fully_enumerated_trees: HashSet<ObjectId>,
+}
+
+fn object_walk_uses_global_tree_dedup(
+    filter: Option<&ObjectFilter>,
+    sparse_patterns: Option<&ParsedSparsePatterns>,
+) -> bool {
+    if sparse_patterns.is_some() {
+        return false;
+    }
+    match filter {
+        None => true,
+        Some(f) => !f.is_depth_sensitive(),
+    }
 }
 
 impl TreeWalkState {
@@ -8917,13 +9530,13 @@ fn excluded_object_root_ids(
     skip_trees_for_type_filter: bool,
     omit_object_paths: bool,
     collect_tree_omits: bool,
-    cancel_watch: Option<Arc<AtomicBool>>,
+    _cancel_watch: Option<Arc<AtomicBool>>,
+    tree_state: &mut TreeWalkState,
 ) -> Result<HashSet<ObjectId>> {
     if object_roots.is_empty() {
         return Ok(HashSet::new());
     }
 
-    let mut tree_state = TreeWalkState::new(cancel_watch);
     let mut emitted = HashSet::new();
     let mut objects = Vec::new();
     let mut omitted = Vec::new();
@@ -8936,7 +9549,7 @@ fn excluded_object_root_ids(
         collect_root_object(
             repo,
             root,
-            &mut tree_state,
+            tree_state,
             &mut emitted,
             &mut objects,
             &mut omitted,
@@ -8964,7 +9577,7 @@ fn retain_objects_matching_pathspecs(
 ) {
     objects.retain(|(_, path)| {
         path.is_empty()
-            || paths.path_matches(path, 0o100644)
+            || paths.path_matches(path, FileMode::REGULAR)
             || paths
                 .specs()
                 .iter()
@@ -9010,7 +9623,7 @@ fn collect_pathspec_matching_tree_objects_inner(
     let oid_len = repo.odb().hash_algo().len();
     for entry in TreeRefIter::with_oid_len(&object.data, oid_len) {
         let entry = entry?;
-        if entry.mode == 0o160000 {
+        if entry.mode == FileMode::GITLINK {
             continue;
         }
         let name = String::from_utf8_lossy(entry.name);
@@ -9019,7 +9632,7 @@ fn collect_pathspec_matching_tree_objects_inner(
         } else {
             format!("{prefix}/{name}")
         };
-        let is_tree = entry.mode == 0o040000;
+        let is_tree = entry.mode == FileMode::TREE;
         let matches = paths.path_matches(&path, entry.mode);
         let wants_descent = paths
             .specs()
@@ -9056,14 +9669,15 @@ fn collect_reachable_objects_segmented(
     packed_set: Option<&HashSet<ObjectId>>,
     collect_tree_omits: bool,
     cancel_watch: Option<Arc<AtomicBool>>,
+    tree_state: &mut TreeWalkState,
 ) -> Result<ReachableObjectsSegmented> {
+    let _ = cancel_watch;
     let mut emitted = HashSet::new();
     let mut result = Vec::new();
     let mut omitted = Vec::new();
     let mut missing = Vec::new();
     let mut missing_seen = HashSet::new();
     let mut segments: Vec<Vec<(ObjectId, String)>> = Vec::with_capacity(commits.len() + 1);
-    let mut tree_state = TreeWalkState::new(cancel_watch.clone());
     let mut top_tree_omit =
         walk_needs_top_tree_omit_set(filter, collect_tree_omits).then(HashSet::<ObjectId>::new);
     let mut combine_states =
@@ -9090,13 +9704,17 @@ fn collect_reachable_objects_segmented(
                 result.push((tag_oid, "tag".to_owned()));
             }
         }
-        let parent_trees_slice = if filter
-            .is_some_and(|f| f.is_depth_sensitive() || matches!(f, ObjectFilter::SparseOid(_)))
+        let parent_trees_slice = if object_walk_uses_global_tree_dedup(filter, sparse_patterns)
+            || filter
+                .is_some_and(|f| f.is_depth_sensitive() || matches!(f, ObjectFilter::SparseOid(_)))
         {
             None
         } else {
             Some(graph.parent_commit_trees(commit_oid)?)
         };
+        let parent_dir_trees: Option<Vec<Option<ObjectId>>> = parent_trees_slice
+            .as_ref()
+            .map(|trees| trees.iter().copied().map(Some).collect());
         if parent_trees_slice
             .as_ref()
             .is_some_and(|parents| !parents.is_empty() && parents.iter().all(|&t| t == commit_tree))
@@ -9114,8 +9732,8 @@ fn collect_reachable_objects_segmented(
             0,
             false,
             None,
-            parent_trees_slice.as_deref(),
-            &mut tree_state,
+            parent_dir_trees.as_deref(),
+            tree_state,
             &mut emitted,
             &mut result,
             &mut omitted,
@@ -9140,7 +9758,7 @@ fn collect_reachable_objects_segmented(
         collect_root_object(
             repo,
             root,
-            &mut tree_state,
+            tree_state,
             &mut emitted,
             &mut result,
             &mut omitted,
@@ -9455,7 +10073,7 @@ fn collect_tree_objects_filtered(
     depth: u64,
     explicit_root: bool,
     parent_union: Option<&HashSet<ObjectId>>,
-    parent_commit_trees: Option<&[ObjectId]>,
+    parent_dir_trees: Option<&[Option<ObjectId>]>,
     tree_state: &mut TreeWalkState,
     emitted: &mut HashSet<ObjectId>,
     result: &mut Vec<(ObjectId, String)>,
@@ -9474,9 +10092,13 @@ fn collect_tree_objects_filtered(
     combine_states: &mut Option<Vec<CombineSubState>>,
 ) -> Result<()> {
     tree_state.poll_cancel()?;
+    let global_tree_dedup = object_walk_uses_global_tree_dedup(filter, sparse_patterns);
+    if global_tree_dedup && tree_state.fully_enumerated_trees.contains(&tree_oid) {
+        return Ok(());
+    }
     if !explicit_root {
-        if let Some(parents) = parent_commit_trees {
-            if subtree_unchanged_in_all_parents(repo, tree_state, parents, prefix, tree_oid)? {
+        if let Some(parents) = parent_dir_trees {
+            if !parents.is_empty() && parents.iter().all(|p| p == &Some(tree_oid)) {
                 return Ok(());
             }
         } else if let Some(pu) = parent_union {
@@ -9486,7 +10108,7 @@ fn collect_tree_objects_filtered(
         }
     }
     if sparse_patterns.is_some()
-        && parent_commit_trees.is_none()
+        && parent_dir_trees.is_none()
         && tree_state
             .sparse_complete_trees
             .contains(&(tree_oid, prefix.to_owned()))
@@ -9587,11 +10209,12 @@ fn collect_tree_objects_filtered(
 
     let needs_child_read_info =
         object_walk_needs_child_read_info(filter, sparse_patterns, missing_action);
+    let use_parent_entry_diff = parent_dir_trees.is_some() && !global_tree_dedup;
     let mut parent_dirs: Option<ParentDirEntries> = None;
     for entry in TreeRefIter::with_oid_len(tree_blob.as_slice(), oid_len) {
         tree_state.poll_cancel()?;
         let entry = entry?;
-        if entry.mode == 0o160000 {
+        if entry.mode == FileMode::GITLINK {
             continue;
         }
         let name = String::from_utf8_lossy(entry.name).to_string();
@@ -9600,7 +10223,10 @@ fn collect_tree_objects_filtered(
         } else {
             format!("{prefix}/{name}")
         };
-        if entry.mode == 0o040000 {
+        if entry.mode == FileMode::TREE {
+            if global_tree_dedup && tree_state.fully_enumerated_trees.contains(&entry.oid) {
+                continue;
+            }
             if needs_child_read_info {
                 let child_info = match repo.odb().read_info(&entry.oid) {
                     Ok(info) => info,
@@ -9619,9 +10245,13 @@ fn collect_tree_objects_filtered(
                     return Err(rev_list_unexpected_kind(entry.oid, "tree"));
                 }
             }
-            if let Some(parents) = parent_commit_trees {
+            if use_parent_entry_diff {
                 if parent_dirs.is_none() {
-                    parent_dirs = Some(ParentDirEntries::load(repo, tree_state, parents, prefix)?);
+                    parent_dirs = Some(ParentDirEntries::load_dir_trees(
+                        repo,
+                        tree_state,
+                        parent_dir_trees.unwrap_or(&[]),
+                    )?);
                 }
                 if parent_dirs
                     .as_ref()
@@ -9635,6 +10265,9 @@ fn collect_tree_objects_filtered(
                 }
             }
             let child_tree_depth = depth + 1;
+            let child_parent_dir_trees: Option<Vec<Option<ObjectId>>> = parent_dirs
+                .as_ref()
+                .map(|dirs| dirs.child_parent_dir_trees(&name));
             collect_tree_objects_filtered(
                 repo,
                 entry.oid,
@@ -9642,7 +10275,7 @@ fn collect_tree_objects_filtered(
                 child_tree_depth,
                 false,
                 parent_union,
-                parent_commit_trees,
+                child_parent_dir_trees.as_deref(),
                 tree_state,
                 emitted,
                 result,
@@ -9661,9 +10294,16 @@ fn collect_tree_objects_filtered(
                 combine_states,
             )?;
         } else {
-            if let Some(parents) = parent_commit_trees {
+            if global_tree_dedup && emitted.contains(&entry.oid) {
+                continue;
+            }
+            if use_parent_entry_diff {
                 if parent_dirs.is_none() {
-                    parent_dirs = Some(ParentDirEntries::load(repo, tree_state, parents, prefix)?);
+                    parent_dirs = Some(ParentDirEntries::load_dir_trees(
+                        repo,
+                        tree_state,
+                        parent_dir_trees.unwrap_or(&[]),
+                    )?);
                 }
                 if parent_dirs
                     .as_ref()
@@ -9804,10 +10444,13 @@ fn collect_tree_objects_filtered(
         }
     }
 
-    if sparse_patterns.is_some() && parent_commit_trees.is_none() {
+    if sparse_patterns.is_some() && parent_dir_trees.is_none() {
         tree_state
             .sparse_complete_trees
             .insert((tree_oid, prefix.to_owned()));
+    }
+    if global_tree_dedup {
+        tree_state.fully_enumerated_trees.insert(tree_oid);
     }
     tree_state.tree_blobs.remove(&tree_oid);
 
@@ -9889,16 +10532,17 @@ fn collect_root_object(
             // See the note in `collect_objects_segmented`: the parent_union short-circuit must be
             // disabled when a filter is active so that trees are visited per commit exactly like
             // Git, preserving `tree:`/`combine:` skip-tree semantics and trace output.
-            let parent_trees = if filter.is_some() {
+            let parent_dir_trees: Option<Vec<Option<ObjectId>>> = if filter.is_some() {
                 None
             } else {
-                Some(commit_parent_trees(
+                let parent_trees = commit_parent_trees(
                     repo,
                     &commit.parents,
                     missing_action,
                     missing,
                     missing_seen,
-                )?)
+                )?;
+                Some(parent_trees.into_iter().map(Some).collect())
             };
             collect_tree_objects_filtered(
                 repo,
@@ -9907,7 +10551,7 @@ fn collect_root_object(
                 0,
                 false,
                 None,
-                parent_trees.as_deref(),
+                parent_dir_trees.as_deref(),
                 tree_state,
                 emitted,
                 result,
@@ -10078,8 +10722,9 @@ fn collect_reachable_objects_in_commit_order(
     packed_set: Option<&HashSet<ObjectId>>,
     collect_tree_omits: bool,
     cancel_watch: Option<Arc<AtomicBool>>,
+    tree_state: &mut TreeWalkState,
 ) -> Result<ReachableObjectsInOrder> {
-    let mut tree_state = TreeWalkState::new(cancel_watch.clone());
+    let _ = cancel_watch;
     let mut top_tree_omit =
         walk_needs_top_tree_omit_set(filter, collect_tree_omits).then(HashSet::<ObjectId>::new);
     let mut combine_states =
@@ -10122,7 +10767,7 @@ fn collect_reachable_objects_in_commit_order(
             false,
             None,
             None,
-            &mut tree_state,
+            tree_state,
             &mut emitted,
             &mut result,
             &mut omitted,
@@ -10146,7 +10791,7 @@ fn collect_reachable_objects_in_commit_order(
         collect_root_object(
             repo,
             root,
-            &mut tree_state,
+            tree_state,
             &mut emitted,
             &mut result,
             &mut omitted,
@@ -10185,7 +10830,7 @@ fn flatten_tree_with_mode(
     tree_oid: ObjectId,
     prefix: &str,
     buf: &mut Vec<u8>,
-) -> Result<Vec<(String, (ObjectId, u32))>> {
+) -> Result<Vec<(String, (ObjectId, FileMode))>> {
     let mut result = Vec::new();
     let kind = match repo.odb().read_into(&tree_oid, buf) {
         Ok(k) => k,
@@ -10373,7 +11018,14 @@ mod tests {
             preserve_simplify_merges_graph_merges: true,
             ..RevListOptions::default()
         };
-        let out = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+        let out = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         let linkage = out.log_graph_linkage.expect("linkage");
         assert_eq!(out.commits.len(), 2);
         for oid in &out.commits {
@@ -10548,7 +11200,14 @@ mod tests {
             filter_provided_objects,
             ..Default::default()
         };
-        let result = rev_list(repo, &[], &[], &opts)?;
+        let result = rev_list(
+            repo,
+            &[],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         let mut set: BTreeSet<ObjectId> = result
             .commits
             .iter()
@@ -10744,6 +11403,8 @@ mod tests {
             &[String::from("main")],
             &[],
             &RevListOptions::default(),
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )
         .expect("all");
         assert!(all.commits.contains(&tip));
@@ -10756,6 +11417,8 @@ mod tests {
                 maximal_only: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )
         .expect("maximal");
         assert!(!maximal.commits.is_empty());
@@ -10770,6 +11433,8 @@ mod tests {
                 full_history: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )
         .expect("simplify");
 
@@ -10781,6 +11446,8 @@ mod tests {
                 parent_rewrite: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )
         .expect("parents");
         assert_eq!(with_parents.commits.len(), all.commits.len());
@@ -10973,7 +11640,12 @@ mod tests {
             "git commit-graph write: {}",
             String::from_utf8_lossy(&cg_out.stderr)
         );
-        write_commit_graph(&repo, &CommitGraphOptions::default())?;
+        write_commit_graph(
+            &repo,
+            &CommitGraphOptions::default(),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )?;
         let repo = Repository::open(dir.path(), &RepositoryOptions::empty())?;
         let hide_predicate =
             RangeWalkHide::try_for_dense_path_hide(&repo, &[tip], &[hide], true, false)?;
@@ -10999,7 +11671,14 @@ mod tests {
             commit_graph_read_changed_paths: true,
             ..Default::default()
         };
-        let result = rev_list(&repo, &[tip_hex], &[hide_hex], &opts)?;
+        let result = rev_list(
+            &repo,
+            &[tip_hex],
+            &[hide_hex],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert_eq!(result.commits, expected);
         Ok(())
     }
@@ -11077,7 +11756,12 @@ mod tests {
             "git commit-graph write: {}",
             String::from_utf8_lossy(&cg_out.stderr)
         );
-        write_commit_graph(&repo, &CommitGraphOptions::default())?;
+        write_commit_graph(
+            &repo,
+            &CommitGraphOptions::default(),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )?;
         let repo = Repository::open(dir.path(), &RepositoryOptions::empty())?;
         assert!(
             RangeWalkHide::try_for_dense_path_hide(&repo, &[tip], &[hide], true, false)?
@@ -11104,7 +11788,14 @@ mod tests {
             commit_graph_read_changed_paths: true,
             ..Default::default()
         };
-        let result = rev_list(&repo, &[tip_hex], &[hide_hex], &opts)?;
+        let result = rev_list(
+            &repo,
+            &[tip_hex],
+            &[hide_hex],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert_eq!(result.commits, expected);
         assert!(
             !result.commits.contains(&root),
@@ -11118,7 +11809,12 @@ mod tests {
         use crate::maintenance::{write_commit_graph, CommitGraphOptions};
 
         let (dir, repo, hide, tip) = seed_hide_chain_range_path_repo(300, 8)?;
-        write_commit_graph(&repo, &CommitGraphOptions::default())?;
+        write_commit_graph(
+            &repo,
+            &CommitGraphOptions::default(),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )?;
         let repo = Repository::open(dir.path(), &RepositoryOptions::empty())?;
         let hide_predicate =
             RangeWalkHide::try_for_dense_path_hide(&repo, &[tip], &[hide], true, false)?;
@@ -11129,7 +11825,14 @@ mod tests {
             use_commit_graph: true,
             ..Default::default()
         };
-        let result = rev_list(&repo, &[tip.to_hex()], &[hide.to_hex()], &opts)?;
+        let result = rev_list(
+            &repo,
+            &[tip.to_hex()],
+            &[hide.to_hex()],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert_eq!(result.commits, vec![tip]);
         Ok(())
     }
@@ -11142,7 +11845,12 @@ mod tests {
         };
 
         let (dir, repo, hide, tip) = seed_hide_chain_range_path_repo(300, 8)?;
-        write_commit_graph(&repo, &CommitGraphOptions::default())?;
+        write_commit_graph(
+            &repo,
+            &CommitGraphOptions::default(),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )?;
         let repo = Repository::open(dir.path(), &RepositoryOptions::empty())?;
         let opts = RevListOptions {
             max_count: Some(1),
@@ -11151,7 +11859,14 @@ mod tests {
             ..Default::default()
         };
         reset_commit_parent_lookups();
-        let result = rev_list(&repo, &[tip.to_hex()], &[hide.to_hex()], &opts)?;
+        let result = rev_list(
+            &repo,
+            &[tip.to_hex()],
+            &[hide.to_hex()],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         let lookups = commit_parent_lookups();
         assert_eq!(result.commits, vec![tip]);
         assert!(
@@ -11228,7 +11943,14 @@ mod since_cutoff_frontier_tests {
         };
 
         reset_commit_parent_lookups();
-        let result = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+        let result = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert_eq!(result.commit_count(), 1);
         let lookups = commit_parent_lookups();
         assert!(
@@ -11242,7 +11964,14 @@ mod since_cutoff_frontier_tests {
             use_commit_graph: false,
             ..RevListOptions::default()
         };
-        let listed = rev_list(&repo, &[String::from("main")], &[], &list_opts)?;
+        let listed = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &list_opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert_eq!(listed.commits.len(), 1);
         assert_eq!(listed.commits[0], tip);
         assert!(
@@ -11338,7 +12067,15 @@ mod since_cutoff_frontier_tests {
             ),
         ] {
             let expected = git_rev_list_count(dir.path(), &git_args);
-            let actual = rev_list(&repo, &[String::from("main")], &[], &opts)?.commit_count();
+            let actual = rev_list(
+                &repo,
+                &[String::from("main")],
+                &[],
+                &opts,
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
+            )?
+            .commit_count();
             assert_eq!(actual, expected, "git args {git_args:?}");
         }
 
@@ -11368,6 +12105,8 @@ mod since_cutoff_frontier_tests {
                 use_commit_graph: false,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?
         .commit_count();
         assert_eq!(actual, expected, "count with --skip and --since");
@@ -11386,7 +12125,12 @@ mod line_coverage_tests {
     use std::fs;
     use tempfile::tempdir;
 
-    fn write_tree_entry(odb: &crate::odb::Odb, mode: u32, name: &str, oid: ObjectId) -> ObjectId {
+    fn write_tree_entry(
+        odb: &crate::odb::Odb,
+        mode: FileMode,
+        name: &str,
+        oid: ObjectId,
+    ) -> ObjectId {
         let mut body = format!("{mode:o} {name}\0").into_bytes();
         body.extend_from_slice(oid.as_bytes());
         odb.write(ObjectKind::Tree, &body).expect("tree")
@@ -11410,7 +12154,7 @@ mod line_coverage_tests {
             .odb()
             .write(ObjectKind::Blob, b"payload\n")
             .expect("blob");
-        let tree = write_tree_entry(&repo.odb(), 0o100644, "tracked.txt", blob);
+        let tree = write_tree_entry(&repo.odb(), FileMode::REGULAR, "tracked.txt", blob);
         let ident = "T <t@e.com> 100 +0000";
         let mut parent: Option<ObjectId> = None;
         let mut tips = Vec::new();
@@ -11530,12 +12274,21 @@ mod line_coverage_tests {
                         use_commit_graph: false,
                         ..RevListOptions::default()
                     };
-                    let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+                    let _ = rev_list(
+                        &repo,
+                        &[String::from("main")],
+                        &[],
+                        &opts,
+                        &mut crate::progress::NullProgress,
+                        crate::progress::CancelToken::never_ref(),
+                    )?;
                     let _ = rev_list(
                         &repo,
                         &[String::from("main")],
                         &[String::from("^main~3")],
                         &opts,
+                        &mut crate::progress::NullProgress,
+                        crate::progress::CancelToken::never_ref(),
                     );
                 }
             }
@@ -11551,6 +12304,8 @@ mod line_coverage_tests {
             &[String::from("main")],
             &[],
             &RevListOptions::default(),
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?
         .commits;
         assert!(commits.len() >= 4);
@@ -11575,6 +12330,8 @@ mod line_coverage_tests {
             &[String::from("main")],
             &[],
             &RevListOptions::default(),
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?
         .commits;
         let base = all[all.len() / 2];
@@ -11592,8 +12349,43 @@ mod line_coverage_tests {
                 count: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(quiet.reachable_commit_count.is_some() || !all.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rev_list_objects_range_respects_negative_roots() -> Result<()> {
+        let (_dir, repo, _) = seed_repo(24, true);
+        let opts = RevListOptions {
+            objects: true,
+            no_object_names: true,
+            ..RevListOptions::default()
+        };
+        let all = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
+        let main_only = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[String::from("side")],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
+        let excluded: std::collections::HashSet<ObjectId> =
+            all.objects.iter().map(|(o, _)| *o).collect();
+        let kept: std::collections::HashSet<ObjectId> =
+            main_only.objects.iter().map(|(o, _)| *o).collect();
+        assert!(kept.is_subset(&excluded));
+        assert!(main_only.objects.len() <= all.objects.len());
         Ok(())
     }
 
@@ -11622,7 +12414,14 @@ mod line_coverage_tests {
                     ordering: OrderingMode::DateOrderWalk,
                     ..RevListOptions::default()
                 };
-                let out = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+                let out = rev_list(
+                    &repo,
+                    &[String::from("main")],
+                    &[],
+                    &opts,
+                    &mut crate::progress::NullProgress,
+                    crate::progress::CancelToken::never_ref(),
+                )?;
                 if objects {
                     assert!(!out.commits.is_empty());
                 }
@@ -11642,6 +12441,8 @@ mod line_coverage_tests {
                 left_right: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )
         .expect_err("raw symmetric range");
         assert!(matches!(
@@ -11684,8 +12485,22 @@ mod line_coverage_tests {
                         ignore_missing: true,
                         ..RevListOptions::default()
                     };
-                    let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
-                    let _ = rev_list(&repo, &[String::from("side")], &[], &opts)?;
+                    let _ = rev_list(
+                        &repo,
+                        &[String::from("main")],
+                        &[],
+                        &opts,
+                        &mut crate::progress::NullProgress,
+                        crate::progress::CancelToken::never_ref(),
+                    )?;
+                    let _ = rev_list(
+                        &repo,
+                        &[String::from("side")],
+                        &[],
+                        &opts,
+                        &mut crate::progress::NullProgress,
+                        crate::progress::CancelToken::never_ref(),
+                    )?;
                 }
             }
         }
@@ -11701,6 +12516,8 @@ mod line_coverage_tests {
             &[String::from("main")],
             &[],
             &RevListOptions::default(),
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         let bottom = listed
             .commits
@@ -11757,10 +12574,24 @@ mod line_coverage_tests {
                     ignore_missing: true,
                     ..RevListOptions::default()
                 };
-                let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+                let _ = rev_list(
+                    &repo,
+                    &[String::from("main")],
+                    &[],
+                    &opts,
+                    &mut crate::progress::NullProgress,
+                    crate::progress::CancelToken::never_ref(),
+                )?;
                 let mut all_refs_opts = opts.clone();
                 all_refs_opts.all_refs = true;
-                let _ = rev_list(&repo, &[], &[], &all_refs_opts)?;
+                let _ = rev_list(
+                    &repo,
+                    &[],
+                    &[],
+                    &all_refs_opts,
+                    &mut crate::progress::NullProgress,
+                    crate::progress::CancelToken::never_ref(),
+                )?;
             }
         }
         Ok(())
@@ -11795,7 +12626,14 @@ mod line_coverage_tests {
                     quiet: false,
                     ..RevListOptions::default()
                 };
-                let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+                let _ = rev_list(
+                    &repo,
+                    &[String::from("main")],
+                    &[],
+                    &opts,
+                    &mut crate::progress::NullProgress,
+                    crate::progress::CancelToken::never_ref(),
+                )?;
             }
         }
         Ok(())
@@ -11810,7 +12648,14 @@ mod line_coverage_tests {
             ordering: OrderingMode::AuthorDateTopo,
             ..RevListOptions::default()
         };
-        let out = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+        let out = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert!(!out.commits.is_empty());
         Ok(())
     }
@@ -11831,7 +12676,14 @@ mod line_coverage_tests {
             right_only: false,
             ..RevListOptions::default()
         };
-        let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+        let _ = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         let opts2 = RevListOptions {
             ordering: OrderingMode::DateOrderWalk,
             reverse: true,
@@ -11844,6 +12696,8 @@ mod line_coverage_tests {
             &[String::from("main"), String::from("side")],
             &[],
             &opts2,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         Ok(())
     }
@@ -11864,7 +12718,7 @@ mod line_coverage_tests {
         let repo = Repository::open(dir.path(), &crate::environment::RepositoryOptions::empty())
             .expect("open");
         let blob = repo.odb().write(ObjectKind::Blob, b"data\n").expect("blob");
-        let sub_tree = write_tree_entry(&repo.odb(), 0o100644, "inside.txt", blob);
+        let sub_tree = write_tree_entry(&repo.odb(), FileMode::REGULAR, "inside.txt", blob);
         let sub_commit_body = format!(
             "tree {sub_tree}\nauthor T <t@e.com> 1 +0000\ncommitter T <t@e.com> 1 +0000\n\nsub\n"
         );
@@ -11909,7 +12763,14 @@ mod line_coverage_tests {
             filter: Some(ObjectFilter::ObjectType(FilterObjectKind::Tree)),
             ..RevListOptions::default()
         };
-        let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+        let _ = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         let _ = tag_targets(&repo)?;
         Ok(())
     }
@@ -11950,6 +12811,8 @@ mod line_coverage_tests {
                 count: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         let not_lines = ["--not", "--branches", "--tags", "--remotes"];
         let (_npos, nneg, _nall, _npaths) =
@@ -12012,6 +12875,8 @@ mod line_coverage_tests {
                     ignore_missing: true,
                     ..RevListOptions::default()
                 },
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
             )?;
         }
         Ok(())
@@ -12025,6 +12890,8 @@ mod line_coverage_tests {
             &[String::from("main")],
             &[],
             &RevListOptions::default(),
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(listed.commits.len() >= 4);
         let first_parent = listed.commits[0];
@@ -12050,7 +12917,14 @@ mod line_coverage_tests {
             parent_rewrite: true,
             ..RevListOptions::default()
         };
-        let out = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+        let out = rev_list(
+            &repo,
+            &[String::from("main")],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert!(!out.commits.is_empty());
         Ok(())
     }
@@ -12068,6 +12942,8 @@ mod line_coverage_tests {
                 reverse: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(bounded.commits.len() <= 8);
 
@@ -12079,6 +12955,8 @@ mod line_coverage_tests {
                 ordering: OrderingMode::Topo,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         let limited_topo = rev_list(
             &repo,
@@ -12089,6 +12967,8 @@ mod line_coverage_tests {
                 max_count: Some(12),
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert_eq!(
             limited_topo.commits,
@@ -12106,6 +12986,8 @@ mod line_coverage_tests {
                 path_graph_reorder: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert_eq!(graph_topo_flags.commits, limited_topo.commits);
 
@@ -12117,6 +12999,8 @@ mod line_coverage_tests {
                 ignore_missing: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(empty_ok.commits.is_empty());
 
@@ -12141,6 +13025,8 @@ mod line_coverage_tests {
                 no_object_names: false,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(!tagged.objects.is_empty());
         Ok(())
@@ -12217,13 +13103,22 @@ mod line_coverage_tests {
                     ignore_missing: true,
                     ..RevListOptions::default()
                 };
-                let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+                let _ = rev_list(
+                    &repo,
+                    &[String::from("main")],
+                    &[],
+                    &opts,
+                    &mut crate::progress::NullProgress,
+                    crate::progress::CancelToken::never_ref(),
+                )?;
                 if mask % 17 == 0 {
                     let _ = rev_list(
                         &repo,
                         &[String::from("main"), String::from("side")],
                         &[],
                         &opts,
+                        &mut crate::progress::NullProgress,
+                        crate::progress::CancelToken::never_ref(),
                     )?;
                 }
             }
@@ -12276,12 +13171,21 @@ mod line_coverage_tests {
                         max_count: Some(96),
                         ..RevListOptions::default()
                     };
-                    let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+                    let _ = rev_list(
+                        &repo,
+                        &[String::from("main")],
+                        &[],
+                        &opts,
+                        &mut crate::progress::NullProgress,
+                        crate::progress::CancelToken::never_ref(),
+                    )?;
                     let _ = rev_list(
                         &repo,
                         &[String::from("main"), String::from("side")],
                         &[],
                         &opts,
+                        &mut crate::progress::NullProgress,
+                        crate::progress::CancelToken::never_ref(),
                     )?;
                 }
             }
@@ -12307,11 +13211,11 @@ mod line_coverage_tests {
         let repo = Repository::open(dir.path(), &crate::environment::RepositoryOptions::empty())
             .expect("open");
         let blob = repo.odb().write(ObjectKind::Blob, b"mode line\n")?;
-        let tree644 = write_tree_entry(&repo.odb(), 0o100644, "tracked.txt", blob);
+        let tree644 = write_tree_entry(&repo.odb(), FileMode::REGULAR, "tracked.txt", blob);
         let ident = "T <t@e.com> 100 +0000";
         let c1_body = format!("tree {tree644}\nauthor {ident}\ncommitter {ident}\n\nc1\n");
         let c1 = repo.odb().write(ObjectKind::Commit, c1_body.as_bytes())?;
-        let tree755 = write_tree_entry(&repo.odb(), 0o100755, "tracked.txt", blob);
+        let tree755 = write_tree_entry(&repo.odb(), FileMode::EXECUTABLE, "tracked.txt", blob);
         let c2_body =
             format!("tree {tree755}\nparent {c1}\nauthor {ident}\ncommitter {ident}\n\nc2\n");
         let c2 = repo.odb().write(ObjectKind::Commit, c2_body.as_bytes())?;
@@ -12336,7 +13240,14 @@ mod line_coverage_tests {
                 ..RevListOptions::default()
             },
         ] {
-            let _ = rev_list(&repo, &[String::from("main")], &[], &opts)?;
+            let _ = rev_list(
+                &repo,
+                &[String::from("main")],
+                &[],
+                &opts,
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
+            )?;
         }
 
         repack_all(
@@ -12365,6 +13276,8 @@ mod line_coverage_tests {
                 filter: Some(ObjectFilter::BlobLimit(8192)),
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         let _c2 = c2;
         Ok(())
@@ -12393,6 +13306,8 @@ mod line_coverage_tests {
                 paths: vec!["tracked.txt".into()],
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(!ordered.commits.is_empty());
         let _tag = tag;
@@ -12416,6 +13331,8 @@ mod line_coverage_tests {
                 filter_provided_objects: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(!with_root.objects.is_empty());
         let _blob = blob;
@@ -12443,6 +13360,8 @@ mod line_coverage_tests {
                 filter_print_omitted: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
         assert!(walked.objects.iter().any(|(o, _)| *o == blob));
 
@@ -12456,6 +13375,8 @@ mod line_coverage_tests {
                 objects: true,
                 ..RevListOptions::default()
             },
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )
         .expect_err("unsupported tag type");
         assert!(matches!(err, Error::Object(ObjectError::Corrupt { .. })));
@@ -12503,6 +13424,8 @@ mod line_coverage_tests {
                     filter: filter.clone(),
                     ..RevListOptions::default()
                 },
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
             )?;
             let listed: HashSet<ObjectId> = walked.objects.iter().map(|(o, _)| *o).collect();
             for tag in [first, second, nested, on_empty_change] {
@@ -12533,7 +13456,14 @@ mod line_coverage_tests {
             use_bitmap_index: false,
             ..Default::default()
         };
-        let listed = rev_list(&repo, &[], &[], &opts)?;
+        let listed = rev_list(
+            &repo,
+            &[],
+            &[],
+            &opts,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
+        )?;
         assert!(listed.reachable_commit_count.is_some());
         assert_eq!(
             repo.odb().hot_path_metrics().commit_parse_calls(),
@@ -12835,7 +13765,7 @@ mod line_coverage_tests {
             },
         );
         assert!(
-            matches!(result, Err(Error::Object(ObjectError::NotFound { name: oid })) if oid == missing.to_hex())
+            matches!(result, Err(Error::Object(ObjectError::NotFound { oid })) if oid == missing)
         );
         Ok(())
     }
@@ -12903,7 +13833,7 @@ mod line_coverage_tests {
             cache.lookup_tree_component(&repo, root, "README.md")?,
             CachedTreeChild::Found {
                 oid: blob,
-                mode: 0o100644
+                mode: FileMode::REGULAR
             }
         );
         assert_eq!(
@@ -12915,14 +13845,14 @@ mod line_coverage_tests {
             cache.lookup_tree_component(&repo, root, "doc")?,
             CachedTreeChild::Found {
                 oid: sub,
-                mode: 0o040000
+                mode: FileMode::TREE
             }
         );
         assert_eq!(
             cache.lookup_tree_component(&repo, root, "doc.txt")?,
             CachedTreeChild::Found {
                 oid: other,
-                mode: 0o100644
+                mode: FileMode::REGULAR
             }
         );
         assert_eq!(

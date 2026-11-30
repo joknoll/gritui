@@ -40,6 +40,7 @@ use crate::odb::Odb;
 use crate::pack_index::PackIndex;
 use crate::pack_objects::PackBuildOptions;
 use crate::partial_clone::{stored_remote_filter, ObjectFilterSpec};
+use crate::progress::{poll_cancel, CancelToken, ProgressSink};
 use crate::repo::error::FilesOnlyOperation;
 use crate::repo::Repository;
 
@@ -374,7 +375,13 @@ impl OffloadPack {
 ///
 /// [`crate::error::ObjectError::Offload`] for the [`OffloadError`] cases, [`RepositoryError::UnsupportedObjectStore`](crate::repo::RepositoryError::UnsupportedObjectStore)
 /// without a files-backed object store, and read, write and config failures.
-pub(crate) fn offload_blobs(repo: &Repository, opts: &OffloadOptions) -> Result<OffloadReport> {
+pub(crate) fn offload_blobs(
+    repo: &Repository,
+    opts: &OffloadOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<OffloadReport> {
+    poll_cancel(progress, cancel)?;
     let odb = repo.odb();
     odb.primary_store()
         .require_files_primary(FilesOnlyOperation::Offload)?;
@@ -388,6 +395,7 @@ pub(crate) fn offload_blobs(repo: &Repository, opts: &OffloadOptions) -> Result<
         })?;
     let filter = opts
         .filter
+        .clone()
         .or_else(|| stored_remote_filter(&config, remote))
         .ok_or_else(|| OffloadError::NoThreshold {
             remote: remote.to_owned(),
@@ -406,7 +414,8 @@ pub(crate) fn offload_blobs(repo: &Repository, opts: &OffloadOptions) -> Result<
     };
 
     let main_bytes_before = local_object_bytes(odb)?;
-    let selection = select_candidates(repo, filter)?;
+    let selection = select_candidates(repo, &filter)?;
+    poll_cancel(progress, cancel)?;
     let candidates: Vec<ObjectId> = selection.candidates.keys().copied().collect();
     if let Some(refusal) = kept_object_the_promisor_pack_names(odb, &selection.candidates)? {
         return Err(refusal.into());
@@ -421,7 +430,7 @@ pub(crate) fn offload_blobs(repo: &Repository, opts: &OffloadOptions) -> Result<
     let mut report = OffloadReport {
         remote: remote.to_owned(),
         lop_git_dir: lop.git_dir().to_path_buf(),
-        filter,
+        filter: filter.clone(),
         dry_run: opts.dry_run,
         candidates: candidates.len(),
         candidate_bytes: selection.candidates.values().sum(),
@@ -443,7 +452,7 @@ pub(crate) fn offload_blobs(repo: &Repository, opts: &OffloadOptions) -> Result<
     }
 
     if !missing_in_lop.is_empty() {
-        report.lop_pack = copy_to_lop(repo, &lop, &missing_in_lop, opts)?
+        report.lop_pack = copy_to_lop(repo, &lop, &missing_in_lop, opts, progress, cancel)?
             .map(|(path, objects)| OffloadPack::written(OffloadPackRole::Lop, path, objects))
             .transpose()?;
         report.copied_to_lop = missing_in_lop.len();
@@ -457,6 +466,8 @@ pub(crate) fn offload_blobs(repo: &Repository, opts: &OffloadOptions) -> Result<
         // The main repository is about to drop its copies: the LOP's must be on disk.
         crate::index_pack::sync_installed_pack(&pack.path)?;
     }
+    // Last stop: from here on this repository changes config and drops its copies.
+    poll_cancel(progress, cancel)?;
 
     let mut wanted: Vec<(String, String)> = Vec::new();
     let promisor_key = format!("remote.{remote}.promisor");
@@ -613,7 +624,7 @@ struct Selection {
 /// A blob qualifies only when a tree naming it will be in the rewritten promisor
 /// pack (stored loose or in a pack without `.keep`): that is what makes it promised
 /// once it is gone. Nothing is fetched; unreadable objects are skipped.
-fn select_candidates(repo: &Repository, filter: ObjectFilterSpec) -> Result<Selection> {
+fn select_candidates(repo: &Repository, filter: &ObjectFilterSpec) -> Result<Selection> {
     let odb = repo.odb();
     let pack_dir = odb.objects_dir().join("pack");
     let (kept, rewritten): (Vec<_>, Vec<_>) = odb
@@ -660,7 +671,7 @@ fn select_candidates(repo: &Repository, filter: ObjectFilterSpec) -> Result<Sele
                 let anchors = will_be_rewritten(&oid);
                 for entry in TreeRefIter::with_oid_len(&obj.data, oid_len) {
                     let entry = entry?;
-                    match entry.mode & 0o170000 {
+                    match entry.mode.bits() & 0o170000 {
                         0o100000 | 0o120000 => {}
                         0o040000 => {
                             queue.push(entry.oid);
@@ -773,7 +784,7 @@ fn kept_object_the_promisor_pack_names(
             ObjectKind::Tree => {
                 for entry in TreeRefIter::with_oid_len(&obj.data, oid_len) {
                     let entry = entry?;
-                    if entry.mode & 0o170000 != 0o160000 {
+                    if !entry.mode.is_gitlink() {
                         named.push(entry.oid);
                     }
                 }
@@ -793,7 +804,7 @@ fn kept_object_the_promisor_pack_names(
 }
 
 /// The size of `oid` when it is a blob stored locally that `filter` leaves out.
-fn selected_blob_size(odb: &Odb, filter: ObjectFilterSpec, oid: &ObjectId) -> Result<Option<u64>> {
+fn selected_blob_size(odb: &Odb, filter: &ObjectFilterSpec, oid: &ObjectId) -> Result<Option<u64>> {
     if !odb.try_exists_stored(oid)? {
         return Ok(None);
     }
@@ -807,7 +818,7 @@ fn selected_blob_size(odb: &Odb, filter: ObjectFilterSpec, oid: &ObjectId) -> Re
     }
     let selected = match filter {
         ObjectFilterSpec::BlobNone => true,
-        ObjectFilterSpec::BlobLimit(limit) => info.size >= limit,
+        ObjectFilterSpec::BlobLimit(limit) => info.size >= *limit,
     };
     Ok(selected.then_some(info.size))
 }
@@ -823,6 +834,8 @@ fn copy_to_lop(
     lop: &Repository,
     blobs: &[ObjectId],
     opts: &OffloadOptions,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<Option<(PathBuf, usize)>> {
     let cfg = repo.config().snapshot().ok();
     let pack_opts = PackBuildOptions {
@@ -860,8 +873,8 @@ fn copy_to_lop(
             keep_message: Some(LOP_KEEP_MESSAGE.to_owned()),
             ..IngestPackOptions::default()
         },
-        None,
-        None,
+        Some(progress),
+        Some(cancel),
     )?;
     let objects = ingested.object_ids.len();
     Ok(ingested.pack_path.map(|path| (path, objects)))
@@ -1019,7 +1032,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, oid)| crate::objects::TreeEntry {
-                    mode: 0o100644,
+                    mode: crate::objects::FileMode::REGULAR,
                     name: format!("f{i}").into_bytes(),
                     oid: *oid,
                 })
@@ -1067,7 +1080,13 @@ mod tests {
         fn offload(&self, limit: u64) -> OffloadReport {
             let mut opts = OffloadOptions::new("lop", NOW);
             opts.filter = Some(ObjectFilterSpec::BlobLimit(limit));
-            offload_blobs(&self.main(), &opts).expect("offload")
+            offload_blobs(
+                &self.main(),
+                &opts,
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
+            .expect("offload")
         }
 
         fn files(&self, dir: &Path, ext: &str) -> Vec<PathBuf> {
@@ -1162,7 +1181,13 @@ mod tests {
         let mut opts = OffloadOptions::new("lop", NOW);
         opts.filter = Some(ObjectFilterSpec::BlobLimit(1024));
         opts.configure_lop = true;
-        let report = offload_blobs(&fx.main(), &opts).unwrap();
+        let report = offload_blobs(
+            &fx.main(),
+            &opts,
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .unwrap();
         let lop_dir = lop_dir_value(fx.lop().git_dir());
         assert!(Path::new(&lop_dir).is_absolute());
         let keys: Vec<(OffloadRepo, &str, &str)> = report
@@ -1197,7 +1222,13 @@ mod tests {
         assert_eq!(config.values_all(LOP_GIT_DIR_KEY), [lop_dir.clone()]);
 
         // The LOP is recorded once, however often offload runs.
-        let again = offload_blobs(&fx.main(), &opts).unwrap();
+        let again = offload_blobs(
+            &fx.main(),
+            &opts,
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .unwrap();
         assert!(
             again.config_changes.is_empty(),
             "{:?}",
@@ -1218,7 +1249,13 @@ mod tests {
     fn stored_filter_is_used_and_lop_is_left_alone_by_default() {
         let fx = Fixture::new(&[2048, 10]);
         fx.append_main_config("\tpartialCloneFilter = blob:limit=1k\n");
-        let report = offload_blobs(&fx.main(), &OffloadOptions::new("lop", NOW)).unwrap();
+        let report = offload_blobs(
+            &fx.main(),
+            &OffloadOptions::new("lop", NOW),
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .unwrap();
         assert_eq!(report.candidates, 1);
         assert_eq!(report.filter, ObjectFilterSpec::BlobLimit(1024));
         let keys: Vec<&str> = report
@@ -1265,7 +1302,13 @@ mod tests {
         opts.filter = Some(ObjectFilterSpec::BlobNone);
         opts.dry_run = true;
         opts.configure_lop = true;
-        let report = offload_blobs(&fx.main(), &opts).unwrap();
+        let report = offload_blobs(
+            &fx.main(),
+            &opts,
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .unwrap();
         assert!(report.dry_run);
         assert_eq!(report.candidates, 1);
         assert_eq!(report.copied_to_lop, 0);
@@ -1579,13 +1622,24 @@ mod tests {
         let repo = Repository::discover(Some(&work), &RepositoryOptions::empty()).unwrap();
         let mut opts = OffloadOptions::new("lop", NOW);
         opts.filter = Some(ObjectFilterSpec::BlobLimit(1024));
-        let report = offload_blobs(&repo, &opts).unwrap();
+        let report = offload_blobs(
+            &repo,
+            &opts,
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        )
+        .unwrap();
         assert_eq!(report.candidates, 0);
         assert_eq!(report.skipped_checked_out, 1);
     }
 
     fn offload_err(fx: &Fixture, opts: &OffloadOptions) -> OffloadError {
-        match offload_blobs(&fx.main(), opts) {
+        match offload_blobs(
+            &fx.main(),
+            opts,
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
+        ) {
             Err(Error::Object(ObjectError::Offload(err))) => err,
             other => panic!("expected an offload error, got {other:?}"),
         }

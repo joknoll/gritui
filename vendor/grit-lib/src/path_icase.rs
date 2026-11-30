@@ -9,9 +9,41 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
-use crate::index::{Index, MODE_GITLINK, MODE_TREE};
+use crate::index::Index;
 use crate::index_name_hash_lazy::memihash;
+use crate::objects::FileMode;
 use crate::parallel::{par_map, ParallelOptions};
+use crate::unicode_normalization::{
+    has_non_ascii_utf8, precompose_utf8_path, precompose_utf8_segment,
+};
+
+/// Worktree identity rules that can make distinct index paths share one on-disk file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct WorktreePathCollisionOptions {
+    /// `core.ignorecase`: ASCII paths compare case-insensitively.
+    pub ignorecase: bool,
+    /// `core.precomposeunicode`: UTF-8 paths compare in NFC per path segment.
+    pub precompose_unicode: bool,
+}
+
+impl WorktreePathCollisionOptions {
+    /// Whether collision grouping or dentry matching should run.
+    #[must_use]
+    pub const fn active(self) -> bool {
+        self.ignorecase || self.precompose_unicode
+    }
+}
+
+#[must_use]
+pub(crate) fn worktree_path_collision_options(
+    ignorecase: bool,
+    precompose_unicode: bool,
+) -> WorktreePathCollisionOptions {
+    WorktreePathCollisionOptions {
+        ignorecase,
+        precompose_unicode,
+    }
+}
 
 /// Names stored back to back in one buffer, with `(case-folded hash, start, end)` spans
 /// sorted by hash: two allocations however many names, and lookups by binary search.
@@ -25,7 +57,8 @@ impl FoldedNames {
     fn push(&mut self, name: &[u8]) {
         let start = self.bytes.len();
         self.bytes.extend_from_slice(name);
-        self.spans.push((memihash(name), start, self.bytes.len()));
+        self.spans
+            .push((folded_name_hash(name), start, self.bytes.len()));
     }
 
     /// Make the pushed names searchable; call once after the last [`Self::push`].
@@ -35,13 +68,19 @@ impl FoldedNames {
 
     /// Names whose case-folded hash equals that of `name` (a superset of its case variants).
     fn same_fold_hash<'s>(&'s self, name: &[u8]) -> impl Iterator<Item = &'s [u8]> + 's {
-        let hash = memihash(name);
+        let hash = folded_name_hash(name);
         let first = self.spans.partition_point(|&(h, _, _)| h < hash);
         self.spans[first..]
             .iter()
             .take_while(move |&&(h, _, _)| h == hash)
             .map(|&(_, start, end)| &self.bytes[start..end])
     }
+}
+
+/// [`ascii_fold_hash`] narrowed to the width [`FoldedNames`] stores.
+fn folded_name_hash(name: &[u8]) -> u32 {
+    // The final fold of `ascii_fold_hash` already mixes the high half into the low one.
+    ascii_fold_hash(name) as u32
 }
 
 /// Add every leading directory of `path` (`a`, `a/b` for `a/b/c`), deepest first, stopping
@@ -218,8 +257,18 @@ impl Stage0IcaseDirSpellingMap {
         if !ignorecase {
             return Self { by_fold };
         }
+        let mut previous_parent: &[u8] = &[];
         for e in index.entries.iter().filter(|e| e.stage() == 0) {
             let path = &e.path;
+            let parent = path
+                .iter()
+                .rposition(|&b| b == b'/')
+                .map_or(&path[..0], |slash| &path[..slash]);
+            // Siblings sit next to each other in the index; their prefixes are already in.
+            if parent.is_empty() || parent == previous_parent {
+                continue;
+            }
+            previous_parent = parent;
             let mut end = 0usize;
             while let Some(slash) = path[end..].iter().position(|&b| b == b'/') {
                 end += slash;
@@ -359,13 +408,116 @@ impl<'a> ScheduledDeletePathLookup<'a> {
     }
 }
 
-/// Compare two repository-relative paths for identity.
+/// Compare two repository-relative paths for identity on the worktree.
 #[must_use]
 pub fn paths_equal(path_a: &[u8], path_b: &[u8], ignorecase: bool) -> bool {
+    paths_equal_with_options(
+        path_a,
+        path_b,
+        WorktreePathCollisionOptions {
+            ignorecase,
+            precompose_unicode: false,
+        },
+    )
+}
+
+/// Compare two repository-relative paths using `core.ignorecase` and `core.precomposeunicode`.
+#[must_use]
+pub(crate) fn paths_equal_with_options(
+    path_a: &[u8],
+    path_b: &[u8],
+    opts: WorktreePathCollisionOptions,
+) -> bool {
     if path_a == path_b {
         return true;
     }
-    ignorecase && path_a.eq_ignore_ascii_case(path_b)
+    if opts.ignorecase && path_a.eq_ignore_ascii_case(path_b) {
+        return true;
+    }
+    if !opts.precompose_unicode {
+        return false;
+    }
+    let Ok(a) = std::str::from_utf8(path_a) else {
+        return false;
+    };
+    let Ok(b) = std::str::from_utf8(path_b) else {
+        return false;
+    };
+    paths_same_worktree_slot_str(a, b, opts)
+}
+
+#[must_use]
+fn paths_same_worktree_slot_str(
+    path_a: &str,
+    path_b: &str,
+    opts: WorktreePathCollisionOptions,
+) -> bool {
+    if path_a == path_b {
+        return true;
+    }
+    if opts.ignorecase && path_a.eq_ignore_ascii_case(path_b) {
+        return true;
+    }
+    if opts.precompose_unicode {
+        let a = precompose_utf8_path(path_a);
+        let b = precompose_utf8_path(path_b);
+        if a == b {
+            return true;
+        }
+        if opts.ignorecase && a.eq_ignore_ascii_case(b.as_ref()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Hash shared by every spelling of `path` that can name the same worktree slot.
+///
+/// [`memihash`] folds ASCII case even without `ignorecase`; that only makes buckets coarser,
+/// and members are compared with [`paths_same_worktree_slot_str`] before they are grouped.
+#[must_use]
+fn path_collision_bucket_hash(path: &str, opts: WorktreePathCollisionOptions) -> u64 {
+    if opts.precompose_unicode {
+        ascii_fold_hash(precompose_utf8_path(path).as_bytes())
+    } else {
+        ascii_fold_hash(path.as_bytes())
+    }
+}
+
+/// Hash of `bytes` that ignores ASCII case, mixing eight bytes per step.
+#[must_use]
+fn ascii_fold_hash(bytes: &[u8]) -> u64 {
+    const MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mix = |hash: u64, word: u64| {
+        (hash ^ ascii_lowercase_word(word))
+            .wrapping_mul(MULTIPLIER)
+            .rotate_left(29)
+    };
+    let (chunks, rest) = bytes.as_chunks::<8>();
+    let mut hash = (bytes.len() as u64).wrapping_mul(MULTIPLIER);
+    for chunk in chunks {
+        hash = mix(hash, u64::from_le_bytes(*chunk));
+    }
+    if !rest.is_empty() {
+        let mut word = [0u8; 8];
+        word[..rest.len()].copy_from_slice(rest);
+        hash = mix(hash, u64::from_le_bytes(word));
+    }
+    hash ^ (hash >> 32)
+}
+
+/// `u64::to_le_bytes(word)` with every ASCII uppercase byte lowercased; other bytes unchanged.
+#[must_use]
+const fn ascii_lowercase_word(word: u64) -> u64 {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+    // Per byte, the low seven bits plus a bias set the high bit exactly when they reach the
+    // bound; no byte can carry into its neighbour.
+    let low7 = word & !HIGH_BITS;
+    let at_least_a = low7 + ONES * (0x80 - b'A' as u64);
+    let above_z = low7 + ONES * (0x80 - b'Z' as u64 - 1);
+    let upper = at_least_a & !above_z & !word & HIGH_BITS;
+    word | (upper >> 2)
 }
 
 /// Repository-relative path using each parent directory entry's on-disk spelling.
@@ -411,17 +563,45 @@ impl DirEntryNames {
             .filter_map(|name| std::str::from_utf8(name).ok())
     }
 
+    fn all_entry_names(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .spans
+            .iter()
+            .filter_map(|&(_, start, end)| std::str::from_utf8(&self.0.bytes[start..end]).ok())
+    }
+
     fn contains(&self, want: &str) -> bool {
         self.bucket(want).any(|name| name == want)
     }
 
-    /// Names equal to `want` ignoring ASCII case: the exact spelling first, then byte order.
-    fn candidates(&self, want: &str) -> SmallVec<[String; 1]> {
-        let mut names: SmallVec<[String; 1]> = self
-            .bucket(want)
-            .filter(|name| name.eq_ignore_ascii_case(want))
-            .map(str::to_owned)
-            .collect();
+    /// Names on disk that match `want` under the configured worktree identity rules.
+    fn candidates(&self, want: &str, opts: WorktreePathCollisionOptions) -> SmallVec<[String; 1]> {
+        let mut names: SmallVec<[String; 1]> = SmallVec::new();
+        let mut seen = HashSet::new();
+        if opts.ignorecase {
+            for name in self
+                .bucket(want)
+                .filter(|name| name.eq_ignore_ascii_case(want))
+            {
+                if seen.insert(name.to_owned()) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        if opts.precompose_unicode && has_non_ascii_utf8(want) {
+            let want_nfc = precompose_utf8_segment(want);
+            for name in self.all_entry_names() {
+                if precompose_utf8_segment(name).as_ref() == want_nfc.as_ref() {
+                    let owned = name.to_owned();
+                    if seen.insert(owned.clone()) {
+                        names.push(owned);
+                    }
+                }
+            }
+        }
+        if names.is_empty() && self.contains(want) {
+            names.push(want.to_owned());
+        }
         names.sort_by(|a, b| (b == want).cmp(&(a == want)).then_with(|| a.cmp(b)));
         names
     }
@@ -441,16 +621,32 @@ pub(crate) struct DentrySpellingCache<'w> {
     listings: HashMap<String, Arc<DirEntryNames>>,
     /// Last parent directory whose every component exists with the exact index spelling.
     exact_parent: Option<(String, Arc<DirEntryNames>)>,
+    collision_opts: WorktreePathCollisionOptions,
 }
 
 impl<'w> DentrySpellingCache<'w> {
     /// Cache for paths under `work_tree`; nothing is read until a path is resolved.
     #[must_use]
     pub fn new(work_tree: &'w Path) -> Self {
+        Self::with_collision_options(
+            work_tree,
+            WorktreePathCollisionOptions {
+                ignorecase: true,
+                precompose_unicode: false,
+            },
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn with_collision_options(
+        work_tree: &'w Path,
+        collision_opts: WorktreePathCollisionOptions,
+    ) -> Self {
         Self {
             work_tree,
             listings: HashMap::new(),
             exact_parent: None,
+            collision_opts,
         }
     }
 
@@ -564,7 +760,10 @@ impl<'w> DentrySpellingCache<'w> {
         let [head, tail @ ..] = components else {
             return None;
         };
-        for actual in self.listing(parent, read_dir).candidates(head) {
+        for actual in self
+            .listing(parent, read_dir)
+            .candidates(head, self.collision_opts)
+        {
             let child = if parent.is_empty() {
                 actual
             } else {
@@ -581,19 +780,106 @@ impl<'w> DentrySpellingCache<'w> {
     }
 }
 
+fn split_parent_leaf(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// Positions in `paths` (repository-relative, `/`-separated) whose parent directory cannot be
+/// read or does not list the final component with exactly this spelling.
+///
+/// Reads each distinct parent directory once, on up to `threads` workers. Use it on a volume
+/// that does not fold case: there a readable parent is spelled as on disk, so every path left
+/// out already has its on-disk spelling and [`DentrySpellingCache::spelling`] would return it
+/// unchanged.
+pub(crate) fn paths_without_exact_dentry(
+    work_tree: &Path,
+    paths: &[&str],
+    threads: NonZeroUsize,
+) -> Vec<usize> {
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut group_of_parent: hashbrown::HashMap<&str, usize> = hashbrown::HashMap::new();
+    for (i, path) in paths.iter().enumerate() {
+        let (parent, _) = split_parent_leaf(path);
+        // Siblings are usually adjacent, so most paths skip the table.
+        if let Some((last_parent, members)) = groups.last_mut() {
+            if *last_parent == parent {
+                members.push(i);
+                continue;
+            }
+        }
+        match group_of_parent.entry(parent) {
+            hashbrown::hash_map::Entry::Occupied(slot) => groups[*slot.get()].1.push(i),
+            hashbrown::hash_map::Entry::Vacant(slot) => {
+                slot.insert(groups.len());
+                groups.push((parent, vec![i]));
+            }
+        }
+    }
+    let options = ParallelOptions {
+        threads,
+        min_items: PREFETCH_PARALLEL_MIN_DIRS,
+        min_total_bytes: None,
+        signed_entry_threshold: None,
+    };
+    let missing = par_map(&groups, options, 0, |(parent, members)| {
+        let Ok(entries) = std::fs::read_dir(work_tree.join(parent)) else {
+            return members.clone();
+        };
+        let names: hashbrown::HashSet<std::ffi::OsString> =
+            entries.flatten().map(|entry| entry.file_name()).collect();
+        members
+            .iter()
+            .copied()
+            .filter(|&i| !names.contains(std::ffi::OsStr::new(split_parent_leaf(paths[i]).1)))
+            .collect::<Vec<usize>>()
+    });
+    let mut missing: Vec<usize> = missing.into_iter().flatten().collect();
+    missing.sort_unstable();
+    missing
+}
+
 /// Resolve a worktree path for an index entry, honoring case-insensitive filesystems.
+///
+/// With `ignorecase`, returns `work_tree/index_rel` when that path exists (case-folding
+/// volumes resolve it to the on-disk entry themselves); otherwise the path spelled as the
+/// matching directory entries are on disk (see [`worktree_dentry_spelling`]), falling back to
+/// `work_tree/index_rel` when nothing matches.
 #[must_use]
 pub fn worktree_path_for_index_entry(
     work_tree: &Path,
     index_rel: &str,
     ignorecase: bool,
 ) -> PathBuf {
+    worktree_path_for_index_entry_with_options(
+        work_tree,
+        index_rel,
+        WorktreePathCollisionOptions {
+            ignorecase,
+            precompose_unicode: false,
+        },
+    )
+}
+
+pub(crate) fn worktree_path_for_index_entry_with_options(
+    work_tree: &Path,
+    index_rel: &str,
+    opts: WorktreePathCollisionOptions,
+) -> PathBuf {
+    if opts.precompose_unicode && has_non_ascii_utf8(index_rel) {
+        return crate::unicode_normalization::resolve_worktree_path_for_staging(
+            work_tree, index_rel, true,
+        )
+        .abs;
+    }
     let direct = work_tree.join(index_rel);
-    if !ignorecase {
+    if !opts.ignorecase {
         return direct;
     }
     crate::worktree_scan::probe_worktree_path_resolution(&direct);
-    if direct.exists() {
+    // On a case-sensitive volume a path that exists as spelled is listed with that spelling;
+    // a case-folding volume reaches the same file through either spelling. Only a miss needs
+    // the parent listings.
+    if std::fs::symlink_metadata(&direct).is_ok() {
         return direct;
     }
     if let Some(spelling) = worktree_dentry_spelling(work_tree, index_rel) {
@@ -602,14 +888,18 @@ pub fn worktree_path_for_index_entry(
     direct
 }
 
-/// Stage-0 blob paths that share a worktree slot under `core.ignorecase` (sorted, unique).
+/// Stage-0 blob paths that share a worktree slot under `core.ignorecase` or
+/// `core.precomposeunicode` (sorted, unique).
 #[must_use]
-pub fn icase_checkout_collision_paths(index: &Index, ignorecase: bool) -> Vec<String> {
-    if !ignorecase {
+pub fn icase_checkout_collision_paths(
+    index: &Index,
+    collision_opts: WorktreePathCollisionOptions,
+) -> Vec<String> {
+    if !collision_opts.active() {
         return Vec::new();
     }
     let paths = stage0_blob_paths(index);
-    let collided: BTreeSet<&str> = icase_collision_sets(&paths)
+    let collided: BTreeSet<&str> = worktree_collision_sets(&paths, collision_opts)
         .into_iter()
         .flatten()
         .map(|i| paths[i])
@@ -629,13 +919,13 @@ pub(crate) struct IcaseIndexCollisionGroups {
 }
 
 impl IcaseIndexCollisionGroups {
-    pub(crate) fn from_index(index: &Index, ignorecase: bool) -> Self {
-        if !ignorecase {
+    pub(crate) fn from_index(index: &Index, collision_opts: WorktreePathCollisionOptions) -> Self {
+        if !collision_opts.active() {
             return Self::default();
         }
         let paths = stage0_blob_paths(index);
         let mut path_to_group = HashMap::new();
-        let members_by_group = icase_collision_sets(&paths)
+        let members_by_group = worktree_collision_sets(&paths, collision_opts)
             .into_iter()
             .enumerate()
             .map(|(key, set)| {
@@ -651,6 +941,10 @@ impl IcaseIndexCollisionGroups {
             path_to_group,
             members_by_group,
         }
+    }
+
+    pub(crate) fn member_groups(&self) -> &[Vec<String>] {
+        &self.members_by_group
     }
 
     pub(crate) fn has_collision_sibling(&self, index_rel: &str) -> bool {
@@ -681,9 +975,13 @@ pub(crate) struct IcaseCheckoutCollisionMap {
 }
 
 impl IcaseCheckoutCollisionMap {
-    pub(crate) fn from_index(work_tree: &Path, index: &Index, ignorecase: bool) -> Self {
-        let groups = IcaseIndexCollisionGroups::from_index(index, ignorecase);
-        let mut dentries = DentrySpellingCache::new(work_tree);
+    pub(crate) fn from_index(
+        work_tree: &Path,
+        index: &Index,
+        collision_opts: WorktreePathCollisionOptions,
+    ) -> Self {
+        let groups = IcaseIndexCollisionGroups::from_index(index, collision_opts);
+        let mut dentries = DentrySpellingCache::with_collision_options(work_tree, collision_opts);
         let mut winner_by_group = Vec::with_capacity(groups.members_by_group.len());
         let mut oids_by_group = Vec::with_capacity(groups.members_by_group.len());
         for members in &groups.members_by_group {
@@ -766,11 +1064,12 @@ pub(crate) fn smudge_ignorecase_collision_stat_mismatches(
     config: &crate::config::ConfigSet,
     filter_process: Option<&crate::filter_process::FilterProcessState>,
 ) -> bool {
-    let ignorecase = config.ignore_case();
-    if !ignorecase {
+    let collision_opts =
+        worktree_path_collision_options(config.ignore_case(), config.precompose_unicode());
+    if !collision_opts.active() {
         return false;
     }
-    let map = IcaseCheckoutCollisionMap::from_index(work_tree, index, true);
+    let map = IcaseCheckoutCollisionMap::from_index(work_tree, index, collision_opts);
     if map.collision_groups().members_by_group.is_empty() {
         return false;
     }
@@ -787,10 +1086,12 @@ pub(crate) fn smudge_ignorecase_collision_stat_mismatches(
             {
                 continue;
             }
-            if ie.mode != crate::index::MODE_REGULAR && ie.mode != crate::index::MODE_EXECUTABLE {
+            if ie.mode != crate::objects::FileMode::REGULAR
+                && ie.mode != crate::objects::FileMode::EXECUTABLE
+            {
                 continue;
             }
-            let abs = worktree_path_for_index_entry(work_tree, member, true);
+            let abs = worktree_path_for_index_entry_with_options(work_tree, member, collision_opts);
             let Ok(meta) = std::fs::symlink_metadata(&abs) else {
                 continue;
             };
@@ -824,7 +1125,7 @@ fn stage0_blob_paths(index: &Index) -> Vec<&str> {
     index
         .entries
         .iter()
-        .filter(|e| e.stage() == 0 && e.mode != MODE_TREE && e.mode != MODE_GITLINK)
+        .filter(|e| e.stage() == 0 && e.mode != FileMode::TREE && e.mode != FileMode::GITLINK)
         .filter_map(|e| std::str::from_utf8(&e.path).ok())
         .collect()
 }
@@ -884,18 +1185,31 @@ fn compare_icase_spelling_preference(a: &str, b: &str) -> std::cmp::Ordering {
         .then_with(|| a.cmp(b))
 }
 
+/// Count stage-0 blob files and indexed byte total for clone/checkout summaries.
+///
+/// When `ignorecase` is set, collision-free paths use index sizes only; disk is read once per
+/// case-collision group to learn the on-disk length of the winning spelling.
+#[must_use]
+pub(crate) fn index_stage0_worktree_summary(
+    index: &Index,
+    work_tree: Option<&Path>,
+    collision_opts: WorktreePathCollisionOptions,
+) -> (u64, u64) {
+    icase_worktree_file_stats(index, work_tree, collision_opts)
+}
+
 /// Count distinct worktree blob slots and total indexed bytes after an ignorecase checkout.
 #[must_use]
 pub fn icase_worktree_file_stats(
     index: &Index,
     work_tree: Option<&Path>,
-    ignorecase: bool,
+    collision_opts: WorktreePathCollisionOptions,
 ) -> (u64, u64) {
     let mut files = 0u64;
     let mut bytes = 0u64;
-    if !ignorecase {
+    if !collision_opts.active() {
         for e in &index.entries {
-            if e.stage() == 0 && e.mode != MODE_TREE && e.mode != MODE_GITLINK {
+            if e.stage() == 0 && e.mode != FileMode::TREE && e.mode != FileMode::GITLINK {
                 files += 1;
                 bytes += u64::from(e.size);
             }
@@ -903,12 +1217,13 @@ pub fn icase_worktree_file_stats(
         return (files, bytes);
     }
     let paths = stage0_blob_paths(index);
-    let sets = icase_collision_sets(&paths);
+    let sets = worktree_collision_sets(&paths, collision_opts);
     let mut in_set = vec![false; paths.len()];
     for &i in sets.iter().flatten() {
         in_set[i] = true;
     }
-    let mut dentries = work_tree.map(DentrySpellingCache::new);
+    let mut dentries =
+        work_tree.map(|wt| DentrySpellingCache::with_collision_options(wt, collision_opts));
     let mut group_bytes = |group: &[&str]| -> u64 {
         let mut group_bytes = 0u64;
         if let (Some(wt), Some(dentries)) = (work_tree, dentries.as_mut()) {
@@ -917,7 +1232,7 @@ pub fn icase_worktree_file_stats(
             } else {
                 group[0].to_owned()
             };
-            let abs = worktree_path_for_index_entry(wt, &probe, true);
+            let abs = worktree_path_for_index_entry_with_options(wt, &probe, collision_opts);
             if abs.is_file() {
                 if let Ok(meta) = std::fs::symlink_metadata(&abs) {
                     group_bytes = meta.len();
@@ -936,7 +1251,9 @@ pub fn icase_worktree_file_stats(
     for (i, path) in paths.iter().enumerate() {
         if !in_set[i] {
             files += 1;
-            bytes += group_bytes(&[path]);
+            if let Some(entry) = index.get(path.as_bytes(), 0) {
+                bytes += u64::from(entry.size);
+            }
         }
     }
     for set in &sets {
@@ -993,41 +1310,92 @@ impl LazyDisjointSets {
     }
 }
 
-/// Positions in `paths` that share a worktree slot under `core.ignorecase`: paths equal
-/// ignoring ASCII case, and a file whose path is a leading directory of another path.
+/// Positions in `paths` that share a worktree slot: ASCII case variants, NFC-normalization
+/// aliases, and a file whose path is a leading directory of another path.
 ///
 /// Only groups with at least two members are returned, each sorted by path bytes.
-fn icase_collision_sets(paths: &[&str]) -> Vec<Vec<usize>> {
+fn worktree_collision_sets(paths: &[&str], opts: WorktreePathCollisionOptions) -> Vec<Vec<usize>> {
     let mut sets = LazyDisjointSets::new(paths.len());
-    let mut by_fold: HashMap<u32, SmallVec<[usize; 1]>> = HashMap::with_capacity(paths.len());
-    for (i, path) in paths.iter().enumerate() {
-        by_fold
-            .entry(memihash(path.as_bytes()))
-            .or_default()
-            .push(i);
+    let hashes: Vec<u64> = paths
+        .iter()
+        .map(|path| path_collision_bucket_hash(path, opts))
+        .collect();
+
+    let mut dirs = hashbrown::HashSet::new();
+    let mut previous_parent: &[u8] = &[];
+    for path in paths {
+        let path = path.as_bytes();
+        let parent = path
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or(&path[..0], |slash| &path[..slash]);
+        if parent != previous_parent {
+            insert_leading_dirs(&mut dirs, path);
+            previous_parent = parent;
+        }
     }
-    for bucket in by_fold.values().filter(|b| b.len() > 1) {
-        for (a, &i) in bucket.iter().enumerate() {
-            for &j in &bucket[a + 1..] {
-                if paths[i].eq_ignore_ascii_case(paths[j]) {
+    let dir_hashes: Vec<(&str, u64)> = dirs
+        .into_iter()
+        .filter_map(|dir| std::str::from_utf8(dir).ok())
+        .map(|dir| (dir, path_collision_bucket_hash(dir, opts)))
+        .collect();
+
+    // One bit per hash slot, few enough to stay cache-resident: a path can only collide when
+    // another path or a directory lands in its slot, and only those paths are bucketed.
+    let slot_bits = (paths.len() + dir_hashes.len())
+        .saturating_mul(8)
+        .next_power_of_two()
+        .max(64);
+    let slot = |hash: u64| {
+        let slot = (hash as usize) & (slot_bits - 1);
+        (slot / 64, 1u64 << (slot % 64))
+    };
+    let mut seen = vec![0u64; slot_bits / 64];
+    let mut shared = vec![0u64; slot_bits / 64];
+    for &hash in &hashes {
+        let (word, bit) = slot(hash);
+        if seen[word] & bit == 0 {
+            seen[word] |= bit;
+        } else {
+            shared[word] |= bit;
+        }
+    }
+    for &(_, hash) in &dir_hashes {
+        let (word, bit) = slot(hash);
+        if seen[word] & bit != 0 {
+            shared[word] |= bit;
+        }
+    }
+    let in_shared_slot = |hash: u64| {
+        let (word, bit) = slot(hash);
+        shared[word] & bit != 0
+    };
+    let mut by_hash: hashbrown::HashMap<u64, SmallVec<[usize; 2]>> = hashbrown::HashMap::new();
+    for (i, &hash) in hashes.iter().enumerate() {
+        if in_shared_slot(hash) {
+            by_hash.entry(hash).or_default().push(i);
+        }
+    }
+    for members in by_hash.values().filter(|members| members.len() > 1) {
+        for (a, &i) in members.iter().enumerate() {
+            for &j in &members[a + 1..] {
+                if paths_same_worktree_slot_str(paths[i], paths[j], opts) {
                     sets.union(i, j);
                 }
             }
         }
     }
 
-    let mut dirs = hashbrown::HashSet::new();
-    for path in paths {
-        insert_leading_dirs(&mut dirs, path.as_bytes());
-    }
-    let file_at_dir: HashMap<&[u8], usize> = dirs
+    let file_at_dir: HashMap<Vec<u8>, usize> = dir_hashes
         .into_iter()
-        .filter_map(|dir| {
-            let bucket = by_fold.get(&memihash(dir))?;
-            let file = bucket
+        .filter(|&(_, hash)| in_shared_slot(hash))
+        .filter_map(|(dir, hash)| {
+            let file = by_hash
+                .get(&hash)?
                 .iter()
-                .find(|&&j| paths[j].as_bytes().eq_ignore_ascii_case(dir))?;
-            Some((dir, *file))
+                .copied()
+                .find(|&j| paths_same_worktree_slot_str(paths[j], dir, opts))?;
+            Some((dir.as_bytes().to_vec(), file))
         })
         .collect();
     if !file_at_dir.is_empty() {
@@ -1123,7 +1491,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: 0o100644,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,
@@ -1135,47 +1503,303 @@ mod tests {
         }
     }
 
-    fn collision_sets_of<'a>(paths: &[&'a str]) -> Vec<Vec<&'a str>> {
-        icase_collision_sets(paths)
+    fn collision_sets_of<'a>(
+        paths: &[&'a str],
+        opts: WorktreePathCollisionOptions,
+    ) -> Vec<Vec<&'a str>> {
+        worktree_collision_sets(paths, opts)
             .into_iter()
             .map(|set| set.into_iter().map(|i| paths[i]).collect())
             .collect()
     }
 
+    const ICASE: WorktreePathCollisionOptions = WorktreePathCollisionOptions {
+        ignorecase: true,
+        precompose_unicode: false,
+    };
+    const PRECOMPOSE: WorktreePathCollisionOptions = WorktreePathCollisionOptions {
+        ignorecase: false,
+        precompose_unicode: true,
+    };
+
     #[test]
     fn collision_sets_group_case_variants_and_file_dir_overlaps() {
-        assert!(collision_sets_of(&["a/b", "a/c", "b"]).is_empty());
+        assert!(collision_sets_of(&["a/b", "a/c", "b"], ICASE).is_empty());
         assert_eq!(
-            collision_sets_of(&["File.txt", "file.txt", "other"]),
+            collision_sets_of(&["File.txt", "file.txt", "other"], ICASE),
             vec![vec!["File.txt", "file.txt"]]
         );
         assert_eq!(
-            collision_sets_of(&["A/B", "a", "x/y"]),
+            collision_sets_of(&["A/B", "a", "x/y"], ICASE),
             vec![vec!["A/B", "a"]]
         );
         assert_eq!(
-            collision_sets_of(&["Dir/a.txt", "dir/A.txt", "dir/b"]),
+            collision_sets_of(&["Dir/a.txt", "dir/A.txt", "dir/b"], ICASE),
             vec![vec!["Dir/a.txt", "dir/A.txt"]]
         );
         assert_eq!(
-            collision_sets_of(&["a", "A/b", "a/c/d", "z"]),
+            collision_sets_of(&["a", "A/b", "a/c/d", "z"], ICASE),
             vec![vec!["A/b", "a", "a/c/d"]],
             "a file collides with every path under a case variant of its name"
         );
         assert!(
-            collision_sets_of(&["ab/c", "a"]).is_empty(),
+            collision_sets_of(&["ab/c", "a"], ICASE).is_empty(),
             "a path prefix that is not a whole directory does not collide"
         );
     }
 
     #[test]
+    fn collision_sets_group_nfc_nfd_normalization_variants() {
+        let nfc = "caf\u{00e9}.txt";
+        let nfd = "cafe\u{0301}.txt";
+        let mut group = collision_sets_of(&[nfc, nfd, "ok.txt"], PRECOMPOSE)
+            .pop()
+            .expect("one group");
+        group.sort_unstable();
+        let mut expected = [nfc, nfd];
+        expected.sort_unstable();
+        assert_eq!(group, expected);
+        assert!(collision_sets_of(&[nfc, nfd], WorktreePathCollisionOptions::default()).is_empty());
+    }
+
+    #[test]
     fn collision_sets_ignore_hash_collisions_between_distinct_paths() {
         assert_eq!(memihash(b"f02398b.txt"), memihash(b"f0688b8.txt"));
-        assert!(collision_sets_of(&["f02398b.txt", "f0688b8.txt"]).is_empty());
+        assert!(collision_sets_of(&["f02398b.txt", "f0688b8.txt"], ICASE).is_empty());
         assert_eq!(
-            collision_sets_of(&["f02398b.txt/x", "f0688b8.txt"]),
+            collision_sets_of(&["f02398b.txt/x", "f0688b8.txt"], ICASE),
             Vec::<Vec<&str>>::new()
         );
+    }
+
+    #[test]
+    fn ascii_lowercase_word_matches_bytewise_lowercase_in_every_lane() {
+        for lane in 0..8 {
+            for byte in 0..=u8::MAX {
+                let mut bytes = *b"zZ09@[`{";
+                bytes[lane] = byte;
+                let expected = u64::from_le_bytes(bytes.map(|b| b.to_ascii_lowercase()));
+                assert_eq!(
+                    ascii_lowercase_word(u64::from_le_bytes(bytes)),
+                    expected,
+                    "byte {byte:#04x} in lane {lane}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_fold_hash_ignores_ascii_case_only() {
+        for (a, b) in [
+            ("", ""),
+            ("Readme.TXT", "readme.txt"),
+            ("SRC/Main/Lib.rs", "src/main/lib.rs"),
+            ("exactly8", "EXACTLY8"),
+        ] {
+            assert_eq!(ascii_fold_hash(a.as_bytes()), ascii_fold_hash(b.as_bytes()));
+        }
+        for (a, b) in [
+            ("a", "a\0"),
+            ("a.txt", "b.txt"),
+            ("caf\u{00e9}", "CAF\u{00c9}"),
+            ("exactly8", "exactly9"),
+        ] {
+            assert_ne!(
+                ascii_fold_hash(a.as_bytes()),
+                ascii_fold_hash(b.as_bytes()),
+                "{a:?} vs {b:?}"
+            );
+        }
+    }
+
+    /// Pairwise reference for [`worktree_collision_sets`]: union every two paths that share a
+    /// worktree slot, or where one is a leading directory (by slot) of the other.
+    fn collision_sets_by_brute_force(
+        paths: &[&str],
+        opts: WorktreePathCollisionOptions,
+    ) -> Vec<Vec<usize>> {
+        let mut sets = LazyDisjointSets::new(paths.len());
+        for i in 0..paths.len() {
+            for j in 0..paths.len() {
+                if i == j {
+                    continue;
+                }
+                let same = paths_same_worktree_slot_str(paths[i], paths[j], opts);
+                let file_is_dir_of = paths[j].match_indices('/').any(|(slash, _)| {
+                    paths_same_worktree_slot_str(paths[i], &paths[j][..slash], opts)
+                });
+                if same || file_is_dir_of {
+                    sets.union(i, j);
+                }
+            }
+        }
+        let mut sets = sets.into_multi_member_sets();
+        for set in &mut sets {
+            set.sort_by_key(|&i| paths[i]);
+        }
+        sets.sort_by_key(|set| paths[set[0]]);
+        sets
+    }
+
+    #[test]
+    fn collision_sets_match_pairwise_reference_on_a_mixed_tree() {
+        let mut owned: Vec<String> = Vec::new();
+        for d in 0..12 {
+            for f in 0..12 {
+                owned.push(format!("dir{d}/file{f}.txt"));
+            }
+            owned.push(format!("dir{d}/sub/leaf.rs"));
+        }
+        owned.extend(
+            [
+                "DIR3/File4.txt",
+                "dir5/FILE7.TXT",
+                "Dir7",
+                "dir9/sub",
+                "dir10/SUB/x",
+                "caf\u{00e9}/a",
+                "cafe\u{0301}/b",
+                "Caf\u{00e9}.md",
+                "caf\u{00e9}.md",
+                "top",
+                "TOP/inner",
+            ]
+            .map(str::to_owned),
+        );
+        owned.sort();
+        let paths: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let both = WorktreePathCollisionOptions {
+            ignorecase: true,
+            precompose_unicode: true,
+        };
+        for opts in [ICASE, PRECOMPOSE, both] {
+            let fast = worktree_collision_sets(&paths, opts);
+            assert_eq!(
+                fast,
+                collision_sets_by_brute_force(&paths, opts),
+                "{opts:?}"
+            );
+        }
+        assert_eq!(
+            collision_sets_of(&paths, ICASE)
+                .iter()
+                .find(|set| set.contains(&"Dir7"))
+                .map(Vec::len),
+            Some(14),
+            "a file named like a directory joins every path under it"
+        );
+    }
+
+    #[test]
+    fn paths_without_exact_dentry_flags_misspelled_and_missing_paths() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wt = tmp.path();
+        std::fs::create_dir_all(wt.join("dir/sub")).expect("mkdir");
+        for file in ["top.txt", "dir/a.txt", "dir/B.txt", "dir/sub/c.txt"] {
+            std::fs::write(wt.join(file), b"x").expect("write");
+        }
+        let paths = [
+            "top.txt",
+            "dir/a.txt",
+            "dir/b.txt",
+            "dir/sub/c.txt",
+            "dir/missing.txt",
+            "nope/x.txt",
+            "dir/sub/c.txt/under-file",
+            "TOP.txt",
+        ];
+        let expect_missing = |threads: usize| {
+            let threads = NonZeroUsize::new(threads).expect("threads");
+            let missing = paths_without_exact_dentry(wt, &paths, threads);
+            let names: Vec<&str> = missing.iter().map(|&i| paths[i]).collect();
+            let case_sensitive = worktree_has_distinct_icase_dentries(wt);
+            let mut expected = vec![
+                "dir/b.txt",
+                "dir/missing.txt",
+                "nope/x.txt",
+                "dir/sub/c.txt/under-file",
+            ];
+            if case_sensitive {
+                expected.push("TOP.txt");
+            }
+            let mut sorted = names.clone();
+            sorted.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(sorted, expected, "threads {threads}");
+            assert!(missing.windows(2).all(|w| w[0] < w[1]), "positions ascend");
+        };
+        expect_missing(1);
+        expect_missing(4);
+    }
+
+    #[test]
+    fn paths_without_exact_dentry_reads_parents_in_parallel_for_many_directories() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wt = tmp.path();
+        let mut owned = Vec::new();
+        for d in 0..(PREFETCH_PARALLEL_MIN_DIRS * 2) {
+            let dir = format!("d{d:03}");
+            std::fs::create_dir(wt.join(&dir)).expect("mkdir");
+            std::fs::write(wt.join(&dir).join("f"), b"x").expect("write");
+            owned.push(format!("{dir}/f"));
+            owned.push(format!("{dir}/gone"));
+        }
+        let paths: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let missing = paths_without_exact_dentry(wt, &paths, NonZeroUsize::new(4).expect("4"));
+        let expected: Vec<usize> = (0..paths.len()).filter(|i| i % 2 == 1).collect();
+        assert_eq!(missing, expected);
+    }
+
+    #[test]
+    fn worktree_path_for_index_entry_respells_missing_parent_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wt = tmp.path();
+        std::fs::create_dir_all(wt.join("dir/Sub")).expect("mkdir");
+        std::fs::write(wt.join("dir/Sub/File.txt"), b"x").expect("write");
+        assert_eq!(
+            worktree_path_for_index_entry(wt, "dir/Sub/File.txt", true),
+            wt.join("dir/Sub/File.txt")
+        );
+        if !worktree_has_distinct_icase_dentries(wt) {
+            return;
+        }
+        assert_eq!(
+            worktree_path_for_index_entry(wt, "DIR/sub/file.TXT", true),
+            wt.join("dir/Sub/File.txt")
+        );
+        assert_eq!(
+            worktree_path_for_index_entry(wt, "DIR/sub/file.TXT", false),
+            wt.join("DIR/sub/file.TXT")
+        );
+        assert_eq!(
+            worktree_path_for_index_entry(wt, "dir/gone/x", true),
+            wt.join("dir/gone/x")
+        );
+    }
+
+    #[test]
+    fn dir_spelling_map_keeps_first_spelling_across_interleaved_directories() {
+        let mut index = Index::new();
+        for path in [
+            "Docs/a.md",
+            "Docs/b.md",
+            "src/Lib/x.rs",
+            "docs/c.md",
+            "SRC/lib/y.rs",
+        ] {
+            index.push_entry_unsorted(dummy_entry(path));
+        }
+        let dir_map = Stage0IcaseDirSpellingMap::from_index(&index, true);
+        assert_eq!(
+            dir_map.fold_directory_prefixes("DOCS/new.md"),
+            "Docs/new.md"
+        );
+        assert_eq!(
+            dir_map.fold_directory_prefixes("Src/LIB/z.rs"),
+            "src/Lib/z.rs"
+        );
+        assert_eq!(dir_map.fold_directory_prefixes("other/z.rs"), "other/z.rs");
+        assert_eq!(dir_map.fold_directory_prefixes("top.rs"), "top.rs");
     }
 
     #[test]
@@ -1228,7 +1852,7 @@ mod tests {
             index.push_entry_unsorted(dummy_entry(path));
         }
         index.sort();
-        let collided = icase_checkout_collision_paths(&index, true);
+        let collided = icase_checkout_collision_paths(&index, ICASE);
         assert_eq!(
             collided,
             vec![
@@ -1238,8 +1862,51 @@ mod tests {
                 "file.txt".to_owned(),
             ]
         );
-        let (files, _) = icase_worktree_file_stats(&index, None, true);
+        let (files, _) = icase_worktree_file_stats(&index, None, ICASE);
         assert_eq!(files, 2);
+    }
+
+    #[test]
+    fn icase_worktree_file_stats_collision_free_skips_worktree_metadata() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wt = tmp.path();
+        let mut index = Index::new();
+        const N: usize = 500;
+        for i in 0..N {
+            let path = format!("dir/f{i:05}.txt");
+            std::fs::create_dir_all(wt.join("dir")).expect("mkdir");
+            std::fs::write(wt.join(&path), b"x").expect("write");
+            index.push_entry_unsorted(dummy_entry(&path));
+        }
+        index.sort();
+        let _probe = crate::test_support::counters::reset_worktree_metadata_probe(wt);
+        let (files, _) = icase_worktree_file_stats(&index, Some(wt), ICASE);
+        assert_eq!(files, N as u64);
+        assert_eq!(
+            crate::test_support::counters::worktree_metadata_probe_count(),
+            0,
+            "collision-free ignorecase stats must use index sizes only"
+        );
+    }
+
+    #[test]
+    fn icase_worktree_file_stats_collision_group_stats_disk_once() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wt = tmp.path();
+        std::fs::write(wt.join("file.txt"), b"on-disk\n").expect("write");
+        let mut index = Index::new();
+        for path in ["file.txt", "File.txt"] {
+            index.push_entry_unsorted(dummy_entry(path));
+        }
+        index.sort();
+        let _probe = crate::test_support::counters::reset_worktree_metadata_probe(wt);
+        let (files, bytes) = icase_worktree_file_stats(&index, Some(wt), ICASE);
+        assert_eq!(files, 1);
+        assert_eq!(bytes, 8);
+        assert!(
+            crate::test_support::counters::worktree_metadata_probe_count() <= 2,
+            "one collision group should need at most one dentry pass"
+        );
     }
 
     #[test]
@@ -1477,7 +2144,7 @@ mod tests {
         index.push_entry_unsorted(file);
         index.push_entry_unsorted(alias);
         index.sort();
-        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, true);
+        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, ICASE);
         assert!(!map.is_auto_stage_loser(b"file.txt"));
         assert!(map.is_auto_stage_loser(b"File.txt"));
     }
@@ -1498,7 +2165,7 @@ mod tests {
         index.push_entry_unsorted(upper);
         index.push_entry_unsorted(lower);
         index.sort();
-        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, true);
+        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, ICASE);
         assert!(!map.is_auto_stage_loser(b"Docs/guide.md"));
         assert!(map.is_auto_stage_loser(b"docs/guide.md"));
         assert!(map.worktree_oid_is_collision_sibling_blob(b"Docs/guide.md", two, one));
@@ -1518,8 +2185,30 @@ mod tests {
         index.push_entry_unsorted(file);
         index.push_entry_unsorted(alias);
         index.sort();
-        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, true);
+        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, ICASE);
         assert!(!map.is_auto_stage_loser(b"file.txt"));
+    }
+
+    #[test]
+    fn nfc_collision_loser_skips_auto_stage() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wt = tmp.path();
+        let nfc = "caf\u{00e9}.txt";
+        let nfd = "cafe\u{0301}.txt";
+        std::fs::write(wt.join(nfd), b"on-disk\n").expect("write");
+        let on_disk = ObjectId::from_hex("1111111111111111111111111111111111111111").unwrap();
+        let other = ObjectId::from_hex("2222222222222222222222222222222222222222").unwrap();
+        let mut index = Index::new();
+        let mut winner = dummy_entry(nfc);
+        winner.oid = on_disk;
+        let mut loser = dummy_entry(nfd);
+        loser.oid = other;
+        index.push_entry_unsorted(winner);
+        index.push_entry_unsorted(loser);
+        index.sort();
+        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, PRECOMPOSE);
+        assert!(!map.is_auto_stage_loser(nfd.as_bytes()));
+        assert!(map.is_auto_stage_loser(nfc.as_bytes()));
     }
 
     #[test]
@@ -1537,13 +2226,13 @@ mod tests {
         index.sort();
         let wt = std::path::Path::new(".");
         let t0 = std::time::Instant::now();
-        let _ = icase_checkout_collision_paths(&index, true);
+        let _ = icase_checkout_collision_paths(&index, ICASE);
         let collide_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = std::time::Instant::now();
-        let _ = icase_worktree_file_stats(&index, Some(wt), true);
+        let _ = icase_worktree_file_stats(&index, Some(wt), ICASE);
         let stats_ms = t1.elapsed().as_secs_f64() * 1000.0;
         let t2 = std::time::Instant::now();
-        let _ = IcaseCheckoutCollisionMap::from_index(wt, &index, true);
+        let _ = IcaseCheckoutCollisionMap::from_index(wt, &index, ICASE);
         let map_ms = t2.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
             "icase 20k entries: collide={collide_ms:.2}ms stats={stats_ms:.2}ms map={map_ms:.2}ms"
@@ -1575,7 +2264,7 @@ mod tests {
             index.push_entry_unsorted(dummy_entry(path));
         }
         index.sort();
-        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, true);
+        let map = IcaseCheckoutCollisionMap::from_index(wt, &index, ICASE);
         assert!(
             !map.is_auto_stage_loser(b"f02398b.txt"),
             "dentry winner must not be treated as a collision loser"

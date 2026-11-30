@@ -8,7 +8,9 @@ use super::error::{worktree_apply_engine, worktree_apply_io, HistoryError};
 use super::plan::{conflict_error, plan_rewrite};
 use super::reword::normalize_rewrite_message;
 use super::types::{AppliedRewrite, ApplyOptions};
-use super::types::{CommitEdit, EmptyPolicy, HistoryEdits, RewriteOptions, RewritePlan};
+use super::types::{
+    CommitEdit, CommitRewrite, EmptyPolicy, HistoryEdits, RewriteOptions, RewritePlan,
+};
 use super::undo_work::capture_path_states;
 use super::PlanningError;
 use super::{commit_tree, load_commit};
@@ -16,12 +18,13 @@ use crate::apply::{apply_patch_to_blob, BlobApplyOptions};
 use crate::diff::diff_index_to_tree;
 use crate::diff::DiffSide;
 use crate::index::write_tree::write_tree_from_index;
-use crate::index::{Index, IndexEntry, MODE_REGULAR};
+use crate::index::{Index, IndexEntry};
 use crate::merge_file::MergeFavor;
 use crate::merge_trees::{
     merge_trees_three_way, DirectoryRenameMode, TreeMergeConflictPresentation,
     WhitespaceMergeOptions,
 };
+use crate::objects::FileMode;
 use crate::objects::{CommitData, ObjectId, ObjectKind};
 use crate::porcelain::hunk_select::{
     diff_options_for_hunk_select, resolve_selection, stage_hunks, HunkSelection,
@@ -31,6 +34,7 @@ use crate::repo::Repository;
 
 /// Options for [`History::fixup`](super::History::fixup).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FixupOptions {
     /// Replacement message for the target commit; `None` keeps the existing message.
     pub message: Option<String>,
@@ -42,6 +46,59 @@ pub struct FixupOptions {
     pub selection: Option<HunkSelection>,
     /// Pathspec filter when resolving [`Self::selection`].
     pub pathspecs: Vec<String>,
+}
+
+impl FixupOptions {
+    /// Creates a [`FixupOptions`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `rewrite`: ref scope, committer, and replay empty policy (the `empty` field is overwritten from [`Self::empty`]).
+    #[must_use]
+    pub fn new(rewrite: RewriteOptions) -> Self {
+        Self {
+            rewrite,
+            message: None,
+            empty: Default::default(),
+            selection: None,
+            pathspecs: Default::default(),
+        }
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: Option<String>) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`empty`](Self::empty).
+    #[must_use]
+    pub fn with_empty(mut self, empty: EmptyPolicy) -> Self {
+        self.empty = empty;
+        self
+    }
+
+    /// Sets [`rewrite`](Self::rewrite).
+    #[must_use]
+    pub fn with_rewrite(mut self, rewrite: RewriteOptions) -> Self {
+        self.rewrite = rewrite;
+        self
+    }
+
+    /// Sets [`selection`](Self::selection).
+    #[must_use]
+    pub fn with_selection(mut self, selection: Option<HunkSelection>) -> Self {
+        self.selection = selection;
+        self
+    }
+
+    /// Sets [`pathspecs`](Self::pathspecs).
+    #[must_use]
+    pub fn with_pathspecs(mut self, pathspecs: Vec<String>) -> Self {
+        self.pathspecs = pathspecs;
+        self
+    }
 }
 
 /// Plan a fixup of `target`: merge staged index changes onto `target`'s tree and replay descendants.
@@ -107,24 +164,24 @@ pub(crate) fn fixup(
             EmptyPolicy::Keep => {
                 edits.insert(
                     target,
-                    CommitEdit::Rewrite {
+                    CommitEdit::Rewrite(CommitRewrite {
                         tree: Some(merged_tree),
                         message,
                         author: None,
                         parents: None,
-                    },
+                    }),
                 );
             }
         }
     } else {
         edits.insert(
             target,
-            CommitEdit::Rewrite {
+            CommitEdit::Rewrite(CommitRewrite {
                 tree: Some(merged_tree),
                 message,
                 author: None,
                 parents: None,
-            },
+            }),
         );
     }
 
@@ -328,7 +385,7 @@ fn upsert_index_blob(
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: bytes.len() as u32,

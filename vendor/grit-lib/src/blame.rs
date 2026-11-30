@@ -22,6 +22,7 @@
 use crate::error::DiffError;
 use crate::error::ObjectError;
 use crate::error::RefError;
+use crate::objects::FileMode;
 use crate::worktree::WorktreeError;
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
@@ -36,6 +37,7 @@ pub use blame_ignore_revs::{IgnoreRevs, IgnoreRevsSources};
 
 /// Diff algorithm used when mapping lines between blob revisions during blame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum BlameDiffAlgorithm {
     /// Default line diff (Myers); used when config does not specify an algorithm.
     Myers,
@@ -388,6 +390,7 @@ fn blame_lines_equal(a: &str, b: &str, ws: crate::diff::WhitespaceMode) -> bool 
 /// out (identical on both sides); `shared` yields the comparison text of at least those whose
 /// text is in the edited middle, and Myers counts their occurrences the way xdiff counts every
 /// record of the files.
+#[allow(clippy::too_many_arguments)]
 fn blame_compacted_line_ops<'s>(
     old: &[&str],
     new: &[&str],
@@ -396,6 +399,7 @@ fn blame_compacted_line_ops<'s>(
     diff_algorithm: BlameDiffAlgorithm,
     indent_heuristic: bool,
     ws: crate::diff::WhitespaceMode,
+    scratch: Option<&mut BlamePairDiffScratch>,
 ) -> Vec<DiffOp> {
     use similar::TextDiff;
 
@@ -423,10 +427,25 @@ fn blame_compacted_line_ops<'s>(
     let new_mid = &new_cmp[prefix..new_cmp.len() - suffix];
     if diff_algorithm == BlameDiffAlgorithm::Myers {
         use crate::line_interner::LineInterner;
-        let mut interner = LineInterner::with_capacity(old_cmp.len() + new_cmp.len());
+        let window_lines = old_cmp.len() + new_cmp.len();
+        let interner_cap = scratch
+            .as_ref()
+            .map(|s| s.interner_classes_hint.max(window_lines))
+            .unwrap_or(window_lines);
+        let mut interner = LineInterner::with_capacity(interner_cap);
         let ids1 = interner.intern_all(old_cmp);
         let ids2 = interner.intern_all(new_cmp);
-        let mut shared_counts = vec![0u32; interner.len()];
+        let nclasses = interner.len();
+        let mut local_shared_counts;
+        let shared_counts: &mut [u32] = if let Some(scratch) = scratch {
+            scratch.interner_classes_hint = scratch.interner_classes_hint.max(nclasses);
+            scratch.shared_counts.clear();
+            scratch.shared_counts.resize(nclasses, 0);
+            &mut scratch.shared_counts
+        } else {
+            local_shared_counts = vec![0u32; nclasses];
+            &mut local_shared_counts
+        };
         for line in shared {
             if let Some(id) = interner.get(&ws.normalize_line_for_compare(line)) {
                 shared_counts[id as usize] += 1;
@@ -435,7 +454,7 @@ fn blame_compacted_line_ops<'s>(
         return crate::diff::line_diff_ops_git_xdiff_compacted_ids(
             &ids1,
             &ids2,
-            &shared_counts,
+            shared_counts,
             shared_records,
             old,
             new,
@@ -562,6 +581,7 @@ pub fn build_line_map(
 /// Like [`build_line_map_with_changed_flags`], for blob lines.
 ///
 /// `affix` is [`slide_safe_affix`] of the two blobs.
+#[allow(clippy::too_many_arguments)]
 fn build_line_map_with_changed_flags_owned(
     old: &BlobLines,
     new: &BlobLines,
@@ -570,6 +590,7 @@ fn build_line_map_with_changed_flags_owned(
     indent_heuristic: bool,
     with_changed_flags: bool,
     ws: crate::diff::WhitespaceMode,
+    scratch: &mut BlamePairDiffScratch,
 ) -> (Vec<Option<usize>>, Vec<bool>) {
     windowed_line_map(
         old,
@@ -579,6 +600,7 @@ fn build_line_map_with_changed_flags_owned(
         indent_heuristic,
         with_changed_flags,
         ws,
+        Some(scratch),
     )
 }
 
@@ -600,6 +622,7 @@ fn build_line_map_with_changed_flags(
         indent_heuristic,
         with_changed_flags,
         ws,
+        None,
     )
 }
 
@@ -609,6 +632,7 @@ fn build_line_map_with_changed_flags(
 /// [`blame_trimmed_tail_lines`]). Lines outside [`slide_safe_affix`] plus
 /// [`COMPACTION_CONTEXT`] map straight through, which is what compacting the whole files would
 /// give them; they still count as occurrences for the Myers line classification.
+#[allow(clippy::too_many_arguments)]
 fn windowed_line_map<L: BlameLines + ?Sized>(
     old: &L,
     new: &L,
@@ -617,6 +641,7 @@ fn windowed_line_map<L: BlameLines + ?Sized>(
     indent_heuristic: bool,
     with_changed_flags: bool,
     ws: crate::diff::WhitespaceMode,
+    mut scratch: Option<&mut BlamePairDiffScratch>,
 ) -> (Vec<Option<usize>>, Vec<bool>) {
     let trimmed_tail = blame_trimmed_tail_lines(old, new, affix, ws);
     let (safe_prefix, safe_suffix) = (affix.safe_prefix, affix.safe_suffix);
@@ -628,8 +653,18 @@ fn windowed_line_map<L: BlameLines + ?Sized>(
         .saturating_sub(COMPACTION_CONTEXT)
         .min(old_hi)
         .min(new_hi);
-    let old_w: Vec<&str> = (lo..old_hi).map(|i| old.comparison_line(i, ws)).collect();
-    let new_w: Vec<&str> = (lo..new_hi).map(|i| new.comparison_line(i, ws)).collect();
+    let window_lines = (old_hi - lo).max(new_hi - lo);
+    let window_cap = scratch
+        .as_ref()
+        .map(|s| s.window_lines_hint.max(window_lines))
+        .unwrap_or(window_lines);
+    let mut old_w = Vec::with_capacity(window_cap);
+    old_w.extend((lo..old_hi).map(|i| old.comparison_line(i, ws)));
+    let mut new_w = Vec::with_capacity(window_cap);
+    new_w.extend((lo..new_hi).map(|i| new.comparison_line(i, ws)));
+    if let Some(scratch) = scratch.as_mut() {
+        scratch.window_lines_hint = scratch.window_lines_hint.max(old_w.len().max(new_w.len()));
+    }
     let shared_tail = new_hi..new.len() - trimmed_tail;
     let shared_records = lo + shared_tail.len();
     // Only the counts of lines in the edited middle are read, so without whitespace rules a
@@ -665,6 +700,7 @@ fn windowed_line_map<L: BlameLines + ?Sized>(
         diff_algorithm,
         indent_heuristic,
         ws,
+        scratch,
     );
     let window_map = crate::diff_indent_heuristic::map_new_to_old_from_ops(&ops, new_w.len());
     let map = (0..lo)
@@ -786,6 +822,7 @@ fn fill_exact_text_relocate_with_lookup<'a>(
 /// Recover line mappings by exact text match when Myers left a line unresolved.
 ///
 /// Used during blame to follow moved but unchanged lines without pairing rewrites.
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_exact_relocate_line_map_ws(
     old: &[&str],
     new: &[&str],
@@ -803,6 +840,76 @@ fn build_exact_relocate_line_map_ws(
     fill_exact_text_relocate(old, new, &mut fuzzy_map, &mut used_old, ws);
 
     fuzzy_map
+}
+
+/// Like [`build_exact_relocate_line_map_ws`] without building full comparison-ref vectors.
+fn build_exact_relocate_line_map_ws_blob(
+    par: &BlobLines,
+    cur: &BlobLines,
+    exact_map: &[Option<usize>],
+    ws: crate::diff::WhitespaceMode,
+) -> Vec<Option<usize>> {
+    let mut fuzzy_map = exact_map.to_vec();
+    let mut used_old = vec![0usize; par.len()];
+    for old_idx in fuzzy_map.iter().flatten() {
+        if *old_idx < used_old.len() {
+            used_old[*old_idx] += 1;
+        }
+    }
+    fill_exact_text_relocate_blob(par, cur, &mut fuzzy_map, &mut used_old, ws);
+    fuzzy_map
+}
+
+fn fill_exact_text_relocate_blob(
+    par: &BlobLines,
+    cur: &BlobLines,
+    map: &mut [Option<usize>],
+    used_old: &mut [usize],
+    ws: crate::diff::WhitespaceMode,
+) {
+    let new_len = cur.len();
+    if ws.normalizes_line_compare() {
+        let mut by_content_norm: hashbrown::HashMap<String, Vec<usize>> = hashbrown::HashMap::new();
+        for idx in 0..par.len() {
+            let key = ws
+                .normalize_line_for_compare(par.comparison_line(idx, ws))
+                .into_owned();
+            by_content_norm.entry(key).or_default().push(idx);
+        }
+        let new_lines: Vec<&str> = (0..new_len).map(|i| cur.comparison_line(i, ws)).collect();
+        fill_exact_text_relocate_with_lookup(&[], &new_lines, map, used_old, |line| {
+            let key = ws.normalize_line_for_compare(line).into_owned();
+            by_content_norm.get(&key).map(Vec::as_slice)
+        });
+        return;
+    }
+    let mut by_content: hashbrown::HashMap<&str, Vec<usize>> = map
+        .iter()
+        .enumerate()
+        .filter(|(new_idx, slot)| slot.is_none() && *new_idx < new_len)
+        .map(|(new_idx, _)| (cur.comparison_line(new_idx, ws), Vec::new()))
+        .collect();
+    if by_content.is_empty() {
+        return;
+    }
+    let mut lens: Vec<usize> = by_content.keys().map(|line| line.len()).collect();
+    lens.sort_unstable();
+    lens.dedup();
+    for idx in 0..par.len() {
+        let line = par.comparison_line(idx, ws);
+        if lens.binary_search(&line.len()).is_ok() {
+            if let Some(indices) = by_content.get_mut(line) {
+                indices.push(idx);
+            }
+        }
+    }
+    let new_lines: Vec<&str> = (0..new_len).map(|i| cur.comparison_line(i, ws)).collect();
+    fill_exact_text_relocate_with_lookup(&[], &new_lines, map, used_old, |line| {
+        by_content
+            .get(line)
+            .filter(|indices| !indices.is_empty())
+            .map(Vec::as_slice)
+    });
 }
 
 /// Decide which child lines stop blame on the current commit (system `git blame` parity).
@@ -1285,6 +1392,7 @@ pub(crate) type PromisorHydrateHook = fn(&Repository, ObjectId);
 
 /// A single line attribution produced by [`compute_blame`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlameLine {
     /// Commit that last modified this line.
     pub oid: ObjectId,
@@ -1375,8 +1483,8 @@ fn resolve_path_in_tree_entry(
 ) -> Result<Option<(ObjectId, u32)>> {
     Ok(odb
         .tree_entry_at_path(tree_oid, &storage_bytes(path))?
-        .filter(|e| e.mode != 0o040000)
-        .map(|e| (e.oid, e.mode)))
+        .filter(|e| e.mode != FileMode::TREE)
+        .map(|e| (e.oid, e.mode.bits())))
 }
 
 /// Split content into lines. A final line without a trailing newline is still a line
@@ -1402,8 +1510,8 @@ struct TrackedLine {
     current_idx: usize,
     ignored: bool,
     source_path: Option<String>,
-    /// Merge hand-off this line arrived through (`0` for the starting suspect). Lines of
-    /// different hand-offs can share a queued suspect but never compete for a parent line.
+    /// Merge hand-off this line arrived through (`0` for the starting suspect). Multiple
+    /// hand-offs can queue on the same suspect and compete for a parent line in one pass.
     origin: u32,
 }
 
@@ -1493,6 +1601,7 @@ fn pass_overlay_to_parents(
             walk.indent_heuristic,
             false,
             ws,
+            &mut session.pair_diff_scratch,
         );
         session.merge_line_stamps[i].begin_pass(par.len());
         let origin = if i == 0 {
@@ -1577,6 +1686,8 @@ fn pass_overlay_to_parents(
                 walk.first_parent_only,
                 walk.grafts,
                 walk.indent_heuristic,
+                &mut crate::progress::NullProgress,
+                crate::progress::CancelToken::never_ref(),
             )?;
             result.extend(copy_lines);
             remaining = left;
@@ -1827,9 +1938,7 @@ pub(crate) fn read_object_for_blame(
                     return odb.read(oid);
                 }
             }
-            Err(LibError::Object(ObjectError::NotFound {
-                name: oid.to_hex(),
-            }))
+            Err(LibError::Object(ObjectError::NotFound { oid: *oid }))
         }
         Err(err) => Err(err),
     }
@@ -2027,6 +2136,30 @@ enum BlobStorage {
     Binary(Arc<Vec<u8>>),
 }
 
+/// Line-text lookup for one blob (parent duplicate detection during blame).
+#[derive(Clone)]
+struct BlobLineTextIndex {
+    by_line_hash: hashbrown::HashMap<u64, Vec<usize>>,
+}
+
+fn blame_line_lookup_hash(line: &str, ws: crate::diff::WhitespaceMode) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let key = ws.normalize_line_for_compare(line);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.as_ref().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Reused scratch for one blame pair diff (Myers shared-count vector).
+#[derive(Default)]
+struct BlamePairDiffScratch {
+    shared_counts: Vec<u32>,
+    /// High-water mark for distinct lines in the last windowed Myers interner.
+    interner_classes_hint: usize,
+    /// High-water mark for the larger blame diff window side.
+    window_lines_hint: usize,
+}
+
 /// Blob bytes split into lines without per-line `String` allocations.
 #[derive(Clone)]
 struct BlobLines {
@@ -2035,6 +2168,8 @@ struct BlobLines {
     line_ends: Arc<Vec<usize>>,
     compare_bodies: OnceLock<Arc<Vec<String>>>,
     compare_records: OnceLock<Arc<Vec<String>>>,
+    text_index: OnceLock<Arc<BlobLineTextIndex>>,
+    ws_text_index: OnceLock<Arc<BlobLineTextIndex>>,
 }
 
 impl BlobLines {
@@ -2055,6 +2190,8 @@ impl BlobLines {
             line_ends: Arc::new(line_ends),
             compare_bodies: OnceLock::new(),
             compare_records: OnceLock::new(),
+            text_index: OnceLock::new(),
+            ws_text_index: OnceLock::new(),
         }
     }
 
@@ -2162,6 +2299,125 @@ impl BlobLines {
             .collect()
     }
 
+    fn build_text_index(&self, ws: crate::diff::WhitespaceMode) -> Arc<BlobLineTextIndex> {
+        let mut by_line_hash: hashbrown::HashMap<u64, Vec<usize>> =
+            hashbrown::HashMap::with_capacity(self.len());
+        for i in 0..self.len() {
+            let hash = blame_line_lookup_hash(self.comparison_line(i, ws), ws);
+            by_line_hash.entry(hash).or_default().push(i);
+        }
+        Arc::new(BlobLineTextIndex { by_line_hash })
+    }
+
+    fn text_index(&self, ws: crate::diff::WhitespaceMode) -> Arc<BlobLineTextIndex> {
+        if ws.normalizes_line_compare() {
+            self.ws_text_index
+                .get_or_init(|| self.build_text_index(ws))
+                .clone()
+        } else {
+            self.text_index
+                .get_or_init(|| self.build_text_index(ws))
+                .clone()
+        }
+    }
+
+    fn parent_has_matching_line(
+        parent: &BlobLines,
+        index: &BlobLineTextIndex,
+        child_line: &str,
+        ws: crate::diff::WhitespaceMode,
+    ) -> bool {
+        let Some(candidates) = index
+            .by_line_hash
+            .get(&blame_line_lookup_hash(child_line, ws))
+        else {
+            return false;
+        };
+        candidates
+            .iter()
+            .any(|&idx| blame_lines_equal(parent.comparison_line(idx, ws), child_line, ws))
+    }
+
+    fn first_parent_index_with_text(
+        parent: &BlobLines,
+        index: &BlobLineTextIndex,
+        child_line: &str,
+        ws: crate::diff::WhitespaceMode,
+    ) -> Option<usize> {
+        let candidates = index
+            .by_line_hash
+            .get(&blame_line_lookup_hash(child_line, ws))?;
+        candidates
+            .iter()
+            .copied()
+            .find(|&idx| blame_lines_equal(parent.comparison_line(idx, ws), child_line, ws))
+    }
+
+    fn first_parent_index_linear(
+        parent: &BlobLines,
+        child_line: &str,
+        ws: crate::diff::WhitespaceMode,
+    ) -> Option<usize> {
+        let child_len = if ws.normalizes_line_compare() {
+            None
+        } else {
+            Some(child_line.len())
+        };
+        for idx in 0..parent.len() {
+            if child_len.is_some_and(|len| parent.comparison_line(idx, ws).len() != len) {
+                continue;
+            }
+            if blame_lines_equal(parent.comparison_line(idx, ws), child_line, ws) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn parent_has_other_line_with_text(
+        parent: &BlobLines,
+        index: &BlobLineTextIndex,
+        child_line: &str,
+        ws: crate::diff::WhitespaceMode,
+        exclude_parent_idx: usize,
+    ) -> bool {
+        let Some(candidates) = index
+            .by_line_hash
+            .get(&blame_line_lookup_hash(child_line, ws))
+        else {
+            return false;
+        };
+        candidates.iter().any(|&idx| {
+            idx != exclude_parent_idx
+                && blame_lines_equal(parent.comparison_line(idx, ws), child_line, ws)
+        })
+    }
+
+    fn parent_has_other_line_linear(
+        parent: &BlobLines,
+        child_line: &str,
+        ws: crate::diff::WhitespaceMode,
+        exclude_parent_idx: usize,
+    ) -> bool {
+        let child_len = if ws.normalizes_line_compare() {
+            None
+        } else {
+            Some(child_line.len())
+        };
+        for idx in 0..parent.len() {
+            if idx == exclude_parent_idx {
+                continue;
+            }
+            if child_len.is_some_and(|len| parent.comparison_line(idx, ws).len() != len) {
+                continue;
+            }
+            if blame_lines_equal(parent.comparison_line(idx, ws), child_line, ws) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn to_vec(&self) -> Vec<String> {
         (0..self.len())
             .map(|i| self.line_display(i).content)
@@ -2198,6 +2454,113 @@ impl LineUseStamp {
     fn is_unused(&self, idx: usize) -> bool {
         self.marks.get(idx).is_none_or(|&g| g != self.generation)
     }
+}
+
+/// Pass suspect lines to one merge parent using Git's per-parent line stamp (`pass_blame_to_parent`).
+#[allow(clippy::too_many_arguments)]
+fn merge_handoff_to_parent(
+    ws: crate::diff::WhitespaceMode,
+    stamp: &mut LineUseStamp,
+    par_lines: &BlobLines,
+    cur_lines: &BlobLines,
+    map: &[Option<usize>],
+    same_blob: bool,
+    remaining: Vec<TrackedLine>,
+    renamed_parent: bool,
+    parent_path: &str,
+) -> (Vec<TrackedLine>, Vec<TrackedLine>) {
+    let parent_line_count = par_lines.len();
+    stamp.begin_pass(if same_blob {
+        cur_lines.len()
+    } else {
+        parent_line_count
+    });
+    let mut handed = Vec::new();
+    let mut next_remaining = Vec::new();
+    for t in remaining {
+        let idx = t.current_idx;
+        if same_blob {
+            if idx < cur_lines.len() && stamp.is_unused(idx) {
+                stamp.mark(idx);
+                let source_path = if renamed_parent {
+                    Some(parent_path.to_owned())
+                } else {
+                    t.source_path.clone()
+                };
+                handed.push(TrackedLine {
+                    final_lineno: t.final_lineno,
+                    current_idx: idx,
+                    ignored: t.ignored,
+                    source_path,
+                    origin: t.origin,
+                });
+            } else {
+                next_remaining.push(t);
+            }
+            continue;
+        }
+        let cur_line = cur_lines.comparison_line(idx, ws);
+        if let Some(p_idx) = map.get(idx).copied().flatten() {
+            let text_ok = blame_lines_equal(par_lines.comparison_line(p_idx, ws), cur_line, ws);
+            if text_ok && p_idx < parent_line_count && stamp.is_unused(p_idx) {
+                stamp.mark(p_idx);
+                let source_path = if renamed_parent {
+                    Some(parent_path.to_owned())
+                } else {
+                    t.source_path.clone()
+                };
+                handed.push(TrackedLine {
+                    final_lineno: t.final_lineno,
+                    current_idx: p_idx,
+                    ignored: t.ignored,
+                    source_path,
+                    origin: t.origin,
+                });
+                continue;
+            }
+        }
+        next_remaining.push(t);
+    }
+    (handed, next_remaining)
+}
+
+/// Run [`merge_handoff_to_parent`] per hand-off origin so unrelated pending lines do not
+/// share one parent line stamp pass (whole-file vs line-range parity at merges).
+#[allow(clippy::too_many_arguments)]
+fn merge_handoff_to_parent_by_origin(
+    ws: crate::diff::WhitespaceMode,
+    stamp: &mut LineUseStamp,
+    par_lines: &BlobLines,
+    cur_lines: &BlobLines,
+    map: &[Option<usize>],
+    same_blob: bool,
+    remaining: Vec<TrackedLine>,
+    renamed_parent: bool,
+    parent_path: &str,
+) -> (Vec<TrackedLine>, Vec<TrackedLine>) {
+    let mut groups: std::collections::BTreeMap<u32, Vec<TrackedLine>> =
+        std::collections::BTreeMap::new();
+    for t in remaining {
+        groups.entry(t.origin).or_default().push(t);
+    }
+    let mut handed = Vec::new();
+    let mut next_remaining = Vec::new();
+    for group in groups.into_values() {
+        let (h, nr) = merge_handoff_to_parent(
+            ws,
+            stamp,
+            par_lines,
+            cur_lines,
+            map,
+            same_blob,
+            group,
+            renamed_parent,
+            parent_path,
+        );
+        handed.extend(h);
+        next_remaining.extend(nr);
+    }
+    (handed, next_remaining)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -2253,6 +2616,7 @@ struct BlameSession<'a> {
     identity_line_maps: HashMap<usize, Arc<Vec<Option<usize>>>>,
     pack: SessionPackReader,
     merge_line_stamps: Vec<LineUseStamp>,
+    pair_diff_scratch: BlamePairDiffScratch,
     #[cfg(test)]
     diffed_pairs: Vec<(ObjectId, ObjectId)>,
 }
@@ -2283,6 +2647,7 @@ impl<'a> BlameSession<'a> {
             identity_line_maps: HashMap::new(),
             pack: SessionPackReader::default(),
             merge_line_stamps: Vec::new(),
+            pair_diff_scratch: BlamePairDiffScratch::default(),
             #[cfg(test)]
             diffed_pairs: Vec::new(),
         }
@@ -2314,7 +2679,7 @@ impl<'a> BlameSession<'a> {
         let oid_len = self.odb.hash_algo().len();
         Ok(
             find_tree_entry_by_name_dir_or_file_in_data(&obj.data, oid_len, name)?
-                .map(|e| (e.oid, e.mode)),
+                .map(|e| (e.oid, e.mode.bits())),
         )
     }
 
@@ -2491,6 +2856,7 @@ impl<'a> BlameSession<'a> {
                 indent_heuristic,
                 true,
                 ws,
+                &mut self.pair_diff_scratch,
             )
         } else {
             (
@@ -2502,6 +2868,7 @@ impl<'a> BlameSession<'a> {
                     indent_heuristic,
                     false,
                     ws,
+                    &mut self.pair_diff_scratch,
                 )
                 .0,
                 Vec::new(),
@@ -2515,10 +2882,8 @@ impl<'a> BlameSession<'a> {
             {
                 (diff_line_map.clone(), vec![false; cur_lines.len()])
             } else {
-                let par_refs = par_lines.comparison_refs(ws);
-                let cur_refs = cur_lines.comparison_refs(ws);
                 let mut line_map =
-                    build_exact_relocate_line_map_ws(&par_refs, &cur_refs, &diff_line_map, ws);
+                    build_exact_relocate_line_map_ws_blob(par_lines, cur_lines, &diff_line_map, ws);
                 if is_ignored {
                     // Ignored revisions deliberately recover rewritten bodies by similarity.
                     line_map = build_fuzzy_line_map_ws(
@@ -2680,6 +3045,8 @@ pub fn compute_blame(
             line_range,
             None,
             &mut session,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )
     };
     if bounded_odb.is_some() {
@@ -2794,8 +3161,11 @@ fn compute_blame_with_session(
     line_range: Option<RangeInclusive<usize>>,
     overlay: Option<&BlameOverlay>,
     session: &mut BlameSession<'_>,
+    progress: &mut dyn crate::progress::ProgressSink,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<Vec<BlameLine>> {
     let blamed_path = file_path.to_owned();
+    let mut blame_stride = crate::progress::HistoryWalkStrideState::default();
     let mut commit_cache = BlameCommitCache::default();
     let (start_lines, blob_oid, blob_mode) = match overlay {
         Some(overlay) => (
@@ -2905,6 +3275,12 @@ fn compute_blame_with_session(
     // suspect goes back through the queue so commits are visited newest first and shared
     // ancestors are reached once.
     'blame_loop: loop {
+        crate::progress::HistoryWalkStride::poll(
+            progress,
+            cancel,
+            crate::progress::ProgressPhase::Blaming,
+            &mut blame_stride,
+        )?;
         if pending.is_empty() || !queue.is_empty() {
             if !pending.is_empty() {
                 let lines = walk_lines
@@ -3080,6 +3456,8 @@ fn compute_blame_with_session(
                         None,
                         None,
                         session,
+                        progress,
+                        cancel,
                     )?;
                     parent_lines.push(Some(p_lines));
                     parent_blames.push(Some(p_blame));
@@ -3190,10 +3568,16 @@ fn compute_blame_with_session(
             }
 
             let mut remaining = std::mem::take(&mut pending);
-            // Stamps dedupe parent lines within one hand-off; grouping lets each group
-            // start a fresh stamp generation.
-            remaining.sort_by_key(|t| t.origin);
+            remaining.sort_by(|a, b| {
+                a.current_idx
+                    .cmp(&b.current_idx)
+                    .then(a.final_lineno.cmp(&b.final_lineno))
+            });
             let mut any_parent_has_path = false;
+            let mut seen_parent_blobs: std::collections::HashSet<ObjectId> =
+                std::collections::HashSet::new();
+            let mut first_parent_for_blob: std::collections::HashMap<ObjectId, usize> =
+                std::collections::HashMap::new();
             for i in 0..parents.len() {
                 if remaining.is_empty() {
                     break;
@@ -3238,42 +3622,75 @@ fn compute_blame_with_session(
                     continue;
                 };
                 let renamed_parent = parent_path != current_path;
+                if !seen_parent_blobs.insert(blob) {
+                    if let Some(&first_i) = first_parent_for_blob.get(&blob) {
+                        let (par_lines, map, first_path) = match (
+                            parent_blobs[first_i].as_ref(),
+                            par_lines_vec[first_i].as_deref(),
+                            maps[first_i].as_deref(),
+                        ) {
+                            (Some((_, _, _, path)), Some(lines), Some(map)) => (lines, map, path),
+                            _ => continue,
+                        };
+                        let same_blob = blob == current_blob_oid;
+                        let (handed, next_remaining) = merge_handoff_to_parent_by_origin(
+                            session.whitespace,
+                            &mut session.merge_line_stamps[first_i],
+                            par_lines,
+                            cur_lines_arc.as_ref(),
+                            map,
+                            same_blob,
+                            remaining,
+                            first_path != &current_path,
+                            first_path,
+                        );
+                        buckets[first_i].extend(handed);
+                        remaining = next_remaining;
+                    }
+                    continue;
+                }
+                first_parent_for_blob.insert(blob, i);
                 any_parent_has_path = true;
                 parent_blobs[i] = Some((p, blob, mode, parent_path.clone()));
                 if blob == current_blob_oid {
                     par_lines_vec[i] = Some(Arc::clone(&cur_lines_arc));
-                    maps[i] = Some(session.identity_line_map(line_count));
-                    let mut next_remaining: Vec<TrackedLine> = Vec::new();
-                    let mut pass_origin = None;
-                    for t in remaining {
-                        if pass_origin != Some(t.origin) {
-                            pass_origin = Some(t.origin);
-                            session.merge_line_stamps[i].begin_pass(line_count);
-                        }
-                        if t.current_idx < line_count
-                            && session.merge_line_stamps[i].is_unused(t.current_idx)
-                        {
-                            session.merge_line_stamps[i].mark(t.current_idx);
-                            let source_path = if renamed_parent {
-                                Some(parent_path.clone())
-                            } else {
-                                t.source_path.clone()
-                            };
-                            buckets[i].push(TrackedLine {
-                                final_lineno: t.final_lineno,
-                                current_idx: t.current_idx,
-                                ignored: t.ignored,
-                                source_path,
-                                origin: t.origin,
-                            });
-                        } else {
-                            next_remaining.push(t);
-                        }
-                    }
+                    let id_map = session.identity_line_map(line_count);
+                    maps[i] = Some(Arc::clone(&id_map));
+                    let (handed, next_remaining) = merge_handoff_to_parent_by_origin(
+                        session.whitespace,
+                        &mut session.merge_line_stamps[i],
+                        cur_lines_arc.as_ref(),
+                        cur_lines_arc.as_ref(),
+                        id_map.as_slice(),
+                        true,
+                        remaining,
+                        renamed_parent,
+                        &parent_path,
+                    );
+                    buckets[i].extend(handed);
                     remaining = next_remaining;
                     continue;
                 }
                 let pl_arc = session.load_blob_lines(blob, &parent_path, mode)?;
+                let par_lines_arc = Arc::clone(&pl_arc);
+                let affix =
+                    slide_safe_affix(pl_arc.as_ref(), cur_lines_arc.as_ref(), session.whitespace);
+                let (affix_mapped, need_diff) = partition_pending_by_affix(
+                    affix,
+                    par_lines_arc.len(),
+                    cur_lines_arc.len(),
+                    remaining,
+                );
+                if !affix_mapped.is_empty() {
+                    let mut handed = affix_mapped;
+                    for t in &mut handed {
+                        if renamed_parent {
+                            t.source_path = Some(parent_path.clone());
+                        }
+                    }
+                    buckets[i].extend(handed);
+                }
+                remaining = need_diff;
                 let map_algo = diff_algorithm;
                 let pair = session.parent_child_line_maps(
                     blob,
@@ -3284,60 +3701,28 @@ fn compute_blame_with_session(
                     current_blob_mode,
                     pl_arc.as_ref(),
                     cur_lines_arc.as_ref(),
-                    slide_safe_affix(pl_arc.as_ref(), cur_lines_arc.as_ref(), session.whitespace),
+                    affix,
                     map_algo,
                     indent_heuristic,
                     false,
                     true,
                 );
                 let map_arc = Arc::clone(&pair.diff_line_map);
-                let par_lines_arc = Arc::clone(&pl_arc);
                 par_lines_vec[i] = Some(pl_arc);
                 maps[i] = Some(Arc::clone(&map_arc));
 
-                let mut next_remaining: Vec<TrackedLine> = Vec::new();
-                let map = &map_arc;
-                let par_lines = &par_lines_arc;
-                let parent_line_count = par_lines.len();
-                let mut pass_origin = None;
-                for t in remaining {
-                    if pass_origin != Some(t.origin) {
-                        pass_origin = Some(t.origin);
-                        session.merge_line_stamps[i].begin_pass(parent_line_count);
-                    }
-                    let idx = t.current_idx;
-                    let cur_line = cur_lines_arc.comparison_line(idx, session.whitespace);
-                    let m = map.get(idx).copied().flatten();
-                    if let Some(p_idx) = m {
-                        let text_ok = blame_lines_equal(
-                            par_lines.comparison_line(p_idx, session.whitespace),
-                            cur_line,
-                            session.whitespace,
-                        );
-                        if text_ok
-                            && p_idx < parent_line_count
-                            && session.merge_line_stamps[i].is_unused(p_idx)
-                        {
-                            session.merge_line_stamps[i].mark(p_idx);
-                            let source_path = if renamed_parent {
-                                Some(parent_path.clone())
-                            } else {
-                                t.source_path.clone()
-                            };
-                            buckets[i].push(TrackedLine {
-                                final_lineno: t.final_lineno,
-                                current_idx: p_idx,
-                                ignored: t.ignored,
-                                source_path,
-                                origin: t.origin,
-                            });
-                        } else {
-                            next_remaining.push(t);
-                        }
-                    } else {
-                        next_remaining.push(t);
-                    }
-                }
+                let (handed, next_remaining) = merge_handoff_to_parent_by_origin(
+                    session.whitespace,
+                    &mut session.merge_line_stamps[i],
+                    par_lines_arc.as_ref(),
+                    cur_lines_arc.as_ref(),
+                    map_arc.as_slice(),
+                    false,
+                    remaining,
+                    renamed_parent,
+                    &parent_path,
+                );
+                buckets[i].extend(handed);
                 remaining = next_remaining;
             }
 
@@ -3481,6 +3866,8 @@ fn compute_blame_with_session(
                         first_parent_only,
                         grafts,
                         indent_heuristic,
+                        progress,
+                        cancel,
                     )?;
                     result.extend(copy_lines);
                     for t in remaining {
@@ -3604,16 +3991,23 @@ fn compute_blame_with_session(
                 let diff_line_map = maps.diff_line_map.as_slice();
                 let line_map = maps.line_map.as_slice();
                 let stop_blame_on_current = maps.stop_blame_on_current.as_slice();
-                let inserted_line_duplicates_parent = pending.iter().any(|t| {
-                    t.current_idx < cur_lines_arc.len()
-                        && (0..par_lines_arc.len()).any(|i| {
-                            blame_lines_equal(
-                                cur_lines_arc.comparison_line(t.current_idx, session.whitespace),
-                                par_lines_arc.comparison_line(i, session.whitespace),
-                                session.whitespace,
+                let ws = session.whitespace;
+                let mut par_index: Option<Arc<BlobLineTextIndex>> = None;
+                let copy_lookup = copy_depth > 0 || move_detection;
+                let inserted_line_duplicates_parent = if copy_lookup {
+                    let index = par_index.get_or_insert_with(|| par_lines_arc.text_index(ws));
+                    pending.iter().any(|t| {
+                        t.current_idx < cur_lines_arc.len()
+                            && BlobLines::parent_has_matching_line(
+                                par_lines_arc.as_ref(),
+                                index,
+                                cur_lines_arc.comparison_line(t.current_idx, ws),
+                                ws,
                             )
-                        })
-                });
+                    })
+                } else {
+                    false
+                };
                 let mut introduced_for_copy = Vec::new();
 
                 for t in pending.drain(..) {
@@ -3661,19 +4055,25 @@ fn compute_blame_with_session(
                                 .unwrap_or(false)
                                 && !is_ignored
                             {
-                                let duplicates_earlier_parent_line =
-                                    (0..par_lines_arc.len()).any(|i| {
-                                        i != t.current_idx
-                                            && blame_lines_equal(
-                                                cur_lines_arc.comparison_line(
-                                                    t.current_idx,
-                                                    session.whitespace,
-                                                ),
-                                                par_lines_arc
-                                                    .comparison_line(i, session.whitespace),
-                                                session.whitespace,
-                                            )
-                                    });
+                                let child_line = cur_lines_arc.comparison_line(t.current_idx, ws);
+                                let duplicates_earlier_parent_line = if copy_lookup {
+                                    let index = par_index
+                                        .get_or_insert_with(|| par_lines_arc.text_index(ws));
+                                    BlobLines::parent_has_other_line_with_text(
+                                        par_lines_arc.as_ref(),
+                                        index,
+                                        child_line,
+                                        ws,
+                                        t.current_idx,
+                                    )
+                                } else {
+                                    BlobLines::parent_has_other_line_linear(
+                                        par_lines_arc.as_ref(),
+                                        child_line,
+                                        ws,
+                                        t.current_idx,
+                                    )
+                                };
                                 if duplicates_earlier_parent_line {
                                     still_pending.push(TrackedLine {
                                         final_lineno: t.final_lineno,
@@ -3732,15 +4132,22 @@ fn compute_blame_with_session(
                                 ));
                             }
                         } else {
-                            let line_text =
-                                cur_lines_arc.comparison_line(t.current_idx, session.whitespace);
-                            if let Some(parent_idx) = (0..par_lines_arc.len()).find(|&i| {
-                                blame_lines_equal(
-                                    par_lines_arc.comparison_line(i, session.whitespace),
-                                    line_text,
-                                    session.whitespace,
+                            if let Some(parent_idx) = if copy_lookup {
+                                let index =
+                                    par_index.get_or_insert_with(|| par_lines_arc.text_index(ws));
+                                BlobLines::first_parent_index_with_text(
+                                    par_lines_arc.as_ref(),
+                                    index,
+                                    cur_lines_arc.comparison_line(t.current_idx, ws),
+                                    ws,
                                 )
-                            }) {
+                            } else {
+                                BlobLines::first_parent_index_linear(
+                                    par_lines_arc.as_ref(),
+                                    cur_lines_arc.comparison_line(t.current_idx, ws),
+                                    ws,
+                                )
+                            } {
                                 still_pending.push(TrackedLine {
                                     final_lineno: t.final_lineno,
                                     current_idx: parent_idx,
@@ -3749,8 +4156,7 @@ fn compute_blame_with_session(
                                     origin: t.origin,
                                 });
                                 continue;
-                            }
-                            if blame_pending_needs_relocation_detect(
+                            } else if blame_pending_needs_relocation_detect(
                                 copy_depth,
                                 move_detection,
                                 inserted_line_duplicates_parent,
@@ -3821,6 +4227,8 @@ fn compute_blame_with_session(
                         first_parent_only,
                         grafts,
                         indent_heuristic,
+                        progress,
+                        cancel,
                     )?;
                     result.extend(copy_lines);
                     for t in left {
@@ -3980,6 +4388,8 @@ fn load_copy_source_blame(
     indent_heuristic: bool,
     session: &mut BlameSession<'_>,
     cache: &mut CopySourceCache,
+    progress: &mut dyn crate::progress::ProgressSink,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<(Arc<BlobLines>, Vec<BlameLine>)> {
     if let Some(entry) = cache.get(path) {
         return Ok((Arc::clone(&entry.0), entry.1.clone()));
@@ -4003,6 +4413,8 @@ fn load_copy_source_blame(
         None,
         None,
         session,
+        progress,
+        cancel,
     )?;
     cache.insert(
         path.to_owned(),
@@ -4037,6 +4449,8 @@ fn copy_detect_attribute_pending(
     first_parent_only: bool,
     grafts: &HashMap<ObjectId, Vec<ObjectId>>,
     indent_heuristic: bool,
+    progress: &mut dyn crate::progress::ProgressSink,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<(Vec<TrackedLine>, Vec<TrackedLine>, Vec<BlameLine>)> {
     if pending.is_empty() {
         return Ok((pending, Vec::new(), Vec::new()));
@@ -4203,6 +4617,8 @@ fn copy_detect_attribute_pending(
                         indent_heuristic,
                         session,
                         &mut source_cache,
+                        progress,
+                        cancel,
                     )?;
                     made_progress = true;
                     if m.suspect_start > 0 {
@@ -4358,10 +4774,10 @@ fn collect_tree_file_entries(
     let entries = parse_tree(&obj.data)?;
     for entry in entries {
         let path = format_path_stored(prefix, &entry.name);
-        if entry.mode == 0o040000 {
+        if entry.mode == FileMode::TREE {
             collect_tree_file_entries(odb, &entry.oid, &path, out)?;
         } else {
-            out.push((path, entry.oid, entry.mode));
+            out.push((path, entry.oid, entry.mode.bits()));
         }
     }
     Ok(())
@@ -4688,6 +5104,7 @@ pub(crate) fn resolve_blame_line_range_with_options(
 /// Any level other than [`Off`](Self::Off) also enables within-file move detection, matching
 /// Git's rule that `-C` implies `-M` (see [`BlameOptions::move_detection_enabled`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum CopyDetection {
     /// No copy detection (default).
     #[default]
@@ -4734,6 +5151,7 @@ impl CopyDetection {
 
 /// Options for [`blame_file`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlameOptions {
     /// Commit to blame at. When `None`, uses the current `HEAD` commit.
     pub start: Option<ObjectId>,
@@ -4769,6 +5187,69 @@ impl BlameOptions {
     pub fn move_detection_enabled(&self) -> bool {
         self.move_detection || self.copy_detection != CopyDetection::Off
     }
+
+    /// Sets [`start`](Self::start).
+    #[must_use]
+    pub const fn with_start(mut self, start: Option<ObjectId>) -> Self {
+        self.start = start;
+        self
+    }
+
+    /// Sets [`line_range`](Self::line_range).
+    #[must_use]
+    pub fn with_line_range(mut self, line_range: Option<RangeInclusive<usize>>) -> Self {
+        self.line_range = line_range;
+        self
+    }
+
+    /// Sets [`first_parent_only`](Self::first_parent_only).
+    #[must_use]
+    pub const fn with_first_parent_only(mut self, first_parent_only: bool) -> Self {
+        self.first_parent_only = first_parent_only;
+        self
+    }
+
+    /// Sets [`ignore`](Self::ignore).
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: IgnoreRevs) -> Self {
+        self.ignore = ignore;
+        self
+    }
+
+    /// Sets [`whitespace`](Self::whitespace).
+    #[must_use]
+    pub fn with_whitespace(mut self, whitespace: crate::diff::WhitespaceMode) -> Self {
+        self.whitespace = whitespace;
+        self
+    }
+
+    /// Sets [`copy_detection`](Self::copy_detection).
+    #[must_use]
+    pub fn with_copy_detection(mut self, copy_detection: CopyDetection) -> Self {
+        self.copy_detection = copy_detection;
+        self
+    }
+
+    /// Sets [`move_detection`](Self::move_detection).
+    #[must_use]
+    pub const fn with_move_detection(mut self, move_detection: bool) -> Self {
+        self.move_detection = move_detection;
+        self
+    }
+
+    /// Sets [`final_source`](Self::final_source).
+    #[must_use]
+    pub fn with_final_source(mut self, final_source: BlameFinalSource) -> Self {
+        self.final_source = final_source;
+        self
+    }
+
+    /// Sets [`now`](Self::now).
+    #[must_use]
+    pub fn with_now(mut self, now: Option<time::OffsetDateTime>) -> Self {
+        self.now = now;
+        self
+    }
 }
 
 /// Which version of the blamed file [`blame_file`] attributes, line by line.
@@ -4781,6 +5262,7 @@ impl BlameOptions {
 /// that matches the start revision exactly is blamed like
 /// [`Revision`](Self::Revision). Nothing is written to the object database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BlameFinalSource {
     /// The file as committed at the start revision (Git's `blame <rev> -- <path>`).
     #[default]
@@ -4824,6 +5306,7 @@ impl BlameFinalSource {
 
 /// One blamed line returned by [`blame_file`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlameAttributedLine {
     /// Commit that last modified this line.
     pub commit: ObjectId,
@@ -4855,6 +5338,7 @@ pub struct BlameAttributedLine {
 
 /// A contiguous run of blamed lines sharing commit, path, and original line sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlameHunk {
     /// Commit that last modified every line in this hunk.
     pub commit: ObjectId,
@@ -4881,6 +5365,7 @@ pub struct BlameHunk {
 
 /// Metadata for a commit referenced by [`BlameResult::lines`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlameCommitInfo {
     /// Author identity line (`Name <email> <epoch> <tz>`); empty when the commit has no
     /// `author` header. For uncommitted lines this is the placeholder identity Git reports
@@ -4894,6 +5379,7 @@ pub struct BlameCommitInfo {
 
 /// Full blame result for one file at one revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlameResult {
     /// Blamed lines in final-line order (after any line-range filter).
     pub lines: Vec<BlameAttributedLine>,
@@ -5124,6 +5610,8 @@ pub(crate) fn blame_file(
     repo: &Repository,
     path: &str,
     options: &BlameOptions,
+    progress: &mut dyn crate::progress::ProgressSink,
+    cancel: &crate::progress::CancelToken,
 ) -> Result<BlameResult> {
     let start_oid = resolve_blame_start(repo, options.start)?;
     let file_path = normalize_blame_path(repo, path);
@@ -5185,6 +5673,8 @@ pub(crate) fn blame_file(
                 options.line_range.clone(),
                 overlay.as_ref(),
                 &mut session,
+                progress,
+                cancel,
             )?;
 
             let mut boundary_cache: HashMap<ObjectId, bool> = HashMap::new();
@@ -5543,6 +6033,38 @@ mod tests {
     }
 
     #[test]
+    fn parent_line_text_index_matches_exact_and_ws_duplicates() {
+        let exact = crate::diff::WhitespaceMode::default();
+        let ws = crate::diff::WhitespaceMode::ignore_all_space();
+        let parent = BlobLines::from_content("alpha\n\nbeta\n".to_owned());
+        let index = parent.text_index(exact);
+        let alpha = parent.comparison_line(0, exact);
+        let beta = parent.comparison_line(2, exact);
+        assert!(BlobLines::parent_has_matching_line(
+            &parent, &index, alpha, exact
+        ));
+        assert!(!BlobLines::parent_has_matching_line(
+            &parent, &index, "gamma", exact
+        ));
+        assert_eq!(
+            BlobLines::first_parent_index_with_text(&parent, &index, beta, exact),
+            Some(2)
+        );
+        assert_eq!(
+            BlobLines::first_parent_index_linear(&parent, beta, exact),
+            Some(2)
+        );
+        let parent_ws = BlobLines::from_content("  hello \nhello\n".to_owned());
+        let ws_index = parent_ws.text_index(ws);
+        assert!(BlobLines::parent_has_matching_line(
+            &parent_ws, &ws_index, "hello", ws
+        ));
+        assert!(BlobLines::parent_has_other_line_with_text(
+            &parent_ws, &ws_index, "hello", ws, 0,
+        ));
+    }
+
+    #[test]
     fn blob_lines_compare_records_without_changing_bodies() {
         let exact = crate::diff::WhitespaceMode::default();
         let ws = crate::diff::WhitespaceMode::ignore_all_space();
@@ -5583,6 +6105,7 @@ mod tests {
             );
             assert!(affix.is_empty());
             assert_eq!(need.len(), 1);
+            let mut scratch = BlamePairDiffScratch::default();
             for algorithm in [
                 BlameDiffAlgorithm::Myers,
                 BlameDiffAlgorithm::Histogram,
@@ -5597,6 +6120,7 @@ mod tests {
                     true,
                     true,
                     exact,
+                    &mut scratch,
                 );
                 assert_eq!(map, vec![Some(0), None]);
                 assert_eq!(flags, vec![false, true]);
@@ -5617,6 +6141,7 @@ mod tests {
                     true,
                     true,
                     ws,
+                    &mut scratch,
                 );
                 assert_eq!(map, vec![Some(0), Some(1)]);
                 assert_eq!(flags, vec![false, false]);
@@ -5744,6 +6269,7 @@ mod tests {
         let old_lines = BlobLines::from_content(old.map(|l| format!("{l}\n")).concat());
         let new_lines = BlobLines::from_content(new.map(|l| format!("{l}\n")).concat());
         let exact = crate::diff::WhitespaceMode::default();
+        let mut scratch = BlamePairDiffScratch::default();
         let (map, flags) = build_line_map_with_changed_flags_owned(
             &old_lines,
             &new_lines,
@@ -5752,6 +6278,7 @@ mod tests {
             true,
             true,
             exact,
+            &mut scratch,
         );
         assert_eq!(map, vec![None, Some(1), Some(2), None, None, None, Some(3)]);
         assert_eq!(flags, vec![true, false, false, true, true, true, false]);
@@ -5938,6 +6465,7 @@ mod tests {
                     algorithm,
                     indent_heuristic,
                     exact,
+                    None,
                 );
                 let mut expected =
                     crate::diff_indent_heuristic::map_new_to_old_from_ops(&ops, new_v.len());
@@ -5948,8 +6476,16 @@ mod tests {
                         new_v.len(),
                     );
                 expected_flags.resize(new.len(), false);
-                let (map, flags) =
-                    windowed_line_map(old, new, affix, algorithm, indent_heuristic, true, exact);
+                let (map, flags) = windowed_line_map(
+                    old,
+                    new,
+                    affix,
+                    algorithm,
+                    indent_heuristic,
+                    true,
+                    exact,
+                    None,
+                );
                 assert_eq!(map, expected, "{label} {algorithm:?} {indent_heuristic}");
                 assert_eq!(
                     flags, expected_flags,
@@ -6329,18 +6865,23 @@ mod tests {
         let filler = repo.odb().write(ObjectKind::Blob, b"1\n")?;
         let mut entries: Vec<TreeEntry> = (1..=60)
             .map(|i| TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: format!("f{i}.txt").into_bytes(),
                 oid: filler,
             })
             .collect();
         entries.push(TreeEntry {
-            mode: 0o040000,
+            mode: FileMode::TREE,
             name: b"sub".to_vec(),
             oid: sub_tree,
         });
         entries.sort_by(|a, b| {
-            tree_name_cmp(&a.name, a.mode == 0o040000, &b.name, b.mode == 0o040000)
+            tree_name_cmp(
+                &a.name,
+                a.mode == FileMode::TREE,
+                &b.name,
+                b.mode == FileMode::TREE,
+            )
         });
         let root_tree = repo
             .odb()
@@ -6360,6 +6901,8 @@ mod tests {
                 start: Some(tip),
                 ..Default::default()
             },
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
         )?;
         assert_eq!(result.lines.len(), 1);
         assert_eq!(result.lines[0].content, "hello");
@@ -6443,6 +6986,8 @@ mod tests {
             None,
             None,
             &mut session,
+            &mut crate::progress::NullProgress,
+            crate::progress::CancelToken::never_ref(),
         )?;
 
         assert_eq!(lines.len(), 40);
@@ -6526,6 +7071,8 @@ mod tests {
                 line_range: Some(1..=10),
                 ..Default::default()
             },
+            &mut crate::progress::NullProgress,
+            &crate::progress::CancelToken::never(),
         )?;
         assert!(!result.lines.is_empty());
         Ok(())
@@ -6550,7 +7097,7 @@ mod tests {
         for name in names {
             let oid = repo.odb().write(ObjectKind::Blob, name)?;
             entries.push(TreeEntry {
-                mode: 0o100644,
+                mode: FileMode::REGULAR,
                 name: name.to_vec(),
                 oid,
             });
@@ -6562,7 +7109,7 @@ mod tests {
         let root = repo.odb().write(
             ObjectKind::Tree,
             &serialize_tree(&[TreeEntry {
-                mode: 0o040000,
+                mode: FileMode::TREE,
                 name: b"dir\xff".to_vec(),
                 oid: subtree,
             }]),
@@ -6572,7 +7119,7 @@ mod tests {
         for entry in entries {
             let raw = crate::repo_relpath::join_rel(b"dir\xff", &entry.name);
             let stored = storage_string(&raw);
-            let expected = Some((entry.oid, entry.mode));
+            let expected = Some((entry.oid, entry.mode.bits()));
             assert_eq!(session.resolve_path_in_tree(root, &stored)?, expected);
             assert_eq!(
                 resolve_path_in_tree_entry(repo.odb(), &root, &stored)?,

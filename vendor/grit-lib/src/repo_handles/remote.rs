@@ -7,9 +7,9 @@ use std::collections::{BTreeSet, HashSet};
 use crate::config::{ConfigFile, ConfigScope, ConfigSet};
 use crate::error::Error;
 use crate::error::Result;
-use crate::fetch::Progress;
 use crate::fetch_request::FetchRefspecError;
 use crate::progress::CancelToken;
+use crate::progress::ProgressSink;
 use crate::refs::store::{Expected, RefName, RefNameRef, RefUpdate, RefUpdateFlags};
 use crate::refs::{commit_ref_updates_on_store, list_refs_for_repository};
 use crate::refspec::{fetch_specs_bind_local_ref, parse_fetch_refspec, RefspecItem};
@@ -274,7 +274,7 @@ impl<'repo> RepositoryRemotes<'repo> {
     ///
     /// ```
     /// # use grit_lib::progress::CancelToken;
-    /// # use grit_lib::remote::fetch::NoProgress;
+    /// # use grit_lib::progress::NullProgress;
     /// # use grit_lib::remote::Remote;
     /// # use grit_lib::repo::Repository;
     /// # use grit_lib::remote::transfer::FetchOptions;
@@ -282,7 +282,7 @@ impl<'repo> RepositoryRemotes<'repo> {
     /// # fn demo() -> Result<(), Box<dyn std::error::Error>> {
     /// let repo = Repository::discover(Some(Path::new(".")), &grit_lib::config::environment::RepositoryOptions::empty())?;
     /// let remote = Remote::from_url("/path/to/upstream.git")?;
-    /// let mut progress = NoProgress;
+    /// let mut progress = NullProgress;
     /// let _out = repo
     ///     .remotes()
     ///     .fetch(&remote, FetchOptions::default(), &mut progress, &CancelToken::never(), None)?;
@@ -293,7 +293,7 @@ impl<'repo> RepositoryRemotes<'repo> {
         &self,
         remote: &Remote,
         options: FetchOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> crate::error::Result<FetchOutcome> {
@@ -319,7 +319,7 @@ impl<'repo> RepositoryRemotes<'repo> {
     ///
     /// ```
     /// # use grit_lib::progress::CancelToken;
-    /// # use grit_lib::remote::fetch::NoProgress;
+    /// # use grit_lib::progress::NullProgress;
     /// # use grit_lib::remote::transfer::{FetchOptions, TransferEndpoint};
     /// # use grit_lib::repo::{InitOptions, Repository};
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -331,7 +331,7 @@ impl<'repo> RepositoryRemotes<'repo> {
     /// let outcome = repo.remotes().fetch_from(
     ///     TransferEndpoint::Local(upstream.git_dir()),
     ///     &mut options,
-    ///     &mut NoProgress,
+    ///     &mut NullProgress,
     ///     &CancelToken::never(),
     /// )?;
     /// assert_eq!(outcome.transfer.objects, 0);
@@ -342,7 +342,7 @@ impl<'repo> RepositoryRemotes<'repo> {
         &self,
         endpoint: TransferEndpoint<'_>,
         options: &mut FetchOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &CancelToken,
     ) -> Result<FetchOutcome> {
         match endpoint {
@@ -380,7 +380,7 @@ impl<'repo> RepositoryRemotes<'repo> {
         endpoint: TransferEndpoint<'_>,
         refs: &[PushRefSpec],
         options: &PushOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &CancelToken,
     ) -> Result<PushOutcome> {
         match endpoint {
@@ -418,7 +418,7 @@ impl<'repo> RepositoryRemotes<'repo> {
     pub fn fetch_all(
         &self,
         options: &FetchAllOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> Result<Vec<(String, crate::error::Result<FetchOutcome>)>> {
@@ -470,7 +470,7 @@ impl<'repo> RepositoryRemotes<'repo> {
     ///
     /// ```
     /// # use grit_lib::progress::CancelToken;
-    /// # use grit_lib::remote::fetch::NoProgress;
+    /// # use grit_lib::progress::NullProgress;
     /// # use grit_lib::remote::Remote;
     /// # use grit_lib::repo::Repository;
     /// # use grit_lib::remote::transfer::{PushOptions, PushRefSpec};
@@ -478,7 +478,7 @@ impl<'repo> RepositoryRemotes<'repo> {
     /// # fn demo() -> Result<(), Box<dyn std::error::Error>> {
     /// let repo = Repository::discover(Some(Path::new(".")), &grit_lib::config::environment::RepositoryOptions::empty())?;
     /// let remote = Remote::from_url("/path/to/upstream.git")?;
-    /// let mut progress = NoProgress;
+    /// let mut progress = NullProgress;
     /// let refs: Vec<PushRefSpec> = Vec::new();
     /// let _out = repo
     ///     .remotes()
@@ -491,7 +491,7 @@ impl<'repo> RepositoryRemotes<'repo> {
         remote: &Remote,
         refs: &[PushRefSpec],
         options: PushOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> crate::error::Result<PushOutcome> {
@@ -780,6 +780,7 @@ impl<'repo> RepositoryRemotes<'repo> {
 
 /// How [`RepositoryRemotes::set_head`] updates `refs/remotes/<name>/HEAD`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SetHead {
     /// Query the remote and follow its `HEAD` symref.
     Auto,
@@ -791,6 +792,7 @@ pub enum SetHead {
 
 /// Result of [`RepositoryRemotes::set_head`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SetHeadOutcome {
     /// New symref target, or `None` when deleted.
     pub target: Option<String>,
@@ -809,13 +811,24 @@ fn head_branch_from_advertisement(refs: &[RemoteRef]) -> Option<String> {
 
 /// Options for [`RepositoryRemotes::remove`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemoveOptions {
     /// When true, report what would change without writing config or refs.
     pub dry_run: bool,
 }
 
+impl RemoveOptions {
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+}
+
 /// Outcome of removing a remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemoteRemoval {
     /// Removed remote name.
     pub name: String,
@@ -954,13 +967,13 @@ fn refs_to_delete_for_remote(
 
 /// Whether `remote.<name>.skipFetchAll` disables [`RepositoryRemotes::fetch_all`].
 #[must_use]
-pub fn remote_skip_fetch_all(config: &ConfigSet, remote: &str) -> bool {
+pub(crate) fn remote_skip_fetch_all(config: &ConfigSet, remote: &str) -> bool {
     config.bool_with_default(&format!("remote.{remote}.skipFetchAll"), false)
 }
 
 /// Remote names in merged config load order (first `remote.<name>.url` wins ordering).
 #[must_use]
-pub fn configured_remote_names_in_config_order(config: &ConfigSet) -> Vec<String> {
+pub(crate) fn configured_remote_names_in_config_order(config: &ConfigSet) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     for entry in config.entries() {
@@ -988,6 +1001,7 @@ pub enum RemoteUrlKind {
 
 /// Result of [`RepositoryRemotes::set_url`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UrlChange {
     /// Previous URL for the selected kind, if any.
     pub old: Option<String>,
@@ -997,6 +1011,7 @@ pub struct UrlChange {
 
 /// A remote that has a `remote.<name>.*` section in config.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConfiguredRemote {
     /// Remote name (the config subsection).
     pub name: String,
@@ -1060,7 +1075,7 @@ fn configured_remote_from_config(config: &ConfigSet, name: String) -> Configured
 /// This is the set Git treats as configured remotes (for listing and for refusing to
 /// add a duplicate), which is wider than [`configured_remote_names`].
 #[must_use]
-pub fn configured_remotes(config: &ConfigSet) -> Vec<ConfiguredRemote> {
+pub(crate) fn configured_remotes(config: &ConfigSet) -> Vec<ConfiguredRemote> {
     let mut names = BTreeSet::new();
     for entry in config.entries() {
         let Some(rest) = entry.key.strip_prefix("remote.") else {
@@ -1076,7 +1091,7 @@ pub fn configured_remotes(config: &ConfigSet) -> Vec<ConfiguredRemote> {
         .collect()
 }
 
-/// Whether any `remote.<name>.*` key exists (membership in [`configured_remotes`]).
+/// Whether any `remote.<name>.*` key exists (membership in `configured_remotes`).
 pub fn has_remote_section(config: &ConfigSet, name: &str) -> bool {
     config.entries().iter().any(|entry| {
         entry
@@ -1101,7 +1116,7 @@ pub(crate) fn has_local_remote_section(config: &ConfigSet, name: &str) -> bool {
 
 /// Collect remote subsection names that declare a `url` key.
 #[must_use]
-pub fn configured_remote_names(config: &ConfigSet) -> Vec<String> {
+pub(crate) fn configured_remote_names(config: &ConfigSet) -> Vec<String> {
     let mut names = BTreeSet::new();
     for entry in config.entries() {
         let Some(rest) = entry.key.strip_prefix("remote.") else {

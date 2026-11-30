@@ -14,10 +14,10 @@ use crate::config::{ConfigFile, ConfigScope, ConfigSet};
 use crate::environment::Environment;
 use crate::environment::RepositoryOptions;
 use crate::error::{Error, ErrorSummary, PromisorFetchFailure, Result};
-use crate::fetch::{fetch_operation_identity, Progress};
+use crate::fetch::fetch_operation_identity;
 use crate::objects::{HashAlgo, ObjectId};
 use crate::partial_clone::{ObjectFilterSpec, PartialCloneConfig};
-use crate::progress::CancelToken;
+use crate::progress::{CancelToken, ProgressSink};
 use crate::promisor_fetch::PromisorFetcher;
 use crate::refs;
 use crate::remote::{
@@ -201,6 +201,7 @@ impl CloneTags {
 }
 
 /// Options for [`clone`].
+#[non_exhaustive]
 pub struct CloneOptions {
     /// Source URL or path (as passed on the command line).
     pub url: String,
@@ -275,10 +276,135 @@ impl CloneOptions {
             bundle_cache: None,
         }
     }
+
+    /// Sets [`url`](Self::url).
+    #[must_use]
+    pub fn with_url(mut self, url: String) -> Self {
+        self.url = url;
+        self
+    }
+
+    /// Sets [`dest`](Self::dest).
+    #[must_use]
+    pub fn with_dest(mut self, dest: PathBuf) -> Self {
+        self.dest = dest;
+        self
+    }
+
+    /// Sets [`remote_name`](Self::remote_name).
+    #[must_use]
+    pub fn with_remote_name(mut self, remote_name: String) -> Self {
+        self.remote_name = remote_name;
+        self
+    }
+
+    /// Sets [`environment`](Self::environment).
+    #[must_use]
+    pub fn with_environment(mut self, environment: Environment) -> Self {
+        self.environment = environment;
+        self
+    }
+
+    /// Sets [`initial_branch`](Self::initial_branch).
+    #[must_use]
+    pub fn with_initial_branch(mut self, initial_branch: String) -> Self {
+        self.initial_branch = initial_branch;
+        self
+    }
+
+    /// Sets [`thread_policy`](Self::thread_policy).
+    #[must_use]
+    pub fn with_thread_policy(mut self, thread_policy: crate::parallel::ThreadPolicy) -> Self {
+        self.thread_policy = thread_policy;
+        self
+    }
+
+    /// Sets [`depth`](Self::depth).
+    #[must_use]
+    pub fn with_depth(mut self, depth: Option<u32>) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Sets [`filter`](Self::filter).
+    #[must_use]
+    pub fn with_filter(mut self, filter: Option<ObjectFilterSpec>) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Sets [`auto_filter`](Self::auto_filter).
+    #[must_use]
+    pub fn with_auto_filter(mut self, auto_filter: bool) -> Self {
+        self.auto_filter = auto_filter;
+        self
+    }
+
+    /// Sets [`config`](Self::config).
+    #[must_use]
+    pub fn with_config(mut self, config: Vec<(String, String)>) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Sets [`branch`](Self::branch).
+    #[must_use]
+    pub fn with_branch(mut self, branch: Option<String>) -> Self {
+        self.branch = branch;
+        self
+    }
+
+    /// Sets [`single_branch`](Self::single_branch).
+    #[must_use]
+    pub fn with_single_branch(mut self, single_branch: Option<bool>) -> Self {
+        self.single_branch = single_branch;
+        self
+    }
+
+    /// Sets [`tags`](Self::tags).
+    #[must_use]
+    pub fn with_tags(mut self, tags: Option<CloneTags>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Sets [`promisor_fetcher`](Self::promisor_fetcher).
+    #[must_use]
+    pub fn with_promisor_fetcher(
+        mut self,
+        promisor_fetcher: Option<Arc<dyn PromisorFetcher>>,
+    ) -> Self {
+        self.promisor_fetcher = promisor_fetcher;
+        self
+    }
+
+    /// Sets [`bare`](Self::bare).
+    #[must_use]
+    pub fn with_bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
+
+    /// Sets [`checkout`](Self::checkout).
+    #[must_use]
+    pub fn with_checkout(mut self, checkout: bool) -> Self {
+        self.checkout = checkout;
+        self
+    }
+
+    /// Sets [`bundle_cache`](Self::bundle_cache).
+    #[must_use]
+    pub fn with_bundle_cache(mut self, bundle_cache: Option<PathBuf>) -> Self {
+        self.bundle_cache = bundle_cache;
+        self
+    }
 }
 
 /// Initial checkout disposition after [`clone`] (before working-tree checkout).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum CloneHead {
     /// Checked out on a local branch that tracks the remote.
     Branch(String),
@@ -319,6 +445,9 @@ impl CloneHead {
 
 /// Whether [`clone`] checked out the default branch or left the work tree empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum CloneCheckout {
     /// The default branch tip was fetched and should be checked out.
     CheckedOut(ObjectId),
@@ -332,6 +461,7 @@ pub enum CloneCheckout {
 
 /// Result of a successful [`clone`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct CloneOutcome {
     /// Source URL string from the options.
     pub url: String,
@@ -395,6 +525,34 @@ impl CloneOutcome {
     #[must_use]
     pub fn filter_ignored(&self) -> bool {
         self.filter.is_some() && !self.filter_sent
+    }
+}
+
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for CloneOutcome {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let mut out = serializer.serialize_struct("CloneOutcome", 15)?;
+        out.serialize_field("url", &self.url)?;
+        out.serialize_field("path", &self.path)?;
+        out.serialize_field("head", &self.head)?;
+        out.serialize_field("checkout_oid", &self.checkout_oid)?;
+        out.serialize_field("checkout", &self.checkout)?;
+        out.serialize_field("branches_with_commits", &self.branches_with_commits)?;
+        out.serialize_field("transfer", &self.transfer)?;
+        out.serialize_field("branches", &self.branches)?;
+        out.serialize_field("tags", &self.tags)?;
+        out.serialize_field("files", &self.files)?;
+        out.serialize_field("worktree_bytes", &self.worktree_bytes)?;
+        out.serialize_field("path_collisions", &self.path_collisions)?;
+        out.serialize_field("submodule_paths", &self.submodule_paths)?;
+        out.serialize_field("bare_gitlink_paths", &self.bare_gitlink_paths)?;
+        out.serialize_field("bare", &self.bare)?;
+        out.end()
     }
 }
 
@@ -541,6 +699,7 @@ pub fn cleanup_failed_clone(path: &Path, keep_toplevel: bool) {
 }
 
 /// Options for [`clone_into`]: configure a remote and fetch into an already-open repository.
+#[non_exhaustive]
 pub struct CloneIntoOptions {
     /// Source URL or path.
     pub url: String,
@@ -614,7 +773,7 @@ impl CloneIntoOptions {
             initial_branch: self.initial_branch.clone(),
             thread_policy: self.thread_policy,
             depth: self.depth,
-            filter: self.filter,
+            filter: self.filter.clone(),
             branch: self.branch.clone(),
             single_branch: self.single_branch,
             tags: self.tags,
@@ -626,10 +785,105 @@ impl CloneIntoOptions {
             config: Vec::new(),
         }
     }
+
+    /// Sets [`url`](Self::url).
+    #[must_use]
+    pub fn with_url(mut self, url: String) -> Self {
+        self.url = url;
+        self
+    }
+
+    /// Sets [`remote_name`](Self::remote_name).
+    #[must_use]
+    pub fn with_remote_name(mut self, remote_name: String) -> Self {
+        self.remote_name = remote_name;
+        self
+    }
+
+    /// Sets [`initial_branch`](Self::initial_branch).
+    #[must_use]
+    pub fn with_initial_branch(mut self, initial_branch: String) -> Self {
+        self.initial_branch = initial_branch;
+        self
+    }
+
+    /// Sets [`thread_policy`](Self::thread_policy).
+    #[must_use]
+    pub fn with_thread_policy(mut self, thread_policy: crate::parallel::ThreadPolicy) -> Self {
+        self.thread_policy = thread_policy;
+        self
+    }
+
+    /// Sets [`depth`](Self::depth).
+    #[must_use]
+    pub fn with_depth(mut self, depth: Option<u32>) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Sets [`filter`](Self::filter).
+    #[must_use]
+    pub fn with_filter(mut self, filter: Option<ObjectFilterSpec>) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Sets [`branch`](Self::branch).
+    #[must_use]
+    pub fn with_branch(mut self, branch: Option<String>) -> Self {
+        self.branch = branch;
+        self
+    }
+
+    /// Sets [`single_branch`](Self::single_branch).
+    #[must_use]
+    pub fn with_single_branch(mut self, single_branch: Option<bool>) -> Self {
+        self.single_branch = single_branch;
+        self
+    }
+
+    /// Sets [`tags`](Self::tags).
+    #[must_use]
+    pub fn with_tags(mut self, tags: Option<CloneTags>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Sets [`promisor_fetcher`](Self::promisor_fetcher).
+    #[must_use]
+    pub fn with_promisor_fetcher(
+        mut self,
+        promisor_fetcher: Option<Arc<dyn PromisorFetcher>>,
+    ) -> Self {
+        self.promisor_fetcher = promisor_fetcher;
+        self
+    }
+
+    /// Sets [`bare`](Self::bare).
+    #[must_use]
+    pub fn with_bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
+
+    /// Sets [`checkout`](Self::checkout).
+    #[must_use]
+    pub fn with_checkout(mut self, checkout: bool) -> Self {
+        self.checkout = checkout;
+        self
+    }
+
+    /// Sets [`bundle_cache`](Self::bundle_cache).
+    #[must_use]
+    pub fn with_bundle_cache(mut self, bundle_cache: Option<PathBuf>) -> Self {
+        self.bundle_cache = bundle_cache;
+        self
+    }
 }
 
 /// Result of [`clone_into`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct CloneIntoOutcome {
     /// Branch checked out, or detached tag checkout.
     pub head: CloneHead,
@@ -675,7 +929,7 @@ pub struct CloneIntoOutcome {
 pub fn clone_into(
     repo: Repository,
     opts: CloneIntoOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
     http_factory: Option<&dyn HttpClientFactory>,
 ) -> crate::error::Result<CloneIntoOutcome> {
@@ -714,7 +968,7 @@ pub fn clone_into(
 /// Returns [`CloneError`] when the destination is invalid or fetch fails.
 pub fn clone(
     opts: CloneOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
     http_factory: Option<&dyn HttpClientFactory>,
 ) -> crate::error::Result<CloneOutcome> {
@@ -770,7 +1024,7 @@ pub fn clone(
 fn populate_repo_from_remote(
     repo: Repository,
     opts: CloneOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
     http_factory: Option<&dyn HttpClientFactory>,
 ) -> crate::error::Result<CloneOutcome> {
@@ -803,7 +1057,7 @@ fn ensure_clone_remote_object_format(
 fn clone_after_claim(
     mut repo: Repository,
     opts: CloneOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
     http_factory: Option<&dyn HttpClientFactory>,
     bare: bool,
@@ -878,7 +1132,7 @@ fn clone_after_claim(
         thread_policy: opts.thread_policy,
         remote_progress: progress.remote_sideband_progress(),
         fetch_depth: opts.depth.and_then(crate::transfer::FetchDepth::depth),
-        filter: opts.filter,
+        filter: opts.filter.clone(),
         auto_filter: opts.auto_filter && opts.filter.is_none(),
         link_source_objects: should_store_absolute_local_clone_url(&opts.url),
         ..Default::default()
@@ -905,7 +1159,7 @@ fn clone_after_claim(
     let mut fetch_outcome = remote.fetch(&repo, fetch_opts, progress, cancel, http_factory)?;
     if let crate::bundle_uri::BundleSeed::Seeded(seeded) = &bundle {
         crate::bundle_uri::remove_bundle_refs(&repo)?;
-        fetch_outcome.transfer += seeded.transfer;
+        fetch_outcome.transfer += seeded.transfer.clone();
     }
     if !preserve_injected_store {
         // Wire clone may upgrade an empty SHA-1 destination to the remote object format; reopen
@@ -919,7 +1173,7 @@ fn clone_after_claim(
         )?;
     }
 
-    let used_filter = match opts.filter {
+    let used_filter = match opts.filter.clone() {
         Some(spec) => {
             PartialCloneConfig::write(repo.git_dir(), &opts.remote_name, &spec)?;
             Some(spec)
@@ -929,7 +1183,7 @@ fn clone_after_claim(
             fetch_outcome
                 .promisor
                 .as_ref()
-                .and_then(|h| h.resolved_filter)
+                .and_then(|h| h.resolved_filter.clone())
         }
         None => None,
     };
@@ -1001,7 +1255,7 @@ fn clone_after_claim(
         checkout,
         branches_with_commits,
         repo,
-        transfer: fetch_outcome.transfer,
+        transfer: fetch_outcome.transfer.clone(),
         branches: fetch_outcome.branch_count(),
         tags: fetch_outcome.tag_count(),
         files,
@@ -1017,36 +1271,23 @@ fn clone_after_claim(
     })
 }
 
-fn gitlink_paths_in_index(index: &crate::index::Index) -> Vec<String> {
-    index
-        .entries
-        .iter()
-        .filter(|e| e.stage() == 0 && e.mode == crate::index::MODE_GITLINK)
-        .map(|e| String::from_utf8_lossy(&e.path).into_owned())
-        .collect()
-}
-
 type CloneCheckoutStats = (u64, u64, Vec<String>, Vec<String>, Vec<String>);
 
 fn perform_clone_checkout(
     repo: &Repository,
     commit: ObjectId,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<CloneCheckoutStats> {
     let tree = crate::diff::tree_oid_of_commit_in_repo(repo, &commit)?;
     let checkout = crate::porcelain::checkout::checkout_between_trees_with_progress(
         repo, None, &tree, progress, cancel,
     )?;
-    let index = repo.load_index()?;
-    let ignorecase = repo.config().snapshot()?.ignore_case();
-    let (files, worktree_bytes) =
-        crate::path_icase::icase_worktree_file_stats(&index, repo.work_tree(), ignorecase);
     let (submodule_paths, bare_gitlink_paths) =
-        classify_gitlink_paths(repo, gitlink_paths_in_index(&index));
+        classify_gitlink_paths(repo, checkout.gitlink_paths);
     Ok((
-        files,
-        worktree_bytes,
+        checkout.files,
+        checkout.worktree_bytes,
         checkout.path_collisions,
         submodule_paths,
         bare_gitlink_paths,
@@ -1284,7 +1525,12 @@ fn setup_clone_head(
     match requested {
         CloneRequestedRef::Tag { name, peel } => {
             if !peel.is_zero() {
-                refs::update_direct_ref_on_store(repo.ref_store(), repo.git_dir(), "HEAD", peel)?;
+                refs::update_direct_ref_on_store(
+                    repo.ref_store(),
+                    repo.git_dir(),
+                    crate::refs::store::RefNameRef::from_trusted("HEAD"),
+                    peel,
+                )?;
                 append_clone_reflog_on_store(repo, "HEAD", &zero, peel, identity, clone_message)?;
             }
             Ok((
@@ -1306,7 +1552,7 @@ fn setup_clone_head(
                     refs::update_direct_ref_on_store(
                         repo.ref_store(),
                         repo.git_dir(),
-                        &branch_ref,
+                        crate::refs::store::RefNameRef::from_trusted(&branch_ref),
                         &oid,
                     )?;
                     append_clone_reflog_on_store(
@@ -1357,7 +1603,7 @@ fn setup_clone_head(
                     refs::update_direct_ref_on_store(
                         repo.ref_store(),
                         repo.git_dir(),
-                        &branch_ref,
+                        crate::refs::store::RefNameRef::from_trusted(&branch_ref),
                         &oid,
                     )?;
                     append_clone_reflog_on_store(
@@ -1700,7 +1946,7 @@ mod tests {
         let dest = tempfile::tempdir().expect("dest");
         let outcome = clone(
             CloneOptions::new(upstream_wt.to_string_lossy(), dest.path().to_path_buf()),
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1815,7 +2061,7 @@ mod tests {
         let dest = tempfile::tempdir().expect("dest");
         let outcome = clone(
             CloneOptions::new(bare.to_string_lossy(), dest.path().to_path_buf()),
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1863,7 +2109,7 @@ mod tests {
         let dest = tempfile::tempdir().expect("dest");
         let outcome = clone(
             CloneOptions::new(bare.to_string_lossy(), dest.path().to_path_buf()),
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -1922,7 +2168,7 @@ mod tests {
         let dest = tempfile::tempdir().expect("dest");
         let outcome = clone(
             CloneOptions::new(bare.to_string_lossy(), dest.path().to_path_buf()),
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -2047,7 +2293,7 @@ mod tests {
                 depth: Some(3),
                 ..CloneOptions::new(url.clone(), grit_dest.clone())
             },
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -2098,7 +2344,7 @@ mod tests {
                     branch: Some("feature".to_owned()),
                     ..CloneOptions::new(url.clone(), grit_dest.clone())
                 },
-                &mut crate::fetch::NoProgress,
+                &mut crate::progress::NullProgress,
                 &CancelToken::never(),
                 None,
             )
@@ -2177,7 +2423,7 @@ mod tests {
                 branch: Some("v1".to_owned()),
                 ..CloneOptions::new(url, grit_dest.clone())
             },
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -2209,7 +2455,7 @@ mod tests {
                 branch: Some("no-such-ref".to_owned()),
                 ..CloneOptions::new(url, dest.clone())
             },
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )
@@ -2229,7 +2475,7 @@ mod tests {
         fs::write(dest.path().join("notes.txt"), b"keep").expect("write");
         let err = clone(
             CloneOptions::new(upstream.path().to_string_lossy(), dest.path().to_path_buf()),
-            &mut crate::fetch::NoProgress,
+            &mut crate::progress::NullProgress,
             &CancelToken::never(),
             None,
         )

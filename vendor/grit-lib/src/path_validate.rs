@@ -6,12 +6,11 @@
 //! `core.protectNTFS` and `core.protectHFS`.
 //!
 //! ```rust
-//! use grit_lib::path_validate::{
-//!     validate_path, EntryMode, PathValidationKind, ProtectOptions,
-//! };
+//! use grit_lib::objects::FileMode;
+//! use grit_lib::path_validate::{validate_path, PathValidationKind, ProtectOptions};
 //!
 //! let opts = ProtectOptions::default();
-//! let blob = EntryMode::new(0o100644);
+//! let blob = FileMode::REGULAR;
 //! let kind = PathValidationKind::Worktree;
 //! validate_path(b"src/lib.rs", blob, opts, kind).unwrap();
 //! assert!(validate_path(b"GIT~1./hooks", blob, opts, kind).is_err());
@@ -23,28 +22,12 @@ use crate::dotfile::{
     is_hfs_dotgit, is_ntfs_dot_gitattributes, is_ntfs_dot_gitignore, is_ntfs_dot_gitmodules,
     is_ntfs_dot_mailmap, is_ntfs_dotgit,
 };
+use crate::objects::FileMode;
 use thiserror::Error;
-
-/// Git tree/index file mode for validation (symlink vs blob affects dot-file rules).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EntryMode(u32);
-
-impl EntryMode {
-    /// Wrap a raw Git mode octal value (for example `0o100644`).
-    #[must_use]
-    pub const fn new(mode: u32) -> Self {
-        Self(mode)
-    }
-
-    /// `true` when this entry is a symbolic link (`0o120000`).
-    #[must_use]
-    pub fn is_symlink(self) -> bool {
-        self.0 == 0o120000
-    }
-}
 
 /// Which Git path rules to apply ([`validate_component`] / [`validate_path`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum PathValidationKind {
     /// Object fsck: all symlink dot-file rules; NTFS spellings when [`ProtectOptions`] say so.
     Fsck,
@@ -55,6 +38,7 @@ pub enum PathValidationKind {
 
 /// Whether NTFS and HFS+ spelling protections apply (from `core.protectNTFS` / `core.protectHFS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ProtectOptions {
     /// Reject NTFS `.git` spellings, short names, `\\` segments, and `:` streams.
     pub protect_ntfs: bool,
@@ -94,6 +78,20 @@ impl ProtectOptions {
             protect_hfs: true,
         }
     }
+
+    /// Sets [`protect_ntfs`](Self::protect_ntfs).
+    #[must_use]
+    pub const fn with_protect_ntfs(mut self, protect_ntfs: bool) -> Self {
+        self.protect_ntfs = protect_ntfs;
+        self
+    }
+
+    /// Sets [`protect_hfs`](Self::protect_hfs).
+    #[must_use]
+    pub const fn with_protect_hfs(mut self, protect_hfs: bool) -> Self {
+        self.protect_hfs = protect_hfs;
+        self
+    }
 }
 
 /// Why a single path component fails validation.
@@ -127,6 +125,9 @@ pub enum PathComponentError {
     /// Backslash introduces an NTFS `.git` segment in the component.
     #[error("path component contains a backslash before a .git alias")]
     NtfsBackslash,
+    /// Backslash appears in the component on Windows (`core.protectNTFS`).
+    #[error("path component contains a backslash")]
+    ContainsBackslash,
     /// DOS drive prefix or NTFS alternate-data-stream syntax in the component.
     #[error("path component uses a forbidden NTFS drive or stream prefix")]
     NtfsDriveOrStream,
@@ -190,7 +191,7 @@ impl TreeEntryNameAudit {
 /// when multiple rules apply.
 pub fn validate_component(
     name: &[u8],
-    mode: EntryMode,
+    mode: FileMode,
     opts: ProtectOptions,
     kind: PathValidationKind,
 ) -> Result<(), PathComponentError> {
@@ -215,6 +216,12 @@ pub fn validate_component(
             if scan_ntfs_backslash_dot_special(name_str, ntfs_backslash_dotdot_tail) {
                 return Err(PathComponentError::NtfsBackslash);
             }
+            if scan_ntfs_backslash_dotgit(name_str) {
+                return Err(PathComponentError::NtfsBackslash);
+            }
+        }
+        if name.contains(&b'\\') {
+            return Err(PathComponentError::ContainsBackslash);
         }
     }
     let audit = audit_tree_entry_name(name, opts);
@@ -246,7 +253,7 @@ pub fn validate_component(
 /// Same as [`validate_component`] for the first failing segment.
 pub fn validate_path(
     path: &[u8],
-    mode: EntryMode,
+    mode: FileMode,
     opts: ProtectOptions,
     kind: PathValidationKind,
 ) -> Result<(), PathComponentError> {
@@ -322,7 +329,7 @@ impl TreeEntryNameAudit {
 
 /// Returns `true` when `name` should trigger fsck `hasDotgit` for a tree entry.
 #[must_use]
-pub fn component_is_dotgit_alias(name: &[u8], opts: ProtectOptions) -> bool {
+pub(crate) fn component_is_dotgit_alias(name: &[u8], opts: ProtectOptions) -> bool {
     if name.eq_ignore_ascii_case(b".git") {
         return true;
     }
@@ -350,7 +357,7 @@ fn may_alias_dotgit(name: &[u8]) -> bool {
 
 fn validate_component_symlink_dotfile(
     name: &[u8],
-    mode: EntryMode,
+    mode: FileMode,
     opts: ProtectOptions,
     kind: PathValidationKind,
 ) -> Option<PathComponentError> {
@@ -456,8 +463,8 @@ fn has_dos_drive_prefix_bytes(name: &[u8]) -> bool {
 
 /// Windows `core.protectNTFS` rules for one tree/index component.
 ///
-/// Tree entry names may embed `\` segment separators on NTFS; each piece is
-/// validated the same way Git does for `verify_path` on Windows.
+/// Git may scan `\`-delimited pieces when checking for `.git` aliases and `..`
+/// segments; plain backslashes in the name are rejected separately on Windows.
 fn validate_win32_path_segment(path: &[u8]) -> Result<(), PathComponentError> {
     if path.is_empty() {
         return Ok(());
@@ -559,8 +566,8 @@ fn win32_piece_starts_with_reserved_device(piece: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    const BLOB: EntryMode = EntryMode::new(0o100644);
-    const SYMLINK: EntryMode = EntryMode::new(0o120000);
+    const BLOB: FileMode = FileMode::REGULAR;
+    const SYMLINK: FileMode = FileMode::SYMLINK;
     const FSCK: ProtectOptions = ProtectOptions::fsck();
     const OFF: ProtectOptions = ProtectOptions {
         protect_ntfs: false,
@@ -691,6 +698,20 @@ mod tests {
             b"1git~1",
         ] {
             assert!(!may_alias_dotgit(name), "pre-filter skips {name:?}");
+        }
+    }
+
+    #[test]
+    fn ntfs_backslash_in_plain_filename() {
+        let name = b"back\\slash.txt";
+        if cfg!(windows) {
+            assert_eq!(
+                validate_component(name, BLOB, FSCK, WT_KIND).unwrap_err(),
+                PathComponentError::ContainsBackslash,
+            );
+            assert!(validate_component(name, BLOB, OFF, WT_KIND).is_ok());
+        } else {
+            assert!(validate_component(name, BLOB, FSCK, WT_KIND).is_ok());
         }
     }
 

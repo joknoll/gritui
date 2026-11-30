@@ -42,13 +42,10 @@ impl PendingReword {
             .identity(IdentRole::Committer, repo.identity_now())
             .context(RepositoryError::Operation("resolving reword identity"))?;
         let edit = RewordOptions::default().with_message(message);
-        let options = RewriteOptions {
-            scope: RefScope::Head,
-            empty: EmptyPolicy::Keep,
-            committer,
-            preserve_committer: false,
-            sign: false,
-        };
+        let options = RewriteOptions::new(committer)
+            .with_scope(RefScope::Head)
+            .with_empty(EmptyPolicy::Keep)
+            .with_sign(false);
         let history = repo.history();
         let plan = history
             .reword(commit, &edit, &options)
@@ -126,13 +123,9 @@ impl PendingReword {
             self.plan = signed;
             self.check_targets().attach_with(|| id.clone())?;
         }
-        let apply = ApplyOptions {
-            identity: self.options.committer,
-            reflog_message: format!("reword: updating {id}"),
-            record_operation: None,
-            // The existing `git history reword` operation did not run these hooks.
-            hooks: PostOperationHooks::Skip,
-        };
+        // The existing `git history reword` operation did not run these hooks.
+        let apply = ApplyOptions::new(self.options.committer, format!("reword: updating {id}"))
+            .with_hooks(PostOperationHooks::Skip);
         history
             .apply(&self.plan, &apply, &mut NullProgress, &CancelToken::never())
             .context(RepositoryError::Operation("applying history reword"))
@@ -157,7 +150,7 @@ impl PendingReword {
         for update in &self.plan.ref_updates {
             let name = update.name.as_str();
             let live = refs
-                .resolve(name)
+                .resolve(&update.name)
                 .context(RepositoryError::Operation("checking reword ref"))
                 .attach_with(|| name.to_owned())?;
             if live != update.old {
@@ -178,7 +171,7 @@ impl PendingReword {
     }
 }
 
-// Grit 0.5.33 expands SSH key paths using an empty environment. Resolve the
+// Grit expands SSH key paths using an empty environment. Resolve the
 // same configured key in a signing-only handle without changing Git config.
 fn signing_repository(
     repo: &Repository,

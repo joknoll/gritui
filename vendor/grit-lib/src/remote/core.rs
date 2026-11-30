@@ -16,7 +16,7 @@ use crate::credentials::{
 #[cfg(feature = "http-ureq")]
 use crate::environment::Environment;
 use crate::error::Error;
-use crate::fetch::{fetch_remote_into, Progress};
+use crate::fetch::fetch_remote_into;
 use crate::objects::ObjectId;
 use crate::odb::Odb;
 use crate::push::push_remote_from;
@@ -36,7 +36,7 @@ use crate::transport_path::{
 };
 use crate::url_rewrite;
 
-use crate::progress::CancelToken;
+use crate::progress::{CancelToken, ProgressSink};
 #[cfg(feature = "http-ureq")]
 use crate::transport::http::ureq_client::UreqHttpClient;
 
@@ -64,6 +64,7 @@ pub(crate) fn is_valid_remote_name(name: &str) -> bool {
 
 /// A parsed remote URL by transport kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RemoteUrl {
     /// Scheme-less or relative filesystem path (not `file://`).
     Local(PathBuf),
@@ -183,6 +184,7 @@ impl RemoteRef {
 
 /// One advertised ref with its peeled `^{}` line folded in (see [`fold_peeled_refs`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PeeledRemoteRef {
     /// Full reference name (never ends in `^{}`).
     pub name: String,
@@ -216,6 +218,7 @@ pub fn fold_peeled_refs(refs: &[RemoteRef]) -> Vec<PeeledRemoteRef> {
 
 /// Options controlling [`Remote::list_refs`] output, aligned with `git ls-remote`.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct ListRefsOptions {
     /// If non-empty, only refs matching one of these patterns (same rules as `git ls-remote`).
     pub prefixes: Vec<String>,
@@ -235,6 +238,71 @@ pub struct ListRefsOptions {
     pub limit: Option<usize>,
     /// `versionsort.suffix` values for [`SortKey::Version`] (Git multi-valued config).
     pub versionsort_suffixes: Vec<String>,
+}
+
+impl ListRefsOptions {
+    /// Sets [`prefixes`](Self::prefixes).
+    #[must_use]
+    pub fn with_prefixes(mut self, prefixes: Vec<String>) -> Self {
+        self.prefixes = prefixes;
+        self
+    }
+
+    /// Sets [`heads`](Self::heads).
+    #[must_use]
+    pub const fn with_heads(mut self, heads: bool) -> Self {
+        self.heads = heads;
+        self
+    }
+
+    /// Sets [`tags`](Self::tags).
+    #[must_use]
+    pub const fn with_tags(mut self, tags: bool) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Sets [`symrefs`](Self::symrefs).
+    #[must_use]
+    pub const fn with_symrefs(mut self, symrefs: bool) -> Self {
+        self.symrefs = symrefs;
+        self
+    }
+
+    /// Sets [`peel`](Self::peel).
+    #[must_use]
+    pub const fn with_peel(mut self, peel: bool) -> Self {
+        self.peel = peel;
+        self
+    }
+
+    /// Sets [`protocol_version`](Self::protocol_version).
+    #[must_use]
+    pub fn with_protocol_version(mut self, protocol_version: Option<u8>) -> Self {
+        self.protocol_version = protocol_version;
+        self
+    }
+
+    /// Sets [`sort`](Self::sort).
+    #[must_use]
+    pub fn with_sort(mut self, sort: RefSort) -> Self {
+        self.sort = sort;
+        self
+    }
+
+    /// Sets [`limit`](Self::limit).
+    #[must_use]
+    pub const fn with_limit(mut self, limit: Option<usize>) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Sets [`versionsort_suffixes`](Self::versionsort_suffixes).
+    #[must_use]
+    pub fn with_versionsort_suffixes(mut self, versionsort_suffixes: Vec<String>) -> Self {
+        self.versionsort_suffixes = versionsort_suffixes;
+        self
+    }
 }
 
 /// Builds HTTP clients for smart-HTTP remotes.
@@ -494,7 +562,7 @@ impl Remote {
         &self,
         repo: &Repository,
         mut opts: FetchOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> crate::error::Result<FetchOutcome> {
@@ -562,7 +630,7 @@ impl Remote {
         repo: &Repository,
         refs: &[PushRefSpec],
         mut opts: PushOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> crate::error::Result<PushOutcome> {
@@ -634,7 +702,7 @@ impl Remote {
         &self,
         repo: &Repository,
         cache_dir: &Path,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> crate::bundle_uri::BundleSeed {
@@ -752,7 +820,7 @@ impl Remote {
         repo: &Repository,
         url: &RemoteUrl,
         opts: &mut FetchOptions,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
         connect: ConnectOptions,
@@ -838,7 +906,7 @@ impl Remote {
         refs: &[PushRefSpec],
         opts: &PushOptions,
         pre_push: Option<&PrePushGate<'_>>,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
         connect: ConnectOptions,

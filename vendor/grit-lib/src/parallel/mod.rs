@@ -23,9 +23,8 @@ pub(crate) use pool::{run_ordered_batches, run_ordered_pool};
 
 pub use budget::share_worker_budget_across_processes;
 pub(crate) use budget::FilesystemWork;
-pub use map::{
-    par_map, parallel_worthwhile, try_par_map, try_par_map_force, try_par_map_with_local,
-};
+pub(crate) use map::parallel_worthwhile;
+pub use map::{par_map, try_par_map, try_par_map_force, try_par_map_with_local};
 pub use policy::{ParallelOp, ParallelOptions, ThreadPolicy};
 
 use std::num::NonZeroUsize;
@@ -275,7 +274,7 @@ mod tests {
             index_pack_threads_for_ingest(ThreadPolicy::default(), &cfg, Some(3)).expect("ingest"),
             Some(3)
         );
-        let policy = ThreadPolicy::with_threads_override(Some(6));
+        let policy = ThreadPolicy::default().with_threads_override(Some(6));
         assert_eq!(
             index_pack_threads_for_ingest(policy, &cfg, None).expect("ingest"),
             Some(policy.resolve(ParallelOp::IndexPack, &cfg).threads.get())

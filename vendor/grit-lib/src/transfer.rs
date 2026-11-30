@@ -16,7 +16,6 @@
 //! [`crate::push_report::PushRefStatus`] rather than redefining it.
 
 use crate::environment::RepositoryOptions;
-use crate::error::ObjectError;
 use crate::error::RefError;
 use crate::partial_clone::ObjectFilterSpec;
 use crate::worktree::WorktreeError;
@@ -26,15 +25,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, RemoteUnreadableReason, Result};
-use crate::fetch::Progress;
 use crate::fetch_request::FetchRefspecError;
 use crate::objects::{parse_commit, parse_tag, parse_tree, HashAlgo, ObjectId, ObjectKind};
 use crate::odb::Odb;
 use crate::progress::{ProgressPhase, ProgressSink, ReceivedObjects};
 use crate::push_report::{PushRefResult, PushRefStatus};
+use crate::reflog::reflog_identity_timestamp;
 use crate::refs::store::{RefName, RefNameRef};
 use crate::refspec::{parse_fetch_refspec, RefspecItem};
 use crate::remote::RemoteError;
+use crate::repo::Repository;
 use std::num::NonZeroU32;
 
 fn serve_err(e: Error) -> Error {
@@ -53,6 +53,7 @@ fn serve_err(e: Error) -> Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum UpdateMode {
     /// The local tracking ref did not exist and was created.
     New,
@@ -148,6 +149,7 @@ impl UpdateMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum UpdateKind {
     /// The local ref was created.
     New,
@@ -183,6 +185,7 @@ pub(crate) struct FetchApplyReflog<'a> {
 /// The resolved outcome of one reference during a fetch.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct RefUpdate {
     /// The remote-side ref name (e.g. `refs/heads/main`).
     pub remote_ref: String,
@@ -196,6 +199,28 @@ pub struct RefUpdate {
     pub mode: UpdateMode,
     /// Optional human-readable note (reason text), for embedder display.
     pub note: Option<String>,
+}
+
+impl RefUpdate {
+    /// Build an update for `remote_ref` with no local ref, object ids or note.
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `remote_ref`: the remote-side ref name.
+    /// - `mode`: how the update resolved.
+    #[must_use]
+    pub fn new(remote_ref: impl Into<String>, mode: UpdateMode) -> Self {
+        Self {
+            remote_ref: remote_ref.into(),
+            local_ref: None,
+            old_oid: None,
+            new_oid: None,
+            mode,
+            note: None,
+        }
+    }
 }
 
 /// Which tags to fetch alongside the requested refs.
@@ -230,6 +255,7 @@ pub enum TagMode {
 
 /// Shallow-history control for fetch and clone (`--depth`, `--deepen`, `--unshallow`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FetchDepth {
     /// Truncate or establish history at the given absolute depth from each tip
     /// (`git fetch --depth N`).
@@ -467,11 +493,42 @@ impl Default for FetchOptions {
 
 /// Identity and message for clone reflog entries written by the library.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct CloneReflog {
     /// Committer identity for the clone reflog line.
     pub identity: crate::ident::Signature,
     /// Reflog message (e.g. `clone: from <url>`).
     pub message: String,
+}
+
+impl CloneReflog {
+    /// Creates a [`CloneReflog`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `identity`: committer identity for the clone reflog line.
+    /// - `message`: reflog message (for example `clone: from <url>`).
+    #[must_use]
+    pub fn new(identity: crate::ident::Signature, message: impl Into<String>) -> Self {
+        Self {
+            identity,
+            message: message.into(),
+        }
+    }
+
+    /// Sets [`identity`](Self::identity).
+    #[must_use]
+    pub fn with_identity(mut self, identity: crate::ident::Signature) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: String) -> Self {
+        self.message = message;
+        self
+    }
 }
 
 impl Clone for FetchOptions {
@@ -499,7 +556,7 @@ impl Clone for FetchOptions {
             pack_spool_only: self.pack_spool_only,
             http_protocol_version: self.http_protocol_version,
             remote_progress: self.remote_progress,
-            filter: self.filter,
+            filter: self.filter.clone(),
             auto_filter: self.auto_filter,
             mark_received_pack_promisor: self.mark_received_pack_promisor,
             object_wants: self.object_wants.clone(),
@@ -658,8 +715,9 @@ pub fn resolve_fetch_tags(
 }
 
 /// Object and byte counts for objects received during a fetch or clone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct TransferStats {
     /// Objects installed from the received pack (zero when nothing was transferred).
     pub objects: u64,
@@ -706,6 +764,7 @@ impl std::ops::AddAssign for TransferStats {
 /// The structured result of a fetch, ready for the embedder's ref-store apply.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct FetchOutcome {
     /// Per-ref resolved updates.
     pub updates: Vec<RefUpdate>,
@@ -928,6 +987,7 @@ fn transfer_stats_for_local_operation(
 
 /// A single ref update requested by a push.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct PushRefSpec {
     /// The source object to push (`None` for a deletion).
     pub src: Option<ObjectId>,
@@ -951,6 +1011,83 @@ pub struct PushRefSpec {
     /// [`Self::src_ref`]: `HEAD` for a `HEAD:<dst>` push, where `src_ref` holds the
     /// branch `HEAD` points at. `None` uses `src_ref`.
     pub hook_src_ref: Option<String>,
+    /// After a tracking force-with-lease matches, require the remote tip to be integrated
+    /// locally (`--force-if-includes`).
+    pub check_if_includes: bool,
+    /// Remote-tracking ref used as the reflog cutoff for [`Self::check_if_includes`].
+    pub includes_tracking_ref: Option<String>,
+}
+
+impl PushRefSpec {
+    /// Sets [`src`](Self::src).
+    #[must_use]
+    pub fn with_src(mut self, src: Option<ObjectId>) -> Self {
+        self.src = src;
+        self
+    }
+
+    /// Sets [`src_ref`](Self::src_ref).
+    #[must_use]
+    pub fn with_src_ref(mut self, src_ref: Option<String>) -> Self {
+        self.src_ref = src_ref;
+        self
+    }
+
+    /// Sets [`dst`](Self::dst).
+    #[must_use]
+    pub fn with_dst(mut self, dst: String) -> Self {
+        self.dst = dst;
+        self
+    }
+
+    /// Sets [`force`](Self::force).
+    #[must_use]
+    pub fn with_force(mut self, force: bool) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Sets [`delete`](Self::delete).
+    #[must_use]
+    pub fn with_delete(mut self, delete: bool) -> Self {
+        self.delete = delete;
+        self
+    }
+
+    /// Sets [`expected_old`](Self::expected_old).
+    #[must_use]
+    pub fn with_expected_old(mut self, expected_old: Option<ObjectId>) -> Self {
+        self.expected_old = expected_old;
+        self
+    }
+
+    /// Sets [`expect_absent`](Self::expect_absent).
+    #[must_use]
+    pub fn with_expect_absent(mut self, expect_absent: bool) -> Self {
+        self.expect_absent = expect_absent;
+        self
+    }
+
+    /// Sets [`hook_src_ref`](Self::hook_src_ref).
+    #[must_use]
+    pub fn with_hook_src_ref(mut self, hook_src_ref: Option<String>) -> Self {
+        self.hook_src_ref = hook_src_ref;
+        self
+    }
+
+    /// Sets [`check_if_includes`](Self::check_if_includes).
+    #[must_use]
+    pub const fn with_check_if_includes(mut self, check_if_includes: bool) -> Self {
+        self.check_if_includes = check_if_includes;
+        self
+    }
+
+    /// Sets [`includes_tracking_ref`](Self::includes_tracking_ref).
+    #[must_use]
+    pub fn with_includes_tracking_ref(mut self, includes_tracking_ref: Option<String>) -> Self {
+        self.includes_tracking_ref = includes_tracking_ref;
+        self
+    }
 }
 
 /// Local ref name carried on a push spec for status reporting.
@@ -992,6 +1129,7 @@ pub(crate) fn resolve_push_delete_ref(
 
 /// Options controlling a push.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct PushOptions {
     /// Apply all updates atomically (all-or-nothing), including remote hook rejections.
     ///
@@ -1050,6 +1188,74 @@ pub struct PushOptions {
     pub no_verify: bool,
 }
 
+impl PushOptions {
+    /// Sets [`atomic`](Self::atomic).
+    #[must_use]
+    pub fn with_atomic(mut self, atomic: bool) -> Self {
+        self.atomic = atomic;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Sets [`tracking_remote`](Self::tracking_remote).
+    #[must_use]
+    pub fn with_tracking_remote(mut self, tracking_remote: Option<String>) -> Self {
+        self.tracking_remote = tracking_remote;
+        self
+    }
+
+    /// Sets [`push_options`](Self::push_options).
+    #[must_use]
+    pub fn with_push_options(mut self, push_options: Vec<String>) -> Self {
+        self.push_options = push_options;
+        self
+    }
+
+    /// Sets [`diagnostics`](Self::diagnostics).
+    #[must_use]
+    pub fn with_diagnostics(
+        mut self,
+        diagnostics: Option<crate::diagnostics::DiagnosticsHandle>,
+    ) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    /// Sets [`network_trace`](Self::network_trace).
+    #[must_use]
+    pub fn with_network_trace(mut self, network_trace: bool) -> Self {
+        self.network_trace = network_trace;
+        self
+    }
+
+    /// Sets [`remote_ref_tips`](Self::remote_ref_tips).
+    #[must_use]
+    pub fn with_remote_ref_tips(mut self, remote_ref_tips: Option<Vec<ObjectId>>) -> Self {
+        self.remote_ref_tips = remote_ref_tips;
+        self
+    }
+
+    /// Sets [`resumable_threshold`](Self::resumable_threshold).
+    #[must_use]
+    pub fn with_resumable_threshold(mut self, resumable_threshold: Option<u64>) -> Self {
+        self.resumable_threshold = resumable_threshold;
+        self
+    }
+
+    /// Sets [`no_verify`](Self::no_verify).
+    #[must_use]
+    pub fn with_no_verify(mut self, no_verify: bool) -> Self {
+        self.no_verify = no_verify;
+        self
+    }
+}
+
 /// The client-side `pre-push` hook for one push, run once every update has been decided.
 pub(crate) struct PrePushGate<'a> {
     /// Repository whose hooks run.
@@ -1080,6 +1286,7 @@ impl PrePushGate<'_> {
                         | PushRefStatus::RejectNonFastForward
                         | PushRefStatus::RejectNeedsForce
                         | PushRefStatus::RejectStale
+                        | PushRefStatus::RejectRemoteUpdated
                         | PushRefStatus::RejectRemoteRefMissing
                 )
             })
@@ -1102,6 +1309,7 @@ impl PrePushGate<'_> {
 /// The structured result of a push. Reuses [`PushRefResult`] for per-ref status.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PushOutcome {
     /// Per-ref resolved results (status, old/new oid, reason).
     pub results: Vec<PushRefResult>,
@@ -1199,7 +1407,7 @@ struct LocalCopyProgress {
 /// Forwards loose-object link [`ProgressSink::inc`] into [`LocalCopyProgress::add`].
 struct CopyingLooseLink<'a> {
     copy: &'a mut LocalCopyProgress,
-    progress: &'a mut dyn Progress,
+    progress: &'a mut dyn ProgressSink,
 }
 
 impl ProgressSink for CopyingLooseLink<'_> {
@@ -1218,14 +1426,14 @@ impl LocalCopyProgress {
         }
     }
 
-    fn ensure_started(&mut self, progress: &mut dyn Progress) {
+    fn ensure_started(&mut self, progress: &mut dyn ProgressSink) {
         if !self.phase_active {
             progress.start(ProgressPhase::CopyingObjects, Some(self.total));
             self.phase_active = true;
         }
     }
 
-    fn add(&mut self, progress: &mut dyn Progress, n: u64) {
+    fn add(&mut self, progress: &mut dyn ProgressSink, n: u64) {
         if n == 0 {
             return;
         }
@@ -1248,7 +1456,7 @@ impl LocalCopyProgress {
         }
     }
 
-    fn finish(&mut self, progress: &mut dyn Progress) {
+    fn finish(&mut self, progress: &mut dyn ProgressSink) {
         if !self.phase_active {
             return;
         }
@@ -1278,7 +1486,7 @@ fn copy_objects_for_local_fetch(
     try_pack_link: bool,
     pack_build: &PackBuildOptions,
     fetch_opts: &FetchOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &crate::progress::CancelToken,
     prep_enumerating: bool,
 ) -> Result<(HashSet<ObjectId>, TransferStats)> {
@@ -1542,7 +1750,7 @@ fn copy_objects_for_local_push(
     source_shallow: &HashSet<ObjectId>,
     have_shallow: &HashSet<ObjectId>,
     opts: &PackBuildOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &crate::progress::CancelToken,
 ) -> Result<TransferStats> {
     use crate::local_object_copy::{
@@ -1729,7 +1937,7 @@ fn write_pack_for_local_transfer(
     opts: &PackBuildOptions,
     stop: &crate::progress::CancelSignal<'_>,
     w: &mut dyn Write,
-    copy: Option<(&mut LocalCopyProgress, &mut dyn Progress)>,
+    copy: Option<(&mut LocalCopyProgress, &mut dyn ProgressSink)>,
 ) -> Result<Option<Vec<(ObjectId, u64, u32)>>> {
     if !opts.thin && have_shallow.is_empty() {
         let pack_budget = missing.len() as u64;
@@ -1873,11 +2081,11 @@ fn collect_reachable_excluding_peer(
             }
             ObjectKind::Tree => {
                 for entry in parse_tree(&obj.data)? {
-                    if entry.mode == 0o160000 {
+                    if entry.mode == crate::objects::FileMode::GITLINK {
                         continue;
                     }
                     let path_hash = pack_name_hash_extend(prefix_hash, &entry.name);
-                    let queued = if entry.mode & 0o170000 == 0o040000 {
+                    let queued = if entry.mode.bits() & 0o170000 == 0o040000 {
                         let dir_hash = pack_name_hash_extend(path_hash, b"/");
                         enqueue(
                             entry.oid,
@@ -2113,7 +2321,7 @@ pub(crate) fn fetch_local_into(
     local: &crate::repo::Repository,
     remote_git_dir: &Path,
     opts: &FetchOptions,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &crate::progress::CancelToken,
 ) -> Result<FetchOutcome> {
     crate::progress::poll_cancel(progress, cancel)?;
@@ -2609,14 +2817,14 @@ pub(crate) fn fetch_local_into(
 // of scope here and live in a later phase.
 ///
 /// Objects to send are read through `local`'s object store; `pre_push` runs after every update is decided and before anything is written to the
-/// remote, and relaying the remote's hook output to [`crate::fetch::Progress::message`] as a
+/// remote, and relaying the remote's hook output to [`crate::progress::ProgressSink::message`] as a
 /// wire push relays side-band output.
 pub(crate) fn push_local_from(
     local: &crate::repo::Repository,
     remote_git_dir: &Path,
     refs: &[PushRefSpec],
     opts: &PushOptions,
-    progress: &mut dyn crate::fetch::Progress,
+    progress: &mut dyn crate::progress::ProgressSink,
     cancel: &crate::progress::CancelToken,
     pre_push: Option<&PrePushGate<'_>>,
 ) -> Result<PushOutcome> {
@@ -2999,7 +3207,7 @@ fn receive_hook_or_panic(
 }
 
 fn relay_hook_output(
-    progress: &mut dyn crate::fetch::Progress,
+    progress: &mut dyn crate::progress::ProgressSink,
     messages: &mut Vec<String>,
     result: &crate::hooks::HookResult,
 ) {
@@ -3281,6 +3489,107 @@ impl PushDecision {
     }
 }
 
+fn tracking_reflog_cutoff_secs(repo: &Repository, tracking_ref: Option<&str>) -> Result<i64> {
+    let Some(tracking_ref) = tracking_ref else {
+        return Ok(0);
+    };
+    let reflogs = repo.reflogs();
+    let name = RefName::new(tracking_ref)?;
+    let entries = reflogs.entries(&name).unwrap_or_default();
+    Ok(entries
+        .first()
+        .and_then(|idx| reflog_identity_timestamp(&idx.entry.identity))
+        .unwrap_or(0))
+}
+
+/// Whether `remote_tip` is integrated into `local_ref` per Git's `--force-if-includes` rules.
+fn remote_tip_in_local_reflog(
+    repo: &Repository,
+    local_ref: &str,
+    tracking_ref: Option<&str>,
+    remote_tip: ObjectId,
+) -> Result<bool> {
+    let odb = repo.odb();
+    let remote_commit = if let Some(commit) = odb.peel_to_commit(remote_tip)? {
+        commit
+    } else {
+        return Ok(false);
+    };
+
+    let cutoff = tracking_reflog_cutoff_secs(repo, tracking_ref)?;
+    let local = RefName::new(local_ref)?;
+    let entries = match repo.reflogs().entries(&local) {
+        Ok(entries) if !entries.is_empty() => entries,
+        _ => return Ok(false),
+    };
+
+    let mut candidates = Vec::new();
+    for indexed in entries {
+        let entry = &indexed.entry;
+        if entry.new_oid == remote_commit {
+            return Ok(true);
+        }
+        let ts = reflog_identity_timestamp(&entry.identity).unwrap_or(0);
+        if ts < cutoff {
+            break;
+        }
+        match odb.read(&entry.new_oid) {
+            Ok(obj) if matches!(obj.kind, ObjectKind::Commit | ObjectKind::Tag) => {
+                candidates.push(entry.new_oid);
+            }
+            _ => {}
+        }
+    }
+
+    for local_tip in candidates {
+        let integrated = crate::merge_base::is_ancestor_odb_walk_with_graph(
+            odb,
+            odb.commit_graph_chain().as_deref(),
+            remote_commit,
+            local_tip,
+        )
+        .unwrap_or(false)
+            || crate::merge_base::is_ancestor(repo, remote_commit, local_tip).unwrap_or(false);
+        if integrated {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn push_remote_tip_integrated(
+    repo: &Repository,
+    spec: &PushRefSpec,
+    remote_tip: ObjectId,
+) -> Result<bool> {
+    remote_tip_in_local_reflog(
+        repo,
+        &spec.dst,
+        spec.includes_tracking_ref.as_deref(),
+        remote_tip,
+    )
+}
+
+fn push_reject_remote_updated(
+    spec: &PushRefSpec,
+    remote_current: Option<ObjectId>,
+) -> PushDecision {
+    PushDecision {
+        result: PushRefResult {
+            local_ref: push_spec_local_ref(spec),
+            remote_ref: spec.dst.clone(),
+            old_oid: remote_current,
+            new_oid: spec.src,
+            forced: false,
+            deletion: spec.delete,
+            status: PushRefStatus::RejectRemoteUpdated,
+            message: Some("remote commits not integrated locally".to_owned()),
+        },
+        action: PushAction::None,
+        apply: false,
+    }
+}
+
 /// Decide the status of a single [`PushRefSpec`] without mutating either repo.
 fn decide_push(
     spec: &PushRefSpec,
@@ -3358,6 +3667,18 @@ fn decide_push(
         }
     }
 
+    if spec.check_if_includes && !spec.delete {
+        if let Some(tip) = remote_current {
+            let integrated = local_repo
+                .map(|repo| push_remote_tip_integrated(repo, spec, tip))
+                .transpose()?
+                .unwrap_or(false);
+            if !integrated {
+                return Ok(push_reject_remote_updated(spec, remote_current));
+            }
+        }
+    }
+
     if spec.delete {
         let (status, action, apply, message) = match remote_current {
             Some(_) => (PushRefStatus::Ok, PushAction::Delete, true, None),
@@ -3394,12 +3715,11 @@ fn decide_push(
         }));
     };
     if !local_odb.contains(&src)? {
-        return Err(Error::Object(ObjectError::NotFound {
-            name: format!(
-                "source object {src} for '{}' is missing from the local object store",
-                spec.dst
-            ),
-        }));
+        return Err(crate::remote::RemoteError::PushSourceMissing {
+            dst: spec.dst.clone(),
+            oid: src,
+        }
+        .into());
     }
 
     // Unchanged: the remote is already at the source.
@@ -4520,24 +4840,6 @@ mod tests {
                 self.finished.push(phase);
             }
         }
-    }
-
-    impl PhaseRecorder {
-        fn record_count(&mut self) {
-            self.counts.push(self.current);
-            match self.active {
-                Some(ProgressPhase::EnumeratingObjects) => {
-                    self.enumerating_counts.push(self.current);
-                }
-                Some(ProgressPhase::CopyingObjects) => {
-                    self.copying_counts.push(self.current);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    impl Progress for PhaseRecorder {
         fn wants_received_objects(&self) -> bool {
             self.want_received
         }
@@ -4554,6 +4856,21 @@ mod tests {
                 "received must not exceed total: {counts:?}"
             );
             self.received.push(counts);
+        }
+    }
+
+    impl PhaseRecorder {
+        fn record_count(&mut self) {
+            self.counts.push(self.current);
+            match self.active {
+                Some(ProgressPhase::EnumeratingObjects) => {
+                    self.enumerating_counts.push(self.current);
+                }
+                Some(ProgressPhase::CopyingObjects) => {
+                    self.copying_counts.push(self.current);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -4699,7 +5016,7 @@ mod tests {
                     atomic,
                     ..Default::default()
                 },
-                &mut crate::fetch::NoProgress,
+                &mut crate::progress::NullProgress,
                 crate::progress::CancelToken::never_ref(),
             )
             .expect("push call");
@@ -4760,7 +5077,7 @@ mod tests {
                     ..Default::default()
                 }],
                 &PushOptions::default(),
-                &mut crate::fetch::NoProgress,
+                &mut crate::progress::NullProgress,
                 crate::progress::CancelToken::never_ref(),
             )
             .expect("push call");
@@ -5538,5 +5855,312 @@ mod tests {
             resolve_push_delete_ref(&git_dir, &remote, "v1"),
             "refs/tags/v1"
         );
+    }
+
+    fn init_client_and_bare() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bare = tmp.path().join("remote.git");
+        let client = tmp.path().join("client");
+        std::fs::create_dir_all(&client).unwrap();
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["init", "-q", "-b", "main"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "main"])
+            .arg(&bare)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["remote", "add", "origin"])
+            .arg(&bare)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(client.join("f.txt"), "1\n").unwrap();
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["add", "f.txt"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["commit", "-q", "-m", "c1"])
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["push", "-q", "origin", "main"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["fetch", "-q", "origin"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        (tmp, client, bare)
+    }
+
+    fn oid_at(path: &Path, rev: &str) -> ObjectId {
+        let out = Command::new("git")
+            .current_dir(path)
+            .args(["rev-parse", rev])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        ObjectId::from_hex(String::from_utf8_lossy(&out.stdout).trim()).unwrap()
+    }
+
+    fn open_client_repo(client: &Path) -> Repository {
+        Repository::discover(
+            Some(client),
+            &crate::environment::RepositoryOptions::empty(),
+        )
+        .expect("open client")
+    }
+
+    #[test]
+    fn push_remote_tip_integrated_exact_reflog_hit() {
+        let (_tmp, client, _bare) = init_client_and_bare();
+        let repo = open_client_repo(&client);
+        let remote_tip = oid_at(&client, "origin/main");
+        let spec = PushRefSpec {
+            dst: "refs/heads/main".into(),
+            includes_tracking_ref: Some("refs/remotes/origin/main".into()),
+            ..Default::default()
+        };
+        assert!(push_remote_tip_integrated(&repo, &spec, remote_tip).unwrap());
+    }
+
+    #[test]
+    fn push_remote_tip_integrated_via_reflog_ancestor() {
+        let (_tmp, client, bare) = init_client_and_bare();
+        let remote_tip = oid_at(&bare, "refs/heads/main");
+        std::fs::write(client.join("g.txt"), "2\n").unwrap();
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["add", "g.txt"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["commit", "-q", "-m", "c2"])
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        let repo = open_client_repo(&client);
+        let spec = PushRefSpec {
+            dst: "refs/heads/main".into(),
+            includes_tracking_ref: Some("refs/remotes/origin/main".into()),
+            ..Default::default()
+        };
+        assert!(push_remote_tip_integrated(&repo, &spec, remote_tip).unwrap());
+    }
+
+    #[test]
+    fn push_remote_tip_integrated_rejects_when_only_on_tracking_ref() {
+        let (_tmp, client, bare) = init_client_and_bare();
+        let stale = oid_at(&bare, "refs/heads/main");
+        let tree = oid_at(&bare, &format!("{stale}^{{tree}}"));
+        let out = Command::new("git")
+            .current_dir(&bare)
+            .args([
+                "commit-tree",
+                &tree.to_hex(),
+                "-p",
+                &stale.to_hex(),
+                "-m",
+                "other",
+            ])
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        let other = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(Command::new("git")
+            .current_dir(&bare)
+            .args(["update-ref", "refs/heads/main", &other])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["fetch", "-q", "origin"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(client.join("x.txt"), "x\n").unwrap();
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["add", "x.txt"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["commit", "-q", "--amend", "--no-edit"])
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        let remote_tip = ObjectId::from_hex(&other).unwrap();
+        let repo = open_client_repo(&client);
+        let spec = PushRefSpec {
+            dst: "refs/heads/main".into(),
+            includes_tracking_ref: Some("refs/remotes/origin/main".into()),
+            ..Default::default()
+        };
+        assert!(!push_remote_tip_integrated(&repo, &spec, remote_tip).unwrap());
+    }
+
+    #[test]
+    fn push_remote_tip_integrated_without_local_reflog_fails_closed() {
+        let (_tmp, client, bare) = init_client_and_bare();
+        let remote_tip = oid_at(&bare, "refs/heads/main");
+        let reflog = client.join(".git/logs/refs/heads/main");
+        if reflog.exists() {
+            std::fs::remove_file(reflog).unwrap();
+        }
+        let repo = open_client_repo(&client);
+        let spec = PushRefSpec {
+            dst: "refs/heads/main".into(),
+            includes_tracking_ref: None,
+            ..Default::default()
+        };
+        assert!(!push_remote_tip_integrated(&repo, &spec, remote_tip).unwrap());
+    }
+
+    #[test]
+    fn decide_push_stale_lease_before_remote_updated() {
+        let (_tmp, client, bare) = init_client_and_bare();
+        let stale = oid_at(&bare, "refs/heads/main");
+        let tree = oid_at(&bare, &format!("{stale}^{{tree}}"));
+        let out = Command::new("git")
+            .current_dir(&bare)
+            .args([
+                "commit-tree",
+                &tree.to_hex(),
+                "-p",
+                &stale.to_hex(),
+                "-m",
+                "other",
+            ])
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        let other = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(Command::new("git")
+            .current_dir(&bare)
+            .args(["update-ref", "refs/heads/main", &other])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["fetch", "-q", "origin"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(client.join("y.txt"), "y\n").unwrap();
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["add", "y.txt"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&client)
+            .args(["commit", "-q", "--amend", "--no-edit"])
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        let repo = open_client_repo(&client);
+        let wrong = ObjectId::from_hex(&"a".repeat(40)).unwrap();
+        let mut spec = PushRefSpec {
+            src: Some(oid_at(&client, "HEAD")),
+            dst: "refs/heads/main".into(),
+            force: true,
+            expected_old: Some(wrong),
+            check_if_includes: true,
+            includes_tracking_ref: Some("refs/remotes/origin/main".into()),
+            ..Default::default()
+        };
+        let decision = decide_push(&spec, repo.odb(), &bare, Some(&repo)).expect("decide stale");
+        assert_eq!(decision.result.status, PushRefStatus::RejectStale);
+
+        spec.expected_old = Some(oid_at(&bare, "refs/heads/main"));
+        let decision = decide_push(&spec, repo.odb(), &bare, Some(&repo)).expect("decide includes");
+        assert_eq!(decision.result.status, PushRefStatus::RejectRemoteUpdated);
+    }
+
+    #[test]
+    fn decide_push_delete_does_not_apply_force_if_includes() {
+        let (_tmp, client, bare) = init_client_and_bare();
+        let repo = open_client_repo(&client);
+        let remote_oid = oid_at(&bare, "refs/heads/main");
+        let spec = PushRefSpec {
+            dst: "refs/heads/main".into(),
+            delete: true,
+            force: true,
+            expected_old: Some(remote_oid),
+            check_if_includes: true,
+            includes_tracking_ref: Some("refs/remotes/origin/main".into()),
+            ..Default::default()
+        };
+        let decision = decide_push(&spec, repo.odb(), &bare, Some(&repo)).expect("decide");
+        assert_eq!(decision.result.status, PushRefStatus::Ok);
     }
 }

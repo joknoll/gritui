@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 
+use super::funcname_attrs::PatchFuncnameAttrs;
 use super::structured::{StructuredFileDiff, StructuredLine, StructuredLineKind};
-use crate::attributes::load_gitattributes_for_check_attr_source;
 use crate::commit_pretty::{abbrev_hex, resolve_core_abbrev_len};
 use crate::config::ConfigSet;
+use crate::diff::core::extract_function_context;
 use crate::diff::options::DiffOptions;
 use crate::error::Result;
 use crate::index::Index;
@@ -24,7 +25,7 @@ use crate::parallel::{run_ordered_batches, ParallelOp};
 use crate::quote_path::format_diff_path_with_prefix;
 use crate::repo::Repository;
 use crate::repo::RepositoryError;
-use crate::userdiff::{matcher_for_path_parsed, FuncnameMatcher};
+use crate::userdiff::FuncnameMatcher;
 use crate::worktree_rules::WorktreeRules;
 
 use super::merge_commit::commit_first_parent_diff_entries;
@@ -34,6 +35,7 @@ use super::{empty_blob_oid, load_worktree_side_for_diff, zero_oid, DiffEntry, Di
 
 /// How much commit metadata precedes each patch in [`write_commit_log_patch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum LogPatchCommitHeader {
     /// `git log -p` default (commit line, author, date, indented message, then patch).
     #[default]
@@ -44,6 +46,7 @@ pub enum LogPatchCommitHeader {
 
 /// Binary file encoding inside a log/show patch (`git log -p` vs `git diff --binary`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum LogPatchBinaryFormat {
     /// `Binary files a/... and b/... differ` (default for `git log -p`).
     #[default]
@@ -54,6 +57,7 @@ pub enum LogPatchBinaryFormat {
 
 /// Options for [`write_commit_log_patch`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LogPatchOptions {
     /// Unified diff hunk settings.
     pub diff: DiffOptions,
@@ -70,11 +74,17 @@ pub struct LogPatchOptions {
 }
 
 impl LogPatchOptions {
-    /// Defaults matching `git log -p` on a typical repository.
+    /// Creates options that render patches with `diff`, using `git log -p` defaults for the
+    /// rest: 7-hex-digit abbreviations, a full commit header, the default binary format, the
+    /// whole tree, and combined diffs for merges.
+    ///
+    /// # Parameters
+    ///
+    /// - `diff`: unified diff hunk settings (algorithm, context, whitespace, renames).
     #[must_use]
-    pub fn git_default(config: &ConfigSet) -> Self {
+    pub fn new(diff: DiffOptions) -> Self {
         Self {
-            diff: DiffOptions::from_config(config),
+            diff,
             abbrev_len: 7,
             commit_header: LogPatchCommitHeader::Full,
             binary_format: LogPatchBinaryFormat::default(),
@@ -84,10 +94,60 @@ impl LogPatchOptions {
             diff_merges: DiffMerges::Combined,
         }
     }
+
+    /// Defaults matching `git log -p` on a typical repository: [`LogPatchOptions::new`]
+    /// with diff settings read from `config`.
+    #[must_use]
+    pub fn git_default(config: &ConfigSet) -> Self {
+        Self::new(DiffOptions::from_config(config))
+    }
+
+    /// Sets [`diff`](Self::diff).
+    #[must_use]
+    pub fn with_diff(mut self, diff: DiffOptions) -> Self {
+        self.diff = diff;
+        self
+    }
+
+    /// Sets [`abbrev_len`](Self::abbrev_len).
+    #[must_use]
+    pub const fn with_abbrev_len(mut self, abbrev_len: usize) -> Self {
+        self.abbrev_len = abbrev_len;
+        self
+    }
+
+    /// Sets [`commit_header`](Self::commit_header).
+    #[must_use]
+    pub fn with_commit_header(mut self, commit_header: LogPatchCommitHeader) -> Self {
+        self.commit_header = commit_header;
+        self
+    }
+
+    /// Sets [`binary_format`](Self::binary_format).
+    #[must_use]
+    pub fn with_binary_format(mut self, binary_format: LogPatchBinaryFormat) -> Self {
+        self.binary_format = binary_format;
+        self
+    }
+
+    /// Sets [`pathspec`](Self::pathspec).
+    #[must_use]
+    pub fn with_pathspec(mut self, pathspec: crate::pathspec::Pathspec) -> Self {
+        self.pathspec = pathspec;
+        self
+    }
+
+    /// Sets [`diff_merges`](Self::diff_merges).
+    #[must_use]
+    pub fn with_diff_merges(mut self, diff_merges: DiffMerges) -> Self {
+        self.diff_merges = diff_merges;
+        self
+    }
 }
 
 /// Options for [`write_patch`] (`git diff --binary`-compatible output for `git apply`).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PatchTextOptions {
     /// Unified diff hunk settings (algorithm, context, whitespace, renames).
     pub diff: DiffOptions,
@@ -107,6 +167,31 @@ impl PatchTextOptions {
             diff,
             abbrev_len: resolve_core_abbrev_len(&config, repo.odb())?,
         })
+    }
+
+    /// Creates a [`PatchTextOptions`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `diff`: unified diff hunk settings (algorithm, context, whitespace, renames).
+    /// - `abbrev_len`: minimum abbreviated oid length on `index` lines for text files (`core.abbrev`).
+    #[must_use]
+    pub fn new(diff: DiffOptions, abbrev_len: usize) -> Self {
+        Self { diff, abbrev_len }
+    }
+
+    /// Sets [`diff`](Self::diff).
+    #[must_use]
+    pub fn with_diff(mut self, diff: DiffOptions) -> Self {
+        self.diff = diff;
+        self
+    }
+
+    /// Sets [`abbrev_len`](Self::abbrev_len).
+    #[must_use]
+    pub const fn with_abbrev_len(mut self, abbrev_len: usize) -> Self {
+        self.abbrev_len = abbrev_len;
+        self
     }
 }
 
@@ -130,6 +215,7 @@ pub fn write_patch<W: Write>(
     super::tree_content::prefetch_tree_diff_blobs(odb, entries)?;
     let config = repo.config().snapshot()?.clone();
     let thread_policy = repo.thread_policy();
+    let funcname_attrs = PatchFuncnameAttrs::load_for_diff(repo)?;
     let log_opts = LogPatchOptions {
         diff: opts.diff.clone(),
         abbrev_len: opts.abbrev_len,
@@ -157,7 +243,7 @@ pub fn write_patch<W: Write>(
                 entry,
                 &log_opts,
                 &mut abbrev_cache,
-                None,
+                &funcname_attrs,
                 LogPatchBinaryFormat::GitApplyBinaryPatch,
                 &config,
             )?;
@@ -170,6 +256,7 @@ pub fn write_patch<W: Write>(
         _read: PackReadContextGuard,
         abbrev: OidAbbrevCache,
     }
+    let shared_attrs = funcname_attrs;
     run_ordered_batches(
         entries,
         1,
@@ -178,7 +265,7 @@ pub fn write_patch<W: Write>(
             _read: PackReadContextGuard::install(Arc::clone(&store)),
             abbrev: warmed_cache.clone(),
         },
-        |worker, entry| {
+        move |worker, entry| {
             let mut buf = Vec::new();
             write_diff_entry_patch(
                 &mut buf,
@@ -187,7 +274,7 @@ pub fn write_patch<W: Write>(
                 entry,
                 &log_opts,
                 &mut worker.abbrev,
-                None,
+                &shared_attrs,
                 LogPatchBinaryFormat::GitApplyBinaryPatch,
                 &config,
             )?;
@@ -222,6 +309,7 @@ pub fn write_patch_structured<W: Write>(
     let odb = repo.odb();
     let config = repo.config().snapshot()?.clone();
     let thread_policy = repo.thread_policy();
+    let funcname_attrs = PatchFuncnameAttrs::load_for_diff(repo)?;
     let log_opts = LogPatchOptions {
         diff: opts.diff.clone(),
         abbrev_len: opts.abbrev_len,
@@ -247,6 +335,8 @@ pub fn write_patch_structured<W: Write>(
             &mut abbrev_cache,
             item.binary,
             &item.structured,
+            &funcname_attrs,
+            &config,
         )?;
     }
     Ok(())
@@ -268,34 +358,44 @@ fn format_git_diff_hunk_side(start_1based: usize, line_count: usize) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_structured_unified_body<W: Write>(
     out: &mut W,
     git_old: &str,
     git_new: &str,
-    old_mode: u32,
-    new_mode: u32,
+    old_mode: FileMode,
+    new_mode: FileMode,
     structured: &StructuredFileDiff,
+    old_content: &str,
+    funcname_matcher: Option<&FuncnameMatcher>,
 ) -> Result<()> {
     const QUOTE_FULLY: bool = true;
-    let old_path = if old_mode == 0 {
+    let old_path = if old_mode == FileMode::ABSENT {
         "/dev/null".to_owned()
     } else {
         format_diff_path_with_prefix("a/", git_old, QUOTE_FULLY)
     };
-    let new_path = if new_mode == 0 {
+    let new_path = if new_mode == FileMode::ABSENT {
         "/dev/null".to_owned()
     } else {
         format_diff_path_with_prefix("b/", git_new, QUOTE_FULLY)
     };
     writeln!(out, "--- {old_path}")?;
     writeln!(out, "+++ {new_path}")?;
+    let old_lines: Vec<&str> = old_content.lines().collect();
     for hunk in &structured.hunks {
-        writeln!(
-            out,
+        let header = format!(
             "@@ -{} +{} @@",
             format_git_diff_hunk_side(hunk.old_start, hunk.old_lines),
             format_git_diff_hunk_side(hunk.new_start, hunk.new_lines),
-        )?;
+        );
+        if let Some(ctx) =
+            extract_function_context(&header, &old_lines, funcname_matcher, Some(git_old))
+        {
+            writeln!(out, "{header} {ctx}")?;
+        } else {
+            writeln!(out, "{header}")?;
+        }
         for line in &hunk.lines {
             let prefix = match line.kind {
                 StructuredLineKind::Context => ' ',
@@ -325,10 +425,12 @@ fn write_diff_entry_patch_from_structured<W: Write>(
     abbrev_cache: &mut OidAbbrevCache,
     is_binary: bool,
     structured: &StructuredFileDiff,
+    funcname_attrs: &PatchFuncnameAttrs,
+    config: &ConfigSet,
 ) -> Result<()> {
     write_diff_entry_patch_headers(out, repo, entry, opts, abbrev_cache, is_binary)?;
-    let old_mode = entry.old_mode.bits();
-    let new_mode = entry.new_mode.bits();
+    let old_mode = entry.old_mode;
+    let new_mode = entry.new_mode;
     let git_old = entry
         .old_path
         .as_deref()
@@ -342,18 +444,52 @@ fn write_diff_entry_patch_from_structured<W: Write>(
     if entry.old_oid == entry.new_oid {
         return Ok(());
     }
+    let path = entry.new_path.as_deref().or(entry.old_path.as_deref());
+    let force_read = is_binary;
     let use_structured = !is_binary
         && !structured.hunks.is_empty()
         && !structured.old_encoding_lossy
         && !structured.new_encoding_lossy;
     if use_structured {
-        write_structured_unified_body(out, git_old, git_new, old_mode, new_mode, structured)?;
+        let old_bytes = read_blob_side(
+            odb,
+            entry.old_oid,
+            old_mode == FileMode::ABSENT,
+            path,
+            force_read,
+        )?;
+        let old_text = std::str::from_utf8(&old_bytes).map_err(|_| {
+            crate::error::Error::Object(ObjectError::Corrupt {
+                detail: "blob is not valid UTF-8".into(),
+            })
+        })?;
+        let funcname_matcher = funcname_attrs.matcher_arc_for_path(repo, config, git_new)?;
+        write_structured_unified_body(
+            out,
+            git_old,
+            git_new,
+            old_mode,
+            new_mode,
+            structured,
+            old_text,
+            funcname_matcher.as_deref(),
+        )?;
         return Ok(());
     }
-    let path = entry.new_path.as_deref().or(entry.old_path.as_deref());
-    let force_read = is_binary;
-    let old_bytes = read_blob_side(odb, entry.old_oid, old_mode == 0, path, force_read)?;
-    let new_bytes = read_blob_side(odb, entry.new_oid, new_mode == 0, path, force_read)?;
+    let old_bytes = read_blob_side(
+        odb,
+        entry.old_oid,
+        old_mode == FileMode::ABSENT,
+        path,
+        force_read,
+    )?;
+    let new_bytes = read_blob_side(
+        odb,
+        entry.new_oid,
+        new_mode == FileMode::ABSENT,
+        path,
+        force_read,
+    )?;
     if old_bytes == new_bytes {
         return Ok(());
     }
@@ -361,12 +497,21 @@ fn write_diff_entry_patch_from_structured<W: Write>(
         crate::apply::write_git_binary_patch_sections(out, &old_bytes, &new_bytes)?;
         return Ok(());
     }
+    let funcname_matcher = funcname_attrs.matcher_arc_for_path(repo, config, git_new)?;
     write_patch_unified_body_from_bytes(
-        out, &old_bytes, &new_bytes, git_old, git_new, old_mode, new_mode, opts,
+        out,
+        &old_bytes,
+        &new_bytes,
+        git_old,
+        git_new,
+        old_mode,
+        new_mode,
+        opts,
+        funcname_matcher.as_deref(),
     )
 }
 
-/// Unified hunk body for `git diff --binary` (no funcname context).
+/// Unified hunk body for `git diff --binary`.
 #[allow(clippy::too_many_arguments)]
 fn write_patch_unified_body_from_bytes<W: Write>(
     out: &mut W,
@@ -374,9 +519,10 @@ fn write_patch_unified_body_from_bytes<W: Write>(
     new_bytes: &[u8],
     git_old: &str,
     git_new: &str,
-    old_mode: u32,
-    new_mode: u32,
+    old_mode: FileMode,
+    new_mode: FileMode,
     opts: &LogPatchOptions,
+    funcname_matcher: Option<&FuncnameMatcher>,
 ) -> Result<()> {
     const QUOTE_FULLY: bool = true;
     let byte_oriented = !crate::commit_encoding::is_strict_utf8(old_bytes)
@@ -399,12 +545,12 @@ fn write_patch_unified_body_from_bytes<W: Write>(
         })?;
         (old_s.to_owned(), new_s.to_owned())
     };
-    let old_path = if old_mode == 0 {
+    let old_path = if old_mode == FileMode::ABSENT {
         "/dev/null".to_owned()
     } else {
         git_old.to_owned()
     };
-    let new_path = if new_mode == 0 {
+    let new_path = if new_mode == FileMode::ABSENT {
         "/dev/null".to_owned()
     } else {
         git_new.to_owned()
@@ -420,7 +566,7 @@ fn write_patch_unified_body_from_bytes<W: Write>(
             &new_path,
             "a/",
             "b/",
-            None,
+            funcname_matcher,
             d,
             QUOTE_FULLY,
         )?;
@@ -439,7 +585,7 @@ fn write_patch_unified_body_from_bytes<W: Write>(
             &new_path,
             "a/",
             "b/",
-            None,
+            funcname_matcher,
             d,
             QUOTE_FULLY,
         )?;
@@ -455,22 +601,6 @@ fn effective_log_patch_options(
     let mut out = opts.clone();
     out.abbrev_len = resolve_core_abbrev_len(&config, repo.odb())?;
     Ok(out)
-}
-
-fn log_patch_funcname_matcher(
-    repo: &Repository,
-    config: &ConfigSet,
-    tree_oid: &ObjectId,
-    rel_path: &str,
-) -> Result<Option<FuncnameMatcher>> {
-    let parsed = load_gitattributes_for_check_attr_source(repo, tree_oid)?;
-    Ok(matcher_for_path_parsed(
-        config,
-        &parsed.rules,
-        &parsed.macros,
-        rel_path,
-        false,
-    )?)
 }
 
 /// Write one commit in `git log -p --no-color --format=%H` shape (no patch for merges).
@@ -663,6 +793,7 @@ fn write_parsed_commit_log_patch<W: Write>(
         &config,
         &thread_policy,
     )?;
+    let funcname_attrs = PatchFuncnameAttrs::load_for_commit_tree(repo, &commit.tree)?;
     for entry in entries {
         write_diff_entry_patch(
             out,
@@ -671,7 +802,7 @@ fn write_parsed_commit_log_patch<W: Write>(
             &entry,
             opts,
             abbrev_cache,
-            Some(&commit.tree),
+            &funcname_attrs,
             opts.binary_format,
             &config,
         )?;
@@ -680,7 +811,7 @@ fn write_parsed_commit_log_patch<W: Write>(
 }
 
 /// Write commit header (author, date, indented message) after the `commit` line.
-pub fn write_commit_header_and_message<W: Write>(
+pub(crate) fn write_commit_header_and_message<W: Write>(
     out: &mut W,
     author_ident: &str,
     message: &str,
@@ -763,7 +894,8 @@ fn format_log_date(ident: &str) -> String {
 /// # Errors
 ///
 /// Propagates ODB reads and I/O errors.
-pub fn write_diff_entry_log_patch<W: Write>(
+#[cfg(test)]
+pub(crate) fn write_diff_entry_log_patch<W: Write>(
     out: &mut W,
     repo: &Repository,
     odb: &Odb,
@@ -772,6 +904,7 @@ pub fn write_diff_entry_log_patch<W: Write>(
 ) -> Result<()> {
     let config = repo.config().snapshot()?.clone();
     let mut abbrev_cache = OidAbbrevCache::new(opts.abbrev_len);
+    let funcname_attrs = PatchFuncnameAttrs::load_for_diff(repo)?;
     write_diff_entry_patch(
         out,
         repo,
@@ -779,7 +912,7 @@ pub fn write_diff_entry_log_patch<W: Write>(
         entry,
         opts,
         &mut abbrev_cache,
-        None,
+        &funcname_attrs,
         opts.binary_format,
         &config,
     )
@@ -816,12 +949,12 @@ fn write_diff_entry_patch_headers<W: Write>(
         format_diff_path_with_prefix("b/", git_new, QUOTE_FULLY)
     )?;
 
-    let old_mode = entry.old_mode.bits();
-    let new_mode = entry.new_mode.bits();
+    let old_mode = entry.old_mode;
+    let new_mode = entry.new_mode;
 
-    if old_mode == 0 {
+    if old_mode == FileMode::ABSENT {
         writeln!(out, "new file mode {}", entry.new_mode)?;
-    } else if new_mode == 0 {
+    } else if new_mode == FileMode::ABSENT {
         writeln!(out, "deleted file mode {}", entry.old_mode)?;
     }
 
@@ -844,7 +977,10 @@ fn write_diff_entry_patch_headers<W: Write>(
                 writeln!(out, "copy to {path}")?;
             }
         }
-        _ if old_mode != 0 && new_mode != 0 && old_mode != new_mode => {
+        _ if old_mode != FileMode::ABSENT
+            && new_mode != FileMode::ABSENT
+            && old_mode != new_mode =>
+        {
             writeln!(out, "old mode {}", entry.old_mode)?;
             writeln!(out, "new mode {}", entry.new_mode)?;
         }
@@ -852,7 +988,7 @@ fn write_diff_entry_patch_headers<W: Write>(
     }
 
     if entry.old_oid != entry.new_oid {
-        let index_mode = if new_mode != 0 {
+        let index_mode = if new_mode != FileMode::ABSENT {
             entry.new_mode
         } else {
             entry.old_mode
@@ -894,18 +1030,28 @@ fn write_diff_entry_patch<W: Write>(
     entry: &DiffEntry,
     opts: &LogPatchOptions,
     abbrev_cache: &mut OidAbbrevCache,
-    new_tree: Option<&ObjectId>,
+    funcname_attrs: &PatchFuncnameAttrs,
     binary_format: LogPatchBinaryFormat,
     config: &ConfigSet,
 ) -> Result<()> {
-    let old_mode = entry.old_mode.bits();
-    let new_mode = entry.new_mode.bits();
+    let old_mode = entry.old_mode;
+    let new_mode = entry.new_mode;
     let path = entry.new_path.as_deref().or(entry.old_path.as_deref());
     let force_read = binary_format == LogPatchBinaryFormat::GitApplyBinaryPatch;
-    let (old_bytes, old_bin) =
-        load_patch_blob_side(odb, entry.old_oid, old_mode == 0, path, force_read)?;
-    let (new_bytes, new_bin) =
-        load_patch_blob_side(odb, entry.new_oid, new_mode == 0, path, force_read)?;
+    let (old_bytes, old_bin) = load_patch_blob_side(
+        odb,
+        entry.old_oid,
+        old_mode == FileMode::ABSENT,
+        path,
+        force_read,
+    )?;
+    let (new_bytes, new_bin) = load_patch_blob_side(
+        odb,
+        entry.new_oid,
+        new_mode == FileMode::ABSENT,
+        path,
+        force_read,
+    )?;
     write_diff_entry_patch_with_resolved_bytes(
         out,
         repo,
@@ -917,7 +1063,7 @@ fn write_diff_entry_patch<W: Write>(
         old_bin || new_bin,
         &old_bytes,
         &new_bytes,
-        new_tree,
+        funcname_attrs,
     )
 }
 
@@ -933,7 +1079,7 @@ fn write_diff_entry_patch_with_resolved_bytes<W: Write>(
     side_known_binary: bool,
     old_bytes: &[u8],
     new_bytes: &[u8],
-    new_tree: Option<&ObjectId>,
+    funcname_attrs: &PatchFuncnameAttrs,
 ) -> Result<()> {
     const QUOTE_FULLY: bool = true;
     let git_old = entry
@@ -946,8 +1092,8 @@ fn write_diff_entry_patch_with_resolved_bytes<W: Write>(
         .as_deref()
         .or(entry.old_path.as_deref())
         .unwrap_or("dev/null");
-    let old_mode = entry.old_mode.bits();
-    let new_mode = entry.new_mode.bits();
+    let old_mode = entry.old_mode;
+    let new_mode = entry.new_mode;
     let is_binary =
         side_known_binary || merge_file::is_binary(old_bytes) || merge_file::is_binary(new_bytes);
     let index_full_oid = is_binary && binary_format == LogPatchBinaryFormat::GitApplyBinaryPatch;
@@ -960,12 +1106,12 @@ fn write_diff_entry_patch_with_resolved_bytes<W: Write>(
     if is_binary {
         match binary_format {
             LogPatchBinaryFormat::LogShortMessage => {
-                let old_side = if old_mode == 0 {
+                let old_side = if old_mode == FileMode::ABSENT {
                     "/dev/null".to_owned()
                 } else {
                     format_diff_path_with_prefix("a/", git_old, QUOTE_FULLY)
                 };
-                let new_side = if new_mode == 0 {
+                let new_side = if new_mode == FileMode::ABSENT {
                     "/dev/null".to_owned()
                 } else {
                     format_diff_path_with_prefix("b/", git_new, QUOTE_FULLY)
@@ -979,9 +1125,19 @@ fn write_diff_entry_patch_with_resolved_bytes<W: Write>(
         return Ok(());
     }
 
-    if binary_format == LogPatchBinaryFormat::GitApplyBinaryPatch && new_tree.is_none() {
+    let funcname_matcher = funcname_attrs.matcher_arc_for_path(repo, config, git_new)?;
+    let funcname_ref = funcname_matcher.as_deref();
+    if binary_format == LogPatchBinaryFormat::GitApplyBinaryPatch {
         return write_patch_unified_body_from_bytes(
-            out, old_bytes, new_bytes, git_old, git_new, old_mode, new_mode, opts,
+            out,
+            old_bytes,
+            new_bytes,
+            git_old,
+            git_new,
+            old_mode,
+            new_mode,
+            opts,
+            funcname_ref,
         );
     }
     let byte_oriented = !crate::commit_encoding::is_strict_utf8(old_bytes)
@@ -1004,23 +1160,17 @@ fn write_diff_entry_patch_with_resolved_bytes<W: Write>(
         })?;
         (old_s.to_owned(), new_s.to_owned())
     };
-    let old_path = if old_mode == 0 {
+    let old_path = if old_mode == FileMode::ABSENT {
         "/dev/null".to_owned()
     } else {
         git_old.to_owned()
     };
-    let new_path = if new_mode == 0 {
+    let new_path = if new_mode == FileMode::ABSENT {
         "/dev/null".to_owned()
     } else {
         git_new.to_owned()
     };
     let d = &opts.diff;
-    let funcname_matcher = if let Some(tree) = new_tree {
-        log_patch_funcname_matcher(repo, config, tree, git_new)?
-    } else {
-        None
-    };
-    let funcname_ref = funcname_matcher.as_ref();
     if byte_oriented {
         let mut patch_buf = Vec::new();
         super::write_unified_diff_from_diff_options(
@@ -1066,6 +1216,7 @@ fn write_diff_entry_patch_with_resolved_bytes<W: Write>(
 /// file. A side whose mode in [`PatchResolvedSide::entry`] is `000000` is empty whatever
 /// variant is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PatchSide {
     /// Content the caller already loaded, in repository form.
     Bytes(Vec<u8>),
@@ -1079,6 +1230,7 @@ pub enum PatchSide {
 
 /// One file for [`write_patch_resolved`]: diff metadata plus where each side's content is.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PatchResolvedSide {
     /// Tree diff metadata (paths, modes, ids, status).
     pub entry: DiffEntry,
@@ -1086,6 +1238,41 @@ pub struct PatchResolvedSide {
     pub old: PatchSide,
     /// New side content.
     pub new: PatchSide,
+}
+
+impl PatchResolvedSide {
+    /// Creates a [`PatchResolvedSide`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `entry`: tree diff metadata (paths, modes, ids, status).
+    /// - `old`: old side content.
+    /// - `new`: new side content.
+    #[must_use]
+    pub fn new(entry: DiffEntry, old: PatchSide, new: PatchSide) -> Self {
+        Self { entry, old, new }
+    }
+
+    /// Sets [`entry`](Self::entry).
+    #[must_use]
+    pub fn with_entry(mut self, entry: DiffEntry) -> Self {
+        self.entry = entry;
+        self
+    }
+
+    /// Sets [`old`](Self::old).
+    #[must_use]
+    pub fn with_old(mut self, old: PatchSide) -> Self {
+        self.old = old;
+        self
+    }
+
+    /// Sets [`new`](Self::new).
+    #[must_use]
+    pub fn with_new(mut self, new: PatchSide) -> Self {
+        self.new = new;
+        self
+    }
 }
 
 /// Write `git diff --binary`-compatible patch text for files whose sides may live in memory,
@@ -1120,6 +1307,7 @@ pub fn write_patch_resolved<W: Write>(
         return Ok(());
     }
     let config = repo.config().snapshot()?.clone();
+    let funcname_attrs = PatchFuncnameAttrs::load_for_diff(repo)?;
     let thread_policy = repo.thread_policy();
     let log_opts = LogPatchOptions {
         diff: opts.diff.clone(),
@@ -1154,7 +1342,7 @@ pub fn write_patch_resolved<W: Write>(
             false,
             &old,
             &new,
-            None,
+            &funcname_attrs,
         )?;
     }
     Ok(())
@@ -1202,7 +1390,7 @@ impl<'r> WorktreeSideReader<'r> {
         })
     }
 
-    fn read(&self, odb: &Odb, path: &str, mode: u32) -> Result<Vec<u8>> {
+    fn read(&self, odb: &Odb, path: &str, mode: FileMode) -> Result<Vec<u8>> {
         let index_entry = self.index.get(&crate::repo_relpath::storage_bytes(path), 0);
         Ok(load_worktree_side_for_diff(
             odb,
@@ -1226,8 +1414,7 @@ fn resolve_patch_side<'f, 'r>(
     worktree: &mut Option<WorktreeSideReader<'r>>,
 ) -> Result<Cow<'f, [u8]>> {
     let (source, mode, oid) = side.of(file);
-    let mode = mode.bits();
-    if mode == 0 {
+    if mode.is_absent() {
         return Ok(Cow::Borrowed(&[]));
     }
     match source {

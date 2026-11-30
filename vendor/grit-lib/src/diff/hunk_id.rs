@@ -21,6 +21,9 @@ const HUNK_ID_HEX_LEN: usize = 12;
 
 /// Which tree/index/worktree sides a hunk was produced from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum DiffSide {
     /// Index compared to worktree (unstaged changes).
     Unstaged,
@@ -90,6 +93,16 @@ impl fmt::Display for HunkId {
             write!(f, "{b:02x}")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for HunkId {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_str(self)
     }
 }
 
@@ -353,7 +366,7 @@ fn hunk_body_digest(hunk: &StructuredHunk) -> Vec<u8> {
 ///
 /// Used to limit opposite-side peer loading to paths that can affect duplicate hunk ids.
 #[must_use]
-pub fn peer_scope_includes_path(
+pub(crate) fn peer_scope_includes_path(
     display_path: &str,
     old_path: Option<&str>,
     primary: &HashSet<&str>,

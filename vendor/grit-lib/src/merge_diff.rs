@@ -3,6 +3,7 @@
 //! These mirror the subset of Git's combine-diff output needed for porcelain
 //! commands (`git show`, `git diff` during conflicts, `git diff-tree -c`).
 
+use crate::objects::FileMode;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
@@ -205,7 +206,7 @@ fn all_blob_paths_dfs(odb: &Odb, tree_oid: &ObjectId, prefix: &str) -> Vec<Strin
         } else {
             format!("{prefix}/{name}")
         };
-        if e.mode == 0o040000 {
+        if e.mode == FileMode::TREE {
             out.extend(all_blob_paths_dfs(odb, &e.oid, &path));
         } else {
             out.push(path);
@@ -239,7 +240,7 @@ fn paths_in_tree_order(
         } else {
             format!("{prefix}/{name}")
         };
-        if e.mode == 0o040000 {
+        if e.mode == FileMode::TREE {
             out.extend(paths_in_tree_order(odb, &e.oid, &path, want));
         } else if want.contains(&path) {
             out.push(path);
@@ -1213,18 +1214,18 @@ mod line_coverage_tests {
         let merge_oid = blob_oid_at_path(&odb, &merge_tree, "f.txt").expect("merge blob");
         let mut path = CombinedDiffPath {
             path: "f.txt".into(),
-            merge_mode: 0o100644,
+            merge_mode: FileMode::REGULAR,
             merge_oid,
             parents: vec![
                 CombinedParentSide {
                     status: CombinedParentStatus::Modified,
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     oid: p1_oid,
                     rename_from: None,
                 },
                 CombinedParentSide {
                     status: CombinedParentStatus::Modified,
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     oid: blob_oid_at_path(&odb, &merge_tree, "f.txt").expect("oid"),
                     rename_from: Some("old-f.txt".into()),
                 },

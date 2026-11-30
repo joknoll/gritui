@@ -1,5 +1,6 @@
 //! Typed parsing for reflog references and newest-first selectors.
 
+use crate::check_ref_format::RefNamePolicy;
 use crate::error::RefError;
 use crate::error::{Error, Result};
 use crate::refs::store::RefName;
@@ -21,11 +22,39 @@ use std::str::FromStr;
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReflogSelector {
     /// Validated reference to pass to [`RepositoryReflogs`](crate::repo_handles::RepositoryReflogs).
     pub ref_name: RefName,
     /// Newest-first entry index (`0` is the latest entry).
     pub index: usize,
+}
+
+impl ReflogSelector {
+    /// Creates a [`ReflogSelector`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `ref_name`: validated reference to pass to [`RepositoryReflogs`](crate::repo_handles::RepositoryReflogs).
+    /// - `index`: newest-first entry index (`0` is the latest entry).
+    #[must_use]
+    pub fn new(ref_name: RefName, index: usize) -> Self {
+        Self { ref_name, index }
+    }
+
+    /// Sets [`ref_name`](Self::ref_name).
+    #[must_use]
+    pub fn with_ref_name(mut self, ref_name: RefName) -> Self {
+        self.ref_name = ref_name;
+        self
+    }
+
+    /// Sets [`index`](Self::index).
+    #[must_use]
+    pub const fn with_index(mut self, index: usize) -> Self {
+        self.index = index;
+        self
+    }
 }
 
 impl FromStr for ReflogSelector {
@@ -77,11 +106,16 @@ impl FromStr for ReflogSelector {
 /// Returns [`crate::error::RefError::ReflogUnknownRef`] with the supplied `spec` when neither form
 /// is valid.
 pub fn parse_reflog_ref(spec: &str) -> Result<RefName> {
-    if let Ok(name) = RefName::try_from(spec) {
+    // `HEAD` or any name with Git's default format (two or more components, so `topic/nested`
+    // is kept as given); anything else is tried as a branch short name.
+    if spec == "HEAD" {
+        return Ok(RefName::from_trusted(spec));
+    }
+    if let Ok(name) = RefName::parse(spec, &RefNamePolicy::default()) {
         return Ok(name);
     }
-    if spec != "HEAD" && !spec.starts_with("refs/") {
-        if let Ok(name) = RefName::try_from(&format!("refs/heads/{spec}")) {
+    if !spec.starts_with("refs/") {
+        if let Ok(name) = RefName::parse(&format!("refs/heads/{spec}"), &RefNamePolicy::default()) {
             return Ok(name);
         }
     }

@@ -45,7 +45,7 @@ use crate::merge_trees::{
     DirectoryRenameMode, MergeTreeCache, TheirsConflictLabel, TreeMergeConflictPresentation,
     TreeMergeOutput, WhitespaceMergeOptions,
 };
-use crate::objects::{parse_commit, parse_tree, CommitData, ObjectId, ObjectKind};
+use crate::objects::{parse_commit, parse_tree, CommitData, FileMode, ObjectId, ObjectKind};
 use crate::operation::{conflicts_from_tree_merge, tree_merge_has_conflicts, Conflict};
 use crate::path_population::validate_tree_walk_entry;
 use crate::path_validate::ProtectOptions;
@@ -232,6 +232,7 @@ pub enum FastForwardPolicy {
 
 /// Whether integration stops before creating a commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum MergeCommitMode {
     /// Create a merge commit (or fast-forward) on success without conflicts.
     #[default]
@@ -244,6 +245,7 @@ pub enum MergeCommitMode {
 
 /// Options for [`integrate_branch_with`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct MergeOptions {
     /// When to fast-forward versus creating a merge commit.
     pub fast_forward: FastForwardPolicy,
@@ -269,6 +271,74 @@ pub struct MergeOptions {
     pub directory_renames: Option<DirectoryRenameMode>,
 }
 
+impl MergeOptions {
+    /// Sets [`fast_forward`](Self::fast_forward).
+    #[must_use]
+    pub fn with_fast_forward(mut self, fast_forward: FastForwardPolicy) -> Self {
+        self.fast_forward = fast_forward;
+        self
+    }
+
+    /// Sets [`commit`](Self::commit).
+    #[must_use]
+    pub fn with_commit(mut self, commit: MergeCommitMode) -> Self {
+        self.commit = commit;
+        self
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: Option<String>) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`favor`](Self::favor).
+    #[must_use]
+    pub fn with_favor(mut self, favor: MergeFavor) -> Self {
+        self.favor = favor;
+        self
+    }
+
+    /// Sets [`conflict_style`](Self::conflict_style).
+    #[must_use]
+    pub fn with_conflict_style(mut self, conflict_style: Option<ConflictStyle>) -> Self {
+        self.conflict_style = conflict_style;
+        self
+    }
+
+    /// Sets [`allow_unrelated`](Self::allow_unrelated).
+    #[must_use]
+    pub fn with_allow_unrelated(mut self, allow_unrelated: bool) -> Self {
+        self.allow_unrelated = allow_unrelated;
+        self
+    }
+
+    /// Sets [`hooks`](Self::hooks).
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: PostOperationHooks) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
+    /// Sets [`verify`](Self::verify).
+    #[must_use]
+    pub fn with_verify(mut self, verify: HookPolicy) -> Self {
+        self.verify = verify;
+        self
+    }
+
+    /// Sets [`directory_renames`](Self::directory_renames).
+    #[must_use]
+    pub fn with_directory_renames(
+        mut self,
+        directory_renames: Option<DirectoryRenameMode>,
+    ) -> Self {
+        self.directory_renames = directory_renames;
+        self
+    }
+}
+
 /// Resolve conflict marker style: explicit option, then `merge.conflictStyle`, then `merge`.
 #[must_use]
 pub(crate) fn resolve_merge_conflict_style(
@@ -290,6 +360,7 @@ fn resolve_directory_renames(
 /// Fast-forward toggle for pull-style integration via [`Merge::integrate_into_branch`](crate::merge::Merge::integrate_into_branch)
 /// (convert with [`From<IntegrateBranchOptions>`] into [`MergeOptions`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IntegrateBranchOptions {
     /// When `false`, a fast-forward is not performed even when `other_oid` is a
     /// descendant of `into_oid`; a merge commit is recorded instead.
@@ -304,8 +375,18 @@ impl Default for IntegrateBranchOptions {
     }
 }
 
+impl IntegrateBranchOptions {
+    /// Sets [`allow_fast_forward`](Self::allow_fast_forward).
+    #[must_use]
+    pub const fn with_allow_fast_forward(mut self, allow_fast_forward: bool) -> Self {
+        self.allow_fast_forward = allow_fast_forward;
+        self
+    }
+}
+
 /// Options for [`predict_merge`] and [`write_merge_tree`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct MergePredictionOptions {
     /// When `false`, a fast-forward is not considered even when `other_oid` is a
     /// descendant of `into_oid`; a three-way merge is simulated instead. Ignored by
@@ -343,14 +424,70 @@ impl Default for MergePredictionOptions {
     }
 }
 
+impl MergePredictionOptions {
+    /// Sets [`allow_fast_forward`](Self::allow_fast_forward).
+    #[must_use]
+    pub const fn with_allow_fast_forward(mut self, allow_fast_forward: bool) -> Self {
+        self.allow_fast_forward = allow_fast_forward;
+        self
+    }
+
+    /// Sets [`allow_unrelated_histories`](Self::allow_unrelated_histories).
+    #[must_use]
+    pub const fn with_allow_unrelated_histories(mut self, allow_unrelated_histories: bool) -> Self {
+        self.allow_unrelated_histories = allow_unrelated_histories;
+        self
+    }
+
+    /// Sets [`favor`](Self::favor).
+    #[must_use]
+    pub fn with_favor(mut self, favor: MergeFavor) -> Self {
+        self.favor = favor;
+        self
+    }
+
+    /// Sets [`whitespace`](Self::whitespace).
+    #[must_use]
+    pub fn with_whitespace(mut self, whitespace: WhitespaceMergeOptions) -> Self {
+        self.whitespace = whitespace;
+        self
+    }
+
+    /// Sets [`ours_label`](Self::ours_label).
+    #[must_use]
+    pub fn with_ours_label(mut self, ours_label: String) -> Self {
+        self.ours_label = ours_label;
+        self
+    }
+
+    /// Sets [`theirs_label`](Self::theirs_label).
+    #[must_use]
+    pub fn with_theirs_label(mut self, theirs_label: String) -> Self {
+        self.theirs_label = theirs_label;
+        self
+    }
+
+    /// Sets [`directory_renames`](Self::directory_renames).
+    #[must_use]
+    pub fn with_directory_renames(
+        mut self,
+        directory_renames: Option<DirectoryRenameMode>,
+    ) -> Self {
+        self.directory_renames = directory_renames;
+        self
+    }
+}
+
 /// In-memory prediction of merging `other_oid` into the commit `into_oid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MergePrediction {
     /// The current tip already contains the other side.
     UpToDate,
     /// The current tip could fast-forward to the other side.
     FastForward,
     /// A three-way merge would succeed; `tree` is the merged result tree OID.
+    #[non_exhaustive]
     Clean {
         /// Merged tree OID: the same id `git merge-tree --write-tree` prints.
         ///
@@ -360,6 +497,7 @@ pub enum MergePrediction {
         tree: ObjectId,
     },
     /// A three-way merge would stop with conflicts.
+    #[non_exhaustive]
     Conflicts {
         /// Conflicted paths and kinds (same classification as a real merge).
         conflicts: Vec<Conflict>,
@@ -413,8 +551,9 @@ pub(crate) fn predict_merge(
 /// rows `git merge-tree --write-tree` prints after the tree id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeTreeStage {
-    /// Git file mode of this side (`0o100644`, `0o100755`, `0o120000`, `0o160000`).
-    pub mode: u32,
+    /// Git file mode of this side ([`FileMode::REGULAR`], [`FileMode::EXECUTABLE`],
+    /// [`FileMode::SYMLINK`] or [`FileMode::GITLINK`]).
+    pub mode: FileMode,
     /// Blob (or gitlink commit) of this side; already in the object database.
     pub oid: ObjectId,
     /// `1` for the merge base, `2` for ours (`into`), `3` for theirs (`other`).
@@ -425,6 +564,7 @@ pub struct MergeTreeStage {
 
 /// A three-way merge result stored in the object database ([`write_merge_tree`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WrittenMergeTree {
     /// Merged tree, present in the object database. Conflicted files hold conflict-marker
     /// content, exactly like the tree `git merge-tree --write-tree` writes.
@@ -549,10 +689,12 @@ fn merge_commit_trees(
 /// Planned merge of `other_oid` into `into_oid` without touching refs, the index, merge state,
 /// or the working tree (same in-memory three-way merge as [`predict_merge`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MergeDryRunPlan {
     /// The current tip already contains the other side.
     UpToDate,
     /// The branch ref would move to `tip` (fast-forward).
+    #[non_exhaustive]
     FastForward {
         /// Tip commit the current branch would become.
         tip: ObjectId,
@@ -562,11 +704,13 @@ pub enum MergeDryRunPlan {
     /// `--ff-only` would refuse because histories diverged.
     RefusedNotFf,
     /// A two-parent merge commit would be recorded (tree merge already succeeded).
+    #[non_exhaustive]
     MergeCommit {
         /// Parent commits of the merge commit (current tip, then merged branch).
         parents: Vec<ObjectId>,
     },
     /// The three-way merge would stop with conflicts.
+    #[non_exhaustive]
     Conflicts {
         /// Conflicted paths and kinds (same classification as a real merge).
         conflicts: Vec<Conflict>,
@@ -628,6 +772,7 @@ pub(crate) fn plan_branch_merge(
 
 /// What kind of name a merge source was given by ([`resolve_merge_source`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MergeSourceKind {
     /// A local branch (`refs/heads/<name>`).
     LocalBranch,
@@ -642,11 +787,39 @@ pub enum MergeSourceKind {
 
 /// The commit a merge brings in, and how its name was resolved ([`resolve_merge_source`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MergeSource {
     /// The commit to merge (annotated tags already peeled).
     pub oid: ObjectId,
     /// Which namespace matched the spec.
     pub kind: MergeSourceKind,
+}
+
+impl MergeSource {
+    /// Creates a [`MergeSource`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `oid`: the commit to merge (annotated tags already peeled).
+    /// - `kind`: which namespace matched the spec.
+    #[must_use]
+    pub const fn new(oid: ObjectId, kind: MergeSourceKind) -> Self {
+        Self { oid, kind }
+    }
+
+    /// Sets [`oid`](Self::oid).
+    #[must_use]
+    pub const fn with_oid(mut self, oid: ObjectId) -> Self {
+        self.oid = oid;
+        self
+    }
+
+    /// Sets [`kind`](Self::kind).
+    #[must_use]
+    pub const fn with_kind(mut self, kind: MergeSourceKind) -> Self {
+        self.kind = kind;
+        self
+    }
 }
 
 /// Resolve the argument of a merge (`spec`) to the commit it names.
@@ -689,6 +862,7 @@ pub(crate) fn resolve_merge_source(repo: &Repository, spec: &str) -> Result<Merg
     // when peeling; that is still "names nothing", unlike a ref pointing at a missing object.
     let not_found = |err: Error| match err {
         Error::Object(ObjectError::NotFound { .. })
+        | Error::Revision(RevisionError::NotFound { .. })
         | Error::Revision(RevisionError::Parse(
             RevParseError::InvalidObjectName { .. }
             | RevParseError::RevisionOutOfRange { .. }
@@ -876,10 +1050,14 @@ impl From<IntegrateBranchOptions> for MergeOptions {
 
 /// Result of integrating another branch into the current one ([`integrate_branch`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum IntegrateBranchOutcome {
     /// The current branch already contains the other tip.
     UpToDate,
     /// The current branch fast-forwarded to the other tip.
+    #[non_exhaustive]
     FastForward {
         /// New branch tip after the fast-forward.
         oid: ObjectId,
@@ -887,6 +1065,7 @@ pub enum IntegrateBranchOutcome {
         change_id: Option<ChangeId>,
     },
     /// A merge commit was created without conflicts.
+    #[non_exhaustive]
     Merged {
         /// New merge commit OID.
         oid: ObjectId,
@@ -894,6 +1073,7 @@ pub enum IntegrateBranchOutcome {
         change_id: Option<ChangeId>,
     },
     /// The merge has conflicts; the repository is left in a merge-in-progress state.
+    #[non_exhaustive]
     Conflicts {
         /// Conflicted paths in repository-relative form, sorted and deduplicated.
         paths: Vec<String>,
@@ -1460,7 +1640,8 @@ fn stored_change_id_for_commit(repo: &Repository, oid: ObjectId) -> Result<Optio
 }
 
 /// Options for [`continue_merge`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ContinueOptions {
     /// When set, replaces the message from `MERGE_MSG` (comment lines stripped).
     pub message: Option<String>,
@@ -1471,8 +1652,32 @@ pub struct ContinueOptions {
     pub committer: Option<Signature>,
 }
 
+impl ContinueOptions {
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: Option<String>) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`author`](Self::author).
+    #[must_use]
+    pub fn with_author(mut self, author: Option<Signature>) -> Self {
+        self.author = author;
+        self
+    }
+
+    /// Sets [`committer`](Self::committer).
+    #[must_use]
+    pub fn with_committer(mut self, committer: Option<Signature>) -> Self {
+        self.committer = committer;
+        self
+    }
+}
+
 /// Result of [`continue_merge`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContinueOutcome {
     /// New merge commit OID.
     pub oid: ObjectId,
@@ -1608,7 +1813,7 @@ fn resolved_not_staged_paths(repo: &Repository, index: &Index, unmerged: &[Strin
             .iter()
             .find(|e| e.path == raw_path && e.stage() != 0)
             .map(|e| e.mode)
-            .unwrap_or(0o100644);
+            .unwrap_or(FileMode::REGULAR);
         if !crate::rerere::worktree_metadata_needs_conflict_marker_inspection(&meta, idx_mode) {
             continue;
         }
@@ -1727,7 +1932,6 @@ fn merge_abort_append_unmerged_tree_checkouts(
     changes: &mut Vec<crate::diff::DiffEntry>,
 ) -> Result<()> {
     use crate::diff::{zero_oid, DiffEntry, DiffStatus};
-    use crate::objects::FileMode;
     let mut seen: HashSet<String> = changes
         .iter()
         .filter_map(|change| change.new_path.clone())
@@ -1744,8 +1948,8 @@ fn merge_abort_append_unmerged_tree_checkouts(
             status: DiffStatus::Modified,
             old_path: Some(path_str.clone()),
             new_path: Some(path_str),
-            old_mode: FileMode::new(entry.mode),
-            new_mode: FileMode::new(entry.mode),
+            old_mode: entry.mode,
+            new_mode: entry.mode,
             old_oid: zero_oid(),
             new_oid: entry.oid,
             score: None,
@@ -2069,7 +2273,11 @@ fn ensure_detached_head_tip(repo: &Repository, expected: ObjectId) -> Result<()>
         }
         None => None,
     };
-    refs::verify_branch_commit_cas(Some(expected), current, "HEAD")
+    refs::verify_branch_commit_cas(
+        Some(expected),
+        current,
+        crate::refs::store::RefNameRef::from_trusted("HEAD"),
+    )
 }
 
 /// Refuse to touch the work tree when `branch_ref` no longer points at `expected` (`None`:
@@ -2083,7 +2291,11 @@ pub(crate) fn ensure_branch_tip(
         .ref_store()
         .resolve(RefNameRef::from_trusted(branch_ref))
         .ok();
-    refs::verify_branch_commit_cas(expected, current, branch_ref)
+    refs::verify_branch_commit_cas(
+        expected,
+        current,
+        crate::refs::store::RefNameRef::from_trusted(branch_ref),
+    )
 }
 
 /// Point the checked-out branch `branch_ref` from `expected_old` (`None`: unborn) at `new`
@@ -2123,7 +2335,8 @@ mod integrate_tests {
 
     use super::*;
     use crate::environment::RepositoryOptions;
-    use crate::index::{Index, IndexEntry, MODE_REGULAR};
+    use crate::index::{Index, IndexEntry};
+    use crate::objects::FileMode;
     use std::collections::BTreeMap;
 
     fn index_entry(path: &str, stage: u8) -> IndexEntry {
@@ -2134,7 +2347,7 @@ mod integrate_tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,

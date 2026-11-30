@@ -27,8 +27,8 @@ use crate::diagnostics::Warning;
 use crate::error::{Error, Result};
 use crate::objects::odb::store::ObjectStream;
 use crate::objects::{
-    parse_commit, parse_tag, parse_tree, CommitData, Object, ObjectId, ObjectInfo, ObjectKind,
-    TagData, TreeEntry,
+    parse_commit, parse_tag, parse_tree, CommitData, FileMode, Object, ObjectId, ObjectInfo,
+    ObjectKind, TagData, TreeEntry,
 };
 use crate::refs::store::{RawRef, RefNameRef};
 use crate::refs::{
@@ -134,6 +134,7 @@ impl From<RevParseError> for ResolveError {
 
 /// Full and shortened ref names for a spec (`rev-parse --symbolic-full-name` / `--abbrev-ref`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedRefName {
     /// Canonical full ref name (for example `refs/heads/main`).
     pub full: String,
@@ -143,6 +144,7 @@ pub struct ResolvedRefName {
 
 /// Result of resolving one revision spec to a concrete object.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedObject {
     /// Resolved object id (after peel suffixes in the spec).
     pub oid: ObjectId,
@@ -174,6 +176,7 @@ pub enum ObjectContents {
 /// The label describes how a name was supplied, rather than the kind of object
 /// it resolves to. A tag can, for example, point to a blob or another tag.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum RevisionLabel {
     /// A local branch, including the branch named by symbolic `HEAD`.
     Branch {
@@ -263,7 +266,10 @@ impl Repository {
     pub fn resolve(&self, spec: &str) -> crate::error::Result<ResolvedObject> {
         let oid = match resolve_revision(self, spec) {
             Ok(o) => o,
-            Err(Error::Object(ObjectError::NotFound { .. })) => {
+            Err(
+                Error::Object(ObjectError::NotFound { .. })
+                | Error::Revision(RevisionError::NotFound { .. }),
+            ) => {
                 return Err(ResolveError::UnknownRevision {
                     spec: spec.to_owned(),
                 }
@@ -347,7 +353,10 @@ impl Repository {
 
         let oid = match resolve_revision_for_verify(self, spec) {
             Ok(o) => o,
-            Err(Error::Object(ObjectError::NotFound { .. })) => {
+            Err(
+                Error::Object(ObjectError::NotFound { .. })
+                | Error::Revision(RevisionError::NotFound { .. }),
+            ) => {
                 return Err(ResolveError::UnknownRevision {
                     spec: spec.to_owned(),
                 }
@@ -531,11 +540,11 @@ impl Repository {
 
 /// Format a tree entry mode for `git cat-file -p` output (six-digit tree modes).
 #[must_use]
-pub fn tree_entry_mode_cat_file_p(mode: u32) -> String {
-    if mode == 0o040000 {
+pub fn tree_entry_mode_cat_file_p(mode: FileMode) -> String {
+    if mode == FileMode::TREE {
         "040000".to_owned()
     } else {
-        format!("{:o}", mode)
+        format!("{mode:o}")
     }
 }
 
@@ -544,11 +553,13 @@ pub fn tree_entry_mode_cat_file_p(mode: u32) -> String {
 /// Git derives the type word from the mode bits (`object_type()` in Git's tree-walk code),
 /// not from reading the referenced object.
 #[must_use]
-pub fn tree_entry_cat_file_type(mode: u32) -> &'static str {
-    match mode & 0o170_000 {
-        0o040_000 => "tree",
-        0o160_000 => "commit",
-        _ => "blob",
+pub fn tree_entry_cat_file_type(mode: FileMode) -> &'static str {
+    if mode.is_tree() {
+        "tree"
+    } else if mode.is_gitlink() {
+        "commit"
+    } else {
+        "blob"
     }
 }
 
@@ -582,16 +593,17 @@ pub fn format_tree_cat_file_p(data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tree_entry_cat_file_type_tests {
     use super::tree_entry_cat_file_type;
+    use crate::objects::FileMode;
 
     #[test]
     fn mode_mask_labels_match_git() {
-        assert_eq!(tree_entry_cat_file_type(0o040_000), "tree");
-        assert_eq!(tree_entry_cat_file_type(0o040_755), "tree");
-        assert_eq!(tree_entry_cat_file_type(0o160_000), "commit");
-        assert_eq!(tree_entry_cat_file_type(0o100_644), "blob");
-        assert_eq!(tree_entry_cat_file_type(0o100_755), "blob");
-        assert_eq!(tree_entry_cat_file_type(0o120_000), "blob");
-        assert_eq!(tree_entry_cat_file_type(0o100_664), "blob");
+        assert_eq!(tree_entry_cat_file_type(FileMode::new(0o040_000)), "tree");
+        assert_eq!(tree_entry_cat_file_type(FileMode::new(0o040_755)), "tree");
+        assert_eq!(tree_entry_cat_file_type(FileMode::new(0o160_000)), "commit");
+        assert_eq!(tree_entry_cat_file_type(FileMode::new(0o100_644)), "blob");
+        assert_eq!(tree_entry_cat_file_type(FileMode::new(0o100_755)), "blob");
+        assert_eq!(tree_entry_cat_file_type(FileMode::new(0o120_000)), "blob");
+        assert_eq!(tree_entry_cat_file_type(FileMode::new(0o100_664)), "blob");
     }
 }
 
@@ -696,8 +708,14 @@ mod tests {
 
     #[test]
     fn tree_entry_mode_cat_file_p_uses_six_digit_tree_mode() {
-        assert_eq!(tree_entry_mode_cat_file_p(0o040000), "040000");
-        assert_eq!(tree_entry_mode_cat_file_p(0o100644), "100644");
+        assert_eq!(
+            tree_entry_mode_cat_file_p(FileMode::new(0o040000)),
+            "040000"
+        );
+        assert_eq!(
+            tree_entry_mode_cat_file_p(FileMode::new(0o100644)),
+            "100644"
+        );
     }
     fn label_repo() -> (tempfile::TempDir, Repository, ObjectId) {
         let dir = tempfile::tempdir().expect("tempdir");

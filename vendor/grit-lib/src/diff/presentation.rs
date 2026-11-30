@@ -10,6 +10,7 @@ use super::{DiffStatus, InexactRenameDetectionSkipped, TreeDiffStructured};
 
 /// One structured hunk optionally decorated with a stable [`HunkId`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AnnotatedStructuredHunk {
     /// The hunk body and line metadata.
     pub hunk: StructuredHunk,
@@ -116,25 +117,6 @@ pub fn presentation_hunks_from_tree(t: &TreeDiffStructured) -> Vec<AnnotatedStru
         t.structured.hunks.clone(),
         &[],
         false,
-    )
-}
-
-/// Map a worktree [`FileChange`] into annotated hunks.
-#[must_use]
-pub fn presentation_hunks_from_file_change(
-    change: &FileChange,
-    options: DiffOptions,
-    side: DiffSide,
-    peer_hunks: &[StructuredHunk],
-    assign_hunk_ids: bool,
-) -> Vec<AnnotatedStructuredHunk> {
-    let structured = change.structured(options);
-    annotate_structured_hunks(
-        side,
-        &change.path,
-        structured.hunks,
-        peer_hunks,
-        assign_hunk_ids,
     )
 }
 

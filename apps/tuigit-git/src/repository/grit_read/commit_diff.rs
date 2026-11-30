@@ -10,7 +10,7 @@ use asyncgit::{
 };
 use grit_lib::{
     diff::{
-        DiffEntry, DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
+        DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
         structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
     },
     index::IndexLoadOptions,
@@ -46,22 +46,17 @@ pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult
     };
     // The legacy single-file diff displays type changes as a deletion and an addition.
     let entries = if entry.status == DiffStatus::TypeChanged {
-        vec![
-            DiffEntry {
-                status: DiffStatus::Deleted,
-                new_path: None,
-                new_mode: FileMode::ABSENT,
-                new_oid: ObjectId::zero(),
-                ..entry.clone()
-            },
-            DiffEntry {
-                status: DiffStatus::Added,
-                old_path: None,
-                old_mode: FileMode::ABSENT,
-                old_oid: ObjectId::zero(),
-                ..entry
-            },
-        ]
+        let mut deleted = entry.clone();
+        deleted.status = DiffStatus::Deleted;
+        deleted.new_path = None;
+        deleted.new_mode = FileMode::ABSENT;
+        deleted.new_oid = ObjectId::zero();
+        let mut added = entry;
+        added.status = DiffStatus::Added;
+        added.old_path = None;
+        added.old_mode = FileMode::ABSENT;
+        added.old_oid = ObjectId::zero();
+        vec![deleted, added]
     } else {
         vec![entry]
     };

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fetch::Progress;
+use crate::progress::ProgressSink;
 use crate::progress::{CancelToken, ProgressPhase, ProgressUnit};
 use crate::transport::http::{HttpClient, HttpMethod, HttpRequest, HttpResponse};
 use crate::transport_path::redact_url_for_display;
@@ -52,8 +52,9 @@ pub enum TransferDirection {
 }
 
 /// Progress of a resumable transfer, reported through
-/// [`Progress::resumable_transfer`].
+/// [`ProgressSink::resumable_transfer`](crate::progress::ProgressSink::resumable_transfer).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResumableEvent {
     /// The transfer began. `resumed_from` is how many bytes an earlier attempt
     /// had already moved (zero for a fresh transfer).
@@ -197,6 +198,7 @@ fn save_state(path: &Path, state: &DownloadState) -> Result<()> {
 
 /// Where to download when several processes share one resumable cache slot.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ResumableDownloadDest {
     /// The shared `dest`; hold `lock` until [`discard_download`] on it finishes.
     Shared {
@@ -307,7 +309,7 @@ pub fn download_resumable(
     client: &dyn HttpClient,
     url: &str,
     dest: &Path,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<DownloadOutcome> {
     let (part, state_path) = download_paths(dest);
@@ -426,12 +428,12 @@ fn download_attempt(
     part: &Path,
     state: &mut DownloadState,
     state_path: &Path,
-    progress: &mut dyn Progress,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
-    mut on_start: impl FnMut(&mut dyn Progress, &AttemptStart),
+    mut on_start: impl FnMut(&mut dyn ProgressSink, &AttemptStart),
 ) -> Result<AttemptOutcome> {
     let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
-    let mut request = HttpRequest::new(HttpMethod::Get, url).long_running();
+    let mut request = HttpRequest::new(HttpMethod::Get, url).with_long_running(true);
     if have > 0 {
         request = request.header("Range", format!("bytes={have}-"));
         if let Some(validator) = &state.validator {
@@ -652,7 +654,7 @@ impl TusUpload {
         &self,
         client: &dyn HttpClient,
         file: &Path,
-        progress: &mut dyn Progress,
+        progress: &mut dyn ProgressSink,
     ) -> Result<()> {
         let gone = |status| ResumableError::Status {
             url: self.url.clone(),
@@ -684,8 +686,8 @@ impl TusUpload {
                 .header("Tus-Resumable", TUS_VERSION)
                 .header("Upload-Offset", offset.to_string())
                 .header("Content-Type", TUS_PATCH_CONTENT_TYPE)
-                .body(&buf[..n])
-                .long_running();
+                .with_body(&buf[..n])
+                .with_long_running(true);
             let failure = match client.send(&request) {
                 Ok(r) if r.status == 204 || r.status == 200 => {
                     offset = upload_offset(&r, &self.url)?;
@@ -769,8 +771,8 @@ pub(crate) fn resolve_url(base: &str, reference: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fetch::NoProgress;
     use crate::progress::CancelToken;
+    use crate::progress::NullProgress;
     use crate::remote::RemoteError;
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -877,8 +879,7 @@ mod tests {
 
     #[derive(Default)]
     struct Events(Vec<ResumableEvent>);
-    impl crate::progress::ProgressSink for Events {}
-    impl Progress for Events {
+    impl crate::progress::ProgressSink for Events {
         fn resumable_transfer(&mut self, event: &ResumableEvent) {
             if !matches!(event, ResumableEvent::Advanced { .. }) {
                 self.0.push(event.clone());
@@ -967,7 +968,7 @@ mod tests {
                 &failing,
                 "http://h/b",
                 &dest,
-                &mut NoProgress,
+                &mut NullProgress,
                 &CancelToken::never()
             ),
             Err(crate::error::Error::Remote(crate::remote::RemoteError::Resumable(ref r)))
@@ -1000,7 +1001,7 @@ mod tests {
             &again,
             "http://h/b",
             &dest,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
         );
         assert_eq!(outcome.ok().map(|o| o.resumed_from), Some(200_000));
@@ -1020,7 +1021,7 @@ mod tests {
             &failing,
             "http://h/b",
             &dest,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
         );
 
@@ -1030,7 +1031,7 @@ mod tests {
             &changed,
             "http://h/b",
             &dest,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
         );
         assert_eq!(outcome.ok().map(|o| o.bytes), Some(200_000));
@@ -1041,7 +1042,7 @@ mod tests {
             &other,
             "http://h/other",
             &dest,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
         );
         assert_eq!(outcome.ok().map(|o| o.resumed_from), Some(0));
@@ -1060,8 +1061,7 @@ mod tests {
         flag: CancelToken,
         after: u64,
     }
-    impl crate::progress::ProgressSink for CancelAfter {}
-    impl Progress for CancelAfter {
+    impl crate::progress::ProgressSink for CancelAfter {
         fn resumable_transfer(&mut self, event: &ResumableEvent) {
             if let ResumableEvent::Advanced { done, .. } = event {
                 if *done >= self.after {
@@ -1097,7 +1097,7 @@ mod tests {
             &srv,
             "http://h/b",
             &dest,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
         );
         assert_eq!(outcome.ok().map(|o| o.resumed_from), Some(kept));
@@ -1161,7 +1161,7 @@ mod tests {
             &AuthClient,
             "http://h/b",
             &dest,
-            &mut NoProgress,
+            &mut NullProgress,
             &CancelToken::never(),
         );
         assert!(
@@ -1191,7 +1191,7 @@ mod tests {
         let flag = CancelToken::new();
         flag.cancel();
         assert!(matches!(
-            download_resumable(&srv, "http://h/b", &dest, &mut NoProgress, &flag),
+            download_resumable(&srv, "http://h/b", &dest, &mut NullProgress, &flag),
             Err(crate::error::Error::Cancelled)
         ));
         assert!(srv

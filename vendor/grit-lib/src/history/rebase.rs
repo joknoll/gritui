@@ -60,6 +60,7 @@ pub mod patch_id_inject {
 
 /// Inputs for [`History::plan_rebase`](super::History::plan_rebase), matching `git rebase [--onto <base>] <upstream>` on a single branch tip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RebaseRequest {
     /// Commits reachable from the branch tip but not from this commit are replayed (Git's upstream argument).
     pub upstream: ObjectId,
@@ -67,6 +68,44 @@ pub struct RebaseRequest {
     pub onto: Option<ObjectId>,
     /// Tip of the branch being rebased (typically `HEAD`).
     pub branch_tip: ObjectId,
+}
+
+impl RebaseRequest {
+    /// Creates a [`RebaseRequest`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `upstream`: commits reachable from the branch tip but not from this commit are replayed (Git's upstream argument).
+    /// - `branch_tip`: tip of the branch being rebased (typically `HEAD`).
+    #[must_use]
+    pub const fn new(upstream: ObjectId, branch_tip: ObjectId) -> Self {
+        Self {
+            upstream,
+            branch_tip,
+            onto: None,
+        }
+    }
+
+    /// Sets [`upstream`](Self::upstream).
+    #[must_use]
+    pub const fn with_upstream(mut self, upstream: ObjectId) -> Self {
+        self.upstream = upstream;
+        self
+    }
+
+    /// Sets [`onto`](Self::onto).
+    #[must_use]
+    pub const fn with_onto(mut self, onto: Option<ObjectId>) -> Self {
+        self.onto = onto;
+        self
+    }
+
+    /// Sets [`branch_tip`](Self::branch_tip).
+    #[must_use]
+    pub const fn with_branch_tip(mut self, branch_tip: ObjectId) -> Self {
+        self.branch_tip = branch_tip;
+        self
+    }
 }
 
 /// Builds a [`RebaseRequest`] for pull/rebase and implicit-upstream `rebase` after fetch.
@@ -213,12 +252,16 @@ fn rebase_upstream_reflog_ref(
 
 /// Result of [`History::plan_rebase`](super::History::plan_rebase): already current, a rewrite plan, or a conflict report (not an error).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum RebasePlan {
     /// The branch is already based on the effective onto commit with nothing to replay.
     UpToDate,
     /// Commits to replay and ref updates to apply.
     Plan(RewritePlan),
     /// Replay of a commit would conflict; the repository is unchanged.
+    #[non_exhaustive]
     Conflict {
         /// Original commit that could not be replayed cleanly.
         commit: ObjectId,
@@ -234,6 +277,7 @@ pub enum RebasePlan {
 
 /// Options for [`History::rebase_onto`](super::History::rebase_onto) and [`History::plan_rebase`](super::History::plan_rebase).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct RebaseOntoOptions {
     /// Scope, empty-commit policy, and committer ident for replayed commits.
     pub rewrite: RewriteOptions,
@@ -288,19 +332,64 @@ impl RebaseOntoOptions {
             pre_rebase: PreRebase::Skip,
         }
     }
+
+    /// Sets [`rewrite`](Self::rewrite).
+    #[must_use]
+    pub fn with_rewrite(mut self, rewrite: RewriteOptions) -> Self {
+        self.rewrite = rewrite;
+        self
+    }
+
+    /// Sets [`skip_applied`](Self::skip_applied).
+    #[must_use]
+    pub fn with_skip_applied(mut self, skip_applied: bool) -> Self {
+        self.skip_applied = skip_applied;
+        self
+    }
+
+    /// Sets [`flatten_leaf_merges`](Self::flatten_leaf_merges).
+    #[must_use]
+    pub fn with_flatten_leaf_merges(mut self, flatten_leaf_merges: bool) -> Self {
+        self.flatten_leaf_merges = flatten_leaf_merges;
+        self
+    }
+
+    /// Sets [`favor`](Self::favor).
+    #[must_use]
+    pub fn with_favor(mut self, favor: MergeFavor) -> Self {
+        self.favor = favor;
+        self
+    }
+
+    /// Sets [`drop`](Self::drop).
+    #[must_use]
+    pub fn with_drop(mut self, drop: Vec<ObjectId>) -> Self {
+        self.drop = drop;
+        self
+    }
+
+    /// Sets [`pre_rebase`](Self::pre_rebase).
+    #[must_use]
+    pub fn with_pre_rebase(mut self, pre_rebase: PreRebase) -> Self {
+        self.pre_rebase = pre_rebase;
+        self
+    }
 }
 
 /// Predicted outcome of [`plan_rebase_check`] (no ref, index, or worktree updates).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RebaseCheckPlan {
     /// Nothing would be replayed.
     UpToDate,
     /// Every commit would replay cleanly; lists replacement commit OIDs in replay order.
+    #[non_exhaustive]
     Clean {
         /// New commit object ids that would become branch tips after apply.
         commits: Vec<ObjectId>,
     },
     /// Replay would stop on this commit.
+    #[non_exhaustive]
     Conflict {
         /// Original commit that could not be replayed cleanly.
         commit: ObjectId,
@@ -1223,7 +1312,8 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use crate::index::write_tree::write_tree_from_index;
-    use crate::index::{Index, IndexEntry, MODE_REGULAR};
+    use crate::index::{Index, IndexEntry};
+    use crate::objects::FileMode;
     use crate::objects::{serialize_commit, CommitData, ObjectKind};
 
     fn ident(n: i64) -> String {
@@ -1241,7 +1331,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: bytes.len() as u32,
@@ -1430,7 +1520,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: content.len() as u32,
@@ -1691,7 +1781,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: MODE_REGULAR,
+                mode: FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size: 5,
@@ -1717,7 +1807,7 @@ mod tests {
                     mtime_nsec: 0,
                     dev: 0,
                     ino: 0,
-                    mode: MODE_REGULAR,
+                    mode: FileMode::REGULAR,
                     uid: 0,
                     gid: 0,
                     size: size as u32,
@@ -1825,7 +1915,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: MODE_REGULAR,
+                mode: FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size: bytes.len() as u32,

@@ -32,6 +32,7 @@ const V3_SIGNATURE: &str = "# v3 git bundle\n";
 
 /// Supported on-disk bundle header versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BundleVersion {
     /// Legacy header (SHA-1 repositories without filter capabilities).
     V2,
@@ -68,6 +69,7 @@ impl FilterSpec {
 
 /// Parsed bundle header (everything before the `PACK` stream).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BundleHeader {
     /// Header version (`2` or `3`).
     pub version: BundleVersion,
@@ -83,6 +85,7 @@ pub struct BundleHeader {
 
 /// A single ref entry returned from [`Bundle::unbundle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 pub struct UnbundledRef {
     /// Full ref name (e.g. `refs/heads/main`).
     pub name: String,
@@ -92,6 +95,7 @@ pub struct UnbundledRef {
 
 /// Result of ingesting a bundle's embedded pack into a repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UnbundleOutcome {
     /// Ref tips from the bundle header (refs are not updated on disk by unbundle).
     pub refs: Vec<UnbundledRef>,
@@ -103,12 +107,31 @@ pub struct UnbundleOutcome {
 
 /// Outcome of [`Bundle::verify`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BundleVerifyReport {
     /// Prerequisites missing from the object database.
     pub missing_prerequisites: Vec<(ObjectId, Option<String>)>,
     /// Prerequisites exist as objects but their exclusive history is incomplete in the ODB (not
     /// ref-reachable and not a fully readable dangling graph).
     pub prerequisites_not_connected: bool,
+}
+
+#[cfg(feature = "serde-models")]
+impl serde::Serialize for UnbundleOutcome {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let mut pack_object_ids: Vec<_> = self.pack_object_ids.iter().copied().collect();
+        pack_object_ids.sort_unstable();
+        let mut out = serializer.serialize_struct("UnbundleOutcome", 3)?;
+        out.serialize_field("refs", &self.refs)?;
+        out.serialize_field("transfer", &self.transfer)?;
+        out.serialize_field("pack_object_ids", &pack_object_ids)?;
+        out.end()
+    }
 }
 
 impl BundleVerifyReport {
@@ -190,11 +213,11 @@ pub enum BundleError {
         /// What failed, with the path when known.
         detail: String,
     },
-    /// A named object id is missing from the ODB.
-    #[error("object not found: {name}")]
+    /// An object the bundle needs is missing from the object database.
+    #[error("object not found: {oid}")]
     ObjectNotFound {
-        /// Object id (hex) that was looked up.
-        name: String,
+        /// The missing object.
+        oid: ObjectId,
     },
     /// A v3 `@filter=` capability is not a filter Git accepts.
     #[error(transparent)]
@@ -239,6 +262,7 @@ impl BundleError {
 
 /// Input for [`write_bundle`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct BundleSpec {
     /// Tips to include (`oid` + ref name for the header).
     pub include: Vec<(ObjectId, String)>,
@@ -246,6 +270,29 @@ pub struct BundleSpec {
     pub exclude: Vec<ObjectId>,
     /// Optional partial-clone filter (forces v3).
     pub filter: Option<FilterSpec>,
+}
+
+impl BundleSpec {
+    /// Sets [`include`](Self::include).
+    #[must_use]
+    pub fn with_include(mut self, include: Vec<(ObjectId, String)>) -> Self {
+        self.include = include;
+        self
+    }
+
+    /// Sets [`exclude`](Self::exclude).
+    #[must_use]
+    pub fn with_exclude(mut self, exclude: Vec<ObjectId>) -> Self {
+        self.exclude = exclude;
+        self
+    }
+
+    /// Sets [`filter`](Self::filter).
+    #[must_use]
+    pub fn with_filter(mut self, filter: Option<FilterSpec>) -> Self {
+        self.filter = filter;
+        self
+    }
 }
 
 /// One ref tip that would appear in a bundle header.
@@ -268,6 +315,7 @@ pub struct BundlePrerequisite {
 
 /// Planned bundle contents without writing a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BundleCreatePlan {
     /// Ref tips that would be listed in the header.
     pub refs: Vec<BundleRefEntry>,
@@ -279,6 +327,7 @@ pub struct BundleCreatePlan {
 
 /// One ref movement that would occur when applying bundle header tips locally.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BundleRefUpdatePlan {
     /// Ref to update.
     pub name: String,
@@ -290,6 +339,7 @@ pub struct BundleRefUpdatePlan {
 
 /// Planned unbundle work: verification outcome and ref updates without ingesting the pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BundleUnbundlePlan {
     /// Verification against the open repository.
     pub verify: BundleVerifyReport,
@@ -756,9 +806,7 @@ fn bundle_header_parts(
 fn map_pack_error(e: Error) -> BundleError {
     match e {
         Error::Cancelled => BundleError::Cancelled,
-        Error::Object(ObjectError::NotFound { name: id }) => {
-            BundleError::ObjectNotFound { name: id }
-        }
+        Error::Object(ObjectError::NotFound { oid }) => BundleError::ObjectNotFound { oid },
         other => BundleError::Io {
             detail: other.to_string(),
         },
@@ -1213,7 +1261,14 @@ fn filtered_pack_objects(
         missing_action: MissingAction::Error,
         ..Default::default()
     };
-    let walk = crate::rev_list::rev_list(repo, &positive, &negative, &options)?;
+    let walk = crate::rev_list::rev_list(
+        repo,
+        &positive,
+        &negative,
+        &options,
+        &mut crate::progress::NullProgress,
+        crate::progress::CancelToken::never_ref(),
+    )?;
     Ok(collect_filtered_send_list(&walk, have_closure))
 }
 

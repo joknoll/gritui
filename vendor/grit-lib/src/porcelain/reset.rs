@@ -55,6 +55,7 @@ impl ResetMode {
 
 /// Inputs for [`reset_to_commit`] and [`preview_reset`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ResetOptions {
     /// Commit to reset to.
     pub target: ObjectId,
@@ -101,11 +102,54 @@ impl ResetOptions {
             self.orphan_limit
         }
     }
+
+    /// Sets [`target`](Self::target).
+    #[must_use]
+    pub const fn with_target(mut self, target: ObjectId) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets [`mode`](Self::mode).
+    #[must_use]
+    pub fn with_mode(mut self, mode: ResetMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets [`identity`](Self::identity).
+    #[must_use]
+    pub fn with_identity(mut self, identity: Signature) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// Sets [`message`](Self::message).
+    #[must_use]
+    pub fn with_message(mut self, message: String) -> Self {
+        self.message = message;
+        self
+    }
+
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Sets [`orphan_limit`](Self::orphan_limit).
+    #[must_use]
+    pub const fn with_orphan_limit(mut self, orphan_limit: usize) -> Self {
+        self.orphan_limit = orphan_limit;
+        self
+    }
 }
 
 /// Non-mutating preview of [`reset_to_commit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct ResetPreview {
     /// Tracked paths whose staged or unstaged edits a hard reset would discard.
     pub would_overwrite: Vec<String>,
@@ -124,6 +168,7 @@ pub struct ResetPreview {
 /// Result of [`reset_to_commit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct ResetOutcome {
     /// `soft`, `mixed`, `hard`, or `keep`.
     pub mode: ResetMode,
@@ -505,7 +550,7 @@ mod tests {
                 &wt.join(path),
                 path.as_bytes(),
                 oid,
-                crate::index::MODE_REGULAR,
+                crate::objects::FileMode::REGULAR,
             )
             .expect("entry");
             index.add_or_replace(entry);
@@ -694,9 +739,13 @@ mod tests {
             .odb()
             .write(ObjectKind::Blob, b"staged\n")
             .expect("blob");
-        let entry =
-            crate::index::entry_from_stat(&wt.join("f"), b"f", oid, crate::index::MODE_REGULAR)
-                .expect("entry");
+        let entry = crate::index::entry_from_stat(
+            &wt.join("f"),
+            b"f",
+            oid,
+            crate::objects::FileMode::REGULAR,
+        )
+        .expect("entry");
         index.add_or_replace(entry);
         repo.write_index(&mut index).expect("write index");
 
@@ -860,7 +909,7 @@ mod tests {
             &wt.join("same.txt"),
             b"same.txt",
             oid,
-            crate::index::MODE_REGULAR,
+            crate::objects::FileMode::REGULAR,
         )
         .expect("entry");
         index.add_or_replace(entry);
@@ -911,7 +960,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size,
@@ -994,7 +1043,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size,
@@ -1015,7 +1064,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: crate::index::MODE_REGULAR,
+            mode: crate::objects::FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,
@@ -1092,7 +1141,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size,
@@ -1147,8 +1196,12 @@ mod tests {
         let c1 = {
             let mut index = repo.load_index().expect("index");
             for (path, contents, mode) in [
-                ("plain.txt", "hi\n", crate::index::MODE_REGULAR),
-                ("run.sh", "#!/bin/sh\n", crate::index::MODE_EXECUTABLE),
+                ("plain.txt", "hi\n", crate::objects::FileMode::REGULAR),
+                (
+                    "run.sh",
+                    "#!/bin/sh\n",
+                    crate::objects::FileMode::EXECUTABLE,
+                ),
             ] {
                 let oid = repo
                     .odb()
@@ -1318,7 +1371,7 @@ mod tests {
                 &wt.join("f"),
                 b"f",
                 oid_f,
-                crate::index::MODE_REGULAR,
+                crate::objects::FileMode::REGULAR,
             )
             .expect("entry f");
             index.add_or_replace(entry_f);
@@ -1484,7 +1537,7 @@ mod tests {
                 mtime_nsec: 0,
                 dev: 0,
                 ino: 0,
-                mode: crate::index::MODE_REGULAR,
+                mode: crate::objects::FileMode::REGULAR,
                 uid: 0,
                 gid: 0,
                 size,

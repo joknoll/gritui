@@ -143,6 +143,32 @@ pub(crate) enum AncestorKind {
     Other,
 }
 
+/// Classify one path component using its parent's cached `FindFirstFileEx` listing (#2584).
+#[cfg(windows)]
+pub(crate) fn ancestor_kind_from_parent_listing(
+    listing_cache: &crate::windows_dir_listing::WorktreeListingCache,
+    abs_parent: &Path,
+    component: &[u8],
+) -> AncestorKind {
+    use crate::windows_dir_listing::read_listing_cached;
+
+    match read_listing_cached(Some(listing_cache), abs_parent, 0) {
+        Ok(listing) => {
+            let Some(entry) = matching_listed_entry(&listing, component) else {
+                return AncestorKind::Other;
+            };
+            if entry.stat.reparse_point {
+                AncestorKind::Symlink
+            } else if entry.stat.is_dir {
+                AncestorKind::Directory
+            } else {
+                AncestorKind::Other
+            }
+        }
+        Err(_) => AncestorKind::Other,
+    }
+}
+
 /// Classify `path` with one metadata query, without following a final symlink.
 ///
 /// On Windows, `symlink_metadata` opens a handle per call, which dominates status on large
@@ -157,7 +183,8 @@ pub(crate) fn ancestor_kind(path: &Path) -> AncestorKind {
             GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
             INVALID_FILE_ATTRIBUTES,
         };
-        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let api_path = crate::git_path::win32_file_api_path(path);
+        let mut wide: Vec<u16> = api_path.as_os_str().encode_wide().collect();
         if !wide.contains(&0) {
             wide.push(0);
             // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call.
@@ -248,7 +275,8 @@ fn align_lookup_needs_path_probe(
 
 use std::collections::BTreeSet;
 
-use crate::index::{Index, MODE_GITLINK};
+use crate::index::Index;
+use crate::objects::FileMode;
 
 /// Directory-grouped blob scan plan: index entry indices grouped by parent directory.
 ///
@@ -314,7 +342,7 @@ pub(crate) fn index_blob_scan_eligible(
     if ie.skip_worktree() || ie.assume_unchanged() || ie.intent_to_add() {
         return false;
     }
-    if ie.mode == MODE_GITLINK {
+    if ie.mode == FileMode::GITLINK {
         return false;
     }
     if honor_fsmonitor_valid && index.fsmonitor_last_update.is_some() && ie.fsmonitor_valid() {
@@ -457,7 +485,7 @@ pub(crate) fn group_blob_entries_by_dir_for_paths(
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BlobDiskStat {
     pub(crate) fields: crate::index::IndexStatFields,
-    pub(crate) git_mode: u32,
+    pub(crate) git_mode: FileMode,
     pub(crate) is_dir: bool,
     /// Worktree byte length before index munging (`st_size` / `metadata.len()`).
     pub(crate) raw_size: u64,
@@ -473,11 +501,11 @@ impl BlobDiskStat {
         Self {
             fields: crate::index::IndexStatFields::from_linux_stat(stat),
             git_mode: if kind == libc::S_IFLNK {
-                crate::index::MODE_SYMLINK
+                crate::objects::FileMode::SYMLINK
             } else if stat.st_mode & 0o111 != 0 {
-                crate::index::MODE_EXECUTABLE
+                crate::objects::FileMode::EXECUTABLE
             } else {
-                crate::index::MODE_REGULAR
+                crate::objects::FileMode::REGULAR
             },
             is_dir: kind == libc::S_IFDIR,
             raw_size: stat.st_size as u64,
@@ -645,7 +673,7 @@ fn retain_stage_tracked_lookup(
         BlobDiskLookup::Missing | BlobDiskLookup::Io(_) => true,
         BlobDiskLookup::Present(stat) => {
             let ie = &index.entries[entry_index];
-            if ie.mode == crate::index::MODE_GITLINK {
+            if ie.mode == crate::objects::FileMode::GITLINK {
                 return true;
             }
             let stat_same = stat
@@ -680,13 +708,13 @@ fn retain_worktree_guard_lookup(
         BlobDiskLookup::Missing => true,
         BlobDiskLookup::Io(_) => true,
         BlobDiskLookup::Present(stat) => {
-            if ie.mode == crate::index::MODE_GITLINK {
+            if ie.mode == crate::objects::FileMode::GITLINK {
                 return !stat.is_dir;
             }
             if stat.is_dir
-                || stat.git_mode != crate::index::MODE_SYMLINK
-                    && stat.git_mode != crate::index::MODE_REGULAR
-                    && stat.git_mode != crate::index::MODE_EXECUTABLE
+                || stat.git_mode != crate::objects::FileMode::SYMLINK
+                    && stat.git_mode != crate::objects::FileMode::REGULAR
+                    && stat.git_mode != crate::objects::FileMode::EXECUTABLE
             {
                 return true;
             }
@@ -1159,7 +1187,9 @@ fn lookup_lone_blob_in_directory(
             }
         }
         Err(Error::Io(e))
-            if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::NotADirectory =>
+            if (e.kind() == io::ErrorKind::NotFound
+                || e.kind() == io::ErrorKind::NotADirectory)
+                && !crate::git_path::win32_absolute_path_exceeds_max_path(abs_dir) =>
         {
             BlobDiskLookup::Missing
         }
@@ -1644,7 +1674,7 @@ fn dir_entry_name_matches(index_file_name: &[u8], entry: &fs::DirEntry) -> bool 
 }
 
 #[cfg(windows)]
-fn listed_name_matches(index_file_name: &[u8], disk_name: &[u8]) -> bool {
+pub(crate) fn listed_name_matches(index_file_name: &[u8], disk_name: &[u8]) -> bool {
     if disk_name == index_file_name {
         return true;
     }
@@ -1659,7 +1689,7 @@ fn listed_name_matches(index_file_name: &[u8], disk_name: &[u8]) -> bool {
 
 /// Resolve a directory listing entry for `index_file_name`, including case-insensitive matches.
 #[cfg(windows)]
-fn matching_listed_entry<'a>(
+pub(crate) fn matching_listed_entry<'a>(
     on_disk: &'a crate::windows_dir_listing::WindowsDirListing,
     index_file_name: &[u8],
 ) -> Option<&'a crate::windows_dir_listing::WindowsListedEntry> {
@@ -1752,12 +1782,20 @@ fn read_directory_map(
         match crate::windows_dir_listing::read_listing_cached(listing_cache, abs_dir, expected) {
             Ok(listing) => Ok(DirectoryReadOutcome::Listed(listing)),
             Err(Error::Io(e))
-                if e.kind() == io::ErrorKind::NotFound
-                    || e.kind() == io::ErrorKind::NotADirectory =>
+                if (e.kind() == io::ErrorKind::NotFound
+                    || e.kind() == io::ErrorKind::NotADirectory)
+                    && !crate::git_path::win32_absolute_path_exceeds_max_path(abs_dir) =>
             {
                 Ok(DirectoryReadOutcome::Missing)
             }
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied => {
+                Ok(DirectoryReadOutcome::Inaccessible(e))
+            }
+            Err(Error::Io(e))
+                if (e.kind() == io::ErrorKind::NotFound
+                    || e.kind() == io::ErrorKind::NotADirectory)
+                    && crate::git_path::win32_absolute_path_exceeds_max_path(abs_dir) =>
+            {
                 Ok(DirectoryReadOutcome::Inaccessible(e))
             }
             Err(e) => Err(e),
@@ -1833,7 +1871,9 @@ mod tests {
         ] {
             let path = root.join(name);
             fs::write(&path, b"file\n").unwrap();
-            index.add_or_replace(entry_from_stat(&path, name.as_bytes(), oid, 0o100644).unwrap());
+            index.add_or_replace(
+                entry_from_stat(&path, name.as_bytes(), oid, FileMode::REGULAR).unwrap(),
+            );
         }
         fs::OpenOptions::new()
             .write(true)
@@ -1900,7 +1940,9 @@ mod tests {
         fs::write(&path, b"file\n").unwrap();
         let oid = ObjectId::null(crate::objects::HashAlgo::Sha1);
         let mut index = Index::new();
-        index.add_or_replace(entry_from_stat(&path, b"file\0suffix", oid, 0o100644).unwrap());
+        index.add_or_replace(
+            entry_from_stat(&path, b"file\0suffix", oid, FileMode::REGULAR).unwrap(),
+        );
         let handle = open_stat_directory(tmp.path()).unwrap();
         let mut cancel_stride = 0usize;
         let boundary = StatBoundaryPoll::Worker(None);
@@ -1925,7 +1967,7 @@ mod tests {
         let oid = write_blob_file(wt, "d0/f0.txt", b"hello\n");
         let mut index = Index::new();
         index.add_or_replace(
-            entry_from_stat(&wt.join("d0/f0.txt"), b"d0/f0.txt", oid, 0o100644).unwrap(),
+            entry_from_stat(&wt.join("d0/f0.txt"), b"d0/f0.txt", oid, FileMode::REGULAR).unwrap(),
         );
         let plan = group_blob_entries_by_dir(&index, false);
         assert_eq!(plan.dirs.len(), 1);
@@ -1967,7 +2009,8 @@ mod tests {
         let oid = ObjectId::zero();
         let mut index = Index::new();
         fs::write(wt.join("gone.txt"), b"x").unwrap();
-        let entry = entry_from_stat(&wt.join("gone.txt"), b"gone.txt", oid, 0o100644).unwrap();
+        let entry =
+            entry_from_stat(&wt.join("gone.txt"), b"gone.txt", oid, FileMode::REGULAR).unwrap();
         index.add_or_replace(entry);
         fs::remove_file(wt.join("gone.txt")).unwrap();
 
@@ -2012,7 +2055,7 @@ mod tests {
             rel.push_str("/leaf.txt");
             let oid = write_blob_file(wt, &rel, b"payload\n");
             index.add_or_replace(
-                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, 0o100644).unwrap(),
+                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, FileMode::REGULAR).unwrap(),
             );
         }
         let plan = group_blob_entries_by_dir(&index, false);
@@ -2082,7 +2125,8 @@ mod tests {
                 let rel = format!("{dir}/part{f}.txt");
                 let oid = write_blob_file(&wt, &rel, format!("{d}-{f}\n").as_bytes());
                 index.add_or_replace(
-                    entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, 0o100644).unwrap(),
+                    entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, FileMode::REGULAR)
+                        .unwrap(),
                 );
             }
         }
@@ -2171,7 +2215,7 @@ mod tests {
             let rel = format!("flat/f{f}.txt");
             let oid = write_blob_file(&wt, &rel, format!("{f}\n").as_bytes());
             index.add_or_replace(
-                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, 0o100644).unwrap(),
+                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, FileMode::REGULAR).unwrap(),
             );
         }
         let plan = group_blob_entries_by_dir(&index, false);
@@ -2224,7 +2268,8 @@ mod tests {
                 let rel = format!("{dir}/f{f}-file.txt");
                 let oid = write_blob_file(&wt, &rel, format!("{d}-{f}\n").as_bytes());
                 index.add_or_replace(
-                    entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, 0o100644).unwrap(),
+                    entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, FileMode::REGULAR)
+                        .unwrap(),
                 );
             }
         }
@@ -2289,7 +2334,7 @@ mod tests {
             let rel = format!("data/file_{i:07}.txt");
             let oid = write_blob_file(&wt, &rel, format!("content {i}\n").as_bytes());
             index.add_or_replace(
-                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, 0o100644).unwrap(),
+                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, FileMode::REGULAR).unwrap(),
             );
         }
         let plan = group_blob_entries_by_dir(&index, false);
@@ -2428,7 +2473,7 @@ mod tests {
             let rel = format!("dir/f{i:04}.txt");
             let oid = write_blob_file(wt, &rel, b"x\n");
             index.add_or_replace(
-                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, 0o100644).unwrap(),
+                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, FileMode::REGULAR).unwrap(),
             );
         }
         fs::remove_dir_all(wt.join("dir")).unwrap();
@@ -2468,14 +2513,20 @@ mod tests {
         let mut index = Index::new();
         let tracked_oid = write_blob_file(wt, "d/file.txt", b"same\n");
         index.add_or_replace(
-            entry_from_stat(&wt.join("d/file.txt"), b"d/file.txt", tracked_oid, 0o100644).unwrap(),
+            entry_from_stat(
+                &wt.join("d/file.txt"),
+                b"d/file.txt",
+                tracked_oid,
+                FileMode::REGULAR,
+            )
+            .unwrap(),
         );
         const PADDING: usize = 1000;
         for i in 0..PADDING {
             let rel = format!("bulk/f{i:04}.txt");
             let oid = write_blob_file(wt, &rel, b"z\n");
             index.add_or_replace(
-                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, 0o100644).unwrap(),
+                entry_from_stat(&wt.join(&rel), rel.as_bytes(), oid, FileMode::REGULAR).unwrap(),
             );
         }
         fs::remove_dir_all(wt.join("d")).unwrap();
@@ -2518,7 +2569,13 @@ mod tests {
         let oid = write_blob_file(wt, "dir/file.txt", b"tracked\n");
         let mut index = Index::new();
         index.add_or_replace(
-            entry_from_stat(&wt.join("dir/file.txt"), b"dir/file.txt", oid, 0o100644).unwrap(),
+            entry_from_stat(
+                &wt.join("dir/file.txt"),
+                b"dir/file.txt",
+                oid,
+                FileMode::REGULAR,
+            )
+            .unwrap(),
         );
 
         fs::remove_dir_all(wt.join("dir")).unwrap();

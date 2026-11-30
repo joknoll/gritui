@@ -173,6 +173,7 @@ pub(crate) fn run_commit_message_hooks(
 
 /// Author name, email, and date suffix from a written commit header line.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommitAuthorInfo {
     /// Author display name.
     pub name: String,
@@ -183,6 +184,22 @@ pub struct CommitAuthorInfo {
 }
 
 impl CommitAuthorInfo {
+    /// Build author info.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: author name.
+    /// - `email`: author email.
+    /// - `date`: date suffix (`<seconds> <tz>`).
+    #[must_use]
+    pub fn new(name: impl Into<String>, email: impl Into<String>, date: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            email: email.into(),
+            date: date.into(),
+        }
+    }
+
     /// Parse [`Self::name`], [`Self::email`], and [`Self::date`] as a [`Signature`].
     #[must_use]
     pub fn signature(&self) -> Signature {
@@ -293,6 +310,7 @@ impl CommitRequest {
 /// One path-level change that would be recorded in a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct CommitFile {
     /// Primary path (`git diff --name-status` path column).
     pub path: String,
@@ -304,6 +322,7 @@ pub struct CommitFile {
 
 /// Planned commit contents and metadata (see [`plan_commit`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommitPlan {
     /// Paths that differ from the parent tree, in `git diff --name-status` order.
     pub files: Vec<CommitFile>,
@@ -317,6 +336,7 @@ pub struct CommitPlan {
 
 /// Which paths are included when recording a commit ([`commit_with_scope`]).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum CommitScope {
     /// Stage worktree changes, then commit (default `grit commit` behavior).
     ///
@@ -373,6 +393,7 @@ fn patch_input_same_kind(a: &CommitPatchInput, b: &CommitPatchInput) -> bool {
 
 /// Hunk ids or parsed patches for [`CommitScope::Patch`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum CommitPatchInput {
     /// Stable ids from `grit diff --json`.
     Hunks(HunkSelection),
@@ -392,7 +413,7 @@ pub(crate) fn default_commit_scope(repo: &Repository) -> Result<CommitScope> {
 
 /// Read `commit.autoStage` (default true).
 #[must_use]
-pub fn default_commit_scope_from_config(config: &ConfigSet) -> CommitScope {
+pub(crate) fn default_commit_scope_from_config(config: &ConfigSet) -> CommitScope {
     let auto_stage = config
         .get_bool("commit.autoStage")
         .ok()
@@ -930,6 +951,7 @@ fn enrich_commit_message(
 /// Result of [`create_commit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct CommitOutcome {
     /// OID of the new commit object written to the object database.
     pub oid: ObjectId,
@@ -1075,21 +1097,7 @@ pub(crate) fn commit_worktree(
         repo.write_index(&mut index)?;
     }
     if matches!(result, Err(Error::Commit(CommitError::NothingToCommit))) && staged_count == 0 {
-        let mut worktree_index = match repo.load_index() {
-            Ok(real) => real,
-            Err(_) => index.clone(),
-        };
-        if let Ok((unstaged, untracked)) =
-            crate::porcelain::status::count_unstaged_and_untracked_paths(repo, &mut worktree_index)
-        {
-            if unstaged + untracked > 0 {
-                return Err(CommitError::NothingStagedToCommit {
-                    unstaged,
-                    untracked,
-                }
-                .into());
-            }
-        }
+        return Err(refine_nothing_to_commit_error(repo, &index));
     }
     result
 }
@@ -1134,7 +1142,7 @@ fn commit_files_between_trees(
 fn root_commit_files_from_index(index: &Index) -> Option<Vec<CommitFile>> {
     let mut files = Vec::with_capacity(index.entries().len());
     for entry in index.entries() {
-        if entry.mode == crate::index::MODE_TREE {
+        if entry.mode == crate::objects::FileMode::TREE {
             return None;
         }
         if entry.stage() != 0 || entry.intent_to_add() {
@@ -1202,11 +1210,11 @@ fn commit_files_from_raw_paths(
         odb: &crate::odb::Odb,
         tree: &ObjectId,
         prefix: &[u8],
-        out: &mut BTreeMap<Vec<u8>, (u32, ObjectId)>,
+        out: &mut BTreeMap<Vec<u8>, (crate::objects::FileMode, ObjectId)>,
     ) -> Result<()> {
         for entry in crate::objects::parse_tree(&odb.read(tree)?.data)? {
             let path = crate::repo_relpath::join_rel(prefix, &entry.name);
-            if entry.mode == crate::index::MODE_TREE {
+            if entry.mode == crate::objects::FileMode::TREE {
                 collect(odb, &entry.oid, &path, out)?;
             } else {
                 out.insert(path, (entry.mode, entry.oid));
@@ -2114,6 +2122,35 @@ fn empty_commit_error(repo: &Repository, index: &mut Index, req: &CommitRequest)
                 .into();
             }
         }
+        return refine_nothing_to_commit_error(repo, index);
+    }
+    CommitError::NothingToCommit.into()
+}
+
+/// Upgrade [`CommitError::NothingToCommit`] when the work tree has real or collision-only drift.
+fn refine_nothing_to_commit_error(repo: &Repository, index: &Index) -> Error {
+    let mut worktree_index = index.clone();
+    let (unstaged, untracked) = match crate::porcelain::status::count_unstaged_and_untracked_paths(
+        repo,
+        &mut worktree_index,
+    ) {
+        Ok(counts) => counts,
+        Err(_) => return CommitError::NothingToCommit.into(),
+    };
+    if unstaged + untracked > 0 {
+        return CommitError::NothingStagedToCommit {
+            unstaged,
+            untracked,
+        }
+        .into();
+    }
+    if let Ok(groups) = crate::status::worktree_case_collision_groups(repo, index) {
+        if !groups.is_empty() {
+            let mut paths: Vec<String> = groups.into_iter().flat_map(|g| g.paths).collect();
+            paths.sort();
+            paths.dedup();
+            return CommitError::WorktreeCaseCollision { paths }.into();
+        }
     }
     CommitError::NothingToCommit.into()
 }
@@ -2160,7 +2197,8 @@ mod tests {
 
     use super::*;
     use crate::error::Error;
-    use crate::index::{entry_from_stat, Index, MODE_REGULAR};
+    use crate::index::{entry_from_stat, Index};
+    use crate::objects::FileMode;
     use crate::objects::ObjectKind;
     use crate::pathspec::{Pathspec, PathspecGlobalFlags};
     use crate::porcelain::add::{stage, StageOptions};
@@ -2203,7 +2241,7 @@ mod tests {
         }
         fs::write(&abs, contents).unwrap();
         let oid = repo.odb().write(ObjectKind::Blob, contents).unwrap();
-        let entry = entry_from_stat(&abs, rel.as_bytes(), oid, MODE_REGULAR).unwrap();
+        let entry = entry_from_stat(&abs, rel.as_bytes(), oid, FileMode::REGULAR).unwrap();
         index.add_or_replace(entry);
     }
 
@@ -2247,7 +2285,7 @@ mod tests {
             stage_file_in_index(&repo, &mut index, rel, rel.as_bytes());
         }
         let template = index.get(b"a.txt", 0).unwrap().clone();
-        let with_path = |path: &[u8], mode: u32, oid: ObjectId| {
+        let with_path = |path: &[u8], mode: crate::objects::FileMode, oid: ObjectId| {
             let mut entry = template.clone();
             entry.path = path.to_vec();
             entry.flags = path.len() as u16;
@@ -2256,10 +2294,14 @@ mod tests {
             entry
         };
         let blob = repo.odb().write(ObjectKind::Blob, b"raw\n").unwrap();
-        index.add_or_replace(with_path(b"bin\xff.txt", MODE_REGULAR, blob));
+        index.add_or_replace(with_path(b"bin\xff.txt", FileMode::REGULAR, blob));
         let gitlink = ObjectId::from_hex("1111111111111111111111111111111111111111").unwrap();
-        index.add_or_replace(with_path(b"module", crate::index::MODE_GITLINK, gitlink));
-        let mut ita = with_path(b"ita.txt", MODE_REGULAR, blob);
+        index.add_or_replace(with_path(
+            b"module",
+            crate::objects::FileMode::GITLINK,
+            gitlink,
+        ));
+        let mut ita = with_path(b"ita.txt", FileMode::REGULAR, blob);
         ita.set_intent_to_add(true);
         index.add_or_replace(ita);
         index.sort();
@@ -2271,7 +2313,7 @@ mod tests {
         assert_eq!(from_index.len(), 6);
         assert_eq!(from_index, from_tree);
 
-        let mut placeholder = with_path(b"sparse/", crate::index::MODE_TREE, tree);
+        let mut placeholder = with_path(b"sparse/", crate::objects::FileMode::TREE, tree);
         placeholder.set_skip_worktree(true);
         index.add_or_replace(placeholder);
         assert!(root_commit_files_from_index(&index).is_none());
@@ -2443,7 +2485,7 @@ mod tests {
                 &RepositoryOptions::empty().with_work_tree(root),
             )
             .unwrap()
-            .with_thread_policy(ThreadPolicy::with_threads_override(Some(threads)));
+            .with_thread_policy(ThreadPolicy::default().with_threads_override(Some(threads)));
             let err = commit_worktree(
                 &repo,
                 &dry_run_req("clean"),
@@ -2476,7 +2518,7 @@ mod tests {
                 &RepositoryOptions::empty().with_work_tree(root),
             )
             .unwrap()
-            .with_thread_policy(ThreadPolicy::with_threads_override(Some(threads)));
+            .with_thread_policy(ThreadPolicy::default().with_threads_override(Some(threads)));
             let preview = commit_worktree(
                 &repo,
                 &dry_run_req("retarget"),
@@ -3563,6 +3605,10 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
+        if !crate::test_support::fs_probe::accepts_non_utf8_names(root) {
+            eprintln!("skipping: filesystem rejects non-UTF-8 file names");
+            return;
+        }
         let repo = init_repo(root);
         fs::create_dir(root.join("dir")).unwrap();
         fs::write(raw(root, b"dir/keep\xff"), b"keep\n").unwrap();

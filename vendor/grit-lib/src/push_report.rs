@@ -11,6 +11,7 @@ use crate::objects::ObjectId;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum PushRefStatus {
     /// The reference was already at the requested value (`=`, `[up to date]`).
     UpToDate,
@@ -27,6 +28,9 @@ pub enum PushRefStatus {
     RejectNeedsForce,
     /// Rejected because force-with-lease found stale info.
     RejectStale,
+    /// Rejected because the remote tip is not integrated into the local branch
+    /// (`--force-if-includes` with a tracking lease).
+    RejectRemoteUpdated,
     /// The remote `receive-pack` declined the update (`!`, `[remote rejected] (<reason>)`).
     RemoteRejected,
     /// Client-side rejection: a delete was requested but the ref is absent on the remote
@@ -48,6 +52,7 @@ impl PushRefStatus {
 /// One reference's resolved push result, ready for display.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PushRefResult {
     /// The local ref name (source side), e.g. `refs/heads/next`. `None` for deletions.
     pub local_ref: Option<String>,
@@ -67,6 +72,30 @@ pub struct PushRefResult {
     pub message: Option<String>,
 }
 
+impl PushRefResult {
+    /// Build a push result for `remote_ref` with no local ref, object ids or message.
+    ///
+    /// Set the remaining public fields directly when they apply.
+    ///
+    /// # Parameters
+    ///
+    /// - `remote_ref`: the destination ref on the remote.
+    /// - `status`: the resolved status.
+    #[must_use]
+    pub fn new(remote_ref: impl Into<String>, status: PushRefStatus) -> Self {
+        Self {
+            remote_ref: remote_ref.into(),
+            status,
+            local_ref: None,
+            old_oid: None,
+            new_oid: None,
+            forced: false,
+            deletion: false,
+            message: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +110,7 @@ mod tests {
             PushRefStatus::RejectFetchFirst,
             PushRefStatus::RejectNeedsForce,
             PushRefStatus::RejectStale,
+            PushRefStatus::RejectRemoteUpdated,
             PushRefStatus::RemoteRejected,
             PushRefStatus::RejectRemoteRefMissing,
             PushRefStatus::AtomicPushFailed,

@@ -291,6 +291,7 @@ fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     use grit_lib::{
         ident::parse_signature,
         objects::commit_subject_pretty,
+        progress::{CancelToken, NullProgress},
         revwalk::{
             ResolveOptions,
             rev_list::{OrderingMode, RevListOptions},
@@ -301,10 +302,9 @@ fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     let history = walk
         .walk(
             "HEAD",
-            &RevListOptions {
-                ordering: OrderingMode::DateOrderWalk,
-                ..RevListOptions::default()
-            },
+            &RevListOptions::default().with_ordering(OrderingMode::DateOrderWalk),
+            &mut NullProgress,
+            &CancelToken::never(),
         )
         .context(FilesError("traversing file history"))?;
     // Git path-limited log simplifies merges differently. Keep the same exact path
@@ -387,6 +387,7 @@ fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLin
     use grit_lib::{
         blame::{BlameDiffAlgorithm, BlameOptions, build_line_map},
         ident::parse_signature,
+        progress::{CancelToken, NullProgress},
         revwalk::ResolveOptions,
     };
 
@@ -406,10 +407,9 @@ fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLin
         .diff()
         .blame(
             path,
-            &BlameOptions {
-                start: Some(start),
-                ..BlameOptions::default()
-            },
+            &BlameOptions::default().with_start(Some(start)),
+            &mut NullProgress,
+            &CancelToken::never(),
         )
         .context(FilesError("reading file blame"))?;
     // Blame exactly the bytes the source pane shows. Grit's Worktree and Contents

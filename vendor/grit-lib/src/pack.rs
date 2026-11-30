@@ -5,7 +5,8 @@
 
 #![allow(dead_code)]
 
-pub use crate::pack_index::{PackIndex, PackIndexEntryRef};
+pub use crate::pack_index::PackIndex;
+pub use crate::pack_index::PackIndexEntryRef;
 
 use crate::error::ObjectError;
 #[cfg(test)]
@@ -93,7 +94,7 @@ struct PackReadDamage {
 fn finish_pack_object_lookup(oid: &ObjectId, last: Option<PackReadDamage>) -> Error {
     match last {
         Some(d) => Error::wrap_packed_read_failure(*oid, d.pack, d.offset, d.err),
-        None => Error::Object(ObjectError::NotFound { name: oid.to_hex() }),
+        None => Error::Object(ObjectError::NotFound { oid: *oid }),
     }
 }
 
@@ -912,6 +913,13 @@ pub(crate) mod pack_cache {
         });
     }
 
+    /// On-disk signature for a pack index that failed to parse and is skipped until it changes.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct IdxTombstone {
+        mtime: SystemTime,
+        size: u64,
+    }
+
     struct CachedDir {
         dir_mtime: SystemTime,
         indexes: Vec<Arc<PackIndex>>,
@@ -919,6 +927,8 @@ pub(crate) mod pack_cache {
         midx_pack_names: HashSet<String>,
         /// True after [`idx_paths_on_disk`] matched the cached index set at [`Self::dir_mtime`].
         idx_listing_verified: bool,
+        /// Unreadable `.idx` files still present on disk (path + signature at last scan).
+        idx_tombstones: HashMap<PathBuf, IdxTombstone>,
     }
 
     struct CachedIdx {
@@ -1359,8 +1369,102 @@ pub(crate) mod pack_cache {
         !idx.pack_path.is_file()
     }
 
+    fn idx_tombstone_hit(idx_path: &Path) -> bool {
+        let Some(pack_dir) = idx_path.parent() else {
+            return false;
+        };
+        let store = catalog_store();
+        let Some(stored) = store.with_catalog_read(|g| {
+            g.by_dir
+                .get(pack_dir)
+                .and_then(|c| c.idx_tombstones.get(idx_path).copied())
+        }) else {
+            return false;
+        };
+        file_signature(idx_path) == Some((stored.mtime, stored.size))
+    }
+
+    fn remember_idx_tombstone(idx_path: &Path) {
+        let Some(pack_dir) = idx_path.parent() else {
+            return;
+        };
+        let Some((mtime, size)) = file_signature(idx_path) else {
+            return;
+        };
+        let store = catalog_store();
+        let _ = store.try_with_catalog(|g| {
+            let entry = g
+                .by_dir
+                .entry(pack_dir.to_path_buf())
+                .or_insert_with(|| CachedDir {
+                    dir_mtime: dir_mtime(pack_dir),
+                    indexes: Vec::new(),
+                    midx_mtime: SystemTime::UNIX_EPOCH,
+                    midx_pack_names: HashSet::new(),
+                    idx_listing_verified: false,
+                    idx_tombstones: HashMap::new(),
+                });
+            entry
+                .idx_tombstones
+                .insert(idx_path.to_path_buf(), IdxTombstone { mtime, size });
+        });
+    }
+
+    fn forget_idx_tombstone(idx_path: &Path) {
+        let Some(pack_dir) = idx_path.parent() else {
+            return;
+        };
+        let store = catalog_store();
+        let _ = store.try_with_catalog(|g| {
+            if let Some(cached) = g.by_dir.get_mut(pack_dir) {
+                cached.idx_tombstones.remove(idx_path);
+            }
+        });
+    }
+
+    fn prune_idx_tombstones(cached: &mut CachedDir) {
+        cached
+            .idx_tombstones
+            .retain(|path, tomb| file_signature(path) == Some((tomb.mtime, tomb.size)));
+    }
+
+    fn known_idx_paths(cached: &CachedDir) -> HashSet<PathBuf> {
+        let mut out: HashSet<PathBuf> = cached
+            .indexes
+            .iter()
+            .map(|idx| idx.idx_path.clone())
+            .collect();
+        out.extend(cached.idx_tombstones.keys().cloned());
+        out
+    }
+
+    fn collect_idx_tombstones(
+        pack_dir: &Path,
+        loaded: &[Arc<PackIndex>],
+    ) -> HashMap<PathBuf, IdxTombstone> {
+        let Ok(on_disk) = idx_paths_on_disk(pack_dir) else {
+            return HashMap::new();
+        };
+        let loaded: HashSet<_> = loaded.iter().map(|idx| idx.idx_path.as_path()).collect();
+        let mut tombstones = HashMap::new();
+        for path in on_disk {
+            if loaded.contains(path.as_path()) {
+                continue;
+            }
+            if let Some((mtime, size)) = file_signature(&path) {
+                tombstones.insert(path, IdxTombstone { mtime, size });
+            }
+        }
+        tombstones
+    }
+
     /// Get a parsed pack index from cache, parsing from disk only on cache miss.
     pub fn get_index(idx_path: &Path) -> Result<Arc<PackIndex>> {
+        if idx_tombstone_hit(idx_path) {
+            return Err(Error::Object(ObjectError::Corrupt {
+                detail: format!("unreadable pack index {}", idx_path.display()),
+            }));
+        }
         if let Some(hit) = cached_index(idx_path) {
             if index_cache_hit_stale(&hit) {
                 PACK_INDEXES.with(|cell| {
@@ -1384,7 +1488,15 @@ pub(crate) mod pack_cache {
             }
         }
         crate::trace::trace_span!("grit.pack.index.open");
-        let parsed = Arc::new(read_pack_index_no_verify(idx_path)?);
+        let parsed = match read_pack_index_no_verify(idx_path) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                remember_idx_tombstone(idx_path);
+                return Err(err);
+            }
+        };
+        forget_idx_tombstone(idx_path);
+        let parsed = Arc::new(parsed);
         store.with_catalog(|g| {
             g.by_idx.insert(
                 idx_path.to_path_buf(),
@@ -1414,6 +1526,7 @@ pub(crate) mod pack_cache {
                             midx_mtime: SystemTime::UNIX_EPOCH,
                             midx_pack_names: HashSet::new(),
                             idx_listing_verified: true,
+                            idx_tombstones: HashMap::new(),
                         },
                     );
                 });
@@ -1439,6 +1552,7 @@ pub(crate) mod pack_cache {
         }
 
         let midx_pack_names = load_midx_pack_names(&pack_dir);
+        let idx_tombstones = collect_idx_tombstones(&pack_dir, &out);
         with_current(|g| {
             #[cfg(any(test, feature = "test-support"))]
             {
@@ -1454,6 +1568,7 @@ pub(crate) mod pack_cache {
                     midx_mtime: midx_pack_names.0,
                     midx_pack_names: midx_pack_names.1,
                     idx_listing_verified: false,
+                    idx_tombstones,
                 },
             );
         });
@@ -1578,10 +1693,65 @@ pub(crate) mod pack_cache {
         rescan_dir_indexes_for_store(store, objects_dir)
     }
 
+    fn idx_tombstone_hit_for_store(store: &crate::pack_store::PackStore, idx_path: &Path) -> bool {
+        let Some(pack_dir) = idx_path.parent() else {
+            return false;
+        };
+        let Some(stored) = store.with_catalog_read(|g| {
+            g.by_dir
+                .get(pack_dir)
+                .and_then(|c| c.idx_tombstones.get(idx_path).copied())
+        }) else {
+            return false;
+        };
+        file_signature(idx_path) == Some((stored.mtime, stored.size))
+    }
+
+    fn remember_idx_tombstone_for_store(store: &crate::pack_store::PackStore, idx_path: &Path) {
+        let Some(pack_dir) = idx_path.parent() else {
+            return;
+        };
+        let Some((mtime, size)) = file_signature(idx_path) else {
+            return;
+        };
+        let _ = store.try_with_catalog(|g| {
+            let entry = g
+                .by_dir
+                .entry(pack_dir.to_path_buf())
+                .or_insert_with(|| CachedDir {
+                    dir_mtime: dir_mtime(pack_dir),
+                    indexes: Vec::new(),
+                    midx_mtime: SystemTime::UNIX_EPOCH,
+                    midx_pack_names: HashSet::new(),
+                    idx_listing_verified: false,
+                    idx_tombstones: HashMap::new(),
+                });
+            entry
+                .idx_tombstones
+                .insert(idx_path.to_path_buf(), IdxTombstone { mtime, size });
+        });
+    }
+
+    fn forget_idx_tombstone_for_store(store: &crate::pack_store::PackStore, idx_path: &Path) {
+        let Some(pack_dir) = idx_path.parent() else {
+            return;
+        };
+        let _ = store.try_with_catalog(|g| {
+            if let Some(cached) = g.by_dir.get_mut(pack_dir) {
+                cached.idx_tombstones.remove(idx_path);
+            }
+        });
+    }
+
     fn get_index_for_store(
         store: &crate::pack_store::PackStore,
         idx_path: &Path,
     ) -> Result<Arc<PackIndex>> {
+        if idx_tombstone_hit_for_store(store, idx_path) {
+            return Err(Error::Object(ObjectError::Corrupt {
+                detail: format!("unreadable pack index {}", idx_path.display()),
+            }));
+        }
         if let Some(hit) =
             store.with_catalog_read(|g| g.by_idx.get(idx_path).map(|c| Arc::clone(&c.idx)))
         {
@@ -1593,7 +1763,15 @@ pub(crate) mod pack_cache {
             });
         }
         crate::trace::trace_span!("grit.pack.index.open");
-        let parsed = Arc::new(read_pack_index_no_verify(idx_path)?);
+        let parsed = match read_pack_index_no_verify(idx_path) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                remember_idx_tombstone_for_store(store, idx_path);
+                return Err(err);
+            }
+        };
+        forget_idx_tombstone_for_store(store, idx_path);
+        let parsed = Arc::new(parsed);
         store.with_catalog(|g| {
             g.by_idx.insert(
                 idx_path.to_path_buf(),
@@ -1623,6 +1801,7 @@ pub(crate) mod pack_cache {
                             midx_mtime: SystemTime::UNIX_EPOCH,
                             midx_pack_names: HashSet::new(),
                             idx_listing_verified: true,
+                            idx_tombstones: HashMap::new(),
                         },
                     );
                 });
@@ -1646,6 +1825,7 @@ pub(crate) mod pack_cache {
             out.push(refresh_pack_sidecar_flags(idx));
         }
         let midx_pack_names = load_midx_pack_names(&pack_dir);
+        let idx_tombstones = collect_idx_tombstones(&pack_dir, &out);
         store.with_catalog(|g| {
             #[cfg(any(test, feature = "test-support"))]
             {
@@ -1661,6 +1841,7 @@ pub(crate) mod pack_cache {
                     midx_mtime: midx_pack_names.0,
                     midx_pack_names: midx_pack_names.1,
                     idx_listing_verified: false,
+                    idx_tombstones,
                 },
             );
         });
@@ -1739,25 +1920,23 @@ pub(crate) mod pack_cache {
                 untrust_pack_listing_for_miss(objects_dir);
             }
         }
-        let cached_paths = store.with_catalog_read(|g| {
-            g.by_dir.get(&pack_dir).map(|c| {
-                c.indexes
-                    .iter()
-                    .map(|idx| idx.idx_path.clone())
-                    .collect::<HashSet<_>>()
-            })
+        let listing_matches = store.with_catalog(|g| {
+            let Some(c) = g.by_dir.get_mut(&pack_dir) else {
+                return false;
+            };
+            prune_idx_tombstones(c);
+            let cached_paths = known_idx_paths(c);
+            let Ok(on_disk) = idx_paths_on_disk(&pack_dir) else {
+                return false;
+            };
+            if on_disk == cached_paths {
+                c.idx_listing_verified = true;
+                true
+            } else {
+                false
+            }
         });
-        let Some(cached_paths) = cached_paths else {
-            rescan_dir_indexes_for_store(store, objects_dir)?;
-            return Ok(true);
-        };
-        let on_disk = idx_paths_on_disk(&pack_dir)?;
-        if on_disk == cached_paths {
-            store.with_catalog(|g| {
-                if let Some(c) = g.by_dir.get_mut(&pack_dir) {
-                    c.idx_listing_verified = true;
-                }
-            });
+        if listing_matches {
             return Ok(false);
         }
         rescan_dir_indexes_for_store(store, objects_dir)?;
@@ -1816,25 +1995,23 @@ pub(crate) mod pack_cache {
                 untrust_pack_listing_for_miss(objects_dir);
             }
         }
-        let cached_paths = store.with_catalog_read(|g| {
-            g.by_dir.get(&pack_dir).map(|c| {
-                c.indexes
-                    .iter()
-                    .map(|idx| idx.idx_path.clone())
-                    .collect::<HashSet<_>>()
-            })
+        let listing_matches = store.with_catalog(|g| {
+            let Some(c) = g.by_dir.get_mut(&pack_dir) else {
+                return false;
+            };
+            prune_idx_tombstones(c);
+            let cached_paths = known_idx_paths(c);
+            let Ok(on_disk) = idx_paths_on_disk(&pack_dir) else {
+                return false;
+            };
+            if on_disk == cached_paths {
+                c.idx_listing_verified = true;
+                true
+            } else {
+                false
+            }
         });
-        let Some(cached_paths) = cached_paths else {
-            rescan_dir_indexes(objects_dir)?;
-            return Ok(true);
-        };
-        let on_disk = idx_paths_on_disk(&pack_dir)?;
-        if on_disk == cached_paths {
-            store.with_catalog(|g| {
-                if let Some(c) = g.by_dir.get_mut(&pack_dir) {
-                    c.idx_listing_verified = true;
-                }
-            });
+        if listing_matches {
             return Ok(false);
         }
         rescan_dir_indexes(objects_dir)?;
@@ -2997,20 +3174,30 @@ pub(crate) enum PackFsckTrailerIssue {
 
 /// Load pack bytes and header records for per-object fsck even when the pack trailer is wrong.
 ///
-/// Returns a trailer/index checksum issue separately so callers can still inflate objects.
+/// Returns [`None`] when the `.idx` cannot be read. Otherwise returns the pack and an optional
+/// trailer/index checksum issue so callers can still inflate objects.
 pub(crate) fn prepare_pack_for_object_fsck(
     idx_path: &Path,
-) -> Result<(VerifiedPackForFsck, Option<PackFsckTrailerIssue>)> {
-    let (idx, pack_bytes, records) = verify_pack_structure_and_records(idx_path, false)?;
+) -> Result<Option<(VerifiedPackForFsck, Option<PackFsckTrailerIssue>)>> {
+    let idx = match read_pack_index(idx_path) {
+        Ok(idx) => idx,
+        Err(Error::Object(ObjectError::PackIndexChecksumMismatch { .. }))
+        | Err(Error::Object(ObjectError::Corrupt { .. })) => {
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    let (idx, pack_bytes, records) =
+        verify_pack_structure_and_records_with_index(idx_path, idx, false)?;
     let trailer = pack_trailer_fsck_issue(idx_path, &idx, &pack_bytes);
-    Ok((
+    Ok(Some((
         VerifiedPackForFsck {
             idx,
             pack_bytes,
             records,
         },
         trailer,
-    ))
+    )))
 }
 
 fn pack_trailer_fsck_issue(
@@ -3068,6 +3255,14 @@ fn verify_pack_structure_and_records(
     verify_pack_trailer: bool,
 ) -> Result<(PackIndex, Arc<PackData>, Vec<VerifyObjectRecord>)> {
     let idx = read_pack_index(idx_path)?;
+    verify_pack_structure_and_records_with_index(idx_path, idx, verify_pack_trailer)
+}
+
+fn verify_pack_structure_and_records_with_index(
+    idx_path: &Path,
+    idx: PackIndex,
+    verify_pack_trailer: bool,
+) -> Result<(PackIndex, Arc<PackData>, Vec<VerifyObjectRecord>)> {
     let idx_file_bytes = fs::read(idx_path).map_err(Error::Io)?;
     let pack_bytes = PackData::open_with_min_len(&idx.pack_path, 0)?;
     let hb = idx.hash_bytes();
@@ -4197,9 +4392,7 @@ fn resolve_pack_object_at_body(
                         }
                         if let Some(other_idx) = find_other_pack_index(dir, idx_ref, &base_oid)? {
                             let Some(off) = other_idx.find_offset(&base_oid)? else {
-                                return Err(Error::Object(ObjectError::NotFound {
-                                    name: base_oid.to_hex(),
-                                }));
+                                return Err(Error::Object(ObjectError::NotFound { oid: base_oid }));
                             };
                             cur_idx = PackIndexHandle::Shared(other_idx);
                             cur_offset = off;
@@ -4319,9 +4512,7 @@ fn resolve_pack_object_info_at_body(
                     }
                     if let Some(other_idx) = find_other_pack_index(dir, idx_ref, &base_oid)? {
                         let Some(off) = other_idx.find_offset(&base_oid)? else {
-                            return Err(Error::Object(ObjectError::NotFound {
-                                name: base_oid.to_hex(),
-                            }));
+                            return Err(Error::Object(ObjectError::NotFound { oid: base_oid }));
                         };
                         let base_info = resolve_pack_object_info_at(
                             PackIndexHandle::Shared(other_idx),
@@ -4397,7 +4588,7 @@ pub fn read_object_from_pack_into(
     buf: &mut Vec<u8>,
 ) -> Result<ObjectKind> {
     let Some(offset) = idx.find_offset(oid)? else {
-        return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+        return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
     };
     if crate::pack_store::PackStore::has_context() {
         return read_object_at_depth_into(idx, offset, 0, false, buf);
@@ -4415,7 +4606,7 @@ pub fn read_object_from_pack_into(
 /// Same as [`read_object_from_pack`], except no hash verification is performed on the payload.
 pub fn read_object_info_from_pack(idx: &PackIndex, oid: &ObjectId) -> Result<ObjectInfo> {
     let Some(offset) = idx.find_offset(oid)? else {
-        return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+        return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
     };
     read_object_info_from_pack_at_offset(idx, offset)
 }
@@ -5038,7 +5229,7 @@ pub fn read_object_from_pack_at_offset(idx: &PackIndex, offset: u64) -> Result<O
 /// itself resolves a delta base from another pack (the chain budget must carry across packs).
 fn read_object_from_pack_at_depth(idx: &PackIndex, oid: &ObjectId, depth: usize) -> Result<Object> {
     let Some(offset) = idx.find_offset(oid)? else {
-        return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+        return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
     };
     read_object_at_depth(idx, offset, depth)
 }
@@ -5117,15 +5308,13 @@ pub fn read_object_from_pack_bytes(
 ) -> Result<Object> {
     validate_pack_index_object_count(pack_bytes, idx)?;
     let id = ObjectId::from_bytes(oid).map_err(|_| {
-        Error::Object(ObjectError::NotFound {
-            name: oid_bytes_to_hex(oid),
+        Error::Object(ObjectError::InvalidId {
+            input: oid_bytes_to_hex(oid),
         })
     })?;
-    let entry_offset = idx.find_offset(&id)?.ok_or_else(|| {
-        Error::Object(ObjectError::NotFound {
-            name: oid_bytes_to_hex(oid),
-        })
-    })?;
+    let entry_offset = idx
+        .find_offset(&id)?
+        .ok_or_else(|| Error::Object(ObjectError::NotFound { oid: id }))?;
     let store = crate::pack_store::PackStore::legacy_for_pack_path(&idx.pack_path);
     crate::pack_store::PackStore::with_context(store, || {
         let (kind, data) = read_pack_object_at(pack_bytes, entry_offset, idx, None, 0)?;
@@ -5722,9 +5911,7 @@ impl SingleLocalPackReader {
                     }
                     let base_oid = ObjectId::from_bytes(base_raw)?;
                     let Some(base_offset) = self.idx.find_offset(&base_oid)? else {
-                        return Err(Error::Object(ObjectError::NotFound {
-                            name: base_oid.to_hex(),
-                        }));
+                        return Err(Error::Object(ObjectError::NotFound { oid: base_oid }));
                     };
                     cur_offset = base_offset;
                 }
@@ -5739,7 +5926,7 @@ impl SingleLocalPackReader {
     /// Same as [`read_object_info_from_pack_at_offset`].
     pub fn read_info(&mut self, oid: &ObjectId) -> Result<ObjectInfo> {
         let Some(offset) = self.idx.find_offset_monotonic(oid, &mut self.cursor)? else {
-            return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+            return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
         };
         if let Some(info) =
             read_whole_pack_entry_info_fast(&self.idx, offset, self.pack_bytes.as_ref())
@@ -5757,7 +5944,7 @@ impl SingleLocalPackReader {
     /// Same as [`read_object_from_pack_at_offset`].
     pub fn read_object(&mut self, oid: &ObjectId) -> Result<Object> {
         let Some(offset) = self.idx.find_offset_monotonic(oid, &mut self.cursor)? else {
-            return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+            return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
         };
         if !self.pack_bytes.uses_positioned_reads() {
             if let Some(obj) =
@@ -5894,7 +6081,7 @@ impl SingleLocalPackReader {
         limit: u64,
     ) -> Result<BoundedRead> {
         let Some(offset) = self.idx.find_offset_monotonic(oid, &mut self.cursor)? else {
-            return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+            return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
         };
         let mut pos = usize::try_from(offset).map_err(|_| {
             Error::Object(ObjectError::Corrupt {
@@ -5931,7 +6118,7 @@ impl SingleLocalPackReader {
         out: &mut Vec<u8>,
     ) -> Result<ObjectKind> {
         let Some(offset) = self.idx.find_offset_monotonic(oid, &mut self.cursor)? else {
-            return Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }));
+            return Err(Error::Object(ObjectError::NotFound { oid: *oid }));
         };
         if !self.pack_bytes.uses_positioned_reads() {
             if let Some(kind) =
@@ -6080,7 +6267,7 @@ pub(crate) fn try_read_object_info_from_packs_with_options(
             Err(err) => last_err = Some(err),
         }
     }
-    Err(last_err.unwrap_or_else(|| Error::Object(ObjectError::NotFound { name: oid.to_hex() })))
+    Err(last_err.unwrap_or_else(|| Error::Object(ObjectError::NotFound { oid: *oid })))
 }
 
 /// Search local packs for `oid` without re-preparing the pack directory listing.
@@ -9736,9 +9923,7 @@ mod cached_lookup_tests {
         assert!(read_object_from_packs(&objects, &miss).is_err());
         assert!(
             try_read_object_from_local_packs_cached(&objects, &miss, || {
-                Err(Error::Object(ObjectError::NotFound {
-                    name: miss.to_hex(),
-                }))
+                Err(Error::Object(ObjectError::NotFound { oid: miss }))
             })
             .unwrap()
             .is_none()
@@ -9777,7 +9962,7 @@ mod cached_lookup_tests {
         let oid = ObjectId::from_hex(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
         let objects = dir.path().join(".git").join("objects");
         assert!(try_read_object_from_local_packs_cached(&objects, &oid, || {
-            Err(Error::Object(ObjectError::NotFound { name: oid.to_hex() }))
+            Err(Error::Object(ObjectError::NotFound { oid }))
         })
         .unwrap()
         .is_none());

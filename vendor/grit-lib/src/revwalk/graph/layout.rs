@@ -5,7 +5,11 @@ use std::collections::HashMap;
 use crate::objects::ObjectId;
 
 /// Character set for graph rendering.
+///
+/// Start from [`GraphCharset::ASCII`] or [`GraphCharset::UNICODE`] and change single
+/// glyphs with the `with_` setters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GraphCharset {
     /// Marker on the commit's lane (`*` or `●`).
     pub commit: char,
@@ -37,10 +41,46 @@ impl GraphCharset {
         merge_left: '╱',
         merge_middle: '┼',
     };
+
+    /// Sets [`commit`](Self::commit).
+    #[must_use]
+    pub const fn with_commit(mut self, commit: char) -> Self {
+        self.commit = commit;
+        self
+    }
+
+    /// Sets [`pipe`](Self::pipe).
+    #[must_use]
+    pub const fn with_pipe(mut self, pipe: char) -> Self {
+        self.pipe = pipe;
+        self
+    }
+
+    /// Sets [`merge_right`](Self::merge_right).
+    #[must_use]
+    pub const fn with_merge_right(mut self, merge_right: char) -> Self {
+        self.merge_right = merge_right;
+        self
+    }
+
+    /// Sets [`merge_left`](Self::merge_left).
+    #[must_use]
+    pub const fn with_merge_left(mut self, merge_left: char) -> Self {
+        self.merge_left = merge_left;
+        self
+    }
+
+    /// Sets [`merge_middle`](Self::merge_middle).
+    #[must_use]
+    pub const fn with_merge_middle(mut self, merge_middle: char) -> Self {
+        self.merge_middle = merge_middle;
+        self
+    }
 }
 
 /// One commit row fed into [`GraphLayout`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GraphCommitInput {
     /// Commit id for this row.
     pub id: ObjectId,
@@ -48,8 +88,36 @@ pub struct GraphCommitInput {
     pub parents: Vec<ObjectId>,
 }
 
+impl GraphCommitInput {
+    /// Creates a [`GraphCommitInput`] from its required fields.
+    ///
+    /// # Parameters
+    ///
+    /// - `id`: commit id for this row.
+    /// - `parents`: display parents (already rewritten); newest-first walk uses parents stored oldest-first.
+    #[must_use]
+    pub fn new(id: ObjectId, parents: Vec<ObjectId>) -> Self {
+        Self { id, parents }
+    }
+
+    /// Sets [`id`](Self::id).
+    #[must_use]
+    pub const fn with_id(mut self, id: ObjectId) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets [`parents`](Self::parents).
+    #[must_use]
+    pub fn with_parents(mut self, parents: Vec<ObjectId>) -> Self {
+        self.parents = parents;
+        self
+    }
+}
+
 /// Kind of graph line relative to a commit entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GraphLineKind {
     /// The line that carries the commit subject (contains the `*` marker).
     Commit,
@@ -59,6 +127,7 @@ pub enum GraphLineKind {
 
 /// A rendered graph prefix (two columns per lane: glyph + space), without commit text.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GraphRenderedLine {
     /// Graph prefix; always ends with a space when non-empty.
     pub prefix: String,

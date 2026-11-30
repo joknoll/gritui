@@ -97,32 +97,84 @@ pub(crate) fn askpass_program(env: &Environment, config: &ConfigSet) -> Option<P
 ///
 /// Mirrors the fields Git's credential protocol exchanges. Round-trips through
 /// the `key=value\n…\n\n` wire format via [`Credential::parse`] and
-/// [`Credential::serialize`]. Any keys outside the named fields below
+/// [`Credential::serialize`]. Any keys outside the named fields
 /// (`capability[]`, `authtype`, `password_expiry_utc`, …) are preserved in
 /// [`extra`](Credential::extra) so they survive a parse/serialize round-trip
 /// and are forwarded to helpers unchanged.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Build one with [`Credential::default`] and the `with_` setters, or parse it
+/// with [`Credential::parse`]. Its [`Debug`](std::fmt::Debug) output redacts the
+/// password, a password embedded in [`url`](Credential::url) (`user:<redacted>@host`)
+/// and the secret `extra` values (`oauth_refresh_token`, `credential`), so logging a
+/// credential does not leak it.
+///
+/// ```
+/// use grit_lib::remote::credentials::Credential;
+///
+/// let cred = Credential::default()
+///     .with_protocol(Some("https".into()))
+///     .with_host(Some("example.com".into()))
+///     .with_username(Some("ada".into()))
+///     .with_password(Some("hunter2".into()));
+/// assert!(cred.is_complete());
+/// assert_eq!(cred.password(), Some("hunter2"));
+/// assert!(!format!("{cred:?}").contains("hunter2"));
+/// ```
+#[derive(Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Credential {
     /// `protocol` field (e.g. `https`, `http`, `ssh`).
-    pub protocol: Option<String>,
+    pub(crate) protocol: Option<String>,
     /// `host` field, optionally including a `:port` suffix.
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     /// `path` field (repository path on the host).
-    pub path: Option<String>,
+    pub(crate) path: Option<String>,
     /// `username` field.
-    pub username: Option<String>,
+    pub(crate) username: Option<String>,
     /// `password` field (the secret).
-    pub password: Option<String>,
+    pub(crate) password: Option<String>,
     /// `url` field — a full URL Git can decompose into the fields above.
     ///
     /// [`HelperCredentialProvider`] uses it to match `credential.<url>.*`
     /// config (see [`target_url`](Credential::target_url)) and to fill a
     /// missing protocol/host, but never writes it to a helper: helpers such as
     /// `git-credential-store` would otherwise key the lookup on its path.
-    pub url: Option<String>,
+    pub(crate) url: Option<String>,
     /// Any additional `key=value` pairs, in wire order. Multi-valued keys such
     /// as `capability[]` may appear more than once.
-    pub extra: Vec<(String, String)>,
+    pub(crate) extra: Vec<(String, String)>,
+}
+
+/// Keys in [`Credential::extra`] whose values are secrets and are redacted by `Debug`.
+const SECRET_EXTRA_KEYS: &[&str] = &["oauth_refresh_token", "credential"];
+
+/// Stand-in printed by `Debug` for a secret value.
+const REDACTED: &str = "<redacted>";
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let extra: Vec<(&str, &str)> = self
+            .extra
+            .iter()
+            .map(|(k, v)| {
+                let shown = if SECRET_EXTRA_KEYS.contains(&k.as_str()) {
+                    REDACTED
+                } else {
+                    v.as_str()
+                };
+                (k.as_str(), shown)
+            })
+            .collect();
+        f.debug_struct("Credential")
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("path", &self.path)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| REDACTED))
+            .field("url", &self.url.as_deref().map(url_with_redacted_password))
+            .field("extra", &extra)
+            .finish()
+    }
 }
 
 impl Credential {
@@ -380,6 +432,103 @@ impl Credential {
     fn wants_quit(&self) -> bool {
         matches!(self.extra_get("quit"), Some("1") | Some("true"))
     }
+
+    /// `protocol` field (e.g. `https`, `http`, `ssh`).
+    #[must_use]
+    pub fn protocol(&self) -> Option<&str> {
+        self.protocol.as_deref()
+    }
+
+    /// `host` field, optionally including a `:port` suffix.
+    #[must_use]
+    pub fn host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
+
+    /// `path` field (repository path on the host).
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// `username` field.
+    #[must_use]
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
+    }
+
+    /// `password` field: the secret. `Debug` never prints it.
+    #[must_use]
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+
+    /// `url` field: a full URL Git can decompose into the other fields.
+    ///
+    /// [`HelperCredentialProvider`] uses it to match `credential.<url>.*` config (see
+    /// [`target_url`](Self::target_url)) and to fill a missing protocol or host, but never
+    /// writes it to a helper: helpers such as `git-credential-store` would otherwise key the
+    /// lookup on its path.
+    #[must_use]
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
+
+    /// Any additional `key=value` pairs, in wire order. Multi-valued keys such as
+    /// `capability[]` may appear more than once.
+    #[must_use]
+    pub fn extra(&self) -> &[(String, String)] {
+        &self.extra
+    }
+
+    /// Sets [`protocol`](Self::protocol).
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: Option<String>) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets [`host`](Self::host).
+    #[must_use]
+    pub fn with_host(mut self, host: Option<String>) -> Self {
+        self.host = host;
+        self
+    }
+
+    /// Sets [`path`](Self::path).
+    #[must_use]
+    pub fn with_path(mut self, path: Option<String>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets [`username`](Self::username).
+    #[must_use]
+    pub fn with_username(mut self, username: Option<String>) -> Self {
+        self.username = username;
+        self
+    }
+
+    /// Sets [`password`](Self::password).
+    #[must_use]
+    pub fn with_password(mut self, password: Option<String>) -> Self {
+        self.password = password;
+        self
+    }
+
+    /// Sets [`url`](Self::url).
+    #[must_use]
+    pub fn with_url(mut self, url: Option<String>) -> Self {
+        self.url = url;
+        self
+    }
+
+    /// Sets [`extra`](Self::extra).
+    #[must_use]
+    pub fn with_extra(mut self, extra: Vec<(String, String)>) -> Self {
+        self.extra = extra;
+        self
+    }
 }
 
 /// The pluggable credential seam an embedder implements (or wraps).
@@ -389,7 +538,10 @@ impl Credential {
 /// request and [`approve`](CredentialProvider::approve) /
 /// [`reject`](CredentialProvider::reject) after, mirroring Git's
 /// `credential_fill` / `credential_approve` / `credential_reject`.
-pub trait CredentialProvider {
+///
+/// Providers are `Send + Sync` because HTTP clients share them across threads; keep
+/// mutable state behind a `Mutex` or atomics.
+pub trait CredentialProvider: Send + Sync {
     /// Fill in missing fields (typically username/password) for `input`,
     /// returning a more-complete [`Credential`]. Implementations that cannot
     /// supply a usable credential should return a typed [`Error`] rather than
@@ -755,6 +907,25 @@ pub(crate) fn url_without_userinfo(url: &str) -> String {
     let (authority, suffix) = split_authority_suffix(rest);
     let authority = strip_userinfo_from_authority(authority);
     format!("{scheme}://{authority}{suffix}")
+}
+
+/// `url` with the password in its userinfo (`user:password@`) replaced by
+/// [`REDACTED`]; the username, host and path are kept. URLs without a password
+/// are returned unchanged.
+fn url_with_redacted_password(url: &str) -> std::borrow::Cow<'_, str> {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, url),
+    };
+    let (authority, suffix) = split_authority_suffix(rest);
+    let Some((userinfo, host_port)) = authority.rsplit_once('@') else {
+        return std::borrow::Cow::Borrowed(url);
+    };
+    let Some((user, _password)) = userinfo.split_once(':') else {
+        return std::borrow::Cow::Borrowed(url);
+    };
+    let scheme = scheme.map(|s| format!("{s}://")).unwrap_or_default();
+    std::borrow::Cow::Owned(format!("{scheme}{user}:{REDACTED}@{host_port}{suffix}"))
 }
 
 fn split_authority_suffix(url: &str) -> (&str, &str) {
@@ -1612,6 +1783,29 @@ mod tests {
         )
         .expect("helper");
         assert!(response.wants_quit());
+    }
+
+    #[test]
+    fn debug_redacts_password_in_url_userinfo() {
+        let cred =
+            Credential::default().with_url(Some("https://ada:hunter2@example.com/repo.git".into()));
+        let shown = format!("{cred:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(
+            shown.contains("https://ada:<redacted>@example.com/repo.git"),
+            "{shown}"
+        );
+
+        let user_only = Credential::default().with_url(Some("https://ada@example.com/r".into()));
+        assert!(format!("{user_only:?}").contains("https://ada@example.com/r"));
+        assert_eq!(
+            url_with_redacted_password("ssh://u:p:q@h:22/x?y=@z"),
+            "ssh://u:<redacted>@h:22/x?y=@z"
+        );
+        assert_eq!(
+            url_with_redacted_password("u:secret@host"),
+            "u:<redacted>@host"
+        );
     }
 
     #[test]

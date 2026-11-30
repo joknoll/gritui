@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.95"
 name = "grit-lib"
-version = "0.5.33"
+version = "0.6.0"
 build = "build.rs"
 autolib = false
 autobins = false
@@ -28,18 +28,32 @@ repository = "https://github.com/gitbutlerapp/grit"
 [features]
 full-tests = ["test-support"]
 hot-text-layout = []
+http-negotiate = ["http-ureq"]
+http-negotiate-gss = [
+    "http-negotiate",
+    "dep:libgssapi",
+]
 http-ureq = [
     "dep:ureq",
     "dep:base64",
+    "dep:md4",
+    "dep:md-5",
+    "dep:hmac",
+    "dep:rustls",
+    "dep:rustls-native-certs",
     "ureq?/rustls",
+    "ureq?/socks-proxy",
+    "ureq?/platform-verifier",
 ]
 http-ureq-native-tls = [
     "http-ureq",
     "ureq?/native-tls",
+    "dep:native-tls",
 ]
 serde-models = []
 test-support = []
 tracing = ["dep:tracing"]
+unstable-hosting = ["dep:toml"]
 
 [lib]
 name = "grit_lib"
@@ -317,6 +331,11 @@ path = "tests/upload_pack_loose_blob_memory.rs"
 required-features = ["full-tests"]
 
 [[test]]
+name = "upload_pack_duplicate_want_memory"
+path = "tests/upload_pack_duplicate_want_memory.rs"
+required-features = ["full-tests"]
+
+[[test]]
 name = "checkout_wide_tree_rss"
 path = "tests/checkout_wide_tree_rss.rs"
 required-features = ["full-tests"]
@@ -325,6 +344,11 @@ required-features = ["full-tests"]
 name = "history_rebase_bin"
 path = "tests/history_rebase_bin.rs"
 required-features = ["full-tests"]
+
+[[test]]
+name = "revwalk_cancel_progress"
+path = "tests/revwalk_cancel_progress.rs"
+required-features = ["test-support"]
 
 [[bench]]
 name = "abbreviate"
@@ -601,11 +625,23 @@ default-features = false
 [dependencies.hex]
 version = "0.4"
 
+[dependencies.hmac]
+version = "0.12"
+optional = true
+
 [dependencies.icu_normalizer]
 version = "2.0.0"
 
 [dependencies.libc]
 version = "0.2"
+
+[dependencies.md-5]
+version = "0.10"
+optional = true
+
+[dependencies.md4]
+version = "0.10"
+optional = true
 
 [dependencies.memchr]
 version = "2.7"
@@ -615,6 +651,10 @@ version = "0.9"
 
 [dependencies.merge3]
 version = "0.2"
+
+[dependencies.native-tls]
+version = "0.2"
+optional = true
 
 [dependencies.regex]
 version = "1"
@@ -634,6 +674,20 @@ features = [
     "unicode",
 ]
 default-features = false
+
+[dependencies.rustls]
+version = "0.23"
+features = [
+    "std",
+    "ring",
+    "tls12",
+]
+optional = true
+default-features = false
+
+[dependencies.rustls-native-certs]
+version = "0.8"
+optional = true
 
 [dependencies.serde]
 version = "1"
@@ -679,6 +733,7 @@ features = [
 
 [dependencies.toml]
 version = "0.8"
+optional = true
 
 [dependencies.tracing]
 version = "0.1"
@@ -727,6 +782,11 @@ version = "1"
 [dev-dependencies.tracing-subscriber]
 version = "0.3"
 features = ["fmt"]
+
+[target."cfg(unix)".dependencies.libgssapi]
+version = "0.9"
+optional = true
+default-features = false
 
 [target."cfg(unix)".dependencies.nix]
 version = "0.31"

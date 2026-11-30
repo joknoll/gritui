@@ -139,7 +139,9 @@ fn hunk_coordinates(
 }
 
 pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
-    use grit_lib::{objects::commit_subject_pretty, state::HeadState};
+    use grit_lib::{
+        objects::commit_subject_pretty, refs::check_ref_format::RefNameRef, state::HeadState,
+    };
 
     let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
     let refs = repo.references();
@@ -168,7 +170,9 @@ pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>>
             let upstream = is_local
                 .then(|| repo.branches().upstream_tracking_full_ref(name))
                 .flatten()
-                .filter(|upstream| refs.resolve(upstream).is_ok());
+                .filter(|upstream| {
+                    RefNameRef::new(upstream).is_ok_and(|name| refs.resolve(name).is_ok())
+                });
             entries.push(super::BranchEntry {
                 name: name.to_owned(),
                 reference: reference.into(),
@@ -203,13 +207,11 @@ pub(super) fn status(
         Some("normal") => UntrackedMode::Normal,
         _ => UntrackedMode::All,
     };
-    let options = StatusOptions {
-        untracked,
-        renames: status_renames_from_config(&config),
-        ahead_behind: false,
-        write_index: false,
-        ..StatusOptions::default()
-    };
+    let options = StatusOptions::default()
+        .with_untracked(untracked)
+        .with_renames(status_renames_from_config(&config))
+        .with_ahead_behind(false)
+        .with_write_index(false);
     let model = repo
         .status()
         .run(&options, &mut NullProgress, &CancelToken::never())
@@ -266,7 +268,7 @@ fn status_rows(
                 DiffStatus::Added | DiffStatus::Copied => StatusItemType::New,
                 DiffStatus::Renamed => StatusItemType::Renamed,
                 DiffStatus::TypeChanged => StatusItemType::Typechange,
-                DiffStatus::Unmerged => return None,
+                _ => return None,
             };
             Some(StatusItem {
                 path: entry.path().to_owned(),

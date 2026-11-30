@@ -40,11 +40,31 @@ pub enum PrecomposeDetection {
 
 /// Controls when init-time filesystem capability detection may write local config.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct InitFilesystemConfigOptions {
     /// Skip all detection (Git skips on re-init).
     pub is_reinit: bool,
     /// How aggressively to detect `core.precomposeunicode`.
     pub precompose_detection: PrecomposeDetection,
+}
+
+impl InitFilesystemConfigOptions {
+    /// Sets [`is_reinit`](Self::is_reinit).
+    #[must_use]
+    pub const fn with_is_reinit(mut self, is_reinit: bool) -> Self {
+        self.is_reinit = is_reinit;
+        self
+    }
+
+    /// Sets [`precompose_detection`](Self::precompose_detection).
+    #[must_use]
+    pub const fn with_precompose_detection(
+        mut self,
+        precompose_detection: PrecomposeDetection,
+    ) -> Self {
+        self.precompose_detection = precompose_detection;
+        self
+    }
 }
 
 /// Platform limits Git records as `core.*` during init.
@@ -320,12 +340,29 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn case_insensitive_detection_false_on_normal_fs() {
+    fn case_insensitive_detection_matches_the_volume() {
         let td = TempDir::new().expect("tempdir");
         let git_dir = td.path().join(".git");
         fs::create_dir_all(&git_dir).expect("mkdir");
         fs::write(git_dir.join("config"), "[core]\n").expect("config");
-        assert!(!FilesystemCapabilities::detect_case_insensitive(&git_dir).expect("detect"));
+        // False on case-sensitive volumes (Linux), true on default APFS/NTFS.
+        let expected = crate::test_support::fs_probe::is_case_insensitive(td.path());
+        assert_eq!(
+            FilesystemCapabilities::detect_case_insensitive(&git_dir).expect("detect"),
+            expected
+        );
+    }
+
+    #[test]
+    fn precompose_detection_matches_the_volume() {
+        let td = TempDir::new().expect("tempdir");
+        let git_dir = td.path().join(".git");
+        fs::create_dir_all(&git_dir).expect("mkdir");
+        let expected = crate::test_support::fs_probe::is_normalization_insensitive(td.path());
+        assert_eq!(
+            FilesystemCapabilities::detect_precomposes_unicode(&git_dir).expect("detect"),
+            expected
+        );
     }
 
     #[test]

@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use crate::branch_tracking::write_branch_upstream_config;
 use crate::check_ref_format::RefName;
-use crate::config::ConfigSet;
 #[cfg(test)]
 use crate::environment::RepositoryOptions;
 use crate::error::{Error, Result};
@@ -23,7 +22,7 @@ use crate::porcelain::checkout_reflog::{
     create_branch_ref_with_reflog, reset_branch_ref_with_reflog,
 };
 use crate::porcelain::status::{status, StatusOptions};
-use crate::progress::{CancelToken, NullProgress};
+use crate::progress::{CancelToken, ProgressSink};
 use crate::refs;
 use crate::repo::{common_git_dir_for_config, Repository};
 use crate::rev_parse::resolve_revision;
@@ -38,6 +37,7 @@ use super::error::WorktreeError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde-models", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum PrunableReason {
     /// Admin path is not a directory (`not a valid directory`).
     AdminNotValidDirectory,
@@ -71,6 +71,7 @@ impl PrunableReason {
 /// One row returned by [`list_worktrees`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-models", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct WorktreeEntry {
     /// Absolute path to the working tree (for bare main worktree, the common git dir).
     pub path: PathBuf,
@@ -99,8 +100,9 @@ pub(crate) fn common_git_dir(git_dir: &Path) -> PathBuf {
 }
 
 /// Number of registered worktrees (main + linked entries under `worktrees/`).
+#[cfg(test)]
 #[must_use]
-pub fn registered_worktree_count(common: &Path) -> usize {
+fn registered_worktree_count(common: &Path) -> usize {
     let worktrees_dir = common.join("worktrees");
     if !worktrees_dir.is_dir() {
         return 1;
@@ -115,9 +117,10 @@ pub fn registered_worktree_count(common: &Path) -> usize {
 }
 
 /// Whether `common` is configured as a bare repository (`core.bare=true`).
+#[cfg(test)]
 #[must_use]
-pub fn is_bare_repository(common: &Path) -> bool {
-    ConfigSet::load(
+fn is_bare_repository(common: &Path) -> bool {
+    crate::config::ConfigSet::load(
         &crate::environment::Environment::empty(),
         Some(common),
         &crate::config::LoadConfigOptions::standard(
@@ -527,8 +530,9 @@ fn strip_worktree_config_keys(path: &Path, keys: &[&str]) -> Result<()> {
     fs::write(path, out).map_err(Error::Io)
 }
 
-/// How [`add_linked_worktree`] attaches `HEAD` to a branch.
+/// How [`RepositoryWorktrees::add`](crate::repo_handles::RepositoryWorktrees::add) attaches `HEAD` to a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WorktreeBranch {
     /// Check out an existing local branch (its tip must match the start commit).
     Existing(String),
@@ -544,8 +548,9 @@ pub enum WorktreeBranch {
     Orphan(String),
 }
 
-/// Options for [`add_linked_worktree`].
+/// Options for [`RepositoryWorktrees::add`](crate::repo_handles::RepositoryWorktrees::add).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AddLinkedWorktreeOptions {
     /// Directory for the new working tree (created when missing).
     pub path: PathBuf,
@@ -563,23 +568,113 @@ pub struct AddLinkedWorktreeOptions {
     pub track: bool,
 }
 
-/// Options for locking during [`add_linked_worktree`] or
+impl AddLinkedWorktreeOptions {
+    /// Creates a [`AddLinkedWorktreeOptions`] from its required fields. The other fields start empty; set them with the `with_` setters.
+    ///
+    /// # Parameters
+    ///
+    /// - `path`: directory for the new working tree (created when missing).
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            branch: None,
+            start_point: None,
+            force: false,
+            lock: None,
+            no_checkout: false,
+            track: false,
+        }
+    }
+
+    /// Sets [`path`](Self::path).
+    #[must_use]
+    pub fn with_path(mut self, path: PathBuf) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets [`branch`](Self::branch).
+    #[must_use]
+    pub fn with_branch(mut self, branch: Option<WorktreeBranch>) -> Self {
+        self.branch = branch;
+        self
+    }
+
+    /// Sets [`start_point`](Self::start_point).
+    #[must_use]
+    pub fn with_start_point(mut self, start_point: Option<String>) -> Self {
+        self.start_point = start_point;
+        self
+    }
+
+    /// Sets [`force`](Self::force).
+    #[must_use]
+    pub const fn with_force(mut self, force: bool) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Sets [`lock`](Self::lock).
+    #[must_use]
+    pub fn with_lock(mut self, lock: Option<LockWorktreeOptions>) -> Self {
+        self.lock = lock;
+        self
+    }
+
+    /// Sets [`no_checkout`](Self::no_checkout).
+    #[must_use]
+    pub const fn with_no_checkout(mut self, no_checkout: bool) -> Self {
+        self.no_checkout = no_checkout;
+        self
+    }
+
+    /// Sets [`track`](Self::track).
+    #[must_use]
+    pub const fn with_track(mut self, track: bool) -> Self {
+        self.track = track;
+        self
+    }
+}
+
+/// Options for locking during [`RepositoryWorktrees::add`](crate::repo_handles::RepositoryWorktrees::add) or
 /// [`Worktrees::lock`](crate::repo_handles::Worktrees::lock).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct LockWorktreeOptions {
     /// Optional reason stored in the `locked` file (shown by `git worktree list`).
     pub reason: Option<String>,
 }
 
+impl LockWorktreeOptions {
+    /// Sets [`reason`](Self::reason).
+    #[must_use]
+    pub fn with_reason(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
+        self
+    }
+}
+
 /// Options for [`prune_linked_worktrees`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct PruneWorktreesOptions {
     /// List prunable worktrees without removing admin directories.
     pub dry_run: bool,
 }
 
+impl PruneWorktreesOptions {
+    /// Sets [`dry_run`](Self::dry_run).
+    #[must_use]
+    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+}
+
 /// One linked worktree removed or that would be removed by [`prune_linked_worktrees`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PrunedWorktreeEntry {
     /// Working tree path from the registry.
     pub path: PathBuf,
@@ -602,27 +697,37 @@ pub struct PrunedWorktreeEntry {
 ///
 /// Fails when the path is occupied, the branch is already checked out in a non-bare
 /// worktree, or checkout cannot complete.
+#[cfg(test)]
 pub(crate) fn add_linked_worktree(
     repo: &Repository,
     opts: &AddLinkedWorktreeOptions,
 ) -> Result<WorktreeEntry> {
-    add_linked_worktree_with_cancel(repo, opts, &CancelToken::never())
+    add_linked_worktree_with_cancel(
+        repo,
+        opts,
+        &mut crate::progress::NullProgress,
+        &CancelToken::never(),
+    )
 }
 
 /// Register and populate a linked worktree, stopping when `cancel` is set.
 ///
 /// On cancel or any failure after registration begins, removes the new admin directory,
 /// removes the working tree directory when this call created it, and rolls back a newly
-/// created branch ([`add_linked_worktree`]).
+/// created branch ([`RepositoryWorktrees::add`](crate::repo_handles::RepositoryWorktrees::add)).
 ///
 /// # Errors
 ///
-/// Same as [`add_linked_worktree`], plus [`Error::Cancelled`](crate::error::Error::Cancelled).
+/// Same as [`RepositoryWorktrees::add`](crate::repo_handles::RepositoryWorktrees::add), plus [`Error::Cancelled`](crate::error::Error::Cancelled).
+/// Populating the work tree reports [`crate::progress::ProgressPhase::CheckingOutFiles`] on
+/// `progress`.
 pub(crate) fn add_linked_worktree_with_cancel(
     repo: &Repository,
     opts: &AddLinkedWorktreeOptions,
+    progress: &mut dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<WorktreeEntry> {
+    cancel.poll_result()?;
     // Like Git, a bare repository can have linked worktrees.
     let common = common_git_dir(repo.git_dir());
 
@@ -734,7 +839,7 @@ pub(crate) fn add_linked_worktree_with_cancel(
                 &linked,
                 None,
                 &tree_oid,
-                &mut NullProgress,
+                &mut *progress,
                 cancel,
             )?;
         }
@@ -854,7 +959,7 @@ impl Drop for BranchRefRollback<'_> {
             Some(old) => refs::update_direct_ref_on_store(
                 self.repo.ref_store(),
                 self.repo.git_dir(),
-                &self.branch_ref,
+                crate::refs::store::RefNameRef::from_trusted(&self.branch_ref),
                 &old,
             ),
         };
@@ -1141,7 +1246,7 @@ fn linked_worktree_prunable_reason_when_missing(admin: &Path) -> PrunableReason 
     PrunableReason::WorktreePathMissing
 }
 
-/// Resolve `path` for [`add_linked_worktree`].
+/// Resolve `path` for [`RepositoryWorktrees::add`](crate::repo_handles::RepositoryWorktrees::add).
 ///
 /// Relative paths are interpreted from `relative_to` (typically the process working
 /// directory at the CLI boundary). The result is absolute and stable for registry
@@ -1368,8 +1473,17 @@ fn plan_admin_dir_for_add(
 ///
 /// Returns [`LinkedWorktreeError::NotRegistered`] for an unknown `path`,
 /// [`LinkedWorktreeError::MainWorktree`] for the main worktree, and, unless `force` is set,
-/// [`LinkedWorktreeError::Locked`] or [`LinkedWorktreeError::HasLocalChanges`].
-pub(crate) fn remove_linked_worktree(repo: &Repository, path: &Path, force: bool) -> Result<()> {
+/// [`LinkedWorktreeError::Locked`] or [`LinkedWorktreeError::HasLocalChanges`], and
+/// [`Error::Cancelled`] when `cancel` fires during the local-changes check (nothing is
+/// removed then; once deletion starts it runs to completion).
+pub(crate) fn remove_linked_worktree(
+    repo: &Repository,
+    path: &Path,
+    force: bool,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<()> {
+    cancel.poll_result()?;
     let entry = find_linked_worktree(repo, path, LinkedWorktreeOperation::Remove)?;
     if entry.is_locked && !force {
         return Err(LinkedWorktreeError::Locked {
@@ -1379,9 +1493,10 @@ pub(crate) fn remove_linked_worktree(repo: &Repository, path: &Path, force: bool
     }
 
     let linked = repo.open_linked_worktree(&entry.admin_dir, &entry.path)?;
-    if !force && worktree_has_local_changes(&linked)? {
+    if !force && worktree_has_local_changes(&linked, progress, cancel)? {
         return Err(LinkedWorktreeError::HasLocalChanges.into());
     }
+    cancel.poll_result()?;
 
     fs::remove_dir_all(&entry.admin_dir).map_err(Error::Io)?;
     if entry.path.exists() {
@@ -1476,13 +1591,12 @@ fn ensure_empty_or_missing(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn worktree_has_local_changes(repo: &Repository) -> Result<bool> {
-    let model = status(
-        repo,
-        &StatusOptions::default(),
-        &mut NullProgress,
-        &crate::progress::CancelToken::never(),
-    )?;
+fn worktree_has_local_changes(
+    repo: &Repository,
+    progress: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<bool> {
+    let model = status(repo, &StatusOptions::default(), progress, cancel)?;
     Ok(!model.staged.is_empty()
         || !model.unstaged.is_empty()
         || !model.conflicts.is_empty()
@@ -1703,18 +1817,29 @@ mod tests {
         let repo = Repository::discover(Some(main.as_path()), &RepositoryOptions::empty()).unwrap();
         let linked = tmp.path().join("linked");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked.clone(),
-                branch: Some(WorktreeBranch::Create("wt".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked.clone(),
+                    branch: Some(WorktreeBranch::Create("wt".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: false,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .unwrap();
         assert_eq!(repo.worktrees().list().unwrap().len(), 2);
-        repo.worktrees().remove(&linked, false).unwrap();
+        repo.worktrees()
+            .remove(
+                &linked,
+                false,
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
+            .unwrap();
         assert_eq!(repo.worktrees().list().unwrap().len(), 1);
     }
 
@@ -1852,15 +1977,19 @@ mod tests {
         let wt = tmp.path().join("wt");
         let entry = repo
             .worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: wt.clone(),
-                branch: Some(WorktreeBranch::Orphan("wt".into())),
-                start_point: None,
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: wt.clone(),
+                    branch: Some(WorktreeBranch::Orphan("wt".into())),
+                    start_point: None,
+                    force: false,
+                    lock: None,
+                    no_checkout: false,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .unwrap();
         assert_eq!(
             entry.admin_dir,
@@ -2004,15 +2133,19 @@ mod tests {
         let repo = Repository::discover(Some(main.as_path()), &RepositoryOptions::empty()).unwrap();
         let linked = tmp.path().join("linked");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked.clone(),
-                branch: Some(WorktreeBranch::Create("wt".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked.clone(),
+                    branch: Some(WorktreeBranch::Create("wt".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: false,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .unwrap();
 
         let linked_repo =
@@ -2062,15 +2195,19 @@ mod tests {
         let repo = Repository::discover(Some(main.as_path()), &RepositoryOptions::empty()).unwrap();
         let linked = tmp.path().join("linked");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked.clone(),
-                branch: Some(WorktreeBranch::Create("feature".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked.clone(),
+                    branch: Some(WorktreeBranch::Create("feature".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: false,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .unwrap();
 
         let linked_repo =
@@ -2120,28 +2257,36 @@ mod tests {
                 .unwrap();
         let linked = tmp.path().join("linked");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked.clone(),
-                branch: Some(WorktreeBranch::Create("a".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
-            .unwrap();
-        fs::remove_dir_all(&linked).unwrap();
-        assert!(matches!(
-            repo.worktrees()
-                .add(&AddLinkedWorktreeOptions {
+            .add(
+                &AddLinkedWorktreeOptions {
                     path: linked.clone(),
-                    branch: Some(WorktreeBranch::Create("b".into())),
+                    branch: Some(WorktreeBranch::Create("a".into())),
                     start_point: Some("HEAD".into()),
                     force: false,
                     lock: None,
                     no_checkout: false,
                     track: false,
-                },)
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
+            .unwrap();
+        fs::remove_dir_all(&linked).unwrap();
+        assert!(matches!(
+            repo.worktrees()
+                .add(
+                    &AddLinkedWorktreeOptions {
+                        path: linked.clone(),
+                        branch: Some(WorktreeBranch::Create("b".into())),
+                        start_point: Some("HEAD".into()),
+                        force: false,
+                        lock: None,
+                        no_checkout: false,
+                        track: false,
+                    },
+                    &mut crate::progress::NullProgress,
+                    &crate::progress::CancelToken::never()
+                )
                 .unwrap_err(),
             Error::Worktree(WorktreeError::Linked(
                 LinkedWorktreeError::PathRegisteredMissing { .. }
@@ -2179,7 +2324,12 @@ mod tests {
 
         let repo = Repository::discover(Some(main.as_path()), &RepositoryOptions::empty()).unwrap();
         assert!(matches!(
-            repo.worktrees().remove(&main, false),
+            repo.worktrees().remove(
+                &main,
+                false,
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never()
+            ),
             Err(Error::Worktree(WorktreeError::Linked(
                 LinkedWorktreeError::MainWorktree {
                     operation: LinkedWorktreeOperation::Remove
@@ -2189,15 +2339,19 @@ mod tests {
 
         let linked = tmp.path().join("linked");
         repo.worktrees()
-            .add(&AddLinkedWorktreeOptions {
-                path: linked.clone(),
-                branch: Some(WorktreeBranch::Create("wt".into())),
-                start_point: Some("HEAD".into()),
-                force: false,
-                lock: None,
-                no_checkout: false,
-                track: false,
-            })
+            .add(
+                &AddLinkedWorktreeOptions {
+                    path: linked.clone(),
+                    branch: Some(WorktreeBranch::Create("wt".into())),
+                    start_point: Some("HEAD".into()),
+                    force: false,
+                    lock: None,
+                    no_checkout: false,
+                    track: false,
+                },
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never(),
+            )
             .unwrap();
         let common = common_git_dir(repo.git_dir());
         let admin = fs::read_dir(common.join("worktrees"))
@@ -2207,14 +2361,27 @@ mod tests {
             .expect("admin");
         fs::write(admin.join("locked"), "hold\n").unwrap();
         assert!(matches!(
-            repo.worktrees().remove( &linked, false),
+            repo.worktrees().remove( &linked, false, &mut crate::progress::NullProgress, &crate::progress::CancelToken::never()),
             Err(Error::Worktree(WorktreeError::Linked(LinkedWorktreeError::Locked {
                 reason: Some(r)
             }))) if r == "hold"
         ));
-        assert!(repo.worktrees().remove(&linked, true).is_ok());
+        assert!(repo
+            .worktrees()
+            .remove(
+                &linked,
+                true,
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never()
+            )
+            .is_ok());
         assert!(matches!(
-            repo.worktrees().remove(&linked, false),
+            repo.worktrees().remove(
+                &linked,
+                false,
+                &mut crate::progress::NullProgress,
+                &crate::progress::CancelToken::never()
+            ),
             Err(Error::Worktree(WorktreeError::Linked(
                 LinkedWorktreeError::NotRegistered { .. }
             )))

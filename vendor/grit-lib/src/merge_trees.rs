@@ -19,11 +19,10 @@ use crate::config::ConfigSet;
 use crate::crlf::{DiffAttr, FileAttrs, MergeAttr, TextAttr};
 use crate::diff::{detect_renames, diff_trees, DiffStatus};
 use crate::error::ConfigError;
-use crate::index::{
-    entry_from_stat, worktree_path_from_index_rel, Index, IndexEntry, MODE_REGULAR,
-};
+use crate::index::{entry_from_stat, worktree_path_from_index_rel, Index, IndexEntry};
 use crate::merge_driver::{try_merge_driver, MergeDriverLabels, MergeDriverOutcome};
 use crate::merge_file::{is_binary, merge, ConflictStyle, MergeFavor, MergeInput};
+use crate::objects::FileMode;
 use crate::objects::{ObjectId, ObjectKind};
 use crate::odb::Odb;
 use crate::repo::Repository;
@@ -34,6 +33,7 @@ type RenameTriple = (Vec<u8>, Vec<u8>, u32);
 
 /// Result of merging three trees with optional conflict-marker blobs for checkout.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TreeMergeOutput {
     /// Merged index entries for touched paths (may include unmerged stages).
     pub index: Index,
@@ -63,6 +63,7 @@ pub struct TreeMergeOutput {
 /// other side added to the old directory, or renamed into it, then most likely belong in the new
 /// one. Read from the `merge.directoryRenames` config with [`Self::from_config`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DirectoryRenameMode {
     /// Leave such files where the adding side put them (`merge.directoryRenames=false`).
     Off,
@@ -142,6 +143,7 @@ impl MergeSide {
 
 /// A directory rename that a merge could not settle on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DirectoryRenameConflict {
     /// A file was moved into the renamed directory and left unmerged
     /// ([`DirectoryRenameMode::Conflict`]) so the user can confirm its new location.
@@ -205,6 +207,7 @@ pub struct RenameRenameConflict {
 
 #[derive(Clone, Copy, Debug, Default)]
 /// `WhitespaceMergeOptions` struct.
+#[non_exhaustive]
 pub struct WhitespaceMergeOptions {
     /// `ignore_all_space` field.
     pub ignore_all_space: bool,
@@ -216,8 +219,39 @@ pub struct WhitespaceMergeOptions {
     pub ignore_cr_at_eol: bool,
 }
 
+impl WhitespaceMergeOptions {
+    /// Sets [`ignore_all_space`](Self::ignore_all_space).
+    #[must_use]
+    pub const fn with_ignore_all_space(mut self, ignore_all_space: bool) -> Self {
+        self.ignore_all_space = ignore_all_space;
+        self
+    }
+
+    /// Sets [`ignore_space_change`](Self::ignore_space_change).
+    #[must_use]
+    pub const fn with_ignore_space_change(mut self, ignore_space_change: bool) -> Self {
+        self.ignore_space_change = ignore_space_change;
+        self
+    }
+
+    /// Sets [`ignore_space_at_eol`](Self::ignore_space_at_eol).
+    #[must_use]
+    pub const fn with_ignore_space_at_eol(mut self, ignore_space_at_eol: bool) -> Self {
+        self.ignore_space_at_eol = ignore_space_at_eol;
+        self
+    }
+
+    /// Sets [`ignore_cr_at_eol`](Self::ignore_cr_at_eol).
+    #[must_use]
+    pub const fn with_ignore_cr_at_eol(mut self, ignore_cr_at_eol: bool) -> Self {
+        self.ignore_cr_at_eol = ignore_cr_at_eol;
+        self
+    }
+}
+
 /// How to label the "theirs" side in textual conflict markers.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum TheirsConflictLabel<'a> {
     /// Use the UTF-8 file path (matches cherry-pick / revert).
     PathUtf8,
@@ -227,6 +261,7 @@ pub enum TheirsConflictLabel<'a> {
 
 /// Labels and marker style for conflict output during tree merges.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct TreeMergeConflictPresentation<'a> {
     /// Label after `<<<<<<<` (Git: ours side name).
     pub label_ours: &'a str,
@@ -255,6 +290,63 @@ impl Default for TreeMergeConflictPresentation<'_> {
             df_directory_ours_commit: None,
             df_directory_theirs_commit: None,
         }
+    }
+}
+
+impl<'a> TreeMergeConflictPresentation<'a> {
+    /// Sets [`label_ours`](Self::label_ours).
+    #[must_use]
+    pub const fn with_label_ours(mut self, label_ours: &'a str) -> Self {
+        self.label_ours = label_ours;
+        self
+    }
+
+    /// Sets [`label_theirs`](Self::label_theirs).
+    #[must_use]
+    pub const fn with_label_theirs(mut self, label_theirs: TheirsConflictLabel<'a>) -> Self {
+        self.label_theirs = label_theirs;
+        self
+    }
+
+    /// Sets [`label_base`](Self::label_base).
+    #[must_use]
+    pub const fn with_label_base(mut self, label_base: &'a str) -> Self {
+        self.label_base = label_base;
+        self
+    }
+
+    /// Sets [`style`](Self::style).
+    #[must_use]
+    pub const fn with_style(mut self, style: ConflictStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    /// Sets [`checkout_merge`](Self::checkout_merge).
+    #[must_use]
+    pub const fn with_checkout_merge(mut self, checkout_merge: bool) -> Self {
+        self.checkout_merge = checkout_merge;
+        self
+    }
+
+    /// Sets [`df_directory_ours_commit`](Self::df_directory_ours_commit).
+    #[must_use]
+    pub const fn with_df_directory_ours_commit(
+        mut self,
+        df_directory_ours_commit: Option<ObjectId>,
+    ) -> Self {
+        self.df_directory_ours_commit = df_directory_ours_commit;
+        self
+    }
+
+    /// Sets [`df_directory_theirs_commit`](Self::df_directory_theirs_commit).
+    #[must_use]
+    pub const fn with_df_directory_theirs_commit(
+        mut self,
+        df_directory_theirs_commit: Option<ObjectId>,
+    ) -> Self {
+        self.df_directory_theirs_commit = df_directory_theirs_commit;
+        self
     }
 }
 
@@ -858,7 +950,7 @@ fn renamed_file_content(
     if same_blob(base, ours) {
         return Ok(Some(theirs.clone()));
     }
-    let regular = |e: &IndexEntry| matches!(e.mode, 0o100644 | 0o100755);
+    let regular = |e: &IndexEntry| matches!(e.mode, FileMode::REGULAR | FileMode::EXECUTABLE);
     if !(regular(base) && regular(ours) && regular(theirs)) {
         return Ok(None);
     }
@@ -994,7 +1086,7 @@ fn apply_df_file_directory_conflicts_trees(
         let Some(entry) = ours.get(path) else {
             continue;
         };
-        if entry.mode == 0o040000 {
+        if entry.mode == FileMode::TREE {
             continue;
         }
         if !merge_trees_walk::side_tree_has_descendant_at(
@@ -1028,7 +1120,7 @@ fn apply_df_file_directory_conflicts_trees(
         let Some(entry) = theirs.get(path) else {
             continue;
         };
-        if entry.mode == 0o040000 {
+        if entry.mode == FileMode::TREE {
             continue;
         }
         if !merge_trees_walk::side_tree_has_descendant_at(
@@ -1117,14 +1209,14 @@ fn park_df_file_side(
     side_entry: Option<IndexEntry>,
 ) -> Option<DfParkedFile> {
     let mut side_entry = side_entry?;
-    if side_entry.mode == 0o040000 {
+    if side_entry.mode == FileMode::TREE {
         return None;
     }
     let occupied = occupied_paths(base, ours, theirs);
     let escaped = uniquify_df_escape_path(path, label, &occupied);
     side_entry.path = escaped.clone();
     side_entry.flags = path_len_flags(&escaped);
-    let base_at_path = base.get(path).filter(|e| e.mode != 0o040000).cloned();
+    let base_at_path = base.get(path).filter(|e| e.mode != FileMode::TREE).cloned();
     Some(DfParkedFile {
         orig: path.to_vec(),
         escaped,
@@ -1154,7 +1246,7 @@ fn directory_unchanged_from_base(
     else {
         return Ok(false);
     };
-    Ok(base.mode == 0o040000 && side.mode == 0o040000 && base.oid == side.oid)
+    Ok(base.mode == FileMode::TREE && side.mode == FileMode::TREE && base.oid == side.oid)
 }
 
 /// Git skips D/F relocation when one side only expanded a base file into `path/…`.
@@ -1170,7 +1262,7 @@ fn skip_df_expansion_ours_file(
     let Some(ours_e) = ours.get(path) else {
         return false;
     };
-    if base_e.mode == 0o040000 {
+    if base_e.mode == FileMode::TREE {
         return false;
     }
     if !same_blob(base_e, ours_e) {
@@ -1194,7 +1286,7 @@ fn skip_df_expansion_theirs_file(
     let Some(theirs_e) = theirs.get(path) else {
         return false;
     };
-    if base_e.mode == 0o040000 {
+    if base_e.mode == FileMode::TREE {
         return false;
     }
     if !same_blob(base_e, theirs_e) {
@@ -1210,7 +1302,8 @@ fn parent_has_file(side: &BTreeMap<Vec<u8>, IndexEntry>, path: &[u8]) -> bool {
     let Some(pos) = path.iter().rposition(|b| *b == b'/') else {
         return false;
     };
-    side.get(&path[..pos]).is_some_and(|e| e.mode != 0o040000)
+    side.get(&path[..pos])
+        .is_some_and(|e| e.mode != FileMode::TREE)
 }
 
 type RenamePathPair = (Vec<u8>, Vec<u8>, u32);
@@ -1294,7 +1387,7 @@ pub(crate) fn merge_one_path(
         (Some(be), Some(oe), Some(te))
             if be.mode == oe.mode
                 && oe.mode == te.mode
-                && matches!(be.mode, 0o120000 | 0o160000) =>
+                && matches!(be.mode, FileMode::SYMLINK | FileMode::GITLINK) =>
         {
             if ctx.virtual_base() {
                 push_stage0(index, out_path, be);
@@ -1412,7 +1505,7 @@ fn push_merged_blob(
     index: &mut Index,
     path: &[u8],
     template: &IndexEntry,
-    mode: u32,
+    mode: FileMode,
     content: &[u8],
 ) -> crate::error::Result<()> {
     let mut e = template.clone();
@@ -1503,8 +1596,8 @@ fn add_add_executable_mode_conflict(
     theirs: &IndexEntry,
     favor: MergeFavor,
 ) -> bool {
-    matches!(ours.mode, 0o100644 | 0o100755)
-        && matches!(theirs.mode, 0o100644 | 0o100755)
+    matches!(ours.mode, FileMode::REGULAR | FileMode::EXECUTABLE)
+        && matches!(theirs.mode, FileMode::REGULAR | FileMode::EXECUTABLE)
         && ours.mode != theirs.mode
         && favor == MergeFavor::None
 }
@@ -1574,9 +1667,9 @@ fn content_merge_or_conflict(
     diff_algorithm: Option<&str>,
     presentation: TreeMergeConflictPresentation<'_>,
 ) -> crate::error::Result<()> {
-    if matches!(base.mode, 0o120000 | 0o160000)
-        || matches!(ours.mode, 0o120000 | 0o160000)
-        || matches!(theirs.mode, 0o120000 | 0o160000)
+    if matches!(base.mode, FileMode::SYMLINK | FileMode::GITLINK)
+        || matches!(ours.mode, FileMode::SYMLINK | FileMode::GITLINK)
+        || matches!(theirs.mode, FileMode::SYMLINK | FileMode::GITLINK)
     {
         if ctx.virtual_base() {
             push_stage0(index, path, base);
@@ -1733,7 +1826,9 @@ fn add_add_content_conflict(
 ) -> crate::error::Result<()> {
     // Gitlink add/add: no textual merge is possible; leave unmerged stages. A virtual base keeps
     // the (absent) base version, so the path is left out.
-    if matches!(ours.mode, 0o120000 | 0o160000) || matches!(theirs.mode, 0o120000 | 0o160000) {
+    if matches!(ours.mode, FileMode::SYMLINK | FileMode::GITLINK)
+        || matches!(theirs.mode, FileMode::SYMLINK | FileMode::GITLINK)
+    {
         if ctx.virtual_base() {
             return Ok(());
         }
@@ -1858,8 +1953,8 @@ fn add_add_content_conflict(
     // the result is a conflict even if the *content* merges cleanly — Git records unmerged stages
     // 2/3 with the diverging modes (t6411: double mode change with identical content). Type clashes
     // (file/symlink/submodule) are handled by the gitlink branch above / elsewhere.
-    let both_regular_files =
-        matches!(ours.mode, 0o100644 | 0o100755) && matches!(theirs.mode, 0o100644 | 0o100755);
+    let both_regular_files = matches!(ours.mode, FileMode::REGULAR | FileMode::EXECUTABLE)
+        && matches!(theirs.mode, FileMode::REGULAR | FileMode::EXECUTABLE);
     let mode_conflict = both_regular_files && ours.mode != theirs.mode && favor == MergeFavor::None;
 
     if result.conflicts > 0 || mode_conflict {
@@ -1913,7 +2008,7 @@ pub fn refresh_tree_merge_index_stat_cache(
         if entry.stage() != 0 {
             continue;
         }
-        if entry.mode != MODE_REGULAR && entry.mode != crate::index::MODE_EXECUTABLE {
+        if entry.mode != FileMode::REGULAR && entry.mode != crate::objects::FileMode::EXECUTABLE {
             continue;
         }
         if let Some(existing) = index.get(&entry.path, 0) {
@@ -1994,7 +2089,8 @@ fn pending_tree_merge_index_rows(index: &Index, merged: &TreeMergeOutput) -> Tre
             (Some([row]), Some(existing)) => {
                 const FLAG_ASSUME_UNCHANGED: u16 = 0x8000;
                 row.stage() == 0
-                    && (row.mode == MODE_REGULAR || row.mode == crate::index::MODE_EXECUTABLE)
+                    && (row.mode == FileMode::REGULAR
+                        || row.mode == crate::objects::FileMode::EXECUTABLE)
                     && existing.oid == row.oid
                     && existing.mode == row.mode
                     && (existing.flags & !FLAG_ASSUME_UNCHANGED)
@@ -2070,7 +2166,7 @@ pub fn materialized_merge_result_tree(
                 .get(path, 2)
                 .or_else(|| merged.index.get(path, 3))
                 .map(|e| e.mode)
-                .unwrap_or(crate::index::MODE_REGULAR);
+                .unwrap_or(crate::objects::FileMode::REGULAR);
             let mut entry = IndexEntry {
                 ctime_sec: 0,
                 ctime_nsec: 0,
@@ -2149,7 +2245,8 @@ mod tests {
     use super::*;
     use crate::diff::zero_oid;
     use crate::environment::RepositoryOptions;
-    use crate::index::{IndexEntry, MODE_REGULAR};
+    use crate::index::IndexEntry;
+    use crate::objects::FileMode;
     use crate::objects::{parse_commit, ObjectId};
     use crate::repo::Repository;
 
@@ -2438,7 +2535,7 @@ mod tests {
                     assert!(!out.index.has_unmerged_entries(), "no conflict ({case})");
                     assert!(out.conflict_content.is_empty(), "no markers ({case})");
                     assert!(
-                        out.index.entries().iter().all(|e| e.mode != 0o040000),
+                        out.index.entries().iter().all(|e| e.mode != FileMode::TREE),
                         "no directory rows in the index ({case})"
                     );
                     assert_eq!(out.result_tree, expected, "same tree as git ({case})");
@@ -2937,7 +3034,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 0,
             ino: 0,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 0,
@@ -2969,7 +3066,7 @@ mod tests {
             mtime_nsec: 0,
             dev: 1,
             ino: 1,
-            mode: MODE_REGULAR,
+            mode: FileMode::REGULAR,
             uid: 0,
             gid: 0,
             size: 4,

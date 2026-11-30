@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{GitDirPathOperation, LockHeldError, PathIoError, PathIoOperation};
-use crate::objects::HashAlgo;
+use crate::objects::{FileMode, HashAlgo};
 use thiserror::Error;
 
 /// Why index bytes or an extension payload could not be parsed.
@@ -172,6 +172,7 @@ pub enum IndexCorruptReason {
 
 /// Index file or extension corruption at an optional byte offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IndexCorrupt {
     /// Repository-relative path when the failure came from a file on disk.
     pub path: Option<PathBuf>,
@@ -192,7 +193,7 @@ pub enum IndexChmodReason {
     /// Target mode is not `100644` or `100755`.
     InvalidTargetMode {
         /// Mode the caller requested.
-        mode: u32,
+        mode: FileMode,
     },
 }
 

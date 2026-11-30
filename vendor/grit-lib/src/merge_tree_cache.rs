@@ -4,10 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::merge_trees_walk::PathPrefixIndex;
-use crate::objects::{ObjectId, TreeEntry};
+use crate::objects::{FileMode, ObjectId, TreeEntry};
 use crate::odb::Odb;
-
-const MODE_DIR: u32 = 0o040000;
 
 /// Which root tree a side-specific helper refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,7 +107,7 @@ pub(crate) fn lookup_index_entry_at_path_cached(
         if is_last {
             return Ok(Some(tree_entry_to_index(path, te)));
         }
-        if te.mode != MODE_DIR {
+        if te.mode != FileMode::TREE {
             return Ok(None);
         }
         current = te.oid;
@@ -143,7 +141,7 @@ pub(crate) fn tree_has_entries_with_path_prefix_cached(
             if name.len() > rest.len() && name.starts_with(rest) && name[rest.len()] == b'/' {
                 return Ok(true);
             }
-            if te.mode != MODE_DIR {
+            if te.mode != FileMode::TREE {
                 continue;
             }
             if name == rest {
@@ -186,7 +184,7 @@ pub(crate) fn side_tree_has_descendant_at_cached(
         return Ok(true);
     }
     if let Some(entry) = lookup_index_entry_at_path_cached(cache, odb, tree_oid, prefix)? {
-        if entry.mode == MODE_DIR {
+        if entry.mode == FileMode::TREE {
             let children = cache.tree_entries(odb, &entry.oid)?;
             if !children.is_empty() {
                 return Ok(true);
@@ -212,7 +210,7 @@ mod tests {
             .write(
                 ObjectKind::Tree,
                 &serialize_tree(&[TreeEntry {
-                    mode: 0o100644,
+                    mode: FileMode::REGULAR,
                     name: b"file".to_vec(),
                     oid: blob,
                 }]),

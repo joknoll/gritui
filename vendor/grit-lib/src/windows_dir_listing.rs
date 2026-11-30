@@ -3,6 +3,7 @@
 //! Non-Windows builds expose a stub [`WorktreeListingCache`] so status can thread `Option`
 //! through shared call sites.
 
+#[cfg(not(windows))]
 use std::sync::Arc;
 
 #[cfg(not(windows))]
@@ -24,7 +25,6 @@ pub(crate) fn listing_cache_ref(
 
 #[cfg(windows)]
 mod imp {
-    use std::ffi::OsStr;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
@@ -33,11 +33,13 @@ mod imp {
     use hashbrown::HashMap;
 
     use crate::error::{Error, Result};
-    use crate::index::{IndexStatFields, MODE_REGULAR, MODE_SYMLINK, MODE_TREE};
+    use crate::index::IndexStatFields;
+    use crate::objects::FileMode;
     use crate::worktree_scan::BlobDiskStat;
 
     fn path_to_wide(path: &Path) -> Vec<u16> {
-        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let api_path = crate::git_path::win32_file_api_path(path);
+        let mut wide: Vec<u16> = api_path.as_os_str().encode_wide().collect();
         if wide.last() != Some(&0) {
             wide.push(0);
         }
@@ -89,11 +91,11 @@ mod imp {
                 size, ctime_sec, ctime_nsec, mtime_sec, mtime_nsec,
             );
             let git_mode = if is_dir && !is_reparse {
-                MODE_TREE
+                FileMode::TREE
             } else if is_reparse {
-                MODE_SYMLINK
+                FileMode::SYMLINK
             } else {
-                MODE_REGULAR
+                FileMode::REGULAR
             };
             let stat = BlobDiskStat {
                 fields,
