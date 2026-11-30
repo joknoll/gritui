@@ -4,6 +4,7 @@ use crate::app::tests::TestApp;
 use crate::app::*;
 use crate::app::{DiffKey, DiffLinePosition, Event, note_editor_projection};
 use crate::files::{Content, Mode};
+use crate::repository::Hunk;
 
 fn editor(text: &str) -> NoteEditor {
     NoteEditor::new(None, Target::File { path: "a".into() }, None, text.into())
@@ -19,15 +20,15 @@ fn app() -> (tempfile::TempDir, TestApp) {
         staged: false,
     });
     app.diff = Some(FileDiff {
-        hunks: vec![asyncgit::sync::diff::Hunk {
+        hunks: vec![Hunk {
             header_hash: 42,
             lines: vec![
-                asyncgit::DiffLine {
+                DiffLine {
                     line_type: DiffLineType::Header,
                     content: "@@ -1 +1 @@".into(),
                     ..Default::default()
                 },
-                asyncgit::DiffLine {
+                DiffLine {
                     line_type: DiffLineType::Delete,
                     content: "old".into(),
                     position: DiffLinePosition {
@@ -35,7 +36,7 @@ fn app() -> (tempfile::TempDir, TestApp) {
                         new_lineno: None,
                     },
                 },
-                asyncgit::DiffLine {
+                DiffLine {
                     line_type: DiffLineType::Add,
                     content: "new".into(),
                     position: DiffLinePosition {
@@ -262,10 +263,10 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
 fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     let (_dir, mut app) = app();
     app.diff = Some(FileDiff {
-        hunks: vec![asyncgit::sync::diff::Hunk {
+        hunks: vec![Hunk {
             header_hash: 42,
             lines: (1..=100)
-                .map(|number| asyncgit::DiffLine {
+                .map(|number| DiffLine {
                     line_type: DiffLineType::Add,
                     content: format!("row {number}").into(),
                     position: DiffLinePosition {

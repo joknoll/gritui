@@ -1,6 +1,6 @@
 use crate::app::{
-    Anchor, App, DiffLineType, FileDiff, Focus, HistoryFocus, HunkDirection, KeyCode, KeyEvent,
-    KeyModifiers, Side, Target, View, source_line,
+    Anchor, App, DiffLine, DiffLineType, FileDiff, Focus, HistoryFocus, HunkDirection, KeyCode,
+    KeyEvent, KeyModifiers, Side, Target, View, source_line,
 };
 use crate::files::{Content, Mode};
 
@@ -235,7 +235,7 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn selected_review_line(&self) -> Option<(&asyncgit::DiffLine, usize)> {
+    pub(in crate::app) fn selected_review_line(&self) -> Option<(&DiffLine, usize)> {
         self.review_diff()?
             .hunks
             .iter()
@@ -468,6 +468,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::{Completion, DiffKey, DiffLinePosition, Event, Path, tests::TestApp};
+    use crate::repository::Hunk;
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -481,25 +482,21 @@ mod tests {
 
     fn diff(text: &[&str]) -> FileDiff {
         FileDiff {
-            hunks: vec![asyncgit::sync::diff::Hunk {
+            hunks: vec![Hunk {
                 header_hash: 42,
-                lines: std::iter::once(asyncgit::DiffLine {
+                lines: std::iter::once(DiffLine {
                     line_type: DiffLineType::Header,
                     content: "@@ -0,0 +1,5 @@".into(),
                     ..Default::default()
                 })
-                .chain(
-                    text.iter()
-                        .enumerate()
-                        .map(|(index, text)| asyncgit::DiffLine {
-                            line_type: DiffLineType::Add,
-                            content: (*text).into(),
-                            position: DiffLinePosition {
-                                old_lineno: None,
-                                new_lineno: Some(source_line(index)),
-                            },
-                        }),
-                )
+                .chain(text.iter().enumerate().map(|(index, text)| DiffLine {
+                    line_type: DiffLineType::Add,
+                    content: (*text).into(),
+                    position: DiffLinePosition {
+                        old_lineno: None,
+                        new_lineno: Some(source_line(index)),
+                    },
+                }))
                 .collect(),
             }],
             lines: text.len() + 1,
@@ -630,9 +627,9 @@ mod tests {
             paragraph(&diff_preview_lines(&fixture), 1, true),
             Some((1, 1))
         );
-        fixture.hunks.push(asyncgit::sync::diff::Hunk {
+        fixture.hunks.push(Hunk {
             header_hash: 43,
-            lines: vec![asyncgit::DiffLine {
+            lines: vec![DiffLine {
                 line_type: DiffLineType::Add,
                 content: "another hunk".into(),
                 position: DiffLinePosition {

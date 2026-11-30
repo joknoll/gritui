@@ -4,7 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use asyncgit::{FileDiff, sync::diff::DiffLineType};
 use grit_lib::{
     diff::{
         DiffEntry, DiffStatus, FileChange, UncommittedDiff,
@@ -25,7 +24,7 @@ use super::{
     commit_diff::{append_file, diff_options},
     discover,
 };
-use crate::repository::StatusDiff;
+use crate::repository::{DiffLineType, FileDiff, StatusDiff};
 
 pub(super) struct WorktreePatch {
     pub(super) change: FileChange,

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use asyncgit::FileDiff;
 use grit_lib::{
     diff::structured::{StructuredHunk, StructuredLineKind},
     index::{Index, IndexLock},
@@ -15,7 +14,7 @@ use super::{
     PartialSelection, RepositoryError, RepositoryResult,
     worktree_diff::{self, WorktreePatch, selected_hunk},
 };
-use crate::repository::status_diff_snapshot;
+use crate::repository::{FileDiff, status_diff_snapshot};
 
 #[derive(Clone, Debug)]
 pub(crate) struct DiscardApproval {

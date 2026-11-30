@@ -1,4 +1,3 @@
-use asyncgit::FileDiff;
 use grit_lib::{
     diff::structured::{StructuredHunk, StructuredLineKind},
     index::{Index, IndexEntry},
@@ -11,7 +10,7 @@ use super::{
     PartialSelection, RepositoryError, RepositoryResult,
     worktree_diff::{self, WorktreePatch, selected_hunk},
 };
-use crate::repository::{StageSnapshot, status_diff_snapshot};
+use crate::repository::{FileDiff, StageSnapshot, status_diff_snapshot};
 
 impl WorktreePatch {
     pub(super) fn snapshot(

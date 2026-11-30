@@ -358,6 +358,7 @@ mod tests {
         DiffKey, DiffLineType, FileDiff, KeyCode, KeyEvent, KeyModifiers, Path, View, review,
     };
     use crate::files::{Completion as FilesCompletion, Request, Source};
+    use crate::repository::{DiffLine, Hunk};
 
     #[test]
     fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
@@ -401,15 +402,15 @@ mod tests {
         git2::Repository::init(dir.path()).unwrap();
         let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
         let diff = FileDiff {
-            hunks: vec![asyncgit::sync::diff::Hunk {
+            hunks: vec![Hunk {
                 header_hash: 42,
                 lines: vec![
-                    asyncgit::DiffLine {
+                    DiffLine {
                         line_type: DiffLineType::Header,
                         content: "@@ -1 +1 @@".into(),
                         ..Default::default()
                     },
-                    asyncgit::DiffLine {
+                    DiffLine {
                         line_type: DiffLineType::Add,
                         content: "new".into(),
                         ..Default::default()

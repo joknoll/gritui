@@ -1,4 +1,5 @@
-use asyncgit::sync::RepoPath;
+use std::path::Path;
+
 use grit_lib::{
     command_runner::hooks::PostOperationHooks,
     config::{
@@ -28,12 +29,12 @@ pub(in crate::repository) struct PendingReword {
 
 impl PendingReword {
     pub(in crate::repository) fn prepare(
-        root: &RepoPath,
+        root: &Path,
         id: String,
         message: String,
     ) -> RepositoryResult<(Self, String)> {
-        let repo = discover(root.gitpath())
-            .context(RepositoryError::Operation("opening reword repository"))?;
+        let repo =
+            discover(root).context(RepositoryError::Operation("opening reword repository"))?;
         let commit = id
             .parse::<ObjectId>()
             .context(RepositoryError::Operation("reading commit id"))

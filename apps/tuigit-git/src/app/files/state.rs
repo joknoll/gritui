@@ -1,4 +1,7 @@
-use crate::files::{Content, Mode, Request};
+use crate::{
+    files::{Content, Mode, Request},
+    repository::FileDiff,
+};
 use tuigit_highlight::StyledSpan;
 
 pub(in crate::app) struct State {
@@ -13,7 +16,7 @@ pub(in crate::app) struct State {
     pub(in crate::app) visual: Option<usize>,
     pub(in crate::app) pending_g: bool,
     pub(in crate::app) history_selected: usize,
-    pub(in crate::app) history_diff: Option<asyncgit::FileDiff>,
+    pub(in crate::app) history_diff: Option<FileDiff>,
     pub(in crate::app) history_syntax: Vec<Vec<StyledSpan>>,
     pub(in crate::app) history_diff_revision: u64,
     pub(in crate::app) history_error: Option<String>,

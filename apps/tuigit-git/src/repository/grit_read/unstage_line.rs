@@ -1,9 +1,5 @@
 use std::ops::Range;
 
-use asyncgit::{
-    FileDiff,
-    sync::diff::{DiffLinePosition, DiffLineType},
-};
 use grit_lib::{
     diff::{
         TreeDiffStructured,
@@ -16,7 +12,7 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{RepositoryError, RepositoryResult, commit_diff};
-use crate::repository::status_diff_snapshot;
+use crate::repository::{DiffLinePosition, DiffLineType, FileDiff, status_diff_snapshot};
 
 /// The caller holds the index lock and has checked the exact entry and HEAD against Status.
 /// Reverse one row of the staged diff, not a re-diff with different context or a fuzzy patch.

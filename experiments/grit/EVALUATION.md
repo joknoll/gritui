@@ -249,6 +249,8 @@ Partial discard now reverses only the approved hunk or line in the selected trac
 
 These slices passed locked default and all-feature build/test, format, strict all-target Clippy and 36 normalized screens. Disposable PTYs and exact disk checks covered raw path collisions, files and linked reftable refs, split index, dirty worktrees, cancellation, and stale or locked selection. Direct soft reset probes exercised a competing HEAD move, sequencer creation during a ref lock wait, and a late reflog permission error. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/{checkout-index-hook,soft-reset,unstage-line}/`.
 
+The UI now owns its diff and Status value types. The worker takes a standard repository path and constructs a legacy path only at call sites that still need it. The legacy boundary moves diff fields without rerendering text or recomputing hunk IDs; field order and discriminants preserve snapshot hashes. This is a dependency-removal prerequisite, not a change to engine selection or on-disk state. The locked builds and tests, formatting, strict Clippy, 36 unchanged screens, 21 exact-write PTYs, CLI alias/state checks, and a real-diff hash comparison passed. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/value-models.PKvOKqGP/`.
+
 ## Implementation
 
 | Area | Legacy path | Grit opportunity and limits |

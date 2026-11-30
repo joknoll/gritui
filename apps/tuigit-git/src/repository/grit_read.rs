@@ -13,7 +13,6 @@ pub(super) mod worktree_diff;
 
 use std::{borrow::Cow, path::Path};
 
-use asyncgit::{StatusItem, StatusItemType, sync::diff::DiffLinePosition};
 use grit_lib::{
     config::{ConfigSet, environment::RepositoryOptions},
     diff::{DiffEntry, DiffStatus},
@@ -23,7 +22,10 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{Completion, Mutation, RepositoryError, RepositoryResult};
+use super::{
+    Completion, DiffLinePosition, Mutation, RepositoryError, RepositoryResult, StatusItem,
+    StatusItemType,
+};
 use file_edit::{FileEditTargets, FileIndexAction};
 
 pub(super) struct StatusTargets {

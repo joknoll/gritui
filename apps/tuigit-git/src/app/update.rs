@@ -1,7 +1,7 @@
 use super::{
     App, Command, CommitEditor, CommitKind, Completion, ConfirmAction, Confirmation, DiffKey,
-    DiffLineType, FALLBACK_REFRESH_INTERVAL, Focus, HunkDirection, Instant, KeyCode, KeyEvent,
-    KeyModifiers, OperationKind, PageLoad, Path, PathBuf, RefreshScope, RenderMetrics,
+    DiffLine, DiffLineType, FALLBACK_REFRESH_INTERVAL, Focus, HunkDirection, Instant, KeyCode,
+    KeyEvent, KeyModifiers, OperationKind, PageLoad, Path, PathBuf, RefreshScope, RenderMetrics,
     RepositoryEvent, Side, SyntaxTarget, UnicodeWidthStr, View, prepare_emphasis, review,
 };
 
@@ -1148,11 +1148,11 @@ impl App {
         true
     }
 
-    pub(super) fn selected_line_with_hunk(&self) -> Option<(&asyncgit::DiffLine, usize)> {
+    pub(super) fn selected_line_with_hunk(&self) -> Option<(&DiffLine, usize)> {
         self.line_at(self.diff_selected)
     }
 
-    pub(super) fn line_at(&self, index: usize) -> Option<(&asyncgit::DiffLine, usize)> {
+    pub(super) fn line_at(&self, index: usize) -> Option<(&DiffLine, usize)> {
         let mut current = 0;
         for (hunk, h) in self.diff.as_ref()?.hunks.iter().enumerate() {
             for line in &h.lines {

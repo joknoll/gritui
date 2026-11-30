@@ -6,6 +6,13 @@ pub use grit_read::revert::{
 };
 #[cfg(not(feature = "grit-read"))]
 mod legacy_reword;
+mod legacy_values;
+mod model;
+
+use legacy_values::repo_path as legacy_repo_path;
+pub(crate) use model::{
+    DiffLine, DiffLinePosition, DiffLineType, FileDiff, Hunk, StatusItem, StatusItemType,
+};
 
 #[cfg(feature = "grit-read")]
 use grit_read::{
@@ -17,12 +24,9 @@ use legacy_reword::PendingReword;
 
 #[cfg(any(not(feature = "grit-read"), test))]
 use asyncgit::sync::StatusType;
+use asyncgit::sync::{self, HookResult, RepoPath};
 #[cfg(not(feature = "grit-read"))]
 use asyncgit::sync::{CommitId, PrepareCommitMsgSource};
-use asyncgit::{
-    FileDiff, StatusItem, StatusItemType,
-    sync::{self, HookResult, RepoPath, diff::DiffLinePosition},
-};
 #[cfg(feature = "grit-read")]
 use grit_lib::objects::ObjectId as AmendCommitId;
 
@@ -530,7 +534,7 @@ impl RepositoryWorker {
         });
         let thread = thread::spawn(move || {
             run_worker(
-                &RepoPath::Path(root),
+                &root,
                 &commands_rx,
                 &completions_tx,
                 &worker_highlight_jobs,
@@ -581,7 +585,7 @@ fn join_while_draining(thread: thread::JoinHandle<()>, completions: &Receiver<Co
 }
 
 fn run_worker(
-    repo: &RepoPath,
+    repo: &Path,
     commands: &Receiver<Command>,
     completions: &Sender<Completion>,
     highlight_jobs: &Sender<HighlightJob>,
@@ -590,7 +594,7 @@ fn run_worker(
 ) {
     // The legacy libgit2 cursor borrows its repository; Grit owns the traversal.
     #[cfg(not(feature = "grit-read"))]
-    let history_repository = git2::Repository::discover(repo.gitpath());
+    let history_repository = git2::Repository::discover(repo);
     let mut history = None;
     let mut history_session = 0_u64;
     let mut reword_preview = 0_u64;
@@ -620,7 +624,7 @@ fn run_worker(
                 let page = (|| {
                     if cursor.is_none() {
                         #[cfg(feature = "grit-read")]
-                        let repository = repo.gitpath();
+                        let repository = repo;
                         #[cfg(not(feature = "grit-read"))]
                         let repository = history_repository
                             .as_ref()
@@ -646,25 +650,27 @@ fn run_worker(
                     page,
                 }
             }
-            Command::HistorySearch { generation, query } => {
-                search_history(repo.gitpath(), generation, query)
-            }
+            Command::HistorySearch { generation, query } => search_history(repo, generation, query),
             Command::Branches { generation } => load_branches(repo, generation),
             #[cfg(feature = "grit-read")]
             Command::Revert(command) => {
-                Completion::Revert(revert.handle(repo.gitpath(), command, &mut |bytes| {
+                Completion::Revert(revert.handle(repo, command, &mut |bytes| {
                     let _ = completions.send(Completion::OperationOutput(bytes));
                 }))
             }
             #[cfg(not(feature = "grit-read"))]
             Command::PrepareRevert { id } => Completion::RevertPrepared {
-                result: prepare_revert(repo, &id)
+                result: prepare_revert(&legacy_repo_path(repo), &id)
                     .context(RepositoryError::Operation("preparing revert"))
                     .attach_with(|| id.clone()),
             },
             Command::PrepareReword { id, message } => {
                 pending_reword = None;
-                let result = PendingReword::prepare(repo, id, message).map(|(pending, prompt)| {
+                #[cfg(feature = "grit-read")]
+                let prepared = PendingReword::prepare(repo, id, message);
+                #[cfg(not(feature = "grit-read"))]
+                let prepared = PendingReword::prepare(&legacy_repo_path(repo), id, message);
+                let result = prepared.map(|(pending, prompt)| {
                     reword_preview = reword_preview.wrapping_add(1);
                     pending_reword = Some((reword_preview, pending));
                     RewordPreview {
@@ -711,17 +717,18 @@ fn run_worker(
                 path,
             } => {
                 #[cfg(feature = "grit-read")]
-                let result = grit_read::commit_diff::load(repo.gitpath(), &id, &path);
+                let result = grit_read::commit_diff::load(repo, &id, &path);
                 #[cfg(not(feature = "grit-read"))]
                 let result = git2::Oid::from_str(&id)
                     .context(RepositoryError::Operation("reading commit id"))
                     .and_then(|oid| {
                         sync::get_diff_commit(
-                            repo,
-                            asyncgit::sync::CommitId::new(oid),
+                            &legacy_repo_path(repo),
+                            CommitId::new(oid),
                             path.clone(),
                             None,
                         )
+                        .map(FileDiff::from)
                         .context(RepositoryError::Operation("loading commit diff"))
                     });
                 let result = result.attach_with(|| format!("{id}:{path}"));
@@ -816,7 +823,7 @@ fn run_worker(
                 #[cfg(feature = "grit-read")]
                 let result = if let CommitKind::PreparedRevert { operation, editor } = kind {
                     revert
-                        .submit(repo.gitpath(), operation, editor, &message, &mut |bytes| {
+                        .submit(repo, operation, editor, &message, &mut |bytes| {
                             let _ = completions.send(Completion::OperationOutput(bytes));
                         })
                         .map(|warning| {
@@ -902,7 +909,7 @@ fn run_worker(
                 ))),
             },
             Command::Operate(kind) => {
-                operate(repo, kind, completions);
+                operate(&legacy_repo_path(repo), kind, completions);
                 continue;
             }
             Command::Stop => break,
@@ -949,7 +956,7 @@ fn run_highlighter(
 }
 
 fn refresh(
-    repo: &RepoPath,
+    repo: &Path,
     generation: u64,
     #[cfg(feature = "grit-read")] status_targets: &mut Option<grit_read::StatusTargets>,
     #[cfg(feature = "grit-read")] revert: &mut grit_read::revert::RevertWorker,
@@ -957,15 +964,15 @@ fn refresh(
     #[cfg(feature = "grit-read")]
     let result = {
         *status_targets = None;
-        grit_read::status(repo.gitpath(), generation, revert).map(|(completion, targets)| {
+        grit_read::status(repo, generation, revert).map(|(completion, targets)| {
             *status_targets = Some(targets);
             completion
         })
     };
     #[cfg(not(feature = "grit-read"))]
-    let result = legacy_status(repo, generation);
+    let result = legacy_status(&legacy_repo_path(repo), generation);
     result
-        .attach_with(|| repo.gitpath().display().to_string())
+        .attach_with(|| repo.display().to_string())
         .unwrap_or_else(|error| Completion::RefreshFailed { generation, error })
 }
 
@@ -978,8 +985,8 @@ fn legacy_status(repo: &RepoPath, generation: u64) -> RepositoryResult<Completio
     let renames = renamed_paths(repo).context(RepositoryError::Operation("reading renames"))?;
     Ok(Completion::Status {
         generation,
-        unstaged,
-        staged,
+        unstaged: unstaged.into_iter().map(StatusItem::from).collect(),
+        staged: staged.into_iter().map(StatusItem::from).collect(),
         renames,
         skipped_clean_filters: 0,
     })
@@ -1246,12 +1253,12 @@ fn search_history(path: &Path, generation: u64, query: String) -> Completion {
     }
 }
 
-fn load_branches(repo: &RepoPath, generation: u64) -> Completion {
+fn load_branches(repo: &Path, generation: u64) -> Completion {
     #[cfg(feature = "grit-read")]
-    let entries =
-        grit_read::branches(repo.gitpath()).attach_with(|| repo.gitpath().display().to_string());
+    let entries = grit_read::branches(repo).attach_with(|| repo.display().to_string());
     #[cfg(not(feature = "grit-read"))]
     let entries = (|| {
+        let repo = &legacy_repo_path(repo);
         let mut entries = Vec::new();
         for local in [true, false] {
             for branch in sync::get_branches_info(repo, local)? {
@@ -1325,21 +1332,26 @@ struct StatusDiff {
     discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
 }
 
-fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<StatusDiff> {
+fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDiff> {
     #[cfg(feature = "grit-read")]
     let result = if key.staged {
-        grit_read::commit_diff::staged(repo.gitpath(), &key.path).map(|diff| StatusDiff {
+        grit_read::commit_diff::staged(repo, &key.path).map(|diff| StatusDiff {
             diff,
             stage_snapshot: None,
             discard_snapshot: None,
         })
     } else {
-        grit_read::worktree_diff::load(repo.gitpath(), &key.path)
+        grit_read::worktree_diff::load(repo, &key.path)
     };
     #[cfg(not(feature = "grit-read"))]
-    let result = sync::get_diff(repo, key.path.as_bytes(), key.staged, None)
-        .map(|diff| StatusDiff { diff })
-        .context(RepositoryError::Operation("diff failed"));
+    let result = sync::get_diff(
+        &legacy_repo_path(repo),
+        key.path.as_bytes(),
+        key.staged,
+        None,
+    )
+    .map(|diff| StatusDiff { diff: diff.into() })
+    .context(RepositoryError::Operation("diff failed"));
     result.attach_with(|| key.path.clone())
 }
 
@@ -1379,7 +1391,7 @@ fn highlight_diff(
 }
 
 fn mutate(
-    repo: &RepoPath,
+    repo: &Path,
     mutation: Mutation,
     #[cfg(feature = "grit-read")] status_targets: Option<(u64, &grit_read::StatusTargets)>,
 ) -> RepositoryResult<()> {
@@ -1389,9 +1401,7 @@ fn mutate(
             Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
                 .attach(path.to_owned())
         })?;
-        return targets
-            .index
-            .apply(repo.gitpath(), generation, path, action);
+        return targets.index.apply(repo, generation, path, action);
     }
     let at = |result: asyncgit::Result<()>, operation, target| {
         result
@@ -1401,20 +1411,22 @@ fn mutate(
     match mutation {
         Mutation::StageFile { path, status } => {
             let result = if status == StatusItemType::Deleted {
-                sync::stage_addremoved(repo, Path::new(&path))
+                sync::stage_addremoved(&legacy_repo_path(repo), Path::new(&path))
             } else {
-                sync::stage_add_file(repo, Path::new(&path))
+                sync::stage_add_file(&legacy_repo_path(repo), Path::new(&path))
             };
             at(result, "staging file", path)
         }
-        Mutation::UnstageFile { path } => {
-            at(sync::reset_stage(repo, &path), "unstaging path", path)
-        }
+        Mutation::UnstageFile { path } => at(
+            sync::reset_stage(&legacy_repo_path(repo), &path),
+            "unstaging path",
+            path,
+        ),
         #[cfg(not(feature = "grit-read"))]
         Mutation::UnstageBulk(scope) => {
             let pathspec = scope.legacy_pathspec();
             at(
-                sync::reset_stage(repo, pathspec),
+                sync::reset_stage(&legacy_repo_path(repo), pathspec),
                 "unstaging path",
                 pathspec.to_owned(),
             )
@@ -1425,15 +1437,13 @@ fn mutate(
                 Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
                     .attach(scope.label().to_owned())
             })?;
-            targets
-                .index
-                .unstage_bulk(repo.gitpath(), generation, &scope)
+            targets.index.unstage_bulk(repo, generation, &scope)
         }
         #[cfg(not(feature = "grit-read"))]
         Mutation::StageBulk(scope) => {
             let pathspec = scope.legacy_pathspec();
             at(
-                sync::stage_add_all(repo, pathspec, None),
+                sync::stage_add_all(&legacy_repo_path(repo), pathspec, None),
                 "staging paths",
                 pathspec.to_owned(),
             )
@@ -1444,29 +1454,29 @@ fn mutate(
                 Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
                     .attach(scope.label().to_owned())
             })?;
-            targets.stage.apply(repo.gitpath(), generation, &scope)
+            targets.stage.apply(repo, generation, &scope)
         }
         #[cfg(not(feature = "grit-read"))]
         Mutation::StageHunk { key, hash, .. } => at(
-            sync::stage_hunk(repo, &key.path, hash, None),
+            sync::stage_hunk(&legacy_repo_path(repo), &key.path, hash, None),
             "staging hunk",
             key.path,
         ),
         #[cfg(not(feature = "grit-read"))]
         Mutation::UnstageHunk { key, hash, .. } => at(
-            sync::unstage_hunk(repo, &key.path, hash, None).map(|_| ()),
+            sync::unstage_hunk(&legacy_repo_path(repo), &key.path, hash, None).map(|_| ()),
             "unstaging hunk",
             key.path,
         ),
         #[cfg(not(feature = "grit-read"))]
         Mutation::StageLine { key, line, .. } => at(
-            sync::stage_lines(repo, &key.path, false, &[line]),
+            sync::stage_lines(&legacy_repo_path(repo), &key.path, false, &[line.into()]),
             "staging line",
             key.path,
         ),
         #[cfg(not(feature = "grit-read"))]
         Mutation::UnstageLine { key, line, .. } => at(
-            sync::stage_lines(repo, &key.path, true, &[line]),
+            sync::stage_lines(&legacy_repo_path(repo), &key.path, true, &[line.into()]),
             "unstaging line",
             key.path,
         ),
@@ -1483,7 +1493,7 @@ fn mutate(
         }
         #[cfg(not(feature = "grit-read"))]
         Mutation::RevertFile { path } => at(
-            sync::reset_workdir(repo, &path),
+            sync::reset_workdir(&legacy_repo_path(repo), &path),
             "discarding file changes",
             path,
         ),
@@ -1501,69 +1511,69 @@ fn mutate(
         }
         #[cfg(not(feature = "grit-read"))]
         Mutation::RevertHunk { key, hash, .. } => at(
-            sync::reset_hunk(repo, &key.path, hash, None),
+            sync::reset_hunk(&legacy_repo_path(repo), &key.path, hash, None),
             "discarding hunk",
             key.path,
         ),
         #[cfg(not(feature = "grit-read"))]
         Mutation::RevertLine { key, line, .. } => at(
-            sync::discard_lines(repo, &key.path, &[line]),
+            sync::discard_lines(&legacy_repo_path(repo), &key.path, &[line.into()]),
             "discarding line",
             key.path,
         ),
         Mutation::Commit { kind, message } => commit(repo, kind, &message, None),
         #[cfg(feature = "grit-read")]
         Mutation::CheckoutBranch { selection } => {
-            grit_read::branch_edit::checkout(repo.gitpath(), &selection)
+            grit_read::branch_edit::checkout(repo, &selection)
         }
         #[cfg(not(feature = "grit-read"))]
-        Mutation::CheckoutBranch { selection } => sync::checkout_branch(repo, &selection.name)
-            .context(RepositoryError::Operation("checking out branch"))
-            .attach_with(|| {
-                format!(
-                    "{} (picker tip {})",
-                    selection.reference, selection.observed_tip
-                )
-            }),
+        Mutation::CheckoutBranch { selection } => {
+            sync::checkout_branch(&legacy_repo_path(repo), &selection.name)
+                .context(RepositoryError::Operation("checking out branch"))
+                .attach_with(|| {
+                    format!(
+                        "{} (picker tip {})",
+                        selection.reference, selection.observed_tip
+                    )
+                })
+        }
         #[cfg(feature = "grit-read")]
         Mutation::CreateBranch {
             name,
             target,
             checkout,
             upstream,
-        } => grit_read::branch_edit::create(
-            repo.gitpath(),
-            &name,
-            &target,
-            upstream.as_deref(),
-            checkout,
-        ),
+        } => grit_read::branch_edit::create(repo, &name, &target, upstream.as_deref(), checkout),
         #[cfg(not(feature = "grit-read"))]
         Mutation::CreateBranch {
             name,
             target,
             checkout,
             upstream,
-        } => create_branch(repo, &name, &target, checkout, upstream.as_deref())
-            .context(RepositoryError::Operation("creating branch"))
-            .attach_with(|| format!("{name} at {target}")),
+        } => create_branch(
+            &legacy_repo_path(repo),
+            &name,
+            &target,
+            checkout,
+            upstream.as_deref(),
+        )
+        .context(RepositoryError::Operation("creating branch"))
+        .attach_with(|| format!("{name} at {target}")),
         #[cfg(feature = "grit-read")]
         Mutation::RenameBranch { reference, name } => {
-            grit_read::branch_edit::rename(repo.gitpath(), &reference, &name)
+            grit_read::branch_edit::rename(repo, &reference, &name)
         }
         #[cfg(not(feature = "grit-read"))]
         Mutation::RenameBranch { reference, name } => at(
-            rename_branch(repo, &reference, &name),
+            rename_branch(&legacy_repo_path(repo), &reference, &name),
             "renaming branch",
             reference,
         ),
         #[cfg(feature = "grit-read")]
-        Mutation::DeleteBranch { reference } => {
-            grit_read::branch_edit::delete(repo.gitpath(), &reference)
-        }
+        Mutation::DeleteBranch { reference } => grit_read::branch_edit::delete(repo, &reference),
         #[cfg(not(feature = "grit-read"))]
         Mutation::DeleteBranch { reference } => at(
-            delete_branch(repo, &reference),
+            delete_branch(&legacy_repo_path(repo), &reference),
             "deleting branch",
             reference,
         ),
@@ -1572,10 +1582,10 @@ fn mutate(
             target,
             branch,
             observed_tip,
-        } => grit_read::branch_edit::soft_reset(repo.gitpath(), &branch, &observed_tip, &target),
+        } => grit_read::branch_edit::soft_reset(repo, &branch, &observed_tip, &target),
         #[cfg(not(feature = "grit-read"))]
         Mutation::SoftReset { target } => at(
-            legacy_reset(repo, &target, git2::ResetType::Soft),
+            legacy_reset(&legacy_repo_path(repo), &target, git2::ResetType::Soft),
             "resetting to commit",
             target,
         ),
@@ -1584,17 +1594,16 @@ fn mutate(
             target,
             branch,
             observed_tip,
-        } => grit_read::branch_edit::mixed_reset(repo.gitpath(), &branch, &observed_tip, &target),
+        } => grit_read::branch_edit::mixed_reset(repo, &branch, &observed_tip, &target),
         #[cfg(not(feature = "grit-read"))]
         Mutation::MixedReset { target } => at(
-            legacy_reset(repo, &target, git2::ResetType::Mixed),
+            legacy_reset(&legacy_repo_path(repo), &target, git2::ResetType::Mixed),
             "resetting to commit",
             target,
         ),
         #[cfg(not(feature = "grit-read"))]
-        Mutation::AbortRevert => {
-            abort_revert(repo).context(RepositoryError::Operation("aborting revert"))
-        }
+        Mutation::AbortRevert => abort_revert(&legacy_repo_path(repo))
+            .context(RepositoryError::Operation("aborting revert")),
     }
 }
 
@@ -1729,9 +1738,9 @@ fn abort_revert(repo: &RepoPath) -> asyncgit::Result<()> {
     Ok(())
 }
 
-fn prepare_commit(repo: &RepoPath, amend: bool, completions: &Sender<Completion>) -> Completion {
+fn prepare_commit(repo: &Path, amend: bool, completions: &Sender<Completion>) -> Completion {
     #[cfg(feature = "grit-read")]
-    let result = grit_read::commit::prepare(repo.gitpath(), amend, &mut |bytes| {
+    let result = grit_read::commit::prepare(repo, amend, &mut |bytes| {
         let _ = completions.send(Completion::OperationOutput(bytes));
     })
     .map(|prepared| {
@@ -1742,6 +1751,7 @@ fn prepare_commit(repo: &RepoPath, amend: bool, completions: &Sender<Completion>
     });
     #[cfg(not(feature = "grit-read"))]
     let result = (|| {
+        let repo = &legacy_repo_path(repo);
         let (kind, mut message, source) = if amend {
             let id = sync::get_head(repo)?;
             let message = sync::get_commit_details(repo, id)?
@@ -1893,7 +1903,7 @@ fn send_hook_event(completions: &Sender<Completion>, event: sync::HookEvent) {
 
 #[cfg(feature = "grit-read")]
 fn commit(
-    repo: &RepoPath,
+    repo: &Path,
     kind: CommitKind,
     message: &str,
     completions: Option<&Sender<Completion>>,
@@ -1907,7 +1917,7 @@ fn commit(
             )));
         }
     };
-    grit_read::commit::submit(repo.gitpath(), expected_amend, message, &mut |bytes| {
+    grit_read::commit::submit(repo, expected_amend, message, &mut |bytes| {
         if let Some(completions) = completions {
             let _ = completions.send(Completion::OperationOutput(bytes));
         }
@@ -1917,11 +1927,12 @@ fn commit(
 
 #[cfg(not(feature = "grit-read"))]
 fn commit(
-    repo: &RepoPath,
+    repo: &Path,
     kind: CommitKind,
     message: &str,
     completions: Option<&Sender<Completion>>,
 ) -> RepositoryResult<()> {
+    let repo = &legacy_repo_path(repo);
     commit_with_legacy_hooks(repo, message, completions, |message| match kind {
         CommitKind::Normal => sync::commit(repo, message),
         CommitKind::Amend(id) => sync::amend(repo, id, message),
@@ -1961,7 +1972,6 @@ fn commit_with_legacy_hooks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asyncgit::sync::diff::DiffLineType;
     use git2::{Repository, Signature};
     use std::{fs, os::unix::fs::PermissionsExt};
     use tempfile::TempDir;
@@ -1969,7 +1979,7 @@ mod tests {
     struct Fixture {
         _temp: TempDir,
         repository: Repository,
-        path: RepoPath,
+        path: PathBuf,
     }
 
     impl Fixture {
@@ -1992,7 +2002,7 @@ mod tests {
             fs::write(temp.path().join("file.txt"), "one\ntwo\nthree\n").expect("write fixture");
             stage_and_commit(&repository, "initial");
             Self {
-                path: RepoPath::Path(temp.path().to_path_buf()),
+                path: temp.path().to_path_buf(),
                 repository,
                 _temp: temp,
             }
@@ -2021,18 +2031,16 @@ mod tests {
             .expect("file diff")
         }
 
-        fn statuses(&self, status_type: StatusType) -> Vec<StatusItem> {
-            sync::get_status(&self.path, status_type, None).expect("repository status")
+        fn statuses(&self, status_type: StatusType) -> Vec<asyncgit::StatusItem> {
+            sync::get_status(&legacy_repo_path(&self.path), status_type, None)
+                .expect("repository status")
         }
     }
 
     #[cfg(feature = "grit-read")]
-    fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
-        let (_, targets) = grit_read::status(
-            repo.gitpath(),
-            0,
-            &mut grit_read::revert::RevertWorker::default(),
-        )?;
+    fn mutate(repo: &Path, mutation: Mutation) -> RepositoryResult<()> {
+        let (_, targets) =
+            grit_read::status(repo, 0, &mut grit_read::revert::RevertWorker::default())?;
         super::mutate(repo, mutation, Some((0, &targets)))
     }
 
@@ -2517,7 +2525,7 @@ mod tests {
     fn abort_revert_rejects_clean_state_without_discarding_edits() {
         let fixture = Fixture::new();
         fixture.write("preserve this edit\n");
-        assert!(abort_revert(&fixture.path).is_err());
+        assert!(abort_revert(&legacy_repo_path(&fixture.path)).is_err());
         assert_eq!(
             fs::read_to_string(fixture.workdir().join("file.txt")).unwrap(),
             "preserve this edit\n"
@@ -2545,20 +2553,21 @@ mod tests {
             .shorthand()
             .expect("branch name")
             .to_owned();
-        push(&fixture.path, &events).expect("push current branch");
+        push(&legacy_repo_path(&fixture.path), &events).expect("push current branch");
         assert!(
             remote
                 .find_reference(&format!("refs/heads/{branch}"))
                 .is_ok()
         );
-        fetch(&fixture.path, &events).expect("fetch configured remote");
+        fetch(&legacy_repo_path(&fixture.path), &events).expect("fetch configured remote");
     }
 
     #[test]
     fn commit_runs_hooks_in_order_and_accepts_message_mutation() {
         let fixture = Fixture::new();
         fixture.write("changed\ntwo\nthree\n");
-        sync::stage_add_file(&fixture.path, Path::new("file.txt")).expect("stage commit");
+        sync::stage_add_file(&legacy_repo_path(&fixture.path), Path::new("file.txt"))
+            .expect("stage commit");
         let marker = fixture.repository.path().join("hook-order");
         let marker = marker.to_string_lossy();
         install_hook(
@@ -2616,7 +2625,8 @@ mod tests {
     fn rejected_pre_commit_does_not_advance_head() {
         let fixture = Fixture::new();
         fixture.write("changed\ntwo\nthree\n");
-        sync::stage_add_file(&fixture.path, Path::new("file.txt")).expect("stage commit");
+        sync::stage_add_file(&legacy_repo_path(&fixture.path), Path::new("file.txt"))
+            .expect("stage commit");
         install_hook(
             &fixture.repository,
             "pre-commit",

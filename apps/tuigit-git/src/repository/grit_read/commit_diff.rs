@@ -4,10 +4,6 @@ use std::{
     path::Path,
 };
 
-use asyncgit::{
-    FileDiff,
-    sync::diff::{DiffLine, DiffLinePosition, DiffLineType, Hunk},
-};
 use grit_lib::{
     diff::{
         DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions, TreeDiffStructured,
@@ -22,7 +18,7 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{RepositoryError, RepositoryResult, discover};
-use crate::repository::HistoryFile;
+use crate::repository::{DiffLine, DiffLinePosition, DiffLineType, FileDiff, HistoryFile, Hunk};
 
 pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult<FileDiff> {
     let repo =

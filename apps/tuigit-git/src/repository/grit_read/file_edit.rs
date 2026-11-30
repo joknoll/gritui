@@ -3,7 +3,6 @@ use std::{
     path::Path,
 };
 
-use asyncgit::sync::diff::DiffLinePosition;
 use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
@@ -31,7 +30,7 @@ use super::{
     discard_partial::{self, DiscardApproval},
     discover,
 };
-use crate::repository::StageSnapshot;
+use crate::repository::{DiffLinePosition, StageSnapshot};
 use bulk_unstage::BulkUnstageTargets;
 
 #[derive(Clone, Copy)]

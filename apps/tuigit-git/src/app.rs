@@ -1,8 +1,5 @@
 use crate::file_tree::{FileTree, MoveSelection};
-use asyncgit::{
-    FileDiff, StatusItem, StatusItemType,
-    sync::diff::{DiffLinePosition, DiffLineType},
-};
+
 #[cfg(test)]
 use crossterm::event::{Event, KeyEventKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -25,8 +22,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     history_graph::{self, Row as HistoryGraphRow},
     repository::{
-        BranchEntry, Command, CommitKind, Completion, DiffKey, HistoryCursor, HistoryEntry,
-        HistoryPage, Mutation, OperationKind, SyntaxTarget,
+        BranchEntry, Command, CommitKind, Completion, DiffKey, DiffLine, DiffLinePosition,
+        DiffLineType, FileDiff, HistoryCursor, HistoryEntry, HistoryPage, Mutation, OperationKind,
+        StatusItem, StatusItemType, SyntaxTarget,
     },
     watcher::{RefreshScope, RepositoryEvent},
 };
@@ -883,7 +881,7 @@ fn hunk_header_line(content: &str, width: usize, selected: bool) -> Line<'_> {
 }
 
 fn diff_line<'a>(
-    line: &'a asyncgit::DiffLine,
+    line: &'a DiffLine,
     syntax: &'a [StyledSpan],
     emphasis: &[(usize, usize)],
     width: usize,
