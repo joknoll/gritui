@@ -24,8 +24,11 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
+mod bulk_unstage;
+
 use super::{PartialSelection, RepositoryError, RepositoryResult, discover};
 use crate::repository::StageSnapshot;
+use bulk_unstage::BulkUnstageTargets;
 
 #[derive(Clone, Copy)]
 pub(in crate::repository) enum FileIndexAction {
@@ -64,6 +67,7 @@ pub(in crate::repository) struct FileEditTargets {
     head: HeadState,
     head_tree: Option<ObjectId>,
     staged: HashMap<String, Option<FileState>>,
+    bulk_unstage: BulkUnstageTargets,
     worktree: HashMap<String, WorktreeTarget>,
 }
 
@@ -201,6 +205,7 @@ impl FileEditTargets {
             head: model.head.clone(),
             head_tree: model.head_tree,
             staged,
+            bulk_unstage: BulkUnstageTargets::from_status(model, &conflicts),
             worktree: distinct(unstaged.chain(untracked).chain(unmerged)),
         }
     }

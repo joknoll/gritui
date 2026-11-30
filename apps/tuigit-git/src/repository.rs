@@ -121,6 +121,34 @@ pub enum CommitKind {
     },
 }
 
+/// With Grit, bulk unstage selects captured staged Status paths, not a pathspec.
+#[derive(Clone, Debug)]
+pub enum UnstageScope {
+    AllStaged,
+    /// The stored repo-relative directory name; only strict descendants are selected.
+    Directory {
+        stored_prefix: String,
+    },
+}
+
+impl UnstageScope {
+    #[cfg(feature = "grit-read")]
+    fn label(&self) -> &str {
+        match self {
+            Self::AllStaged => "all staged Status paths",
+            Self::Directory { stored_prefix } => stored_prefix,
+        }
+    }
+
+    #[cfg(not(feature = "grit-read"))]
+    fn legacy_pathspec(&self) -> &str {
+        match self {
+            Self::AllStaged => "*",
+            Self::Directory { stored_prefix } => stored_prefix,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Mutation {
     StageFile {
@@ -133,9 +161,7 @@ pub enum Mutation {
     StageDirectory {
         path: String,
     },
-    UnstageDirectory {
-        path: String,
-    },
+    UnstageBulk(UnstageScope),
     StageHunk {
         key: DiffKey,
         hash: u64,
@@ -1336,8 +1362,27 @@ fn mutate(
             };
             at(result, "staging file", path)
         }
-        Mutation::UnstageFile { path } | Mutation::UnstageDirectory { path } => {
+        Mutation::UnstageFile { path } => {
             at(sync::reset_stage(repo, &path), "unstaging path", path)
+        }
+        #[cfg(not(feature = "grit-read"))]
+        Mutation::UnstageBulk(scope) => {
+            let pathspec = scope.legacy_pathspec();
+            at(
+                sync::reset_stage(repo, pathspec),
+                "unstaging path",
+                pathspec.to_owned(),
+            )
+        }
+        #[cfg(feature = "grit-read")]
+        Mutation::UnstageBulk(scope) => {
+            let (generation, targets) = status_targets.ok_or_else(|| {
+                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
+                    .attach(scope.label().to_owned())
+            })?;
+            targets
+                .index
+                .unstage_bulk(repo.gitpath(), generation, &scope)
         }
         Mutation::StageDirectory { path } => at(
             sync::stage_add_all(repo, &path, None),

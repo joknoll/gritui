@@ -223,7 +223,6 @@ pub(super) fn legacy_status_edit(
     }
     match &mut mutation {
         Mutation::StageDirectory { path }
-        | Mutation::UnstageDirectory { path }
         | Mutation::RevertHunk {
             key: super::DiffKey { path, .. },
             ..

@@ -2,6 +2,8 @@ use crate::app::{
     App, Command, ConfirmAction, Confirmation, DiffKey, DiffLineType, DiffRow, Focus,
     MoveSelection, Mutation, StatusItem,
 };
+use crate::repository::UnstageScope;
+
 impl App {
     pub(in crate::app) fn request_selected_diff(&mut self) {
         let Some(key) = self.selected_key() else {
@@ -162,39 +164,43 @@ impl App {
         if self.busy {
             return false;
         }
-        let mutation =
-            match self.status.focus {
-                Focus::Unstaged => self.selected_status(false).map_or_else(
-                    || {
-                        self.status.unstaged_tree.selected_item().map(|item| {
-                            Mutation::StageDirectory {
-                                path: item.info().full_path_str().to_owned(),
-                            }
+        let mutation = match self.status.focus {
+            Focus::Unstaged => self.selected_status(false).map_or_else(
+                || {
+                    self.status
+                        .unstaged_tree
+                        .selected_item()
+                        .map(|item| Mutation::StageDirectory {
+                            path: item.info().full_path_str().to_owned(),
                         })
-                    },
-                    |item| {
-                        Some(Mutation::StageFile {
-                            path: item.path.clone(),
-                            status: item.status,
+                },
+                |item| {
+                    Some(Mutation::StageFile {
+                        path: item.path.clone(),
+                        status: item.status,
+                    })
+                },
+            ),
+            Focus::Staged => self.selected_status(true).map_or_else(
+                || {
+                    self.status
+                        .staged_tree
+                        .selected_item()
+                        .filter(|item| item.kind().is_path())
+                        .map(|item| {
+                            Mutation::UnstageBulk(UnstageScope::Directory {
+                                stored_prefix: item.info().full_path_str().to_owned(),
+                            })
                         })
-                    },
-                ),
-                Focus::Staged => self.selected_status(true).map_or_else(
-                    || {
-                        self.status.staged_tree.selected_item().map(|item| {
-                            Mutation::UnstageDirectory {
-                                path: item.info().full_path_str().to_owned(),
-                            }
-                        })
-                    },
-                    |item| {
-                        Some(Mutation::UnstageFile {
-                            path: item.path.clone(),
-                        })
-                    },
-                ),
-                Focus::Diff => self.diff_mutation(false),
-            };
+                },
+                |item| {
+                    Some(Mutation::UnstageFile {
+                        path: item.path.clone(),
+                    })
+                },
+            ),
+            Focus::Diff => self.diff_mutation(false),
+        };
         if let Some(mutation) = mutation {
             self.send_mutation(mutation);
             true
@@ -212,7 +218,7 @@ impl App {
                 Some(Mutation::StageDirectory { path: "*".into() })
             }
             Focus::Staged if !self.status.staged.is_empty() => {
-                Some(Mutation::UnstageDirectory { path: "*".into() })
+                Some(Mutation::UnstageBulk(UnstageScope::AllStaged))
             }
             _ => None,
         };

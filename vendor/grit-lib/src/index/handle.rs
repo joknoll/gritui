@@ -255,6 +255,22 @@ impl<'repo> IndexFile<'repo> {
         lock.commit_replace_index()
     }
 
+    /// Publish under an existing lock as a self-contained index, without running a hook.
+    ///
+    /// Unlike split-index publication, this does not rewrite, freshen, or expire shared bases.
+    ///
+    /// # Errors
+    /// Propagates serialization and lock errors.
+    pub fn commit_unified_update_without_hook(
+        &self,
+        lock: &mut crate::index::IndexLock,
+        index: &mut Index,
+    ) -> crate::error::Result<()> {
+        self.repo.odb().flush_for_publish()?;
+        self.repo.flush_unified_index_update(lock, index)?;
+        lock.commit_replace_index()
+    }
+
     /// Stage paths matching [`StageOptions`](crate::porcelain::add::StageOptions) into the index.
     ///
     /// # Errors
