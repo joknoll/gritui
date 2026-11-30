@@ -449,19 +449,16 @@ fn run_worker(
                         .context(RepositoryError::Operation("opening history repository"))?;
                     if cursor.is_none() {
                         history_session = history_session.wrapping_add(1);
-                        history = Some(
-                            HistoryTraversal::new(repository, generation, history_session)
-                                .context(RepositoryError::Operation(
-                                    "starting history traversal",
-                                ))?,
-                        );
+                        history = Some(HistoryTraversal::new(
+                            repository,
+                            generation,
+                            history_session,
+                        )?);
                     }
                     let traversal = history
                         .as_mut()
                         .ok_or_else(|| Report::new(RepositoryError::ExpiredCursor))?;
-                    traversal
-                        .page(generation, cursor)
-                        .context(RepositoryError::Operation("loading history page"))
+                    traversal.page(generation, cursor)
                 })();
                 Completion::History {
                     generation,
@@ -722,6 +719,8 @@ fn renamed_paths(repo: &RepoPath) -> Result<Vec<(String, String)>, git2::Error> 
 
 struct HistoryTraversal<'repo> {
     repository: &'repo git2::Repository,
+    #[cfg(feature = "grit-read")]
+    file_repository: grit_lib::repo::Repository,
     walk: git2::Revwalk<'repo>,
     decorations: HashMap<git2::Oid, Vec<String>>,
     generation: u64,
@@ -737,11 +736,15 @@ impl<'repo> HistoryTraversal<'repo> {
         repository: &'repo git2::Repository,
         generation: u64,
         session: u64,
-    ) -> Result<Self, git2::Error> {
+    ) -> RepositoryResult<Self> {
         let mut decorations = HashMap::<git2::Oid, Vec<String>>::new();
         let mut tips = Vec::new();
-        for reference in repository.references()? {
-            let reference = reference?;
+        let references = repository
+            .references()
+            .context(RepositoryError::Operation("listing history references"))?;
+        for reference in references {
+            let reference =
+                reference.context(RepositoryError::Operation("reading history reference"))?;
             let Ok(name) = reference.name() else { continue };
             if !name.starts_with("refs/heads/")
                 && !name.starts_with("refs/remotes/")
@@ -765,13 +768,25 @@ impl<'repo> HistoryTraversal<'repo> {
         }
         tips.sort_unstable();
         tips.dedup();
-        let mut walk = repository.revwalk()?;
-        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+        let mut walk = repository
+            .revwalk()
+            .context(RepositoryError::Operation("starting history traversal"))?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+            .context(RepositoryError::Operation("setting history order"))?;
         for target in tips {
-            walk.push(target)?;
+            walk.push(target)
+                .context(RepositoryError::Operation("adding history tip"))
+                .attach_with(|| target.to_string())?;
         }
+        #[cfg(feature = "grit-read")]
+        let file_repository =
+            grit_read::discover(repository.workdir().unwrap_or(repository.path())).context(
+                RepositoryError::Operation("opening history files repository"),
+            )?;
         Ok(Self {
             repository,
+            #[cfg(feature = "grit-read")]
+            file_repository,
             walk,
             decorations,
             generation,
@@ -787,13 +802,13 @@ impl<'repo> HistoryTraversal<'repo> {
         &mut self,
         generation: u64,
         cursor: Option<HistoryCursor>,
-    ) -> Result<HistoryPage, git2::Error> {
+    ) -> RepositoryResult<HistoryPage> {
         let expected = (self.offset > 0).then_some(HistoryCursor {
             session: self.session,
             offset: self.offset,
         });
         if generation != self.generation || cursor != expected || self.finished {
-            return Err(git2::Error::from_str("history cursor expired"));
+            return Err(Report::new(RepositoryError::ExpiredCursor));
         }
         // Retain IDs until hydration succeeds, so retrying never skips a commit.
         while self.pending.len() <= HISTORY_PAGE_SIZE && !self.exhausted {
@@ -801,7 +816,7 @@ impl<'repo> HistoryTraversal<'repo> {
                 Some(Ok(id)) => self.pending.push(id),
                 Some(Err(error)) => {
                     self.finished = true;
-                    return Err(error);
+                    return Err(error).context(RepositoryError::Operation("walking history"));
                 }
                 None => self.exhausted = true,
             }
@@ -809,29 +824,11 @@ impl<'repo> HistoryTraversal<'repo> {
         let repository = self.repository;
         let mut entries = Vec::with_capacity(HISTORY_PAGE_SIZE);
         for &id in self.pending.iter().take(HISTORY_PAGE_SIZE) {
-            let commit = repository.find_commit(id)?;
-            let tree = commit.tree()?;
-            let parent_tree = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
-            let diff = repository.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
-            let files = diff
-                .deltas()
-                .filter_map(|delta| {
-                    let path = delta
-                        .new_file()
-                        .path()
-                        .or_else(|| delta.old_file().path())?;
-                    let status = match delta.status() {
-                        git2::Delta::Added => 'A',
-                        git2::Delta::Deleted => 'D',
-                        git2::Delta::Renamed => 'R',
-                        _ => 'M',
-                    };
-                    Some(HistoryFile {
-                        path: path.to_string_lossy().into_owned(),
-                        status,
-                    })
-                })
-                .collect();
+            let commit = repository
+                .find_commit(id)
+                .context(RepositoryError::Operation("reading history commit"))
+                .attach_with(|| id.to_string())?;
+            let files = self.changed_files(&commit).attach_with(|| id.to_string())?;
             let author = commit.author();
             entries.push(HistoryEntry {
                 id: commit.id().to_string(),
@@ -865,6 +862,48 @@ impl<'repo> HistoryTraversal<'repo> {
                 offset: self.offset,
             }),
         })
+    }
+
+    fn changed_files(&self, commit: &git2::Commit<'_>) -> RepositoryResult<Vec<HistoryFile>> {
+        let parent_tree = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
+        #[cfg(feature = "grit-read")]
+        {
+            let old = parent_tree.as_ref().map(git2::Tree::id);
+            grit_read::commit_diff::changed_files(
+                &self.file_repository,
+                old.as_ref().map(git2::Oid::as_bytes),
+                commit.tree_id().as_bytes(),
+            )
+        }
+        #[cfg(not(feature = "grit-read"))]
+        {
+            let tree = commit
+                .tree()
+                .context(RepositoryError::Operation("reading history tree"))?;
+            let diff = self
+                .repository
+                .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
+                .context(RepositoryError::Operation("listing changed history files"))?;
+            Ok(diff
+                .deltas()
+                .filter_map(|delta| {
+                    let path = delta
+                        .new_file()
+                        .path()
+                        .or_else(|| delta.old_file().path())?;
+                    let status = match delta.status() {
+                        git2::Delta::Added => 'A',
+                        git2::Delta::Deleted => 'D',
+                        git2::Delta::Renamed => 'R',
+                        _ => 'M',
+                    };
+                    Some(HistoryFile {
+                        path: path.to_string_lossy().into_owned(),
+                        status,
+                    })
+                })
+                .collect())
+        }
     }
 }
 

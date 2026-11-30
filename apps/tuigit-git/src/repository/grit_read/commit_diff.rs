@@ -10,15 +10,56 @@ use asyncgit::{
 };
 use grit_lib::{
     diff::{
-        DiffOptions, DiffTarget, RenameDetection,
+        DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
         structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
     },
     objects::ObjectId,
+    repo::Repository,
+    repo_relpath::storage_bytes,
     worktree::pathspec::{Pathspec, PathspecGlobalFlags},
 };
 use rootcause::prelude::ResultExt;
 
 use super::{RepositoryError, RepositoryResult, discover};
+use crate::repository::HistoryFile;
+
+pub(in crate::repository) fn changed_files(
+    repo: &Repository,
+    old_tree: Option<&[u8]>,
+    new_tree: &[u8],
+) -> RepositoryResult<Vec<HistoryFile>> {
+    let old = old_tree
+        .map(ObjectId::from_bytes)
+        .transpose()
+        .context(RepositoryError::Operation("reading history parent tree id"))?;
+    let new = ObjectId::from_bytes(new_tree)
+        .context(RepositoryError::Operation("reading history tree id"))?;
+    let diff = repo
+        .diff()
+        .tree_to_tree(old.as_ref(), Some(&new), &TreeDiffOptions::default())
+        .context(RepositoryError::Operation("listing changed history files"))?;
+    let mut files = Vec::with_capacity(diff.entries.len());
+    for entry in diff.entries {
+        let path = String::from_utf8_lossy(&storage_bytes(entry.path())).into_owned();
+        if entry.status == DiffStatus::TypeChanged {
+            // The existing unpaired history list represents type changes as delete/add.
+            files.push(HistoryFile {
+                path: path.clone(),
+                status: 'D',
+            });
+            files.push(HistoryFile { path, status: 'A' });
+            continue;
+        }
+        let status = match entry.status {
+            DiffStatus::Added => 'A',
+            DiffStatus::Deleted => 'D',
+            DiffStatus::Renamed => 'R',
+            _ => 'M',
+        };
+        files.push(HistoryFile { path, status });
+    }
+    Ok(files)
+}
 
 pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> RepositoryResult<FileDiff> {
     let repo =
