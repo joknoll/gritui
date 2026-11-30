@@ -120,6 +120,7 @@ pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexA
             path,
             status: StatusItemType::Deleted,
         } => Some((path, FileIndexAction::StageDeletion)),
+        Mutation::StageFile { path, .. } => Some((path, FileIndexAction::StageContents)),
         _ => None,
     }
 }
@@ -185,8 +186,7 @@ pub(super) fn legacy_status_edit(
             .attach_with(|| key.path.clone())?;
     }
     match &mut mutation {
-        Mutation::StageFile { path, .. }
-        | Mutation::StageDirectory { path }
+        Mutation::StageDirectory { path }
         | Mutation::UnstageDirectory { path }
         | Mutation::RevertFile { path }
         | Mutation::StageHunk {

@@ -3,8 +3,12 @@
 //! Uses index/worktree diffs instead of a full [`status`](super::status::status) pass so
 //! `add` does not compute staged-vs-HEAD or ahead/behind when only staging is needed.
 
-use std::path::Path;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
+use crate::config::ConfigSet;
 use crate::crlf;
 use crate::diff::{
     classify_embedded_git_repo_for_stage, classify_worktree_entry_for_add, mode_from_metadata,
@@ -12,16 +16,254 @@ use crate::diff::{
     WorktreeAddRefreshParams,
 };
 use crate::error::Result;
-use crate::index::{entry_from_metadata, index_file_mtime, Index, WorktreeModePolicy};
-use crate::objects::FileMode;
-use crate::objects::ObjectKind;
+use crate::index::{
+    entry_from_metadata, index_file_mtime, sparse_checkout::SparseCheckout,
+    worktree_path_from_index_rel, Index, WorktreeModePolicy,
+};
+use crate::objects::{FileMode, ObjectKind};
+use crate::path_icase::{paths_equal_with_options, worktree_path_collision_options};
+use crate::path_validate::{validate_path, PathValidationKind, ProtectOptions};
 use crate::porcelain::status::{
     collect_untracked_and_ignored_inner, IgnoredMode, UntrackedCacheMissAction, UntrackedScan,
 };
 use crate::precompose_config::effective_core_precomposeunicode_with_config;
 use crate::repo::Repository;
 use crate::repo::RepositoryError;
+use crate::repo_relpath::storage_string;
 use crate::unicode_normalization::resolve_worktree_path_for_staging;
+use crate::worktree::WorktreeError;
+use crate::worktree_rules::WorktreeRules;
+
+/// Stage the contents of one exact repository-relative byte path in `index`.
+///
+/// This does not publish the index or run an index hook. The caller is responsible
+/// for holding the index lock and verifying any earlier selection against the
+/// locked index. An explicitly selected conflict is replaced by stage zero, with
+/// resolve-undo records. No pathspec, recursive add, or index path replacement is
+/// performed. `expected_mode` may constrain the selected worktree file type. A
+/// directory is eligible only for a selected or already tracked gitlink.
+/// Uses the builtin clean filters of libgit2's `Index::add_path`, not configured
+/// external clean/process drivers, even if a driver is marked required.
+///
+/// # Errors
+///
+/// Refuses missing paths, unsupported file types, unsafe leading components and
+/// index path collisions. Propagates filter, object store, and I/O errors.
+pub fn stage_exact_worktree_file(
+    repo: &Repository,
+    index: &mut Index,
+    path: &[u8],
+    expected_mode: Option<FileMode>,
+) -> Result<()> {
+    let work_tree = repo.work_tree().ok_or(RepositoryError::RequiresWorkTree)?;
+    let rules = WorktreeRules::from_repository(repo, index)?;
+    let abs = exact_worktree_path(work_tree, index, path, rules.config())?;
+    let stored = storage_string(path);
+    let meta = fs::symlink_metadata(&abs)?;
+    let recorded = index.get(path, 0).or_else(|| index.get(path, 2));
+    if recorded.is_some_and(|entry| entry.skip_worktree() || entry.assume_unchanged())
+        || (recorded.is_none()
+            && SparseCheckout::from_config(repo.git_dir(), rules.config())?
+                .is_some_and(|sparse| !sparse.includes_index_path(path)))
+    {
+        return Err(exact_path_error(
+            &stored,
+            "the index excludes this worktree path",
+        ));
+    }
+    let (mode, oid) = if meta.is_dir() {
+        if expected_mode != Some(FileMode::GITLINK)
+            && !(expected_mode.is_none() && index.has_gitlink_at(path))
+        {
+            return Err(exact_path_error(
+                &stored,
+                "the selected file became a directory",
+            ));
+        }
+        let EmbeddedGitRepoStage::Gitlink(oid) =
+            classify_embedded_git_repo_for_stage(index, &stored, &abs)?
+        else {
+            return Err(exact_path_error(&stored, "not an exact file or gitlink"));
+        };
+        (FileMode::GITLINK, oid)
+    } else if meta.is_file() || meta.file_type().is_symlink() {
+        let policy = WorktreeModePolicy::from_config(rules.config());
+        let recorded_mode = recorded.map(|entry| entry.mode);
+        let mut mode = policy.index_mode_for_worktree(exact_stage_mode(&meta), recorded_mode);
+        let regular = |mode| matches!(mode, FileMode::REGULAR | FileMode::EXECUTABLE);
+        if !policy.trust_filemode && regular(mode) && !recorded_mode.is_some_and(regular) {
+            mode = FileMode::REGULAR;
+        }
+        if expected_mode
+            .is_some_and(|expected| mode != expected && !(regular(mode) && regular(expected)))
+        {
+            return Err(exact_path_error(
+                &stored,
+                "the selected worktree mode changed",
+            ));
+        }
+        validate_exact_path(path, &stored, mode, rules.config())?;
+        let oid = if meta.file_type().is_symlink() {
+            let target = fs::read_link(&abs)?;
+            repo.odb().write(
+                ObjectKind::Blob,
+                &crate::diff::symlink_target_bytes(&target),
+            )?
+        } else {
+            // Even when core.symlinks=false preserves a recorded symlink mode,
+            // libgit2 applies its builtin conversion to the physical regular file.
+            let attrs = rules.exact_file_attribute_values(path);
+            let clean = crlf::LegacyStageClean::new(rules.conversion(), &attrs);
+            if clean.is_identity() {
+                let mut file = fs::File::open(&abs)?;
+                repo.odb().write_stream(
+                    ObjectKind::Blob,
+                    meta.len(),
+                    &mut file,
+                    repo.odb().bulk_stage_write_options(),
+                )?
+            } else {
+                // Legacy auto-EOL uses the merge base for an unmerged path,
+                // even though mode selection above uses the "ours" entry.
+                let prior = index.get(path, 0).or_else(|| index.get(path, 1));
+                let data = clean.convert(fs::read(&abs)?, &stored, || {
+                    prior.is_some_and(|entry| {
+                        !regular(entry.mode)
+                            || repo.odb().read(&entry.oid).is_ok_and(|object| {
+                                object.kind == ObjectKind::Blob && object.data.contains(&b'\r')
+                            })
+                    })
+                })?;
+                repo.odb().write_with(
+                    ObjectKind::Blob,
+                    &data,
+                    repo.odb().bulk_stage_write_options(),
+                )?
+            }
+        };
+        (mode, oid)
+    } else {
+        return Err(exact_path_error(&stored, "unsupported worktree file type"));
+    };
+    // Another process can change the worktree while the contents are read.
+    check_worktree_parents(work_tree, path, &stored)?;
+    if !same_worktree_metadata(&meta, &fs::symlink_metadata(&abs)?) {
+        return Err(WorktreeError::FileChanged { path: stored }.into());
+    }
+    let mut entry = entry_from_metadata(&meta, path, oid, mode);
+    if mode == FileMode::GITLINK {
+        entry.size = 0;
+    } else {
+        entry.mark_content_verified();
+    }
+    index.stage_file(entry);
+    Ok(())
+}
+
+fn exact_stage_mode(meta: &fs::Metadata) -> FileMode {
+    if meta.file_type().is_symlink() {
+        return FileMode::SYMLINK;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // libgit2 canonicalizes the owner execute bit, not group/other bits.
+        if meta.permissions().mode() & 0o100 != 0 {
+            return FileMode::EXECUTABLE;
+        }
+    }
+    FileMode::REGULAR
+}
+
+// Checkout's bulk writer can remove obstructing parents. An exact edit may not.
+pub(super) fn exact_worktree_path(
+    work_tree: &Path,
+    index: &Index,
+    path: &[u8],
+    config: &ConfigSet,
+) -> Result<PathBuf> {
+    let stored = storage_string(path);
+    validate_exact_path(path, &stored, FileMode::REGULAR, config)?;
+    #[cfg(not(unix))]
+    if std::str::from_utf8(path).is_err() {
+        return Err(WorktreeError::NonUtf8Path { path: stored }.into());
+    }
+    let opts = worktree_path_collision_options(config.ignore_case(), config.precompose_unicode());
+    let collides = |a: &[u8], b: &[u8]| {
+        paths_equal_with_options(a, b, opts)
+            || a.iter()
+                .enumerate()
+                .any(|(i, &c)| c == b'/' && paths_equal_with_options(&a[..i], b, opts))
+    };
+    for entry in index.entries() {
+        if entry.path != path {
+            let other = entry.path.strip_suffix(b"/").unwrap_or(&entry.path);
+            if collides(path, other) || collides(other, path) {
+                return Err(exact_path_error(
+                    &stored,
+                    "collides with another index path",
+                ));
+            }
+        }
+    }
+    check_worktree_parents(work_tree, path, &stored)?;
+    Ok(worktree_path_from_index_rel(work_tree, path))
+}
+
+pub(super) fn check_worktree_parents(work_tree: &Path, path: &[u8], stored: &str) -> Result<()> {
+    for (i, _) in path.iter().enumerate().filter(|&(_, &c)| c == b'/') {
+        let parent = worktree_path_from_index_rel(work_tree, &path[..i]);
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => {
+                return Err(exact_path_error(
+                    stored,
+                    "a leading component is not a real directory",
+                ))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn same_worktree_metadata(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (a.dev(), a.ino(), a.mode(), a.ctime(), a.ctime_nsec())
+            != (b.dev(), b.ino(), b.mode(), b.ctime(), b.ctime_nsec())
+        {
+            return false;
+        }
+    }
+    a.file_type() == b.file_type() && a.len() == b.len() && a.modified().ok() == b.modified().ok()
+}
+
+pub(super) fn validate_exact_path(
+    path: &[u8],
+    stored: &str,
+    mode: FileMode,
+    config: &ConfigSet,
+) -> Result<()> {
+    let protect = ProtectOptions::from_config(config);
+    // NTFS aliases and native separators are not exact byte paths even with protection disabled.
+    #[cfg(windows)]
+    let protect = ProtectOptions {
+        protect_ntfs: true,
+        ..protect
+    };
+    validate_path(path, mode, protect, PathValidationKind::Worktree)
+        .map_err(|reason| crate::error::Error::invalid_path_component(stored, reason))
+}
+
+pub(super) fn exact_path_error(path: &str, reason: &str) -> crate::error::Error {
+    WorktreeError::Path {
+        detail: format!("{path}: {reason}"),
+    }
+    .into()
+}
 
 /// Result of [`stage_worktree_changes`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

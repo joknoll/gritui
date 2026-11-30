@@ -549,51 +549,39 @@ fn match_pathname_git(
     wildmatch(&pattern[..patternlen], name, wm_flags)
 }
 
-/// Directory prefix of `rel_path` (no trailing slash), or `""` for a top-level file.
-fn path_dir_prefix(rel_path: &str) -> &str {
-    match rel_path.rfind('/') {
-        Some(i) => &rel_path[..i],
-        None => "",
-    }
-}
-
 /// Whether a rule from `dir/.gitattributes` may apply to `rel_path` (Git `prepare_attr_stack`).
 ///
 /// Rules from nested attribute files only affect paths inside that directory tree.
 #[must_use]
-pub(crate) fn attr_rule_applies_to_path(attr_base: &str, rel_path: &str, icase: bool) -> bool {
+pub(crate) fn attr_rule_applies_to_path(
+    attr_base: &str,
+    rel_path: impl AsRef<[u8]>,
+    icase: bool,
+) -> bool {
     if attr_base.is_empty() {
         return true;
     }
-    let dir = path_dir_prefix(rel_path);
-    if dir.is_empty() {
+    let path = rel_path.as_ref();
+    let Some(end) = path.iter().rposition(|&b| b == b'/') else {
         return false;
-    }
-    let prefix_eq = |d: &str, b: &str| {
-        if icase {
-            d.eq_ignore_ascii_case(b)
-        } else {
-            d == b
-        }
     };
-    if prefix_eq(dir, attr_base) {
-        return true;
-    }
-    let bl = attr_base.len();
-    if dir.len() > bl && dir.as_bytes()[bl] == b'/' && prefix_eq(&dir[..bl], attr_base) {
-        return true;
-    }
-    false
+    let base = attr_base.as_bytes();
+    let dir = &path[..end];
+    (dir.len() == base.len() || dir.get(base.len()) == Some(&b'/'))
+        && fspathncmp(dir, base, base.len(), icase)
 }
 
 /// Match one parsed rule against a repo-relative path (Git `path_matches` / `attr.c`).
 #[must_use]
 #[allow(dead_code)] // integration / re-export use only
 pub(crate) fn attr_rule_matches(rule: &AttrRule, rel_path: &str, icase: bool) -> bool {
-    if !attr_rule_applies_to_path(&rule.attr_base, rel_path, icase) {
+    attr_rule_matches_bytes(rule, rel_path.as_bytes(), icase)
+}
+
+fn attr_rule_matches_bytes(rule: &AttrRule, pathname: &[u8], icase: bool) -> bool {
+    if !attr_rule_applies_to_path(&rule.attr_base, pathname, icase) {
         return false;
     }
-    let pathname = rel_path.as_bytes();
     let pathlen = pathname.len();
     let isdir = pathlen > 0 && pathname[pathlen - 1] == b'/';
 
@@ -718,11 +706,21 @@ fn apply_matching_rules(
     rel_path: &str,
     icase: bool,
 ) {
+    apply_matching_rules_bytes(map, rules, macros, rel_path.as_bytes(), icase);
+}
+
+pub(crate) fn apply_matching_rules_bytes(
+    map: &mut HashMap<String, AttrValue>,
+    rules: &[AttrRule],
+    macros: &MacroTable,
+    rel_path: &[u8],
+    icase: bool,
+) {
     for rule in rules {
         if rule.skip {
             continue;
         }
-        if !attr_rule_matches(rule, rel_path, icase) {
+        if !attr_rule_matches_bytes(rule, rel_path, icase) {
             continue;
         }
         let ops = expand_rule_attrs_flat(rule, macros);

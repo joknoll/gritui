@@ -815,7 +815,7 @@ pub(crate) struct TextStat {
     nonprintable: u32,
 }
 
-fn gather_text_stat(data: &[u8]) -> TextStat {
+fn gather_text_stat(data: &[u8], vertical_tab_is_printable: bool) -> TextStat {
     let mut s = TextStat::default();
     let mut i = 0usize;
     while i < data.len() {
@@ -840,6 +840,7 @@ fn gather_text_stat(data: &[u8]) -> TextStat {
         } else if c < 32 {
             match c {
                 b'\t' | b'\x08' | b'\x1b' | b'\x0c' => s.printable += 1,
+                b'\x0b' if vertical_tab_is_printable => s.printable += 1,
                 0 => {
                     s.nul += 1;
                     s.nonprintable += 1;
@@ -859,7 +860,7 @@ fn convert_is_binary(stats: &TextStat) -> bool {
 }
 
 fn git_text_stat(data: &[u8]) -> TextStat {
-    let mut stats = gather_text_stat(data);
+    let mut stats = gather_text_stat(data, false);
     if !data.is_empty() && data[data.len() - 1] == 0x1a {
         stats.nonprintable = stats.nonprintable.saturating_sub(1);
     }
@@ -942,10 +943,7 @@ fn gather_convert_stats(data: &[u8]) -> u32 {
     if data.is_empty() {
         return 0;
     }
-    let mut stats = gather_text_stat(data);
-    if !data.is_empty() && data[data.len() - 1] == 0x1a {
-        stats.nonprintable = stats.nonprintable.saturating_sub(1);
-    }
+    let stats = git_text_stat(data);
     let mut ret = 0u32;
     if convert_is_binary(&stats) {
         ret |= CONVERT_STAT_BITS_BIN;
@@ -1495,6 +1493,125 @@ fn encode_utf_with_encoding_rs(src: &[u8], target: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Builtin clean filters used by libgit2's `Index::add_path`, for exact staging only.
+/// Unlike Git's conversion pipeline this never runs a configured filter driver or iconv.
+#[derive(Clone, Copy)]
+pub(crate) struct LegacyStageClean {
+    eol: Option<LegacyStageEol>,
+    safecrlf: bool,
+    ident: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LegacyStageEol {
+    autodetect: bool,
+    checkout_crlf: bool,
+}
+
+impl LegacyStageClean {
+    pub(crate) fn new(conv: &ConversionConfig, attrs: &HashMap<String, AttrValue>) -> Self {
+        let text_attr = |name| {
+            attrs.get(name).filter(|attr| match attr {
+                AttrValue::Set | AttrValue::Unset => true,
+                AttrValue::Value(value) => matches!(value.as_str(), "auto" | "input"),
+                AttrValue::Clear => false,
+            })
+        };
+        let text = text_attr("text").or_else(|| text_attr("crlf"));
+        let autodetect = matches!(text, Some(AttrValue::Value(value)) if value == "auto");
+        let eol = |autodetect, checkout_crlf| {
+            Some(LegacyStageEol {
+                autodetect,
+                checkout_crlf,
+            })
+        };
+        let eol = if text == Some(&AttrValue::Unset) {
+            None
+        } else {
+            match attrs.get("eol") {
+                Some(AttrValue::Value(value)) if value == "lf" => eol(autodetect, false),
+                Some(AttrValue::Value(value)) if value == "crlf" => eol(autodetect, true),
+                _ => match text {
+                    Some(AttrValue::Set) => eol(false, output_eol_is_crlf(conv)),
+                    Some(_) if autodetect => eol(true, output_eol_is_crlf(conv)),
+                    Some(_) => eol(false, false), // text=input or crlf=input
+                    None if conv.autocrlf != AutoCrlf::False => {
+                        eol(true, conv.autocrlf == AutoCrlf::True)
+                    }
+                    None => None,
+                },
+            }
+        };
+        Self {
+            eol,
+            safecrlf: conv.safecrlf == SafeCrlf::True,
+            ident: attrs.get("ident") == Some(&AttrValue::Set),
+        }
+    }
+
+    pub(crate) fn is_identity(self) -> bool {
+        self.eol.is_none() && !self.ident
+    }
+
+    pub(crate) fn convert(
+        self,
+        mut data: Vec<u8>,
+        path: &str,
+        index_has_cr: impl FnOnce() -> bool,
+    ) -> Result<Vec<u8>, FilterError> {
+        // In the legacy clean direction, ident runs before CRLF conversion.
+        if self.ident && !legacy_ident_is_binary(&data) {
+            if let Some(start) = data.windows(3).position(|prefix| prefix == b"$Id") {
+                if let Some(end) = data[start + 3..].iter().position(|&b| b == b'$') {
+                    data.drain(start + 3..start + 3 + end);
+                }
+            }
+        }
+        let Some(eol) = self.eol else {
+            return Ok(data);
+        };
+        let stats = gather_text_stat(data.strip_suffix(b"\x1a").unwrap_or(&data), true);
+        if eol.autodetect && (convert_is_binary(&stats) || index_has_cr()) {
+            return Ok(data);
+        }
+        if self.safecrlf {
+            let change = match eol.checkout_crlf {
+                true if stats.lonelf != 0 => Some("LF would be replaced by CRLF"),
+                false if stats.crlf != 0 => Some("CRLF would be replaced by LF"),
+                _ => None,
+            };
+            if let Some(change) = change {
+                return Err(FilterError::LineEndingWouldChange {
+                    detail: format!("{change} in '{path}'"),
+                });
+            }
+        }
+        if stats.crlf != 0 {
+            data = crlf_to_lf(&data);
+        }
+        Ok(data)
+    }
+}
+
+fn legacy_ident_is_binary(data: &[u8]) -> bool {
+    // The ident filter's binary heuristic differs from the EOL filter's: it
+    // rejects UTF-16 BOMs, skips a UTF-8 BOM, and treats bare CR as whitespace.
+    if data.starts_with(b"\xff\xfe") || data.starts_with(b"\xfe\xff") {
+        return true;
+    }
+    let mut printable = 0usize;
+    let mut nonprintable = 0usize;
+    for &byte in data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data) {
+        match byte {
+            0 => return true,
+            b'\x08' | b'\x0c' | b'\x1b' | b' '..=b'~' | 128..=255 => printable += 1,
+            b'\t' | b'\n' | b'\x0b' | b'\r' => (),
+            _ => nonprintable += 1,
+        }
+    }
+    (printable >> 7) < nonprintable
+}
+
 // ---------------------------------------------------------------------------
 // Input (add / clean) direction
 // ---------------------------------------------------------------------------
@@ -1881,7 +1998,7 @@ pub(crate) fn text_stat_from_reader(mut reader: impl std::io::Read) -> std::io::
         let mut chunk = std::mem::take(&mut carry);
         chunk.extend_from_slice(&buf[..n]);
         if n == 0 {
-            let mut tail_stats = gather_text_stat(&chunk);
+            let mut tail_stats = gather_text_stat(&chunk, false);
             if chunk.last() == Some(&0x1a) {
                 tail_stats.nonprintable = tail_stats.nonprintable.saturating_sub(1);
             }
@@ -1889,7 +2006,10 @@ pub(crate) fn text_stat_from_reader(mut reader: impl std::io::Read) -> std::io::
             break;
         }
         if chunk.len() > 1 {
-            merge_text_stat(&mut stats, &gather_text_stat(&chunk[..chunk.len() - 1]));
+            merge_text_stat(
+                &mut stats,
+                &gather_text_stat(&chunk[..chunk.len() - 1], false),
+            );
             if let Some(&last) = chunk.last() {
                 carry.push(last);
             }

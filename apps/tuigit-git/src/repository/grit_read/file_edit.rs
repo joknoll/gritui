@@ -4,14 +4,16 @@ use std::{
 };
 
 use grit_lib::{
-    diff::{DiffEntry, DiffStatus},
+    diff::DiffStatus,
     index::{
         Index, IndexEntry, IndexLoadOptions, SparseIndexLoad, sparse_checkout::SparseCheckout,
     },
     objects::{FileMode, ObjectId, TreeEntry},
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
-    porcelain::status::StatusModel,
-    repo_relpath::storage_bytes,
+    porcelain::{staging::stage_exact_worktree_file, status::StatusModel},
+    repo_relpath::{
+        storage_bytes, stored_directory_marker_parent, stored_path_is_directory_marker,
+    },
     state::HeadState,
 };
 use rootcause::{Report, prelude::ResultExt};
@@ -22,6 +24,7 @@ use super::{RepositoryError, RepositoryResult, discover};
 pub(in crate::repository) enum FileIndexAction {
     Unstage,
     StageDeletion,
+    StageContents,
 }
 
 pub(in crate::repository) struct FileEditTargets {
@@ -29,14 +32,24 @@ pub(in crate::repository) struct FileEditTargets {
     head: HeadState,
     head_tree: Option<ObjectId>,
     staged: HashMap<String, Option<FileState>>,
-    deletions: HashMap<String, Option<FileState>>,
+    worktree: HashMap<String, WorktreeTarget>,
 }
 
-// The distinction between a selected deletion (no index entry) and an unavailable
-// selection matters when restoring a HEAD entry.
-enum Target {
-    Exact(Option<FileState>),
-    Unavailable,
+struct WorktreeTarget {
+    index: SelectedIndex,
+    change: WorktreeChange,
+}
+
+#[derive(PartialEq, Eq)]
+enum SelectedIndex {
+    Merged(Option<FileState>),
+    Unmerged([Option<FileState>; 3]),
+}
+
+#[derive(Clone, Copy)]
+enum WorktreeChange {
+    Contents(Option<FileMode>),
+    Deleted,
 }
 
 #[derive(PartialEq, Eq)]
@@ -59,45 +72,69 @@ impl From<&IndexEntry> for FileState {
 impl FileEditTargets {
     pub(in crate::repository) fn new(generation: u64, model: &StatusModel) -> Self {
         let conflicts: HashSet<&str> = model.conflicts.iter().map(String::as_str).collect();
-        let collect = |rows: &[DiffEntry], action| {
-            let mut targets = HashMap::new();
-            for row in rows {
-                // As with the legacy file action, select only the rename destination.
-                let path = row.path();
-                targets
-                    .entry(path)
-                    .and_modify(|target| *target = Target::Unavailable)
-                    .or_insert_with(|| {
-                        if row.status == DiffStatus::Unmerged
-                            || conflicts.contains(path)
-                            || (matches!(action, FileIndexAction::StageDeletion)
-                                && row.status != DiffStatus::Deleted)
-                        {
-                            Target::Unavailable
-                        } else {
-                            let entry = model.index.get(&storage_bytes(path), 0);
-                            match entry {
-                                Some(entry) => Target::Exact(Some(FileState::from(entry))),
-                                None if row.status == DiffStatus::Deleted => Target::Exact(None),
-                                None => Target::Unavailable,
-                            }
-                        }
-                    });
-            }
-            targets
-                .into_iter()
-                .filter_map(|(path, target)| match target {
-                    Target::Exact(expected) => Some((path.to_owned(), expected)),
-                    Target::Unavailable => None,
-                })
-                .collect()
-        };
+        let staged = distinct(model.staged.iter().map(|row| {
+            let path = row.path();
+            let entry = model.index.get(&storage_bytes(path), 0);
+            let target = (row.status != DiffStatus::Unmerged
+                && !conflicts.contains(path)
+                && (entry.is_some() || row.status == DiffStatus::Deleted))
+                .then(|| entry.map(FileState::from));
+            (path.to_owned(), target)
+        }));
+        let unstaged = model.unstaged.iter().filter_map(|row| {
+            let change = match row.status {
+                DiffStatus::Deleted => WorktreeChange::Deleted,
+                DiffStatus::Modified
+                | DiffStatus::TypeChanged
+                | DiffStatus::Added
+                | DiffStatus::Renamed
+                | DiffStatus::Copied => WorktreeChange::Contents(
+                    (row.new_mode != FileMode::ABSENT).then_some(row.new_mode),
+                ),
+                _ => return None,
+            };
+            Some((
+                row.path().to_owned(),
+                (!conflicts.contains(row.path())).then(|| {
+                    let entry = model.index.get(&storage_bytes(row.path()), 0);
+                    WorktreeTarget {
+                        index: SelectedIndex::Merged(entry.map(FileState::from)),
+                        change,
+                    }
+                }),
+            ))
+        });
+        let untracked = model.untracked.iter().map(|path| {
+            let mode = stored_path_is_directory_marker(path).then_some(FileMode::GITLINK);
+            (
+                stored_directory_marker_parent(path),
+                Some(WorktreeTarget {
+                    index: SelectedIndex::Merged(None),
+                    change: WorktreeChange::Contents(mode),
+                }),
+            )
+        });
+        let unmerged = model.conflicts.iter().map(|path| {
+            let raw = storage_bytes(path);
+            let conflict_entries =
+                [1, 2, 3].map(|stage| model.index.get(&raw, stage).map(FileState::from));
+            // At this point the status row does not describe a mode for the conflict resolution.
+            // A directory is not staged recursively, even for a file/directory conflict.
+            (
+                path.clone(),
+                Some(WorktreeTarget {
+                    index: SelectedIndex::Unmerged(conflict_entries),
+                    change: WorktreeChange::Contents(None),
+                }),
+            )
+        });
+        let worktree = distinct(unstaged.chain(untracked).chain(unmerged));
         Self {
             generation,
             head: model.head.clone(),
             head_tree: model.head_tree,
-            staged: collect(&model.staged, FileIndexAction::Unstage),
-            deletions: collect(&model.unstaged, FileIndexAction::StageDeletion),
+            staged,
+            worktree,
         }
     }
 
@@ -122,15 +159,28 @@ impl FileEditTargets {
         if generation != self.generation {
             return Err(selection_changed("status generation no longer matches"));
         }
-        let targets = match action {
-            FileIndexAction::Unstage => &self.staged,
-            FileIndexAction::StageDeletion => &self.deletions,
-        };
-        let Some(expected) = targets.get(path) else {
-            return Err(selection_changed(
-                "not a distinct, non-conflicted status path",
-            ));
-        };
+        let worktree_target = self.worktree.get(path);
+        let unavailable = || selection_changed("not a distinct status path for this action");
+        if !match action {
+            FileIndexAction::Unstage => self.staged.contains_key(path),
+            FileIndexAction::StageDeletion => matches!(
+                worktree_target,
+                Some(WorktreeTarget {
+                    change: WorktreeChange::Deleted,
+                    ..
+                })
+            ),
+            FileIndexAction::StageContents => matches!(
+                worktree_target,
+                Some(WorktreeTarget {
+                    change: WorktreeChange::Contents(_),
+                    ..
+                })
+            ),
+        } {
+            return Err(unavailable());
+        }
+        let staged_target = self.staged.get(path);
         let path = storage_bytes(path);
         let repo = discover(root).context(RepositoryError::Operation("opening file repository"))?;
         let index_file = repo.index();
@@ -139,12 +189,22 @@ impl FileEditTargets {
             .context(RepositoryError::Operation("locking index for file edit"))?;
         // Read the current index only after locking, so unrelated newer edits survive.
         let mut index = index_file
-            .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
+            .load(
+                &IndexLoadOptions::default()
+                    .with_sparse(SparseIndexLoad::Preserve)
+                    .without_shared_index_freshening(),
+            )
             .context(RepositoryError::Operation("loading locked index"))?;
-        let current = exact_entry(&index, &path)?;
-        if current.map(FileState::from).as_ref() != expected.as_ref() {
+        let current = exact_index_state(&index, &path)?;
+        let matches_selection = if matches!(action, FileIndexAction::Unstage) {
+            matches!(&current, SelectedIndex::Merged(entry) if Some(entry) == staged_target)
+        } else {
+            worktree_target.is_some_and(|target| current == target.index)
+        };
+        if !matches_selection {
             return Err(selection_changed("the selected index entry changed"));
         }
+        let current = index.get(&path, 0);
         let config = repo
             .config()
             .snapshot()
@@ -201,6 +261,19 @@ impl FileEditTargets {
                     ));
                 }
             }
+            FileIndexAction::StageContents => {
+                let Some(WorktreeTarget {
+                    change: WorktreeChange::Contents(mode),
+                    ..
+                }) = worktree_target
+                else {
+                    return Err(unavailable());
+                };
+                // TODO(grit): Drop the vendored primitive when upstream stages a single
+                // raw path with compatible built-in conversion under the caller's lock.
+                stage_exact_worktree_file(&repo, &mut index, &path, *mode)
+                    .context(RepositoryError::Operation("staging exact file contents"))?;
+            }
             FileIndexAction::StageDeletion => {
                 let Some(entry) = current else {
                     return Err(selection_changed("the selected deletion is not tracked"));
@@ -239,8 +312,23 @@ impl FileEditTargets {
     }
 }
 
-fn exact_entry<'a>(index: &'a Index, path: &[u8]) -> RepositoryResult<Option<&'a IndexEntry>> {
-    let mut found = None;
+fn distinct<T>(rows: impl IntoIterator<Item = (String, Option<T>)>) -> HashMap<String, T> {
+    let mut distinct = HashMap::new();
+    for (path, target) in rows {
+        // A duplicate label can never pick one of the competing targets.
+        distinct
+            .entry(path)
+            .and_modify(|entry| *entry = None)
+            .or_insert(target);
+    }
+    distinct
+        .into_iter()
+        .filter_map(|(path, target)| target.map(|target| (path, target)))
+        .collect()
+}
+
+fn exact_index_state(index: &Index, path: &[u8]) -> RepositoryResult<SelectedIndex> {
+    let mut stages = [None, None, None, None];
     for entry in index.entries() {
         if entry.is_sparse_directory_placeholder() {
             let dir = entry.path.strip_suffix(b"/").unwrap_or(&entry.path);
@@ -250,16 +338,24 @@ fn exact_entry<'a>(index: &'a Index, path: &[u8]) -> RepositoryResult<Option<&'a
                 ));
             }
         }
-        if entry.path == path {
-            if entry.stage() != 0 || found.is_some() {
-                return Err(selection_changed(
-                    "the selected index path is unmerged or ambiguous",
-                ));
-            }
-            found = Some(entry);
+        if entry.path == path
+            && stages[usize::from(entry.stage())]
+                .replace(FileState::from(entry))
+                .is_some()
+        {
+            return Err(selection_changed("the selected index path is ambiguous"));
         }
     }
-    Ok(found)
+    let [merged, base, ours, theirs] = stages;
+    if base.is_none() && ours.is_none() && theirs.is_none() {
+        Ok(SelectedIndex::Merged(merged))
+    } else if merged.is_none() {
+        Ok(SelectedIndex::Unmerged([base, ours, theirs]))
+    } else {
+        Err(selection_changed(
+            "the selected index path is both merged and unmerged",
+        ))
+    }
 }
 
 fn is_below(path: &[u8], dir: &[u8]) -> bool {

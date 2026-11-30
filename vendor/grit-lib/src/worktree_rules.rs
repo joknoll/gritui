@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::attributes::{
-    parse_gitattributes_file_content, parse_gitattributes_file_content_with_base,
-    ParsedGitAttributes, MAX_ATTR_FILE_BYTES,
+    apply_matching_rules_bytes, parse_gitattributes_file_content,
+    parse_gitattributes_file_content_with_base, AttrValue, ParsedGitAttributes,
+    MAX_ATTR_FILE_BYTES,
 };
 use crate::config::parse_path;
 use crate::config::ConfigSet;
@@ -281,6 +282,35 @@ impl WorktreeRules {
         )
     }
 
+    /// Resolved attributes for one raw file path, before applying filter driver config.
+    pub(crate) fn exact_file_attribute_values(&self, path: &[u8]) -> HashMap<String, AttrValue> {
+        let state = &self.attrs;
+        let root = state.merged_for_dir("");
+        let mut values = HashMap::new();
+        let mut apply = |parsed: &ParsedGitAttributes, rel| {
+            apply_matching_rules_bytes(
+                &mut values,
+                &parsed.rules,
+                &root.macros,
+                rel,
+                self.config.ignore_case(),
+            );
+        };
+        apply(&state.stack_prefix, path);
+        for (i, _) in path.iter().enumerate().filter(|&(_, &byte)| byte == b'/') {
+            let attr_path = crate::repo_relpath::join_rel(&path[..i], b".gitattributes");
+            if let Some(content) = state.gitattributes_content(&attr_path) {
+                let label = crate::repo_relpath::storage_string(&attr_path);
+                // Match nested rules against the suffix after their exact directory.
+                // Only root, global and info macros in `root` are passed to `apply`.
+                let parsed = parse_gitattributes_file_content(&content, &label);
+                apply(&parsed, &path[i + 1..]);
+            }
+        }
+        apply(&state.info_rules, path);
+        values
+    }
+
     /// Blob id the work-tree file at `path` gets when staged as `rel_path`, after this
     /// context's clean conversion: attributes, `core.autocrlf`, and filter drivers, including
     /// the repository's long-running process filters. Nothing is written to `odb`.
@@ -425,6 +455,21 @@ impl AttributeState {
             }
         }
         Some(self.remember_fragment(dir, parsed))
+    }
+
+    fn gitattributes_content(&self, path: &[u8]) -> Option<String> {
+        if !self.gitattributes_index_only {
+            let abs = crate::index::worktree_path_from_index_rel(&self.work_tree, path);
+            if let Some(content) = read_worktree_gitattributes(&abs) {
+                return (content.len() <= MAX_ATTR_FILE_BYTES).then_some(content);
+            }
+        }
+        let oid = self.gitattributes_index.get(path)?;
+        let data = self.odb.read(oid).ok()?.data;
+        if data.len() > MAX_ATTR_FILE_BYTES {
+            return None;
+        }
+        String::from_utf8(data).ok()
     }
 
     fn remember_fragment(
