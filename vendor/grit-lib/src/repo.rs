@@ -1030,6 +1030,16 @@ impl Repository {
         &self.refs_backend
     }
 
+    /// Share this repository's backend and object checks without its transaction hooks.
+    pub(crate) fn ref_store_without_transaction_hooks(
+        &self,
+    ) -> crate::refs::store::ObjectCheckedRefStore {
+        crate::refs::store::ObjectCheckedRefStore::new(
+            Arc::clone(self.refs_backend.inner()),
+            self.odb.clone(),
+        )
+    }
+
     /// Whether [`Self::ref_store`] is an on-disk files or reftable backend, so `HEAD` and refs can
     /// also be read from the git directory. False for injected stores such as
     /// [`crate::refs::store::MemoryRefStore`].

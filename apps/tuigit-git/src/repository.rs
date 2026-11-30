@@ -11,12 +11,19 @@ use grit_read::{
 #[cfg(not(feature = "grit-read"))]
 use legacy_reword::PendingReword;
 
+#[cfg(not(feature = "grit-read"))]
+use asyncgit::sync::PrepareCommitMsgSource;
 #[cfg(any(not(feature = "grit-read"), test))]
 use asyncgit::sync::StatusType;
 use asyncgit::{
     FileDiff, StatusItem, StatusItemType,
-    sync::{self, CommitId, HookResult, PrepareCommitMsgSource, RepoPath, diff::DiffLinePosition},
+    sync::{self, CommitId, HookResult, RepoPath, diff::DiffLinePosition},
 };
+#[cfg(feature = "grit-read")]
+use grit_lib::objects::ObjectId as AmendCommitId;
+
+#[cfg(not(feature = "grit-read"))]
+type AmendCommitId = CommitId;
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TrySendError, bounded};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
@@ -89,7 +96,7 @@ impl OperationKind {
 #[derive(Clone, Copy, Debug)]
 pub enum CommitKind {
     Normal,
-    Amend(CommitId),
+    Amend(AmendCommitId),
     Revert,
 }
 
@@ -291,6 +298,9 @@ pub enum SyntaxTarget {
 pub(crate) enum RepositoryError {
     #[error("{0}")]
     Operation(&'static str),
+    #[cfg(feature = "grit-read")]
+    #[error("{name}: {detail}")]
+    CommitHook { name: &'static str, detail: String },
     #[error("history cursor expired")]
     ExpiredCursor,
     #[error("reword preview expired; prepare it again")]
@@ -665,8 +675,7 @@ fn run_worker(
                 mutation: Mutation::Commit { kind, message },
                 ..
             } => {
-                let result = commit(repo, kind, message, Some(completions))
-                    .context(RepositoryError::Operation("committing changes"));
+                let result = commit(repo, kind, message, Some(completions));
                 let _ = completions.send(Completion::OperationFinished {
                     kind: OperationKind::Commit,
                     result,
@@ -1225,8 +1234,7 @@ fn mutate(
             "discarding line",
             key.path,
         ),
-        Mutation::Commit { kind, message } => commit(repo, kind, message, None)
-            .context(RepositoryError::Operation("committing changes")),
+        Mutation::Commit { kind, message } => commit(repo, kind, message, None),
         Mutation::CheckoutBranch { name } => at(
             sync::checkout_branch(repo, &name),
             "checking out branch",
@@ -1426,6 +1434,17 @@ fn abort_revert(repo: &RepoPath) -> asyncgit::Result<()> {
 }
 
 fn prepare_commit(repo: &RepoPath, amend: bool, completions: &Sender<Completion>) -> Completion {
+    #[cfg(feature = "grit-read")]
+    let result = grit_read::commit::prepare(repo.gitpath(), amend, &mut |bytes| {
+        let _ = completions.send(Completion::OperationOutput(bytes));
+    })
+    .map(|prepared| {
+        let kind = prepared
+            .expected_amend
+            .map_or(CommitKind::Normal, CommitKind::Amend);
+        (kind, prepared.message, prepared.warning)
+    });
+    #[cfg(not(feature = "grit-read"))]
     let result = (|| {
         let (kind, mut message, source) = if amend {
             let id = sync::get_head(repo)?;
@@ -1576,11 +1595,51 @@ fn send_hook_event(completions: &Sender<Completion>, event: sync::HookEvent) {
     let _ = completions.send(Completion::OperationOutput(output));
 }
 
+#[cfg(feature = "grit-read")]
 fn commit(
     repo: &RepoPath,
     kind: CommitKind,
     message: String,
     completions: Option<&Sender<Completion>>,
+) -> RepositoryResult<()> {
+    let expected_amend = match kind {
+        CommitKind::Normal => None,
+        CommitKind::Amend(approved) => Some(approved),
+        CommitKind::Revert => {
+            return commit_with_legacy_hooks(repo, message, completions, |message| {
+                sync::commit_revert(repo, message)
+            })
+            .context(RepositoryError::Operation("committing revert"));
+        }
+    };
+    grit_read::commit::submit(repo.gitpath(), expected_amend, &message, &mut |bytes| {
+        if let Some(completions) = completions {
+            let _ = completions.send(Completion::OperationOutput(bytes));
+        }
+    })
+    .context(RepositoryError::Operation("committing changes"))
+}
+
+#[cfg(not(feature = "grit-read"))]
+fn commit(
+    repo: &RepoPath,
+    kind: CommitKind,
+    message: String,
+    completions: Option<&Sender<Completion>>,
+) -> RepositoryResult<()> {
+    commit_with_legacy_hooks(repo, message, completions, |message| match kind {
+        CommitKind::Normal => sync::commit(repo, message),
+        CommitKind::Amend(id) => sync::amend(repo, id, message),
+        CommitKind::Revert => sync::commit_revert(repo, message),
+    })
+    .context(RepositoryError::Operation("committing changes"))
+}
+
+fn commit_with_legacy_hooks(
+    repo: &RepoPath,
+    message: String,
+    completions: Option<&Sender<Completion>>,
+    publish: impl FnOnce(&str) -> asyncgit::Result<CommitId>,
 ) -> asyncgit::Result<()> {
     let mut event = |event| {
         if let Some(completions) = completions {
@@ -1596,17 +1655,7 @@ fn commit(
     {
         return Err(asyncgit::Error::Generic(format!("commit-msg: {output}")));
     }
-    match kind {
-        CommitKind::Normal => {
-            sync::commit(repo, &message)?;
-        }
-        CommitKind::Amend(id) => {
-            sync::amend(repo, id, &message)?;
-        }
-        CommitKind::Revert => {
-            sync::commit_revert(repo, &message)?;
-        }
-    }
+    publish(&message)?;
     if let HookResult::NotOk(output) = sync::hooks_post_commit_streaming(repo, &mut event)? {
         return Err(asyncgit::Error::Generic(format!("post-commit: {output}")));
     }

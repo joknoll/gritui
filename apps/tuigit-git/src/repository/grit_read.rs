@@ -1,4 +1,5 @@
 pub(super) mod branch_edit;
+pub(super) mod commit;
 pub(super) mod commit_diff;
 pub(super) mod file_edit;
 pub(super) mod history;

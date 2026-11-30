@@ -217,6 +217,12 @@ The release comparator matched legacy row order across all 250 pages and 11 orde
 
 The 36 normalized walkthroughs matched. Paired terminal checks matched the main, linked and unborn History panes; a search reached a result on page three, then the app refreshed on an external ref update. The PTYs restored canonical input and echo and invoked no PATH Git. Rust 1.97.1 locked builds/tests and Rust 1.100.1 all-target Clippy passed with and without the feature. Worker evidence: `/var/tmp/tuigit-grit-dev/history-worker.6KOipVMc/`.
 
+### Staged commit and amend
+
+With `grit-read`, Grit records Normal and Amend from the index. The editor keeps the amend target approved when it opened; submit passes that exact ID to guarded publication. `prepare-commit-msg` runs before editing. `pre-commit`, `commit-msg`, and `post-commit` run on submit, streaming raw output and preserving hook edits to the message. Publication uses the existing ref backend and checks, without introducing `reference-transaction` or `post-index-change` hooks. Revert still uses the legacy writer.
+
+A real terminal run verified an SSH-signed staged-only commit and amend using a `~/` key, live hook output, hook order and message edits, no PATH Git, exact index bytes, preserved dirty and untracked files, and terminal restoration. C Git verified both signatures outside the app. Locked default/all-feature builds and tests, formatting, all-target Clippy and 36 normalized walkthroughs passed. The isolated adapter probes also verified OpenPGP and X.509, stale amend during signing, files and reftable refs, linked worktrees and sparse/split index preservation. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/commit/` and `/var/tmp/tuigit-grit-dev/commit-060.fWSWh4/parity-*.log`.
+
 ## Implementation
 
 | Area | Legacy path | Grit opportunity and limits |

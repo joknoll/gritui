@@ -16,13 +16,13 @@ use crate::objects::HashAlgo;
 use crate::objects::ObjectId;
 use crate::repo::Repository;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::OsString;
-use std::fs;
+use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fs, io::Read};
 use thiserror::Error;
 
 use crate::progress::CancelToken;
@@ -582,7 +582,12 @@ struct HookSpawnContext<'a> {
 }
 
 impl HookSpawnContext<'_> {
-    fn spec(&self, program: PathBuf, shell: Option<ShellInvocation>, args: &[&str]) -> CommandSpec {
+    fn spec(
+        &self,
+        program: PathBuf,
+        shell: Option<ShellInvocation>,
+        args: &[&OsStr],
+    ) -> CommandSpec {
         CommandSpec {
             program,
             args: if shell.is_some() {
@@ -609,7 +614,7 @@ impl HookSpawnContext<'_> {
         &self,
         interpreter: ScriptInterpreter,
         invocation: ShellInvocation,
-        args: &[&str],
+        args: &[&OsStr],
     ) -> CommandSpec {
         let mut spec = self.spec(interpreter.program, Some(invocation), args);
         if let Some(root) = &interpreter.git_root {
@@ -641,7 +646,7 @@ impl HookSpawnContext<'_> {
         hook_name: &str,
         script: &Path,
         argv0: &Path,
-        args: &[&str],
+        args: &[&OsStr],
     ) -> crate::error::Result<RunningCommand> {
         let argv0 = path_without_verbatim_prefix(argv0);
         let via_shell = |shell: ScriptInterpreter| {
@@ -671,7 +676,7 @@ impl HookSpawnContext<'_> {
         &self,
         hook_name: &str,
         command: &str,
-        args: &[&str],
+        args: &[&OsStr],
     ) -> crate::error::Result<RunningCommand> {
         let invocation = ShellInvocation::DashC {
             script: command.to_owned(),
@@ -1253,6 +1258,144 @@ fn run_hook_opts_with_cancel(
     cancel: &CancelToken,
     server_receive_hook: bool,
 ) -> crate::error::Result<HookResult> {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    run_hook_sequence(
+        repo,
+        hook_name,
+        &args,
+        config,
+        opts,
+        cancel,
+        server_receive_hook,
+        None,
+    )
+}
+
+/// The subprocess stream that emitted a live output chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookStream {
+    /// Standard output.
+    Stdout,
+    /// Standard error.
+    Stderr,
+}
+
+pub(crate) struct StreamHook<'a> {
+    pub(crate) output: &'a mut dyn FnMut(HookStream, Vec<u8>),
+    pub(crate) editmsg: Option<(&'a Path, &'a str)>,
+}
+
+/// Run a commit hook with closed stdin and live output, writing its message file only
+/// when at least one hook is installed. Paths in `args` need not be UTF-8.
+pub(crate) fn run_commit_hook_streaming(
+    repo: &Repository,
+    hook_name: HookName,
+    args: &[&OsStr],
+    stream: StreamHook<'_>,
+) -> crate::error::Result<HookResult> {
+    let config = repo.config().snapshot()?;
+    let env = CommitHookEnv::default();
+    run_hook_sequence(
+        Some(repo),
+        hook_name.as_str(),
+        args,
+        config.as_ref(),
+        RunHookOptions {
+            commit_env: Some(&env),
+            ..RunHookOptions::default()
+        },
+        &CancelToken::never(),
+        false,
+        Some(stream),
+    )
+}
+
+fn wait_hook_streaming(
+    mut child: RunningCommand,
+    output: &mut HookOutput,
+    callback: &mut dyn FnMut(HookStream, Vec<u8>),
+) -> crate::error::Result<crate::command_runner::CommandExit> {
+    let mut emit = |stream, bytes: Vec<u8>| {
+        if !bytes.is_empty() {
+            match stream {
+                HookStream::Stdout => output.stdout.extend_from_slice(&bytes),
+                HookStream::Stderr => output.stderr.extend_from_slice(&bytes),
+            }
+            callback(stream, bytes);
+        }
+    };
+    child.close_stdin();
+    // Custom runners can return an already completed, synthetic command.
+    let require_exit_code = |status: crate::command_runner::CommandExit| {
+        if status.code.is_some() {
+            Ok(status)
+        } else {
+            Err(std::io::Error::other("hook terminated without an exit code").into())
+        }
+    };
+    if child.child_pid().is_none() {
+        let finished = child.wait_with_output()?;
+        emit(HookStream::Stdout, finished.stdout);
+        emit(HookStream::Stderr, finished.stderr);
+        return require_exit_code(finished.status);
+    }
+    let (mut child, _, stdout, stderr) =
+        child.into_system_parts().map_err(std::io::Error::other)?;
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::sync_channel(16);
+        let pump = |stream, mut pipe: Box<dyn Read + Send>| {
+            let send = send.clone();
+            scope.spawn(move || {
+                let mut buf = [0; 8192];
+                loop {
+                    let chunk = match pipe.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => Ok((stream, buf[..n].to_vec())),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            let _ = send.send(Err(e));
+                            break;
+                        }
+                    };
+                    if send.send(chunk).is_err() {
+                        break;
+                    }
+                }
+            });
+        };
+        if let Some(pipe) = stdout {
+            pump(HookStream::Stdout, Box::new(pipe));
+        }
+        if let Some(pipe) = stderr {
+            pump(HookStream::Stderr, Box::new(pipe));
+        }
+        drop(send);
+        let mut error = None;
+        for chunk in receive {
+            match chunk {
+                Ok((stream, bytes)) => emit(stream, bytes),
+                Err(e) => error = Some(e),
+            }
+        }
+        let status = child.wait()?;
+        if let Some(error) = error {
+            return Err(error.into());
+        }
+        require_exit_code(status.into())
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_hook_sequence(
+    repo: Option<&Repository>,
+    hook_name: &str,
+    args: &[&OsStr],
+    config: &ConfigSet,
+    opts: RunHookOptions<'_>,
+    cancel: &CancelToken,
+    server_receive_hook: bool,
+    mut stream: Option<StreamHook<'_>>,
+) -> crate::error::Result<HookResult> {
     let seq = match repo {
         Some(r) => resolve_hook_sequence(r, hook_name, config)?,
         None => resolve_configured_hooks_only(hook_name, config)?,
@@ -1269,6 +1412,9 @@ fn run_hook_opts_with_cancel(
         Path::to_path_buf,
     );
     let work_dir = work_dir.as_path();
+    if let Some((path, message)) = stream.as_ref().and_then(|stream| stream.editmsg) {
+        fs::write(path, message)?;
+    }
     let git_dir_for_configured = repo.map(|r| r.git_dir());
     let runner: Arc<dyn CommandRunner> = match repo {
         Some(r) => r.command_runner(),
@@ -1314,7 +1460,7 @@ fn run_hook_opts_with_cancel(
             runner: runner.as_ref(),
             cwd: work_dir,
             env: &hook_env,
-            stdin_piped,
+            stdin_piped: stdin_piped || stream.is_some(),
             stdout,
             stderr,
             server_receive_hook,
@@ -1351,8 +1497,9 @@ fn run_hook_opts_with_cancel(
             Err(other) => return Err(other),
         };
 
-        let exit = if capture && stdin_piped && (stdin_file.is_some() || opts.stdin_data.is_some())
-        {
+        let exit = if let Some(stream) = stream.as_mut() {
+            wait_hook_streaming(child, &mut output, stream.output)?
+        } else if capture && stdin_piped && (stdin_file.is_some() || opts.stdin_data.is_some()) {
             if cancel.is_cancelled() {
                 let pid = child.child_pid();
                 let kill_process_group = child.kill_process_group();
@@ -1985,6 +2132,7 @@ fn run_hook_opts_for_ref_context(
         HookStdio::Inherit => (CommandStdio::Inherit, CommandStdio::Inherit),
     };
     let mut output = HookOutput::default();
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
 
     for h in &seq {
         let (stdin_piped, stdin_file) = match opts.path_to_stdin {
@@ -2007,10 +2155,10 @@ fn run_hook_opts_for_ref_context(
                     .parent()
                     .map(|hooks_dir| hook_argv0_for_ref(ctx, hooks_dir, hook_name, work_dir))
                     .unwrap_or_else(|| argv0.clone());
-                hook_ctx.spawn_traditional(hook_name, path, &effective_argv0, args)
+                hook_ctx.spawn_traditional(hook_name, path, &effective_argv0, &args)
             }
             ResolvedHook::Configured { command } => {
-                hook_ctx.spawn_configured(hook_name, command, args)
+                hook_ctx.spawn_configured(hook_name, command, &args)
             }
         };
         let mut child = match spawned {

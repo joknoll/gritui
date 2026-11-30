@@ -6,6 +6,9 @@
 
 use crate::apply::{apply_patch_to_index, FilePatch, IndexApplyOptions};
 use crate::change_id::{change_id, set_change_id, ChangeId, ChangeIdPolicy};
+use crate::command_runner::{
+    CommandEnvironment, CommandSpec, CommandStdin, CommandStdio, ConcurrentStdinFeed,
+};
 use crate::commit::assemble_identity;
 use crate::commit::trailers::interpret::{
     process_trailers, NewTrailerArg, ProcessTrailerOptions, TrailerIfExists, TrailerIfMissing,
@@ -13,27 +16,30 @@ use crate::commit::trailers::interpret::{
 };
 use crate::commit_trailers::{append_signoff_trailer_with_dedup, format_signoff_line};
 use crate::config::ident_resolve::IdentRole;
-use crate::config::ConfigSet;
+use crate::config::{parse_path, ConfigSet};
 use crate::diff::refresh_index_stat_content_verified_with_rules;
 use crate::diff::{
     diff_index_to_tree, diff_tree_path_change_count, diff_trees_with_renames, zero_oid, DiffEntry,
     DiffStatus,
 };
-use crate::error::ObjectError;
 use crate::error::RefError;
+use crate::error::{ConfigError, ObjectError};
 use crate::error::{Error, Result};
 use crate::history::{
     ensure_rewrite_apply_ready, persist_rebase_stopped_head_if_missing, HistoryError,
 };
+pub use crate::hooks::HookStream;
 use crate::hooks::{
-    run_advisory_hook, run_post_rewrite, CommitHookEnv, HookName, PostOperationHooks, RewriteKind,
+    run_advisory_hook, run_commit_hook_streaming, run_post_rewrite, CommitHookEnv, HookName,
+    HookResult, PostOperationHooks, RewriteKind, StreamHook,
 };
 use crate::ident::{
     fsck_commit_idents, parse_signature_times, prepare_commit_author_from_parent,
     prepare_commit_identity_line, replace_identity_date_suffix, Signature,
 };
 use crate::index::IndexError;
-use crate::index::{Index, IndexLock};
+use crate::index::{Index, IndexLock, IndexParseContext};
+use crate::lockfile::LockWait;
 use crate::notes::{
     apply_prepared_notes_rewrite, prepare_notes_for_rewrite, NotesRewriteCommand, NotesRewritePlan,
 };
@@ -53,14 +59,17 @@ use crate::porcelain::merge_error::MergeError;
 use crate::porcelain::pathspec_match::KnownPathspecChecker;
 use crate::porcelain::replay_sequence::finish_replay_commit_state;
 use crate::progress::{poll_cancel, CancelToken, ProgressSink};
-use crate::refs::store::RefNameRef;
+use crate::refs::store::{
+    Expected, RawRef, RefName, RefNameRef, RefStoreError, RefUpdate, RefUpdateFlags, ReflogUpdate,
+};
 use crate::refs::{
-    update_branch_for_commit_on_store, update_detached_head_for_commit_on_store,
-    BranchCommitRefUpdate,
+    commit_ref_update_on_store_with_wait, reflog_wanted, update_branch_for_commit_on_store,
+    update_detached_head_for_commit_on_store, BranchCommitRefUpdate,
 };
 use crate::repo::Repository;
 use crate::signing::{
-    extra_headers_without_commit_signatures, should_sign_commit, sign_serialized_commit, GpgConfig,
+    add_header_signature, commit_gpg_sig_header, extra_headers_without_commit_signatures,
+    should_sign_commit, sign_serialized_commit, GpgConfig, GpgFormat,
 };
 use crate::state::{
     finish_merge_state, grit_rebase_conflict_stop_active, read_cherry_pick_head,
@@ -73,7 +82,9 @@ use crate::write_tree::{
     cache_tree_extension_valid, is_empty_tree_oid, write_tree_update_index, WriteTreeFlags,
 };
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Mutex};
@@ -1028,6 +1039,347 @@ pub(crate) fn create_commit(
     let head = resolve_head_for_repository(repo)?;
     let mut index = repo.load_index()?;
     create_commit_with_index(repo, head, &mut index, req, progress, cancel, None)
+}
+
+/// Commit hook phase for an application that opens its own editor and controls submission.
+pub enum EditorCommitHook<'a> {
+    /// Run before opening the editor. An amend passes the original commit as the source.
+    PrepareMessage {
+        /// The editable message, updated from `COMMIT_EDITMSG` when a hook ran.
+        message: &'a mut String,
+        /// Commit being amended, or `None` for the `message` source.
+        amend: Option<ObjectId>,
+    },
+    /// Run before processing the submitted message. May change the real index.
+    PreCommit,
+    /// Validate or edit the processed message before recording it.
+    CommitMessage(&'a mut String),
+    /// Notify after recording the commit.
+    PostCommit,
+}
+
+impl EditorCommitHook<'_> {
+    /// Git hook event for this editor phase.
+    #[must_use]
+    pub const fn name(&self) -> HookName {
+        match self {
+            Self::PrepareMessage { .. } => HookName::PrepareCommitMsg,
+            Self::PreCommit => HookName::PreCommit,
+            Self::CommitMessage(_) => HookName::CommitMsg,
+            Self::PostCommit => HookName::PostCommit,
+        }
+    }
+}
+
+/// Run one editor-driven commit hook phase with live output. A nonzero exit is returned in
+/// [`HookResult`] so the application can decide whether to proceed. Message edits are read
+/// back even if the script rejected the message.
+///
+/// # Errors
+///
+/// Returns configuration, hook spawn, or message-file I/O errors.
+pub fn run_editor_commit_hook(
+    repo: &Repository,
+    phase: EditorCommitHook<'_>,
+    output: &mut dyn FnMut(HookStream, Vec<u8>),
+) -> Result<HookResult> {
+    let path = repo.git_dir().join("COMMIT_EDITMSG");
+    let path_arg = crate::git_path::path_without_verbatim_prefix(&path);
+    let mut args = Vec::new();
+    let amend_hex;
+    let name = phase.name();
+    let message = match phase {
+        EditorCommitHook::PrepareMessage { message, amend } => {
+            args.push(path_arg.as_os_str());
+            if let Some(id) = amend {
+                amend_hex = id.to_hex();
+                args.extend([OsStr::new("commit"), OsStr::new(&amend_hex)]);
+            } else {
+                args.push(OsStr::new("message"));
+            }
+            Some(message)
+        }
+        EditorCommitHook::CommitMessage(message) => {
+            args.push(path_arg.as_os_str());
+            Some(message)
+        }
+        EditorCommitHook::PreCommit | EditorCommitHook::PostCommit => None,
+    };
+    let result = run_commit_hook_streaming(
+        repo,
+        name,
+        &args,
+        StreamHook {
+            output,
+            editmsg: message
+                .as_deref()
+                .map(|text| (path.as_path(), text.as_str())),
+        },
+    )?;
+    if let Some(message) = message.filter(|_| result.was_executed()) {
+        *message = fs::read_to_string(path)?;
+    }
+    Ok(result)
+}
+
+/// Whether publication of an editor-driven commit runs `reference-transaction` hooks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum EditedCommitRefHooks {
+    /// Run the repository's reference transaction hooks.
+    #[default]
+    Run,
+    /// Publish without reference transaction hooks. Ref validation and locking still apply.
+    Skip,
+}
+
+/// Record the current index with an already edited message. Do not run editor commit hooks,
+/// clean the message again, stage worktree changes, or finish merge and replay state.
+/// When amending, require `expected_amend` to still be `HEAD` and retain its author and parents.
+///
+/// Read the real index after the caller's verification hooks. The index is not rewritten.
+/// `ref_hooks` controls only the reference transaction hooks for this publication.
+///
+/// # Errors
+///
+/// Returns errors for invalid identity, unmerged entries, stale `HEAD`, signing, and
+/// object or reference storage. A failed signer leaves `HEAD` and the index unchanged.
+pub fn record_edited_staged_commit(
+    repo: &Repository,
+    message: &str,
+    expected_amend: Option<ObjectId>,
+    ref_hooks: EditedCommitRefHooks,
+) -> Result<ObjectId> {
+    guard_incomplete_rewrite_apply(repo)?;
+    if message.contains('\0') {
+        return Err(CommitError::InvalidCommitMessage.into());
+    }
+    let index_lock = repo.lock_index()?;
+    let head = resolve_head_for_repository(repo)?;
+    if head == HeadState::Invalid {
+        return Err(RefError::InvalidHead.into());
+    }
+    let tip = head.oid().copied();
+    if let Some(expected) = expected_amend {
+        if tip != Some(expected) {
+            return Err(RefStoreError::ExpectedMismatch {
+                name: "HEAD".to_owned(),
+                expected: Expected::Oid(expected),
+                actual: tip.map(RawRef::Direct),
+            }
+            .into());
+        }
+    }
+    let mut index = repo.load_index_at_preserving_sparse_with_freshening(
+        &index_lock.index_path,
+        IndexParseContext::from_policy(repo.thread_policy()),
+        false,
+    )?;
+    if index.has_unmerged_entries() {
+        return Err(IndexError::unmerged().into());
+    }
+    let tree = write_tree_update_index(repo.odb(), &mut index, "", WriteTreeFlags::silent())?;
+    let config = repo.config().snapshot()?;
+    let name = config
+        .value("user.name")
+        .unwrap_or_else(|| "unknown".to_owned());
+    let email = config
+        .value("user.email")
+        .ok_or_else(|| ConfigError::KeyNotSet {
+            key: "user.email".to_owned(),
+        })?;
+    let name = name.trim();
+    let email = email.trim();
+    if name.is_empty() || email.is_empty() {
+        return Err(ConfigError::MissingValue {
+            key: if name.is_empty() {
+                "user.name"
+            } else {
+                "user.email"
+            }
+            .to_owned(),
+        }
+        .into());
+    }
+    let signature = Signature::new(name, email, repo.identity_now())
+        .map_err(|err| Error::Object(ObjectError::InvalidSignature(err)))?;
+    let committer = signature.header_line();
+    let sign = config
+        .get_bool("commit.gpgsign")
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    let (parents, author, author_raw, encoding) = if let Some(id) = expected_amend {
+        let old = repo.odb().read_commit(&id)?;
+        let encoding = if sign { None } else { old.encoding };
+        (old.parents, old.author, old.author_raw, encoding)
+    } else {
+        if let Some(tip) = tip {
+            repo.odb().commit_tree(&tip)?;
+        }
+        (
+            tip.into_iter().collect(),
+            committer.clone(),
+            Vec::new(),
+            None,
+        )
+    };
+    let data = CommitData {
+        tree,
+        parents,
+        author,
+        author_raw,
+        committer: committer.clone(),
+        committer_raw: Vec::new(),
+        encoding,
+        message: message.to_owned(),
+        raw_message: None,
+        extra_headers: Vec::new(),
+    };
+    let unsigned = serialize_commit(&data);
+    let bytes = if sign {
+        let gpg = GpgConfig::from_config(&config)?.with_command_runner(repo.command_runner());
+        let hash_algo = repo.odb().hash_algo();
+        if gpg.format == GpgFormat::Ssh {
+            let signed = sign_edited_staged_commit_ssh(repo, &config, &gpg, &unsigned)?;
+            add_header_signature(&unsigned, &signed, commit_gpg_sig_header(hash_algo))
+        } else {
+            let program = parse_path(repo.environment(), &gpg.program);
+            sign_serialized_commit(
+                &gpg.with_program(program),
+                &unsigned,
+                &committer,
+                None,
+                hash_algo,
+            )?
+        }
+    } else {
+        unsigned
+    };
+    let oid = repo.objects().write(ObjectKind::Commit, &bytes)?;
+    repo.odb().flush_for_publish()?;
+    let action = if expected_amend.is_some() {
+        "commit (amend)"
+    } else if tip.is_none() {
+        "commit (initial)"
+    } else {
+        "commit"
+    };
+    let reflog = format!("{action}: {}", commit_subject(message));
+    let hookless_store;
+    let store = match ref_hooks {
+        EditedCommitRefHooks::Run => repo.ref_store(),
+        EditedCommitRefHooks::Skip => {
+            hookless_store = repo.ref_store_without_transaction_hooks();
+            &hookless_store
+        }
+    };
+    // Use the same ref (and compare against the same tip) that supplied the parent or amend.
+    match head {
+        HeadState::Branch { refname, .. } => update_branch_for_commit_on_store(
+            store,
+            &BranchCommitRefUpdate {
+                branch_ref: RefNameRef::from_trusted(&refname),
+                expected_old: tip,
+                new_oid: oid,
+                identity: &committer,
+                reflog_message: &reflog,
+            },
+            &config,
+        )?,
+        HeadState::Detached { oid: old } => {
+            // Require a direct HEAD under the ref lock; never follow a new symref or
+            // overwrite a detached tip changed while the signer was running.
+            let reflog = reflog_wanted(store, &config, "HEAD")?.then(|| ReflogUpdate {
+                identity: committer,
+                message: reflog,
+                time: signature.time,
+                old_oid: Some(old),
+                new_oid: Some(oid),
+            });
+            commit_ref_update_on_store_with_wait(
+                store,
+                RefUpdate {
+                    name: RefName::from_trusted("HEAD"),
+                    new_value: Some(RawRef::Direct(oid)),
+                    expected: Expected::Oid(old),
+                    reflog,
+                    flags: RefUpdateFlags::default().with_no_deref(true),
+                },
+                || LockWait::files_ref_lock(Some(&config)),
+            )?;
+        }
+        HeadState::Invalid => return Err(RefError::InvalidHead.into()),
+    }
+    Ok(oid)
+}
+
+fn sign_edited_staged_commit_ssh(
+    repo: &Repository,
+    config: &ConfigSet,
+    gpg: &GpgConfig,
+    bytes: &[u8],
+) -> Result<Vec<u8>> {
+    // Unlike Grit's CLI signer, Tuigit passes the payload on stdin and expects the
+    // signature on stdout. External signers need not support -U or a payload path.
+    let program = config
+        .value("gpg.ssh.program")
+        .unwrap_or_else(|| "ssh-keygen".to_owned());
+    let error = |err: std::io::Error| CommitError::signing_failure(&program, None, err.to_string());
+    let key = gpg.signing_key.as_deref().ok_or_else(|| {
+        CommitError::signing_failure(
+            &program,
+            None,
+            "user.signingKey needs to be set for ssh signing",
+        )
+    })?;
+    let key = key.strip_prefix("key::").unwrap_or(key);
+    let literal_key;
+    let key_path = if key.starts_with("ssh-") {
+        literal_key = {
+            let mut file = tempfile::NamedTempFile::new().map_err(error)?;
+            writeln!(file, "{key}").map_err(error)?;
+            file
+        };
+        literal_key.path().as_os_str().to_owned()
+    } else {
+        OsString::from(parse_path(repo.environment(), key))
+    };
+    let mut args: Vec<OsString> = ["-Y", "sign", "-n", "git", "-f"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    args.push(key_path);
+    if program == "ssh-keygen" {
+        args.extend(["-P".into(), "".into()]);
+    }
+    let spec = CommandSpec {
+        program: PathBuf::from(parse_path(repo.environment(), &program)),
+        args,
+        shell: None,
+        cwd: None,
+        env: CommandEnvironment::inherit_process_only(),
+        stdin: CommandStdin::Pipe(Vec::new()),
+        stdout: CommandStdio::Pipe,
+        stderr: CommandStdio::Pipe,
+    };
+    let output = gpg
+        .command_runner
+        .spawn(&spec)
+        .map_err(error)?
+        .feed_stdin_and_wait_with_output(Some(ConcurrentStdinFeed::Bytes(bytes)))
+        .map_err(error)?;
+    if !output.status.success || output.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = if stderr.contains("passphrase") {
+            "Currently, we only support unencrypted pairs of ssh keys in disk or ssh-agents"
+        } else if stderr.is_empty() {
+            "no signature produced"
+        } else {
+            &stderr
+        };
+        return Err(CommitError::signing_failure(program, output.status.code, detail).into());
+    }
+    Ok(output.stdout)
 }
 
 /// Stage every worktree change and record a commit using a single in-memory index (issue #1064).
