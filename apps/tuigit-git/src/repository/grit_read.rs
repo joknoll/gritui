@@ -1,6 +1,7 @@
 pub(super) mod branch_edit;
 pub(super) mod commit;
 pub(super) mod commit_diff;
+pub(super) mod discard_partial;
 pub(super) mod file_edit;
 pub(super) mod history;
 pub(super) mod revert;
@@ -9,15 +10,9 @@ mod stage_partial;
 mod unstage_line;
 pub(super) mod worktree_diff;
 
-use std::{borrow::Cow, collections::HashSet, path::Path};
+use std::{borrow::Cow, path::Path};
 
-use asyncgit::{
-    StatusItem, StatusItemType,
-    sync::{
-        RepoPath,
-        diff::{DiffLinePosition, DiffLineType},
-    },
-};
+use asyncgit::{StatusItem, StatusItemType, sync::diff::DiffLinePosition};
 use grit_lib::{
     config::{ConfigSet, environment::RepositoryOptions},
     diff::{DiffEntry, DiffStatus},
@@ -25,29 +20,13 @@ use grit_lib::{
     progress::{CancelToken, NullProgress},
     repo::Repository,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
-use super::{
-    Completion, DiffKey, Mutation, RepositoryError, RepositoryResult, status_diff_snapshot,
-};
+use super::{Completion, Mutation, RepositoryError, RepositoryResult};
 use file_edit::{FileEditTargets, FileIndexAction};
 
 pub(super) struct StatusTargets {
     pub index: FileEditTargets,
-    generation: u64,
-    staged: HashSet<String>,
-    worktree: HashSet<String>,
-}
-
-impl StatusTargets {
-    fn allows_partial(&self, generation: u64, key: &DiffKey) -> bool {
-        let paths = if key.staged {
-            &self.staged
-        } else {
-            &self.worktree
-        };
-        self.generation == generation && paths.contains(&key.path)
-    }
 }
 
 pub(crate) fn target_override() -> Option<&'static str> {
@@ -116,7 +95,7 @@ fn require_utf8_repository_path(path: &Path) -> grit_lib::error::Result<()> {
     Ok(())
 }
 
-pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction)> {
+pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction<'_>)> {
     match mutation {
         Mutation::StageHunk {
             key,
@@ -177,6 +156,28 @@ pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexA
                 opening_generation: *opening_generation,
             },
         )),
+        Mutation::RevertHunk {
+            key,
+            hash,
+            approval,
+        } if !key.staged => Some((
+            &key.path,
+            FileIndexAction::DiscardPartial {
+                selection: PartialSelection::Hunk(*hash),
+                approval,
+            },
+        )),
+        Mutation::RevertLine {
+            key,
+            line,
+            approval,
+        } if !key.staged => Some((
+            &key.path,
+            FileIndexAction::DiscardPartial {
+                selection: PartialSelection::Line(*line),
+                approval,
+            },
+        )),
         _ => None,
     }
 }
@@ -193,49 +194,11 @@ fn legacy_status_path(path: &str) -> RepositoryResult<Cow<'_, str>> {
         .attach_with(|| path.to_owned())
 }
 
-pub(super) fn legacy_status_edit(
-    repo: &RepoPath,
-    mut mutation: Mutation,
-    status: Option<(u64, &StatusTargets)>,
-) -> RepositoryResult<Mutation> {
-    let selection = match &mutation {
-        Mutation::RevertHunk {
-            key,
-            hash,
-            snapshot,
-        } => Some((key, *snapshot, PartialSelection::Hunk(*hash))),
-        Mutation::RevertLine {
-            key,
-            line,
-            snapshot,
-        } => Some((key, *snapshot, PartialSelection::Line(*line))),
-        _ => None,
-    };
-    if let Some((key, snapshot, selection)) = selection {
-        if !status.is_some_and(|(generation, targets)| targets.allows_partial(generation, key)) {
-            return Err(
-                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
-                    .attach(key.path.clone()),
-            );
-        }
-        verify_partial_status_edit(repo, key, snapshot, selection)
-            .attach_with(|| key.path.clone())?;
-    }
-    match &mut mutation {
-        Mutation::StageDirectory { path }
-        | Mutation::RevertHunk {
-            key: super::DiffKey { path, .. },
-            ..
-        }
-        | Mutation::RevertLine {
-            key: super::DiffKey { path, .. },
-            ..
-        } => {
-            if let Cow::Owned(decoded) = legacy_status_path(path)? {
-                *path = decoded;
-            }
-        }
-        _ => {}
+pub(super) fn legacy_status_edit(mut mutation: Mutation) -> RepositoryResult<Mutation> {
+    if let Mutation::StageDirectory { path } = &mut mutation
+        && let Cow::Owned(decoded) = legacy_status_path(path)?
+    {
+        *path = decoded;
     }
     Ok(mutation)
 }
@@ -244,62 +207,6 @@ pub(super) fn legacy_status_edit(
 pub(super) enum PartialSelection {
     Hunk(u64),
     Line(DiffLinePosition),
-}
-
-fn verify_partial_status_edit(
-    repo: &RepoPath,
-    key: &DiffKey,
-    snapshot: u64,
-    selection: PartialSelection,
-) -> RepositoryResult<()> {
-    let path = legacy_status_path(&key.path)?;
-    let current = super::load_diff(repo, key)?.diff;
-    if status_diff_snapshot(&current) != snapshot {
-        return Err(Report::new(RepositoryError::StatusSelectionChanged));
-    }
-    let matches = match selection {
-        PartialSelection::Hunk(hash) => current
-            .hunks
-            .iter()
-            .filter(|hunk| hunk.header_hash == hash)
-            .count(),
-        PartialSelection::Line(position) => current
-            .hunks
-            .iter()
-            .flat_map(hunk_coordinates)
-            .filter(|(pos, kind, _)| {
-                *pos == position && matches!(kind, DiffLineType::Add | DiffLineType::Delete)
-            })
-            .count(),
-    };
-    if matches != 1 {
-        return Err(Report::new(RepositoryError::StatusSelectionChanged));
-    }
-
-    // The remaining writers build libgit2 patches. Reject a partial write when their
-    // patch and the one shown to the user disagree, including non-header body rows.
-    let legacy = asyncgit::sync::diff::get_exact_file_diff(repo, &path, key.staged)
-        .context(RepositoryError::Operation("checking exact file selection"))?;
-    if current.untracked != legacy.untracked
-        || current.hunks.len() != legacy.hunks.len()
-        || !current.hunks.iter().zip(&legacy.hunks).all(|(a, b)| {
-            a.header_hash == b.header_hash && hunk_coordinates(a).eq(hunk_coordinates(b))
-        })
-    {
-        return Err(Report::new(RepositoryError::Operation(
-            "cannot change part of this file: diff coordinates do not match",
-        )));
-    }
-    Ok(())
-}
-
-fn hunk_coordinates(
-    hunk: &asyncgit::sync::diff::Hunk,
-) -> impl Iterator<Item = (DiffLinePosition, DiffLineType, &str)> {
-    hunk.lines
-        .iter()
-        .filter(|line| line.line_type != DiffLineType::Header)
-        .map(|line| (line.position, line.line_type, line.content.as_ref()))
 }
 
 pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
@@ -389,12 +296,6 @@ pub(super) fn status(
 
     let index_targets =
         FileEditTargets::from_status(generation, &model, repo.work_tree(), &config, untracked);
-    let collapsed: HashSet<_> = model
-        .untracked
-        .iter()
-        .filter(|path| grit_lib::repo_relpath::stored_path_is_directory_marker(path))
-        .map(|path| grit_lib::repo_relpath::stored_directory_marker_parent(path))
-        .collect();
     let mut renames = Vec::new();
     let mut staged = status_rows(&model.staged, true, &mut renames);
     let mut unstaged = status_rows(&model.unstaged, false, &mut renames);
@@ -414,15 +315,6 @@ pub(super) fn status(
     renames.dedup();
     let targets = StatusTargets {
         index: index_targets,
-        generation,
-        staged: staged.iter().map(|row| row.path.clone()).collect(),
-        worktree: unstaged
-            .iter()
-            .filter(|row| {
-                row.status != StatusItemType::Conflicted && !collapsed.contains(&row.path)
-            })
-            .map(|row| row.path.clone())
-            .collect(),
     };
     Ok((
         Completion::Status {

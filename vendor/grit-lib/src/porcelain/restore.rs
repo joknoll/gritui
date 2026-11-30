@@ -4,10 +4,11 @@
 use crate::worktree::WorktreeError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::crlf::{self, ConversionConfig, ConvertToGitOpts, FileAttrs};
 use crate::diff::{
     entry_is_racy, hash_worktree_file, index_mtime_for_diff, stat_matches,
     submodule_embedded_git_dir,
@@ -15,7 +16,8 @@ use crate::diff::{
 use crate::environment::RepositoryOptions;
 use crate::error::{Error, FilterError, Result, SubmoduleError};
 use crate::index::{
-    worktree_path_from_index_rel, Index, IndexEntry, IndexLock, WorktreeModePolicy,
+    worktree_path_from_index_rel, Index, IndexEntry, IndexLoadOptions, IndexLock, SparseIndexLoad,
+    WorktreeModePolicy,
 };
 use crate::index_name_hash_lazy::memihash;
 use crate::merge_file::{is_binary, merge, ConflictStyle, MergeFavor, MergeInput};
@@ -47,7 +49,7 @@ use crate::state::resolve_head_for_repository;
 use crate::worktree_rules::WorktreeRules;
 
 /// The leaf and real parent directories seen for an exact worktree selection.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DiscardSnapshot {
     absolute: PathBuf,
     parents: Vec<(PathBuf, Option<fs::Metadata>)>,
@@ -102,6 +104,55 @@ impl DiscardSnapshot {
     #[must_use]
     pub fn is_present(&self) -> bool {
         self.leaf.is_some()
+    }
+
+    /// Whether two observations describe the same present leaf and parent identities.
+    #[must_use]
+    pub fn same_present_leaf(&self, other: &Self) -> bool {
+        self.absolute == other.absolute
+            && matches!((&self.leaf, &other.leaf), (Some(a), Some(b)) if same_worktree_metadata(a, b))
+            && self.parents.len() == other.parents.len()
+            && self
+                .parents
+                .iter()
+                .zip(&other.parents)
+                .all(|((pa, a), (pb, b))| {
+                    pa == pb && matches!((a, b), (Some(a), Some(b)) if same_directory(a, b))
+                })
+    }
+
+    fn read_regular(&self, stored: &str) -> Result<Vec<u8>> {
+        let meta = self
+            .leaf
+            .as_ref()
+            .filter(|meta| meta.is_file())
+            .ok_or_else(|| exact_path_error(stored, "partial discard requires a regular file"))?;
+        self.recheck(stored)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(&self.absolute)?;
+        if !same_worktree_metadata(meta, &file.metadata()?) {
+            return Err(exact_path_error(
+                stored,
+                "the selected worktree file changed",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(meta.len().saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        self.recheck(stored)?;
+        if bytes.len() as u64 != meta.len() {
+            return Err(exact_path_error(
+                stored,
+                "the selected worktree file changed",
+            ));
+        }
+        Ok(bytes)
     }
 
     fn recheck(&self, stored: &str) -> Result<()> {
@@ -199,33 +250,10 @@ pub fn discard_exact_worktree_file(
     path: &[u8],
     expected: &DiscardSnapshot,
 ) -> Result<()> {
-    let work_tree = repo.work_tree().ok_or(RepositoryError::RequiresWorkTree)?;
     let stored = storage_string(path);
-    if lock.committed || lock.index_path != repo.index_path_for_env()? {
-        return Err(exact_path_error(
-            &stored,
-            "discard requires the current index lock",
-        ));
-    }
+    check_discard_lock(repo, lock, &stored)?;
     let rules = WorktreeRules::from_repository(repo, index)?;
-    let abs = exact_worktree_path(work_tree, index, path, rules.config())?;
-    if abs != expected.absolute {
-        return Err(exact_path_error(
-            &stored,
-            "the selected worktree path changed",
-        ));
-    }
-    if crate::sparse_checkout::SparseCheckout::from_config(repo.git_dir(), rules.config())?
-        .is_some_and(|sparse| !sparse.includes_index_path(path))
-    {
-        return Err(exact_path_error(&stored, "outside the sparse checkout"));
-    }
-    if path_has_unmerged(index, path) {
-        return Err(WorktreeError::RestorePathUnmerged {
-            paths: vec![stored],
-        }
-        .into());
-    }
+    let abs = checked_discard_path(repo, index, path, expected, &rules, &stored)?;
     expected.recheck(&stored)?;
     let Some(entry) = index.get(path, 0) else {
         if !expected.is_present()
@@ -327,6 +355,254 @@ pub fn discard_exact_worktree_file(
         expected.leaf.as_ref(),
     )?;
     prepared.publish(&abs, &expected, &stored)
+}
+
+/// Exact byte sides for a partial discard of a tracked regular file.
+pub struct DiscardText<'a> {
+    path: &'a [u8],
+    expected: &'a DiscardSnapshot,
+    entry: (ObjectId, FileMode),
+    raw: Vec<u8>,
+    clean: Vec<u8>,
+    indexed: Vec<u8>,
+    checkout: Vec<u8>,
+}
+
+impl<'a> DiscardText<'a> {
+    /// Read a regular file and both forms of its indexed baseline.
+    ///
+    /// # Errors
+    ///
+    /// Refuses stale or unsafe paths, non-regular files and conversion other than EOL.
+    pub fn read(
+        repo: &Repository,
+        index: &Index,
+        path: &'a [u8],
+        expected: &'a DiscardSnapshot,
+    ) -> Result<Self> {
+        let stored = storage_string(path);
+        let (entry, conv, attrs) = partial_discard_rules(repo, index, path, expected, &stored)?;
+        let blob = repo.odb().read(&entry.0)?;
+        if blob.kind != ObjectKind::Blob {
+            return Err(exact_path_error(
+                &stored,
+                "the index file does not name a blob",
+            ));
+        }
+        let raw = expected.read_regular(&stored)?;
+        let clean = clean_discard_text(&raw, &blob.data, &stored, &conv, &attrs)?;
+        let checkout =
+            crlf::convert_to_worktree_eager(&blob.data, &stored, &conv, &attrs, None, None, None)?;
+        Ok(Self {
+            path,
+            expected,
+            entry,
+            raw,
+            clean,
+            indexed: blob.data,
+            checkout,
+        })
+    }
+
+    /// Original worktree bytes and their clean counterpart.
+    #[must_use]
+    pub fn worktree_sides(&self) -> (&[u8], &[u8]) {
+        (&self.raw, &self.clean)
+    }
+
+    /// Checkout bytes for the index blob and its stored, clean counterpart.
+    #[must_use]
+    pub fn index_sides(&self) -> (&[u8], &[u8]) {
+        (&self.checkout, &self.indexed)
+    }
+
+    /// Prepare a replacement beside the selected file and publish it if the selection still holds.
+    /// The caller holds the index lock and has checked the approved diff against these sides.
+    /// The final recheck followed by atomic replacement is not a worktree compare-and-swap.
+    ///
+    /// # Errors
+    ///
+    /// Refuses changed path identity, entry, source bytes or incompatible conversion.
+    /// Propagates read, preparation and publication errors without writing the index.
+    pub fn publish(
+        &self,
+        repo: &Repository,
+        lock: &IndexLock,
+        raw: &[u8],
+        clean: &[u8],
+    ) -> Result<()> {
+        let stored = storage_string(self.path);
+        check_discard_lock(repo, lock, &stored)?;
+        self.expected.recheck(&stored)?;
+        let meta = self
+            .expected
+            .leaf
+            .as_ref()
+            .filter(|meta| meta.is_file())
+            .ok_or_else(|| exact_path_error(&stored, "partial discard requires a regular file"))?;
+        let dst = &self.expected.absolute;
+        let parent = dst
+            .parent()
+            .ok_or_else(|| exact_path_error(&stored, "no parent directory"))?;
+        let prepared = prepare_discard_leaf(
+            parent,
+            raw,
+            None,
+            crate::diff::mode_from_metadata(meta),
+            Some(meta),
+        )?;
+
+        let index = repo.index().load(
+            &IndexLoadOptions::default()
+                .with_sparse(SparseIndexLoad::Preserve)
+                .without_shared_index_freshening(),
+        )?;
+        let (entry, conv, attrs) =
+            partial_discard_rules(repo, &index, self.path, self.expected, &stored)?;
+        if entry != self.entry {
+            return Err(exact_path_error(
+                &stored,
+                "the selected index entry changed",
+            ));
+        }
+        if crlf::convert_to_worktree_eager(&self.indexed, &stored, &conv, &attrs, None, None, None)?
+            != self.checkout
+            || clean_discard_text(&self.raw, &self.indexed, &stored, &conv, &attrs)? != self.clean
+        {
+            return Err(exact_path_error(
+                &stored,
+                "the selected line conversion changed",
+            ));
+        }
+        if clean_discard_text(raw, &self.indexed, &stored, &conv, &attrs)? != clean {
+            return Err(exact_path_error(
+                &stored,
+                "line conversion would alter the planned discard",
+            ));
+        }
+        // Finish the potentially slow validation before the last byte read. Comparing the
+        // current raw bytes to those just clean-checked binds both sides to this last read.
+        if self.expected.read_regular(&stored)? != self.raw {
+            return Err(exact_path_error(
+                &stored,
+                "the selected worktree bytes changed",
+            ));
+        }
+        prepared.publish(dst, self.expected, &stored)
+    }
+}
+
+fn partial_discard_rules(
+    repo: &Repository,
+    index: &Index,
+    path: &[u8],
+    expected: &DiscardSnapshot,
+    stored: &str,
+) -> Result<((ObjectId, FileMode), ConversionConfig, FileAttrs)> {
+    let rules = WorktreeRules::from_repository(repo, index)?;
+    checked_discard_path(repo, index, path, expected, &rules, stored)?;
+    expected.recheck(stored)?;
+    let mut entries = index.entries().iter().filter(|entry| entry.path == path);
+    let entry = entries
+        .next()
+        .filter(|entry| {
+            entry.mode.is_regular()
+                && !entry.intent_to_add()
+                && !entry.skip_worktree()
+                && !entry.assume_unchanged()
+                && entries.next().is_none()
+        })
+        .ok_or_else(|| {
+            exact_path_error(
+                stored,
+                "partial discard requires one visible regular index entry",
+            )
+        })?;
+    let attrs =
+        crlf::file_attrs_from_attr_map(&rules.exact_file_attribute_values(path), rules.config());
+    let display_attrs = rules.file_attrs(&crate::repo_relpath::as_utf8_for_matching(stored), false);
+    // The pane skips external drivers. Even one that happens to act as the identity
+    // is not safe to invoke or to assume reversible. Only built-in EOL is supported.
+    let unsupported = |attrs: &FileAttrs| {
+        attrs.ident || attrs.working_tree_encoding.is_some() || attrs.filter_driver_name.is_some()
+    };
+    if unsupported(&attrs) || unsupported(&display_attrs) {
+        return Err(exact_path_error(
+            stored,
+            "partial discard only supports built-in line ending conversion",
+        ));
+    }
+    if (attrs.text, attrs.eol, attrs.crlf_legacy)
+        != (
+            display_attrs.text,
+            display_attrs.eol,
+            display_attrs.crlf_legacy,
+        )
+    {
+        return Err(exact_path_error(
+            stored,
+            "the exact path and display resolve different line ending rules",
+        ));
+    }
+    Ok(((entry.oid, entry.mode), rules.conversion().clone(), attrs))
+}
+
+fn clean_discard_text(
+    raw: &[u8],
+    indexed: &[u8],
+    stored: &str,
+    conv: &ConversionConfig,
+    attrs: &FileAttrs,
+) -> Result<Vec<u8>> {
+    Ok(crlf::convert_to_git_with_opts(
+        raw,
+        stored,
+        conv,
+        attrs,
+        ConvertToGitOpts::default()
+            .with_index_blob(Some(indexed))
+            .with_check_safecrlf(false),
+    )?)
+}
+
+fn check_discard_lock(repo: &Repository, lock: &IndexLock, stored: &str) -> Result<()> {
+    if lock.committed || lock.index_path != repo.index_path_for_env()? {
+        return Err(exact_path_error(
+            stored,
+            "discard requires the current index lock",
+        ));
+    }
+    Ok(())
+}
+
+fn checked_discard_path(
+    repo: &Repository,
+    index: &Index,
+    path: &[u8],
+    expected: &DiscardSnapshot,
+    rules: &WorktreeRules,
+    stored: &str,
+) -> Result<PathBuf> {
+    let work_tree = repo.work_tree().ok_or(RepositoryError::RequiresWorkTree)?;
+    let abs = exact_worktree_path(work_tree, index, path, rules.config())?;
+    if abs != expected.absolute {
+        return Err(exact_path_error(
+            stored,
+            "the selected worktree path changed",
+        ));
+    }
+    if crate::sparse_checkout::SparseCheckout::from_config(repo.git_dir(), rules.config())?
+        .is_some_and(|sparse| !sparse.includes_index_path(path))
+    {
+        return Err(exact_path_error(stored, "outside the sparse checkout"));
+    }
+    if path_has_unmerged(index, path) {
+        return Err(WorktreeError::RestorePathUnmerged {
+            paths: vec![stored.to_owned()],
+        }
+        .into());
+    }
+    Ok(abs)
 }
 
 fn is_directory_symlink(meta: &fs::Metadata) -> bool {

@@ -4,15 +4,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use asyncgit::FileDiff;
+use asyncgit::{FileDiff, sync::diff::DiffLineType};
 use grit_lib::{
     diff::{
-        DiffEntry, DiffStatus, UncommittedDiff,
+        DiffEntry, DiffStatus, FileChange, UncommittedDiff,
         structured::{SideBytes, StructuredHunk, structured_file_diff},
     },
     index::{Index, IndexLoadOptions, worktree_path_from_index_rel},
     objects::{FileMode, ObjectId},
     path_validate::{PathValidationKind, ProtectOptions, validate_component, validate_path},
+    porcelain::restore::DiscardSnapshot,
     repo::Repository,
     repo_relpath::{as_utf8_for_matching, storage_bytes},
     worktree::{crlf::is_binary, ignore::IgnoreMatcher},
@@ -20,12 +21,44 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    RepositoryError, RepositoryResult,
+    PartialSelection, RepositoryError, RepositoryResult,
     commit_diff::{append_file, diff_options},
     discover,
-    stage_partial::StagePatch,
 };
 use crate::repository::StatusDiff;
+
+pub(super) struct WorktreePatch {
+    pub(super) change: FileChange,
+    pub(super) hunks: Vec<StructuredHunk>,
+}
+
+pub(super) fn selected_hunk(
+    shown: &FileDiff,
+    selection: PartialSelection,
+) -> RepositoryResult<usize> {
+    let mut matching = shown.hunks.iter().enumerate().filter_map(|(i, hunk)| {
+        let count = match selection {
+            PartialSelection::Hunk(hash) => usize::from(hunk.header_hash == hash),
+            PartialSelection::Line(position) => hunk
+                .lines
+                .iter()
+                .filter(|line| {
+                    line.position == position
+                        && matches!(line.line_type, DiffLineType::Add | DiffLineType::Delete)
+                })
+                .count(),
+        };
+        (count != 0).then_some((i, count))
+    });
+    // A no-newline marker and its content row can have the same coordinate.
+    if let Some((i, 1)) = matching.next()
+        && matching.next().is_none()
+    {
+        Ok(i)
+    } else {
+        Err(Report::new(RepositoryError::StatusSelectionChanged))
+    }
+}
 
 pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryResult<StatusDiff> {
     let repo = discover(root).context(RepositoryError::Operation(
@@ -35,13 +68,28 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
         .index()
         .load(&IndexLoadOptions::default().without_shared_index_freshening())
         .context(RepositoryError::Operation("reading worktree diff index"))?;
-    let (diff, patch) = load_from_index(&repo, stored_path, index)?;
-    let stage_snapshot = patch
-        .map(|patch| patch.snapshot(&repo, &diff))
-        .transpose()?;
+    let path = storage_bytes(stored_path);
+    // Capture before the displayed payload is read. An unsafe or changing leaf should
+    // lose its discard approval, not its preview.
+    let leaf = index
+        .get(&path, 0)
+        .filter(|entry| entry.mode.is_regular())
+        .and_then(|_| {
+            let config = repo.config().snapshot().ok()?;
+            DiscardSnapshot::capture(repo.work_tree()?, &path, &config).ok()
+        });
+    let (diff, snapshots) =
+        load_from_index_map(&repo, stored_path, index, |index, diff, patch| {
+            let stage = patch.snapshot(&repo, diff)?;
+            let discard = leaf.and_then(|leaf| patch.capture(&repo, index, &path, diff, leaf).ok());
+            Ok((stage, discard))
+        })?;
+    let (stage_snapshot, discard_snapshot) =
+        snapshots.map_or((None, None), |(stage, discard)| (Some(stage), discard));
     Ok(StatusDiff {
         diff,
         stage_snapshot,
+        discard_snapshot,
     })
 }
 
@@ -49,7 +97,16 @@ pub(super) fn load_from_index(
     repo: &Repository,
     stored_path: &str,
     index: Index,
-) -> RepositoryResult<(FileDiff, Option<StagePatch>)> {
+) -> RepositoryResult<(FileDiff, Option<WorktreePatch>)> {
+    load_from_index_map(repo, stored_path, index, |_, _, patch| Ok(patch))
+}
+
+fn load_from_index_map<T>(
+    repo: &Repository,
+    stored_path: &str,
+    index: Index,
+    use_patch: impl FnOnce(&Index, &FileDiff, WorktreePatch) -> RepositoryResult<T>,
+) -> RepositoryResult<(FileDiff, Option<T>)> {
     let worktree = repo
         .work_tree()
         .ok_or_else(|| Report::new(RepositoryError::Operation("diff requires a working tree")))?;
@@ -188,10 +245,13 @@ pub(super) fn load_from_index(
             && change.new_mode.is_regular()
             && stable_regular_file(worktree, &path, metadata.as_ref())
         {
-            staging = Some(StagePatch { change, hunks });
+            staging = Some(WorktreePatch { change, hunks });
         }
     }
-    Ok((out, staging))
+    let extra = staging
+        .map(|patch| use_patch(work.index(), &out, patch))
+        .transpose()?;
+    Ok((out, extra))
 }
 
 fn stable_regular_file(worktree: &Path, path: &[u8], before: Option<&Metadata>) -> bool {

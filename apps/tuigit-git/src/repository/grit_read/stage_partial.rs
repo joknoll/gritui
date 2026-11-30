@@ -1,24 +1,19 @@
-use asyncgit::{FileDiff, sync::diff::DiffLineType};
+use asyncgit::FileDiff;
 use grit_lib::{
-    diff::{
-        FileChange,
-        structured::{StructuredHunk, StructuredLineKind},
-    },
+    diff::structured::{StructuredHunk, StructuredLineKind},
     index::{Index, IndexEntry},
     objects::ObjectKind,
     repo::Repository,
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{PartialSelection, RepositoryError, RepositoryResult, worktree_diff};
+use super::{
+    PartialSelection, RepositoryError, RepositoryResult,
+    worktree_diff::{self, WorktreePatch, selected_hunk},
+};
 use crate::repository::{StageSnapshot, status_diff_snapshot};
 
-pub(super) struct StagePatch {
-    pub(super) change: FileChange,
-    pub(super) hunks: Vec<StructuredHunk>,
-}
-
-impl StagePatch {
+impl WorktreePatch {
     pub(super) fn snapshot(
         &self,
         repo: &Repository,
@@ -70,31 +65,6 @@ pub(super) fn forward(
         .context(RepositoryError::Operation("writing partially staged blob"))?;
     // Only the blob changes. Don't claim that its contents match any cached stat data.
     Ok(IndexEntry::new(entry.path.clone(), oid, entry.mode))
-}
-
-fn selected_hunk(shown: &FileDiff, selection: PartialSelection) -> RepositoryResult<usize> {
-    let mut matching = shown.hunks.iter().enumerate().filter_map(|(i, hunk)| {
-        let count = match selection {
-            PartialSelection::Hunk(hash) => usize::from(hunk.header_hash == hash),
-            PartialSelection::Line(position) => hunk
-                .lines
-                .iter()
-                .filter(|line| {
-                    line.position == position
-                        && matches!(line.line_type, DiffLineType::Add | DiffLineType::Delete)
-                })
-                .count(),
-        };
-        (count != 0).then_some((i, count))
-    });
-    // A no-newline marker and its content row can have the same coordinate.
-    if let Some((i, 1)) = matching.next()
-        && matching.next().is_none()
-    {
-        Ok(i)
-    } else {
-        Err(selection_changed())
-    }
 }
 
 fn selected_bytes(

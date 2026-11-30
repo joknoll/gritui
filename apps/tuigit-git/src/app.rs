@@ -194,6 +194,8 @@ pub struct App {
     diff_horizontal: u16,
     diff_staged: bool,
     diff_key: Option<DiffKey>,
+    #[cfg(feature = "grit-read")]
+    discard_approval: Option<crate::repository::DiscardApproval>,
     diff: Option<FileDiff>,
     #[cfg(feature = "grit-read")]
     stage_snapshot: Option<(u64, crate::repository::StageSnapshot)>,
@@ -257,6 +259,8 @@ impl App {
             diff_horizontal: 0,
             diff_staged: false,
             diff_key: None,
+            #[cfg(feature = "grit-read")]
+            discard_approval: None,
             diff: None,
             #[cfg(feature = "grit-read")]
             stage_snapshot: None,

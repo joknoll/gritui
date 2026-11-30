@@ -26,12 +26,16 @@ use rootcause::{Report, prelude::ResultExt};
 
 mod bulk_unstage;
 
-use super::{PartialSelection, RepositoryError, RepositoryResult, discover};
+use super::{
+    PartialSelection, RepositoryError, RepositoryResult,
+    discard_partial::{self, DiscardApproval},
+    discover,
+};
 use crate::repository::StageSnapshot;
 use bulk_unstage::BulkUnstageTargets;
 
 #[derive(Clone, Copy)]
-pub(in crate::repository) enum FileIndexAction {
+pub(in crate::repository) enum FileIndexAction<'a> {
     Unstage,
     UnstageHunk {
         hash: u64,
@@ -50,9 +54,21 @@ pub(in crate::repository) enum FileIndexAction {
     Discard {
         opening_generation: u64,
     },
+    DiscardPartial {
+        selection: PartialSelection,
+        approval: &'a DiscardApproval,
+    },
 }
 
-impl FileIndexAction {
+impl FileIndexAction<'_> {
+    fn opening_generation(self) -> Option<u64> {
+        match self {
+            Self::Discard { opening_generation } => Some(opening_generation),
+            Self::DiscardPartial { approval, .. } => Some(approval.generation),
+            _ => None,
+        }
+    }
+
     fn unstages(self) -> bool {
         matches!(
             self,
@@ -215,7 +231,7 @@ impl FileEditTargets {
         root: &Path,
         generation: u64,
         path: &str,
-        action: FileIndexAction,
+        action: FileIndexAction<'_>,
     ) -> RepositoryResult<()> {
         self.apply_exact(root, generation, path, action)
             .attach_with(|| path.to_owned())
@@ -226,10 +242,12 @@ impl FileEditTargets {
         root: &Path,
         generation: u64,
         stored_path: &str,
-        action: FileIndexAction,
+        action: FileIndexAction<'_>,
     ) -> RepositoryResult<()> {
         if generation != self.generation
-            || matches!(action, FileIndexAction::Discard { opening_generation } if opening_generation != generation)
+            || action
+                .opening_generation()
+                .is_some_and(|opening| opening != generation)
         {
             return Err(selection_changed("status generation no longer matches"));
         }
@@ -256,6 +274,9 @@ impl FileEditTargets {
             ),
             FileIndexAction::StagePartial { .. } => worktree_target.is_some(),
             FileIndexAction::Discard { .. } => discard.is_some(),
+            FileIndexAction::DiscardPartial { .. } => {
+                discard.is_some_and(DiscardSnapshot::is_present)
+            }
         } {
             return Err(unavailable());
         }
@@ -305,6 +326,20 @@ impl FileEditTargets {
                 // byte path and selected-leaf checks without rewriting the index.
                 return discard_exact_worktree_file(&repo, &index, &lock, &path, snapshot)
                     .context(RepositoryError::Operation("discarding exact file changes"));
+            }
+            FileIndexAction::DiscardPartial {
+                selection,
+                approval,
+            } => {
+                return discard_partial::reverse(
+                    &repo,
+                    index,
+                    &lock,
+                    stored_path,
+                    selection,
+                    &approval.snapshot,
+                    discard.ok_or_else(unavailable)?,
+                );
             }
             FileIndexAction::UnstageLine { position, snapshot } => {
                 let tree = self.checked_head_tree(&repo)?;

@@ -66,6 +66,9 @@ pub(crate) struct StageSnapshot {
 }
 
 #[cfg(feature = "grit-read")]
+pub(crate) use grit_read::discard_partial::{DiscardApproval, DiscardDiffSnapshot};
+
+#[cfg(feature = "grit-read")]
 pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
     let mut hasher = DefaultHasher::new();
     diff.hash(&mut hasher);
@@ -195,13 +198,13 @@ pub enum Mutation {
         key: DiffKey,
         hash: u64,
         #[cfg(feature = "grit-read")]
-        snapshot: u64,
+        approval: DiscardApproval,
     },
     RevertLine {
         key: DiffKey,
         line: DiffLinePosition,
         #[cfg(feature = "grit-read")]
-        snapshot: u64,
+        approval: DiscardApproval,
     },
     Commit {
         kind: CommitKind,
@@ -439,6 +442,8 @@ pub enum Completion {
         diff: FileDiff,
         #[cfg(feature = "grit-read")]
         stage_snapshot: Option<StageSnapshot>,
+        #[cfg(feature = "grit-read")]
+        discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
     },
     DiffUnavailable {
         generation: u64,
@@ -745,6 +750,8 @@ fn run_worker(
                     diff,
                     #[cfg(feature = "grit-read")]
                     stage_snapshot,
+                    #[cfg(feature = "grit-read")]
+                    discard_snapshot,
                 }) => {
                     if completions
                         .send(Completion::Diff {
@@ -753,6 +760,8 @@ fn run_worker(
                             diff: diff.clone(),
                             #[cfg(feature = "grit-read")]
                             stage_snapshot,
+                            #[cfg(feature = "grit-read")]
+                            discard_snapshot,
                         })
                         .is_err()
                     {
@@ -1277,6 +1286,8 @@ struct StatusDiff {
     diff: FileDiff,
     #[cfg(feature = "grit-read")]
     stage_snapshot: Option<StageSnapshot>,
+    #[cfg(feature = "grit-read")]
+    discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
 }
 
 fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<StatusDiff> {
@@ -1285,6 +1296,7 @@ fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<StatusDiff> {
         grit_read::commit_diff::staged(repo.gitpath(), &key.path).map(|diff| StatusDiff {
             diff,
             stage_snapshot: None,
+            discard_snapshot: None,
         })
     } else {
         grit_read::worktree_diff::load(repo.gitpath(), &key.path)
@@ -1347,7 +1359,7 @@ fn mutate(
             .apply(repo.gitpath(), generation, path, action);
     }
     #[cfg(feature = "grit-read")]
-    let mutation = grit_read::legacy_status_edit(repo, mutation, status_targets)?;
+    let mutation = grit_read::legacy_status_edit(mutation)?;
     let at = |result: asyncgit::Result<()>, operation, target| {
         result
             .context(RepositoryError::Operation(operation))
@@ -1435,11 +1447,20 @@ fn mutate(
             RepositoryError::StatusSelectionChanged,
         )
         .attach(path)),
+        #[cfg(feature = "grit-read")]
+        Mutation::RevertHunk { key, .. } | Mutation::RevertLine { key, .. } => {
+            Err(
+                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
+                    .attach(key.path),
+            )
+        }
+        #[cfg(not(feature = "grit-read"))]
         Mutation::RevertHunk { key, hash, .. } => at(
             sync::reset_hunk(repo, &key.path, hash, None),
             "discarding hunk",
             key.path,
         ),
+        #[cfg(not(feature = "grit-read"))]
         Mutation::RevertLine { key, line, .. } => at(
             sync::discard_lines(repo, &key.path, &[line]),
             "discarding line",
@@ -2321,13 +2342,17 @@ mod tests {
         .expect("unstage line");
         assert_eq!(fixture.statuses(StatusType::Stage).len(), 0);
 
+        let worktree = fixture.status_diff(false);
         mutate(
             &fixture.path,
             Mutation::RevertLine {
                 key,
-                line: changed_line(&fixture.diff(false)),
+                line: changed_line(&worktree.diff),
                 #[cfg(feature = "grit-read")]
-                snapshot: status_diff_snapshot(&fixture.diff(false)),
+                approval: DiscardApproval {
+                    generation: 0,
+                    snapshot: worktree.discard_snapshot.expect("discard snapshot"),
+                },
             },
         )
         .expect("revert line");

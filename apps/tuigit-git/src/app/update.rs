@@ -347,6 +347,8 @@ impl App {
                 diff,
                 #[cfg(feature = "grit-read")]
                 stage_snapshot,
+                #[cfg(feature = "grit-read")]
+                discard_snapshot,
             } => {
                 if self.view != View::Status
                     || generation != self.generation
@@ -356,6 +358,14 @@ impl App {
                 }
                 self.history.diff = None;
                 self.diff_key = Some(key.clone());
+                #[cfg(feature = "grit-read")]
+                {
+                    self.discard_approval =
+                        discard_snapshot.map(|snapshot| crate::repository::DiscardApproval {
+                            generation,
+                            snapshot,
+                        });
+                }
                 self.emphasis = prepare_emphasis(&diff);
                 self.diff_max_width = diff
                     .hunks
@@ -443,6 +453,10 @@ impl App {
                 }
                 self.review.mark_content_unavailable(&key.path);
                 self.diff = None;
+                #[cfg(feature = "grit-read")]
+                {
+                    self.discard_approval = None;
+                }
                 self.syntax.clear();
                 self.message = Some(crate::errors::concise(&error));
             }
@@ -1021,6 +1035,10 @@ impl App {
         self.last_fallback_refresh = self.now;
         self.diff = None;
         self.diff_key = None;
+        #[cfg(feature = "grit-read")]
+        {
+            self.discard_approval = None;
+        }
         self.request_status_refresh();
     }
 

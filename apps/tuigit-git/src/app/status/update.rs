@@ -243,7 +243,27 @@ impl App {
                     opening_generation: self.generation,
                 }),
             Focus::Staged => None,
-            Focus::Diff => self.diff_mutation(true),
+            Focus::Diff => {
+                let mutation = self.diff_mutation(true);
+                #[cfg(feature = "grit-read")]
+                if mutation.is_none()
+                    && self
+                        .diff_key
+                        .as_ref()
+                        .is_some_and(|key| !key.staged && self.selected_key().as_ref() == Some(key))
+                    && matches!(
+                        self.selected_diff_row(),
+                        Some(
+                            DiffRow::Header(_)
+                                | DiffRow::Line(_, DiffLineType::Add | DiffLineType::Delete)
+                        )
+                    )
+                {
+                    self.message = Some("Cannot safely discard part of this diff".into());
+                    return true;
+                }
+                mutation
+            }
         };
         let Some(mutation) = mutation else {
             return false;
@@ -268,13 +288,20 @@ impl App {
             .stage_snapshot
             .filter(|(generation, _)| *generation == self.generation)
             .map(|(_, snapshot)| snapshot);
+        #[cfg(feature = "grit-read")]
+        let approval = || {
+            self.discard_approval
+                .as_ref()
+                .filter(|approval| approval.generation == self.generation)
+                .cloned()
+        };
         match self.selected_diff_row()? {
             DiffRow::Header(hash) => Some(if revert {
                 Mutation::RevertHunk {
                     key,
                     hash,
                     #[cfg(feature = "grit-read")]
-                    snapshot,
+                    approval: approval()?,
                 }
             } else if key.staged {
                 Mutation::UnstageHunk {
@@ -296,7 +323,7 @@ impl App {
                     key,
                     line,
                     #[cfg(feature = "grit-read")]
-                    snapshot,
+                    approval: approval()?,
                 }
             } else if key.staged {
                 Mutation::UnstageLine {
