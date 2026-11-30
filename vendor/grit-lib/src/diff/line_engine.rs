@@ -338,15 +338,7 @@ fn structured_hunks_from_unified_body(
             }
 
             let context = if enclosing_function_context {
-                structured_lines
-                    .iter()
-                    .filter(|l| l.kind == StructuredLineKind::Del)
-                    .filter_map(|l| l.old)
-                    .min()
-                    .or_else(|| structured_lines.iter().filter_map(|l| l.old).min())
-                    .and_then(|old_line_no| {
-                        super::enclosing_function_context(&old_line_bodies, old_line_no)
-                    })
+                super::hunk_function_context(&old_line_bodies, &structured_lines)
             } else {
                 None
             };

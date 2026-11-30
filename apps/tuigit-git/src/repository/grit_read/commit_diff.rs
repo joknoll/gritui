@@ -10,11 +10,11 @@ use asyncgit::{
 };
 use grit_lib::{
     diff::{
-        DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
+        DiffEntry, DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
         structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
     },
     index::IndexLoadOptions,
-    objects::ObjectId,
+    objects::{FileMode, ObjectId},
     repo::Repository,
     repo_relpath::{storage_bytes, storage_string},
     worktree::pathspec::{Pathspec, PathspecGlobalFlags},
@@ -44,8 +44,29 @@ pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult
     else {
         return Ok(FileDiff::default());
     };
+    // The legacy single-file diff displays type changes as a deletion and an addition.
+    let entries = if entry.status == DiffStatus::TypeChanged {
+        vec![
+            DiffEntry {
+                status: DiffStatus::Deleted,
+                new_path: None,
+                new_mode: FileMode::ABSENT,
+                new_oid: ObjectId::zero(),
+                ..entry.clone()
+            },
+            DiffEntry {
+                status: DiffStatus::Added,
+                old_path: None,
+                old_mode: FileMode::ABSENT,
+                old_oid: ObjectId::zero(),
+                ..entry
+            },
+        ]
+    } else {
+        vec![entry]
+    };
     let files = diff
-        .structured(vec![entry], &diff_options())
+        .structured(entries, &diff_options())
         .context(RepositoryError::Operation("loading staged diff"))?;
     let mut out = FileDiff::default();
     for file in files {

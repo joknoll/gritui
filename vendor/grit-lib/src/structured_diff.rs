@@ -168,18 +168,54 @@ pub(crate) fn text_bytes_for_diff(data: &[u8]) -> Cow<'_, str> {
     }
 }
 
-/// Decode side bytes as UTF-8 when valid to avoid an extra allocation on the hot path.
-fn side_text_for_diff(side: &SideBytes) -> Cow<'_, str> {
-    text_bytes_for_diff(&side.data)
+/// Lossless comparison text for the line engine. Escape literal NUL too so input cannot
+/// contain an escape sequence that collides with an invalid byte. Keep LF and CR unchanged.
+fn escape_invalid_bytes(data: &[u8]) -> String {
+    use std::fmt::Write;
+
+    let mut text = String::with_capacity(data.len());
+    for chunk in data.utf8_chunks() {
+        for part in chunk.valid().split_inclusive('\0') {
+            if let Some(before_nul) = part.strip_suffix('\0') {
+                text.push_str(before_nul);
+                text.push('\0');
+                text.push_str("00");
+            } else {
+                text.push_str(part);
+            }
+        }
+        for byte in chunk.invalid() {
+            let _ = write!(text, "\0{byte:02x}");
+        }
+    }
+    text
 }
 
-/// Like [`structured_text_diff`] but accepts borrowed text when sides are valid UTF-8.
-fn structured_text_diff_cow(
-    old_text: Cow<'_, str>,
-    new_text: Cow<'_, str>,
-    options: DiffOptions,
-) -> StructuredTextDiff {
-    structured_text_diff(old_text.as_ref(), new_text.as_ref(), options)
+fn structured_lossy_hunks(
+    old: &SideBytes,
+    new: &SideBytes,
+    old_text: &str,
+    new_text: &str,
+    options: &DiffOptions,
+) -> Vec<StructuredHunk> {
+    let mut hunks = line_engine::line_hunks(
+        &escape_invalid_bytes(&old.data),
+        &escape_invalid_bytes(&new.data),
+        options,
+        false,
+    );
+    let old_lines = TextLines::from_text(old_text);
+    let new_lines = TextLines::from_text(new_text);
+    pin_canonical_line_text(&mut hunks, &old_lines.lines, &new_lines.lines);
+    if options.function_context {
+        for hunk in &mut hunks {
+            hunk.context = hunk_function_context(&old_lines.lines, &hunk.lines);
+        }
+    }
+    if options.word_level_inline {
+        apply_word_level_inline(&mut hunks, old_text, new_text);
+    }
+    hunks
 }
 
 /// Build a structured line diff from two decoded text sides.
@@ -333,9 +369,13 @@ pub fn structured_file_diff(
 ) -> StructuredFileDiff {
     let old_mode = old_mode.octal_if_present();
     let new_mode = new_mode.octal_if_present();
-    let old_text = side_text_for_diff(old);
-    let new_text = side_text_for_diff(new);
-    let hunks = structured_text_diff_cow(old_text, new_text, options).hunks;
+    let old_text = text_bytes_for_diff(&old.data);
+    let new_text = text_bytes_for_diff(&new.data);
+    let hunks = if old.encoding_lossy || new.encoding_lossy {
+        structured_lossy_hunks(old, new, &old_text, &new_text, &options)
+    } else {
+        structured_text_diff(&old_text, &new_text, options).hunks
+    };
     StructuredFileDiff {
         old_mode,
         new_mode,
@@ -376,6 +416,16 @@ pub(crate) fn enclosing_function_context(
         return None;
     }
     function_context(lines, old_start_1based.saturating_sub(1))
+}
+
+fn hunk_function_context(old_lines: &[&str], hunk_lines: &[StructuredLine]) -> Option<String> {
+    hunk_lines
+        .iter()
+        .filter(|line| line.kind == StructuredLineKind::Del)
+        .filter_map(|line| line.old)
+        .min()
+        .or_else(|| hunk_lines.iter().filter_map(|line| line.old).min())
+        .and_then(|number| enclosing_function_context(old_lines, number))
 }
 
 fn function_context(lines: &[&str], start_0based: usize) -> Option<String> {
