@@ -30,6 +30,51 @@ pub(crate) fn discover(path: &Path) -> grit_lib::error::Result<Repository> {
     Repository::discover(Some(path), &RepositoryOptions::from_process())
 }
 
+pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
+    use grit_lib::{objects::commit_subject_pretty, state::HeadState};
+
+    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let refs = repo.references();
+    let head = refs
+        .head()
+        .context(RepositoryError::Operation("reading branch HEAD"))?;
+    let mut entries = Vec::new();
+    for (prefix, is_local) in [("refs/heads/", true), ("refs/remotes/", false)] {
+        for (reference, oid) in refs
+            .list(prefix)
+            .context(RepositoryError::Operation("listing branch refs"))
+            .attach(prefix)?
+        {
+            let Some(name) = reference.as_str().strip_prefix(prefix) else {
+                continue;
+            };
+            // Like the old branch list, skip refs that do not resolve to a readable commit.
+            let Ok(oid) = repo.revwalk().peel_to_commit(oid) else {
+                continue;
+            };
+            let Ok(commit) = repo.objects().read_commit(&oid) else {
+                continue;
+            };
+            let is_head = is_local
+                && matches!(&head, HeadState::Branch { refname, .. } if refname == reference.as_str());
+            let upstream = is_local
+                .then(|| repo.branches().upstream_tracking_full_ref(name))
+                .flatten()
+                .filter(|upstream| refs.resolve(upstream).is_ok());
+            entries.push(super::BranchEntry {
+                name: name.to_owned(),
+                reference: reference.into(),
+                id: oid.to_string(),
+                subject: commit_subject_pretty(commit.message.trim_start_matches('\n')),
+                is_local,
+                is_head,
+                upstream,
+            });
+        }
+    }
+    Ok(entries)
+}
+
 pub(super) fn status(path: &Path, generation: u64) -> RepositoryResult<Completion> {
     // Reopen on refresh so config edits made outside Tuigit are visible.
     let repo = discover(path).context(RepositoryError::Operation("opening status repository"))?;

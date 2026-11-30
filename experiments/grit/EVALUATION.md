@@ -85,7 +85,11 @@ done
 git worktree remove "$D/base"
 ```
 
-**Dev checkpoint:** Watcher and paired PTY latency measurements complete. Raw samples, build and fixture logs, and screen captures are in `/var/tmp/tuigit-grit-dev` (`latency-*.csv`, `watcher-check.log`, `watcher-verify.log`, `status-parity.log`, `walk-{legacy,watcher}`). Next: refs, history/graph and diff readers. No write path has been ported.
+**Dev checkpoint:** Watcher and paired PTY latency measurements complete. Raw samples, build and fixture logs, and screen captures are in `/var/tmp/tuigit-grit-dev` (`latency-*.csv`, `watcher-check.log`, `watcher-verify.log`, `status-parity.log`, `walk-{legacy,watcher}`). Next: history/graph and diff readers. No write path has been ported.
+
+## Branch inventory on dev
+
+The opt-in branch picker reads refs, tip commits, HEAD, and resolved upstreams through Grit. It retains local-before-remote ordering and displays a symbolic remote HEAD as a row; a missing upstream is not shown as available. The primary and linked-worktree fixtures matched their paired branch and history screens, including packed branches, remote HEAD, a custom tracked branch, and a gone upstream. Captures are in `/var/tmp/tuigit-grit-dev/refs-{before,after}`. Branch writes and history traversal are still legacy at this checkpoint.
 
 ## Implementation
 

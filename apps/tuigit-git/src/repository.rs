@@ -895,7 +895,11 @@ fn search_history(repo: &RepoPath, generation: u64, query: String) -> Completion
 }
 
 fn load_branches(repo: &RepoPath, generation: u64) -> Completion {
-    let result = (|| {
+    #[cfg(feature = "grit-read")]
+    let entries =
+        grit_read::branches(repo.gitpath()).attach_with(|| repo.gitpath().display().to_string());
+    #[cfg(not(feature = "grit-read"))]
+    let entries = (|| {
         let mut entries = Vec::new();
         for local in [true, false] {
             for branch in sync::get_branches_info(repo, local)? {
@@ -920,10 +924,11 @@ fn load_branches(repo: &RepoPath, generation: u64) -> Completion {
             }
         }
         Ok::<_, asyncgit::Error>(entries)
-    })();
+    })()
+    .context(RepositoryError::Operation("loading branches"));
     Completion::Branches {
         generation,
-        entries: result.context(RepositoryError::Operation("loading branches")),
+        entries,
     }
 }
 
