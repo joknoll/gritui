@@ -61,7 +61,55 @@ pub(crate) fn target_override() -> Option<&'static str> {
 }
 
 pub(crate) fn discover(path: &Path) -> grit_lib::error::Result<Repository> {
-    Repository::discover(Some(path), &RepositoryOptions::from_process())
+    discover_with_options(path, &RepositoryOptions::from_process())
+}
+
+fn discover_with_options(
+    path: &Path,
+    options: &RepositoryOptions,
+) -> grit_lib::error::Result<Repository> {
+    #[cfg(unix)]
+    {
+        let start = if path.is_absolute() {
+            Cow::Borrowed(path)
+        } else {
+            Cow::Owned(options.environment.discovery_cwd().join(path))
+        };
+        // TODO(grit): Remove after discovery and ownership checks both preserve path identity.
+        require_utf8_repository_path(&start)?;
+    }
+
+    // Grit still needs the original start to apply the configured ceiling rules.
+    let repo = Repository::discover(Some(path), options)?;
+
+    #[cfg(unix)]
+    for resolved in [
+        Some(repo.git_dir()),
+        Some(repo.common_git_dir()),
+        repo.work_tree(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        require_utf8_repository_path(resolved)?;
+    }
+    Ok(repo)
+}
+
+#[cfg(unix)]
+fn require_utf8_repository_path(path: &Path) -> grit_lib::error::Result<()> {
+    if path.to_str().is_none()
+        || path
+            .canonicalize()
+            .is_ok_and(|canonical| canonical.to_str().is_none())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cannot safely open a repository through a non-UTF-8 path",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction)> {

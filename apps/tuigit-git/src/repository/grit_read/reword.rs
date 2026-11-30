@@ -16,7 +16,7 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discover};
+use super::{RepositoryError, RepositoryResult, discover, discover_with_options};
 
 pub(in crate::repository) struct PendingReword {
     repo: Repository,
@@ -209,9 +209,9 @@ fn signing_repository(
         .work_tree()
         .ok_or_else(|| Report::new(RepositoryError::Operation("reword requires a worktree")))?;
     let options = RepositoryOptions::with_environment(environment);
-    let signing = Repository::discover(Some(root), &options).context(
-        RepositoryError::Operation("opening reword signing repository"),
-    )?;
+    let signing = discover_with_options(root, &options).context(RepositoryError::Operation(
+        "opening reword signing repository",
+    ))?;
     Ok(Some(signing))
 }
 
