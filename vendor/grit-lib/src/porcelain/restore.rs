@@ -4,6 +4,7 @@
 use crate::worktree::WorktreeError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +14,9 @@ use crate::diff::{
 };
 use crate::environment::RepositoryOptions;
 use crate::error::{Error, FilterError, Result, SubmoduleError};
-use crate::index::{Index, IndexEntry, IndexLock};
+use crate::index::{
+    worktree_path_from_index_rel, Index, IndexEntry, IndexLock, WorktreeModePolicy,
+};
 use crate::index_name_hash_lazy::memihash;
 use crate::merge_file::{is_binary, merge, ConflictStyle, MergeFavor, MergeInput};
 use crate::objects::FileMode;
@@ -32,12 +35,401 @@ use crate::porcelain::pathspec_match::{
     index_path_mode_for_pathspec, positive_pathspec_matches_any_path,
     positive_spec_matches_any_entries, PathspecMatchEntry, RepositoryPathspecFilter,
 };
+use crate::porcelain::staging::{
+    exact_path_error, exact_worktree_path, same_worktree_metadata, validate_exact_path,
+};
 use crate::porcelain::stash::{flat_tree_lookup, flatten_tree_full, FlatTreeEntry};
 use crate::progress::{poll_cancel, CancelToken, ProgressPhase, ProgressSink};
 use crate::repo::Repository;
 use crate::repo::RepositoryError;
+use crate::repo_relpath::storage_string;
 use crate::state::resolve_head_for_repository;
 use crate::worktree_rules::WorktreeRules;
+
+/// The leaf and real parent directories seen for an exact worktree selection.
+#[derive(Clone)]
+pub struct DiscardSnapshot {
+    absolute: PathBuf,
+    parents: Vec<(PathBuf, Option<fs::Metadata>)>,
+    leaf: Option<fs::Metadata>,
+}
+
+impl DiscardSnapshot {
+    /// Capture one regular file, symlink, or absent leaf, without following a leading symlink.
+    ///
+    /// # Errors
+    ///
+    /// Refuses unsafe paths, obstructing parents and non-file leaves; propagates I/O errors.
+    pub fn capture(
+        work_tree: &Path,
+        path: &[u8],
+        config: &crate::config::ConfigSet,
+    ) -> Result<Self> {
+        let stored = storage_string(path);
+        validate_exact_path(path, &stored, FileMode::REGULAR, config)?;
+        #[cfg(not(unix))]
+        if std::str::from_utf8(path).is_err() {
+            return Err(WorktreeError::NonUtf8Path { path: stored }.into());
+        }
+        let absolute = worktree_path_from_index_rel(work_tree, path);
+        let mut parents = vec![(work_tree.to_path_buf(), discard_parent(work_tree, &stored)?)];
+        if parents[0].1.is_none() {
+            return Err(exact_path_error(&stored, "the worktree is missing"));
+        }
+        for (i, _) in path.iter().enumerate().filter(|&(_, &byte)| byte == b'/') {
+            let parent = worktree_path_from_index_rel(work_tree, &path[..i]);
+            let observed = discard_parent(&parent, &stored)?;
+            if observed.is_some() && metadata_if_present(&parent.join(".git"))?.is_some() {
+                return Err(exact_path_error(&stored, "inside a nested repository"));
+            }
+            parents.push((parent, observed));
+        }
+        let leaf = metadata_if_present(&absolute)?;
+        if leaf
+            .as_ref()
+            .is_some_and(|meta| !meta.is_file() && !meta.file_type().is_symlink())
+        {
+            return Err(exact_path_error(&stored, "not a regular file or symlink"));
+        }
+        Ok(Self {
+            absolute,
+            parents,
+            leaf,
+        })
+    }
+
+    /// Whether the selection showed a file, rather than a tracked deletion.
+    #[must_use]
+    pub fn is_present(&self) -> bool {
+        self.leaf.is_some()
+    }
+
+    fn recheck(&self, stored: &str) -> Result<()> {
+        for (i, (path, expected)) in self.parents.iter().enumerate() {
+            match (expected, discard_parent(path, stored)?) {
+                (Some(before), Some(now)) if same_directory(before, &now) => {
+                    if i != 0 && metadata_if_present(&path.join(".git"))?.is_some() {
+                        return Err(exact_path_error(stored, "inside a nested repository"));
+                    }
+                }
+                (None, None) => (),
+                _ => {
+                    return Err(exact_path_error(
+                        stored,
+                        "a selected parent directory changed",
+                    ))
+                }
+            }
+        }
+        match (&self.leaf, metadata_if_present(&self.absolute)?) {
+            (Some(before), Some(now)) if same_worktree_metadata(before, &now) => Ok(()),
+            (None, None) => Ok(()),
+            _ => Err(exact_path_error(
+                stored,
+                "the selected worktree file changed",
+            )),
+        }
+    }
+}
+
+fn metadata_if_present(path: &Path) -> std::io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn discard_parent(path: &Path, stored: &str) -> Result<Option<fs::Metadata>> {
+    let meta = metadata_if_present(path)?;
+    if let Some(meta) = &meta {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if meta.file_attributes() & 0x400 != 0 {
+                // FILE_ATTRIBUTE_REPARSE_POINT
+                return Err(exact_path_error(
+                    stored,
+                    "a leading component is a reparse point",
+                ));
+            }
+        }
+        if !meta.is_dir() {
+            return Err(exact_path_error(
+                stored,
+                "a leading component is not a real directory",
+            ));
+        }
+    }
+    Ok(meta)
+}
+
+fn same_directory(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    // Directory mtimes and ctimes legitimately change when siblings are edited or a
+    // replacement is prepared. Compare identity, not the directory's contents.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        a.created().ok() == b.created().ok()
+    }
+}
+
+/// Restore one exact file from the locked index, or remove one untracked leaf.
+///
+/// The caller supplies the current index loaded under `lock` and verifies the selected
+/// entry against it. The lock protects against cooperating index writers; this never
+/// changes the index, interprets pathspecs, replaces an obstructing directory or recurses.
+/// An existing leaf is rechecked just before atomic replacement or removal, not locked
+/// against arbitrary worktree writers. A deleted leaf is published without clobbering.
+///
+/// # Errors
+///
+/// Refuses conflicts, gitlinks, ignored untracked files, hidden and obstructed paths,
+/// and a changed leaf or parent. Propagates I/O, index, object and filter errors.
+/// Any missing parent directories created for a tracked deletion are not rolled back.
+#[allow(clippy::too_many_lines)]
+pub fn discard_exact_worktree_file(
+    repo: &Repository,
+    index: &Index,
+    lock: &IndexLock,
+    path: &[u8],
+    expected: &DiscardSnapshot,
+) -> Result<()> {
+    let work_tree = repo.work_tree().ok_or(RepositoryError::RequiresWorkTree)?;
+    let stored = storage_string(path);
+    if lock.committed || lock.index_path != repo.index_path_for_env()? {
+        return Err(exact_path_error(
+            &stored,
+            "discard requires the current index lock",
+        ));
+    }
+    let rules = WorktreeRules::from_repository(repo, index)?;
+    let abs = exact_worktree_path(work_tree, index, path, rules.config())?;
+    if abs != expected.absolute {
+        return Err(exact_path_error(
+            &stored,
+            "the selected worktree path changed",
+        ));
+    }
+    if crate::sparse_checkout::SparseCheckout::from_config(repo.git_dir(), rules.config())?
+        .is_some_and(|sparse| !sparse.includes_index_path(path))
+    {
+        return Err(exact_path_error(&stored, "outside the sparse checkout"));
+    }
+    if path_has_unmerged(index, path) {
+        return Err(WorktreeError::RestorePathUnmerged {
+            paths: vec![stored],
+        }
+        .into());
+    }
+    expected.recheck(&stored)?;
+    let Some(entry) = index.get(path, 0) else {
+        if !expected.is_present()
+            || rules
+                .ignore_mut()
+                .is_exact_untracked_leaf_ignored(repo, index, path)?
+        {
+            return Err(exact_path_error(&stored, "not a visible untracked leaf"));
+        }
+        expected.recheck(&stored)?;
+        remove_discard_leaf(
+            &abs,
+            expected.leaf.as_ref().is_some_and(is_directory_symlink),
+        )?;
+        return Ok(());
+    };
+    if entry.skip_worktree() || entry.assume_unchanged() {
+        return Err(exact_path_error(
+            &stored,
+            "the index excludes this path from restore",
+        ));
+    }
+    let (oid, mode) = (entry.oid, entry.mode);
+    if !matches!(
+        mode,
+        FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK
+    ) {
+        return Err(exact_path_error(&stored, "not a restorable index file"));
+    }
+    validate_exact_path(path, &stored, mode, rules.config())?;
+    let blob = repo.odb().read(&oid)?;
+    if blob.kind != ObjectKind::Blob {
+        return Err(exact_path_error(
+            &stored,
+            "the index file does not name a blob",
+        ));
+    }
+    let bytes = if mode == FileMode::SYMLINK {
+        blob.data
+    } else {
+        let attrs = crate::crlf::file_attrs_from_attr_map(
+            &rules.exact_file_attribute_values(path),
+            rules.config(),
+        );
+        let oid_hex = oid.to_string();
+        let uses_filter = attrs.filter_process.is_some() || attrs.filter_smudge.is_some();
+        let rel = match std::str::from_utf8(path) {
+            Ok(rel) => rel,
+            Err(_) if uses_filter => {
+                return Err(exact_path_error(
+                    &stored,
+                    "external smudge filters require a UTF-8 path",
+                ));
+            }
+            Err(_) => &stored, // Built-in conversion uses this only for diagnostics.
+        };
+        let smudge_meta =
+            uses_filter.then(|| crate::filter_process::smudge_meta_for_checkout(repo, &oid_hex));
+        crate::crlf::convert_to_worktree_eager(
+            &blob.data,
+            rel,
+            rules.conversion(),
+            &attrs,
+            Some(&oid_hex),
+            smudge_meta.as_ref(),
+            Some(rules.filter_process()),
+        )?
+    };
+    let symlink = if mode == FileMode::SYMLINK
+        && WorktreeModePolicy::from_config(rules.config()).has_symlinks
+    {
+        Some(crate::worktree::symlink_target_path_from_bytes(&bytes)?)
+    } else {
+        None
+    };
+    // Conversion can run external filters. Check before touching any parent, then
+    // prepare the full replacement and check again just before publishing it.
+    expected.recheck(&stored)?;
+    let mut expected = expected.clone();
+    for (parent, metadata) in &mut expected.parents {
+        if metadata.is_none() {
+            // Fail on a competing mkdir; never adopt an unexpected parent or roll it back.
+            fs::create_dir(&*parent)?;
+            *metadata = Some(
+                discard_parent(parent, &stored)?
+                    .ok_or_else(|| exact_path_error(&stored, "a created parent disappeared"))?,
+            );
+        }
+    }
+    expected.recheck(&stored)?;
+    let parent = abs
+        .parent()
+        .ok_or_else(|| exact_path_error(&stored, "no parent directory"))?;
+    let prepared = prepare_discard_leaf(
+        parent,
+        &bytes,
+        symlink.as_deref(),
+        mode,
+        expected.leaf.as_ref(),
+    )?;
+    prepared.publish(&abs, &expected, &stored)
+}
+
+fn is_directory_symlink(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        meta.file_type().is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn remove_discard_leaf(path: &Path, directory_symlink: bool) -> std::io::Result<()> {
+    if directory_symlink {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+// Own only the prepared leaf, never the selected path. In particular there is no
+// rollback that can restore over a competing write to the selected name.
+struct PreparedDiscard {
+    path: Option<tempfile::TempPath>,
+    directory_symlink: bool,
+}
+
+impl PreparedDiscard {
+    fn publish(mut self, dst: &Path, expected: &DiscardSnapshot, stored: &str) -> Result<()> {
+        expected.recheck(stored)?;
+        let path = self.path.take().expect("prepared discard leaf");
+        let result = if expected.is_present() {
+            path.persist(dst)
+        } else {
+            path.persist_noclobber(dst)
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.path = Some(err.path);
+                Err(err.error.into())
+            }
+        }
+    }
+}
+
+impl Drop for PreparedDiscard {
+    fn drop(&mut self) {
+        // TempPath uses remove_file, which cannot unlink directory symlinks on Windows.
+        if let Some(path) = self.path.as_ref().filter(|_| self.directory_symlink) {
+            let _ = remove_discard_leaf(path, true);
+        }
+    }
+}
+
+fn prepare_discard_leaf(
+    parent: &Path,
+    bytes: &[u8],
+    symlink: Option<&Path>,
+    mode: FileMode,
+    prior: Option<&fs::Metadata>,
+) -> Result<PreparedDiscard> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".grit-discard-");
+    if let Some(target) = symlink {
+        let tmp = builder.make_in(parent, |candidate| {
+            crate::worktree::create_worktree_symlink(candidate, target)
+        })?;
+        return Ok(PreparedDiscard {
+            directory_symlink: is_directory_symlink(&fs::symlink_metadata(tmp.path())?),
+            path: Some(tmp.into_temp_path()),
+        });
+    }
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(fs::Permissions::from_mode(
+            if mode == FileMode::EXECUTABLE {
+                0o777
+            } else {
+                0o666
+            },
+        ));
+        prior
+            .filter(|meta| meta.is_file() && crate::diff::mode_from_metadata(meta) == mode)
+            .map(|meta| fs::Permissions::from_mode(meta.permissions().mode() & 0o777))
+    };
+    #[cfg(not(unix))]
+    let _ = (mode, prior);
+    let mut tmp = builder.tempfile_in(parent)?;
+    tmp.write_all(bytes)?;
+    #[cfg(unix)]
+    if let Some(permissions) = permissions {
+        tmp.as_file().set_permissions(permissions)?;
+    }
+    Ok(PreparedDiscard {
+        path: Some(tmp.into_temp_path()),
+        directory_symlink: false,
+    })
+}
 
 /// Unmerged index side to check out into the worktree (`git restore --ours|--theirs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

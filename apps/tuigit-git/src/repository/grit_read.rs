@@ -144,6 +144,15 @@ pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexA
             status: StatusItemType::Deleted,
         } => Some((path, FileIndexAction::StageDeletion)),
         Mutation::StageFile { path, .. } => Some((path, FileIndexAction::StageContents)),
+        Mutation::RevertFile {
+            path,
+            opening_generation,
+        } => Some((
+            path,
+            FileIndexAction::Discard {
+                opening_generation: *opening_generation,
+            },
+        )),
         _ => None,
     }
 }
@@ -201,7 +210,6 @@ pub(super) fn legacy_status_edit(
     match &mut mutation {
         Mutation::StageDirectory { path }
         | Mutation::UnstageDirectory { path }
-        | Mutation::RevertFile { path }
         | Mutation::StageHunk {
             key: super::DiffKey { path, .. },
             ..
@@ -359,16 +367,7 @@ pub(super) fn status(
         .config()
         .snapshot()
         .context(RepositoryError::Operation("reading status configuration"))?;
-    // Tuigit historically defaults to individual files, unlike Git's `normal` default.
-    let untracked = match config
-        .get("status.showUntrackedFiles")
-        .context(RepositoryError::Operation("reading untracked file mode"))?
-        .as_deref()
-    {
-        Some("no") => UntrackedMode::No,
-        Some("normal") => UntrackedMode::Normal,
-        _ => UntrackedMode::All,
-    };
+    let untracked = status_untracked_mode(&config)?;
     let options = StatusOptions::default()
         .with_untracked(untracked)
         .with_renames(status_renames_from_config(&config))
@@ -382,7 +381,8 @@ pub(super) fn status(
         .run(&options, &mut NullProgress, &CancelToken::never())
         .context(RepositoryError::Operation("reading Git status"))?;
 
-    let index_targets = FileEditTargets::new(generation, &model);
+    let index_targets =
+        FileEditTargets::from_status(generation, &model, repo.work_tree(), &config, untracked);
     let collapsed: HashSet<_> = model
         .untracked
         .iter()
@@ -428,6 +428,21 @@ pub(super) fn status(
         },
         targets,
     ))
+}
+
+fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
+    // Tuigit historically defaults to individual files, unlike Git's `normal` default.
+    Ok(
+        match config
+            .get("status.showUntrackedFiles")
+            .context(RepositoryError::Operation("reading untracked file mode"))?
+            .as_deref()
+        {
+            Some("no") => UntrackedMode::No,
+            Some("normal") => UntrackedMode::Normal,
+            _ => UntrackedMode::All,
+        },
+    )
 }
 
 // TODO(grit): Remove once the pinned library exposes rename policy independently of

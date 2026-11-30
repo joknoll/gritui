@@ -400,6 +400,60 @@ impl IgnoreMatcher {
             .is_some_and(|rule| !rule.negative))
     }
 
+    /// Recheck a validated untracked leaf without round-tripping its path through Unicode.
+    pub(crate) fn is_exact_untracked_leaf_ignored(
+        &mut self,
+        repo: &Repository,
+        index: &Index,
+        path: &[u8],
+    ) -> Result<bool> {
+        if let Ok(path) = std::str::from_utf8(path) {
+            return self.is_path_ignored(repo, Some(index), path, false);
+        }
+        let mut per_dir = Vec::new();
+        let mut start = 0;
+        let mut dir = &path[..0];
+        loop {
+            if self.read_per_directory {
+                let rules = load_gitignore_for_dir_bytes(
+                    repo,
+                    index,
+                    dir,
+                    self.per_directory_name.as_deref(),
+                    &mut self.warnings,
+                )?;
+                per_dir.push((start, rules));
+            }
+            let end = path[start..]
+                .iter()
+                .position(|&byte| byte == b'/')
+                .map_or(path.len(), |offset| start + offset);
+            let prefix = &path[..end];
+            let is_dir = end != path.len();
+            let last = |rules: &[IgnoreRule], base| {
+                last_match_in_bytes(rules, &prefix[base..], is_dir, self.ignore_case)
+            };
+            let matched = last(&self.cli_rules, 0)
+                .or_else(|| {
+                    per_dir
+                        .iter()
+                        .rev()
+                        .find_map(|(base, rules)| last(rules, *base))
+                })
+                .or_else(|| last(&self.info_rules, 0))
+                .or_else(|| last(&self.global_rules, 0))
+                .or_else(|| last(&self.exclude_from_rules, 0));
+            if matched == Some(true) {
+                return Ok(true);
+            }
+            if !is_dir {
+                return Ok(false);
+            }
+            dir = prefix;
+            start = end + 1;
+        }
+    }
+
     /// Check whether a repository-relative path is ignored.
     ///
     /// # Parameters
@@ -760,6 +814,37 @@ fn load_gitignore_for_dir(
     Ok(Vec::new())
 }
 
+fn load_gitignore_for_dir_bytes(
+    repo: &Repository,
+    index: &Index,
+    dir: &[u8],
+    per_dir_name: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<IgnoreRule>> {
+    let Some(work_tree) = repo.work_tree() else {
+        return Ok(Vec::new());
+    };
+    let rel = crate::repo_relpath::join_rel(dir, per_dir_name.unwrap_or(".gitignore").as_bytes());
+    let path = crate::index::worktree_path_from_index_rel(work_tree, &rel);
+    let content = match read_in_tree_pattern_file(&path)? {
+        InTreePatternFile::Content(content) => content,
+        InTreePatternFile::Symlink => return Ok(Vec::new()),
+        InTreePatternFile::Missing => {
+            let Some(entry) = index.get(&rel, 0).filter(|entry| entry.mode.is_regular()) else {
+                return Ok(Vec::new());
+            };
+            let obj = repo.odb().read(&entry.oid)?;
+            String::from_utf8(obj.data).map_err(std::io::Error::other)?
+        }
+    };
+    parse_gitignore_content(
+        &content,
+        IgnoreSource::PerDirectory(crate::repo_relpath::storage_string(&rel)),
+        &crate::repo_relpath::storage_string(dir),
+        warnings,
+    )
+}
+
 fn parse_gitignore_content(
     content: &str,
     source: IgnoreSource,
@@ -942,6 +1027,28 @@ fn last_match_in<'a>(
             .rev()
             .find(|rule| target.matches::<false>(rule, is_dir))
     }
+}
+
+fn last_match_in_bytes(
+    rules: &[IgnoreRule],
+    rel: &[u8],
+    is_dir: bool,
+    ignore_case: bool,
+) -> Option<bool> {
+    let basename = rel.rsplit(|&byte| byte == b'/').next().unwrap_or(rel);
+    let fold = if ignore_case { WM_CASEFOLD } else { 0 };
+    rules
+        .iter()
+        .rev()
+        .find(|rule| {
+            (!rule.directory_only || is_dir)
+                && if rule.has_slash || rule.anchored {
+                    wildmatch(rule.body.as_bytes(), rel, fold | WM_PATHNAME)
+                } else {
+                    wildmatch(rule.body.as_bytes(), basename, fold)
+                }
+        })
+        .map(|rule| !rule.negative)
 }
 
 /// A queried path as seen from one exclude file's directory, borrowed from the query.

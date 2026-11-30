@@ -141,6 +141,8 @@ pub enum Mutation {
     },
     RevertFile {
         path: String,
+        #[cfg(feature = "grit-read")]
+        opening_generation: u64,
     },
     RevertHunk {
         key: DiffKey,
@@ -1244,10 +1246,15 @@ fn mutate(
                     .attach(key.path),
             )
         }
+        #[cfg(not(feature = "grit-read"))]
         Mutation::RevertFile { path } => at(
             sync::reset_workdir(repo, &path),
             "discarding file changes",
             path,
+        ),
+        #[cfg(feature = "grit-read")]
+        Mutation::RevertFile { path, .. } => Err(
+            Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged).attach(path),
         ),
         Mutation::RevertHunk { key, hash, .. } => at(
             sync::reset_hunk(repo, &key.path, hash, None),
@@ -2032,6 +2039,8 @@ mod tests {
             &fixture.path,
             Mutation::RevertFile {
                 path: "file.txt".into(),
+                #[cfg(feature = "grit-read")]
+                opening_generation: 0,
             },
         )
         .expect("revert file");

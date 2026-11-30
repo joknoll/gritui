@@ -5,13 +5,18 @@ use std::{
 
 use asyncgit::sync::diff::DiffLinePosition;
 use grit_lib::{
+    config::ConfigSet,
     diff::DiffStatus,
     index::{
         Index, IndexEntry, IndexLoadOptions, SparseIndexLoad, sparse_checkout::SparseCheckout,
     },
     objects::{FileMode, ObjectId, TreeEntry},
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
-    porcelain::{staging::stage_exact_worktree_file, status::StatusModel},
+    porcelain::{
+        restore::{DiscardSnapshot, discard_exact_worktree_file},
+        staging::stage_exact_worktree_file,
+        status::{StatusModel, UntrackedMode},
+    },
     repo_relpath::{
         storage_bytes, stored_directory_marker_parent, stored_path_is_directory_marker,
     },
@@ -34,6 +39,9 @@ pub(in crate::repository) enum FileIndexAction {
     },
     StageDeletion,
     StageContents,
+    Discard {
+        opening_generation: u64,
+    },
 }
 
 impl FileIndexAction {
@@ -47,6 +55,7 @@ impl FileIndexAction {
 
 pub(in crate::repository) struct FileEditTargets {
     generation: u64,
+    untracked_mode: UntrackedMode,
     head: HeadState,
     head_tree: Option<ObjectId>,
     staged: HashMap<String, Option<FileState>>,
@@ -56,6 +65,7 @@ pub(in crate::repository) struct FileEditTargets {
 struct WorktreeTarget {
     index: SelectedIndex,
     change: WorktreeChange,
+    discard: Option<DiscardSnapshot>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -88,7 +98,13 @@ impl From<&IndexEntry> for FileState {
 }
 
 impl FileEditTargets {
-    pub(in crate::repository) fn new(generation: u64, model: &StatusModel) -> Self {
+    pub(in crate::repository) fn from_status(
+        generation: u64,
+        model: &StatusModel,
+        worktree: Option<&Path>,
+        config: &ConfigSet,
+        untracked_mode: UntrackedMode,
+    ) -> Self {
         let conflicts: HashSet<&str> = model.conflicts.iter().map(String::as_str).collect();
         let staged = distinct(model.staged.iter().map(|row| {
             let path = row.path();
@@ -99,6 +115,10 @@ impl FileEditTargets {
                 .then(|| entry.map(FileState::from));
             (path.to_owned(), target)
         }));
+        let capture_discard = |path: &[u8], present| {
+            let snapshot = DiscardSnapshot::capture(worktree?, path, config).ok()?;
+            (snapshot.is_present() == present).then_some(snapshot)
+        };
         let unstaged = model.unstaged.iter().filter_map(|row| {
             let change = match row.status {
                 DiffStatus::Deleted => WorktreeChange::Deleted,
@@ -114,10 +134,29 @@ impl FileEditTargets {
             Some((
                 row.path().to_owned(),
                 (!conflicts.contains(row.path())).then(|| {
-                    let entry = model.index.get(&storage_bytes(row.path()), 0);
+                    let path = storage_bytes(row.path());
+                    let entry = model.index.get(&path, 0);
+                    let discard = (row.new_mode != FileMode::GITLINK
+                        && matches!(
+                            row.status,
+                            DiffStatus::Modified
+                                | DiffStatus::TypeChanged
+                                | DiffStatus::Added
+                                | DiffStatus::Deleted
+                        )
+                        && entry.is_some_and(|entry| {
+                            matches!(
+                                entry.mode,
+                                FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK
+                            ) && !entry.skip_worktree()
+                                && !entry.assume_unchanged()
+                        }))
+                    .then(|| capture_discard(&path, !matches!(change, WorktreeChange::Deleted)))
+                    .flatten();
                     WorktreeTarget {
                         index: SelectedIndex::Merged(entry.map(FileState::from)),
                         change,
+                        discard,
                     }
                 }),
             ))
@@ -129,6 +168,10 @@ impl FileEditTargets {
                 Some(WorktreeTarget {
                     index: SelectedIndex::Merged(None),
                     change: WorktreeChange::Contents(mode),
+                    discard: mode
+                        .is_none()
+                        .then(|| capture_discard(&storage_bytes(path), true))
+                        .flatten(),
                 }),
             )
         });
@@ -143,16 +186,17 @@ impl FileEditTargets {
                 Some(WorktreeTarget {
                     index: SelectedIndex::Unmerged(conflict_entries),
                     change: WorktreeChange::Contents(None),
+                    discard: None,
                 }),
             )
         });
-        let worktree = distinct(unstaged.chain(untracked).chain(unmerged));
         Self {
             generation,
+            untracked_mode,
             head: model.head.clone(),
             head_tree: model.head_tree,
             staged,
-            worktree,
+            worktree: distinct(unstaged.chain(untracked).chain(unmerged)),
         }
     }
 
@@ -174,10 +218,13 @@ impl FileEditTargets {
         path: &str,
         action: FileIndexAction,
     ) -> RepositoryResult<()> {
-        if generation != self.generation {
+        if generation != self.generation
+            || matches!(action, FileIndexAction::Discard { opening_generation } if opening_generation != generation)
+        {
             return Err(selection_changed("status generation no longer matches"));
         }
         let worktree_target = self.worktree.get(path);
+        let discard = worktree_target.and_then(|target| target.discard.as_ref());
         let unavailable = || selection_changed("not a distinct status path for this action");
         if !match action {
             FileIndexAction::Unstage
@@ -197,6 +244,7 @@ impl FileEditTargets {
                     ..
                 })
             ),
+            FileIndexAction::Discard { .. } => discard.is_some(),
         } {
             return Err(unavailable());
         }
@@ -235,6 +283,18 @@ impl FileEditTargets {
         check_path(&path, FileMode::REGULAR, protect)?;
 
         match action {
+            FileIndexAction::Discard { .. } => {
+                let snapshot = discard.ok_or_else(unavailable)?;
+                if current.is_none()
+                    && super::status_untracked_mode(&config)? != self.untracked_mode
+                {
+                    return Err(selection_changed("the untracked file display mode changed"));
+                }
+                // TODO(grit): Drop the vendored restore when upstream supports an exact
+                // byte path and selected-leaf checks without rewriting the index.
+                return discard_exact_worktree_file(&repo, &index, &lock, &path, snapshot)
+                    .context(RepositoryError::Operation("discarding exact file changes"));
+            }
             FileIndexAction::UnstageLine { position, snapshot } => {
                 let tree = self.checked_head_tree(&repo)?;
                 let Some(current) = current else {

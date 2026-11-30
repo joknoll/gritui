@@ -188,6 +188,13 @@ impl App {
     }
 
     pub(in crate::app) fn send_mutation(&mut self, mutation: Mutation) {
+        #[cfg(feature = "grit-read")]
+        if matches!(&mutation, Mutation::RevertFile { opening_generation, .. }
+            if *opening_generation != self.generation)
+        {
+            self.message = Some("Status changed; refresh and select the file again".into());
+            return;
+        }
         if self
             .operation
             .as_ref()

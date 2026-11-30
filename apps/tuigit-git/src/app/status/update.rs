@@ -233,6 +233,8 @@ impl App {
                 .selected_status(false)
                 .map(|item| Mutation::RevertFile {
                     path: item.path.clone(),
+                    #[cfg(feature = "grit-read")]
+                    opening_generation: self.generation,
                 }),
             Focus::Staged => None,
             Focus::Diff => self.diff_mutation(true),
