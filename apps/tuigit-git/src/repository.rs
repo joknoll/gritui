@@ -42,7 +42,7 @@ use {
 
 #[cfg(not(feature = "grit-read"))]
 use asyncgit::sync::HookResult;
-#[cfg(any(not(feature = "grit-read"), test))]
+#[cfg(not(feature = "grit-read"))]
 use asyncgit::sync::StatusType;
 use asyncgit::sync::{self, RepoPath};
 #[cfg(not(feature = "grit-read"))]
@@ -2016,50 +2016,108 @@ fn commit_with_legacy_hooks(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use git2::{Repository, Signature};
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        process::{Command as GitCommand, Stdio},
+    };
     use tempfile::TempDir;
+
+    fn git_command(path: &Path) -> GitCommand {
+        let mut command = GitCommand::new("git");
+        command
+            .current_dir(path)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null());
+        command
+    }
+
+    #[track_caller]
+    fn git_stdout(command: &mut GitCommand) -> String {
+        let output = command.output().expect("run Git fixture command");
+        assert!(
+            output.status.success(),
+            "{command:?} failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("Git fixture output")
+    }
+
+    #[track_caller]
+    pub(crate) fn git(path: &Path, args: &[&str]) -> String {
+        git_stdout(git_command(path).args(args))
+    }
+
+    #[track_caller]
+    pub(crate) fn init_repo(path: &Path) {
+        git(
+            path,
+            &[
+                "init",
+                "--initial-branch=main",
+                "--object-format=sha1",
+                "--template=",
+            ],
+        );
+    }
+
+    #[track_caller]
+    pub(crate) fn stage_and_commit(path: &Path, file: &str, message: &str) {
+        git(path, &["add", "--", file]);
+        git(
+            path,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                message,
+            ],
+        );
+    }
 
     struct Fixture {
         _temp: TempDir,
-        repository: Repository,
         path: PathBuf,
     }
 
     impl Fixture {
         fn new() -> Self {
             let temp = tempfile::tempdir().expect("temporary repository");
-            let repository = Repository::init(temp.path()).expect("initialize repository");
-            let hooks = repository.path().join("hooks");
-            let mut config = repository.config().expect("repository config");
-            config.set_str("user.name", "Test User").expect("user name");
-            config
-                .set_str("user.email", "test@example.com")
-                .expect("user email");
-            config
-                .set_bool("commit.gpgsign", false)
-                .expect("disable signing");
-            config
-                .set_str("core.hooksPath", hooks.to_str().expect("UTF-8 hook path"))
-                .expect("hook path");
-            drop(config);
-            fs::write(temp.path().join("file.txt"), "one\ntwo\nthree\n").expect("write fixture");
-            stage_and_commit(&repository, "initial");
+            let path = temp.path();
+            init_repo(path);
+            let hooks = path.join(".git/hooks");
+            fs::create_dir(&hooks).expect("create hook directory");
+            for (key, value) in [
+                ("user.name", "Test User"),
+                ("user.email", "test@example.com"),
+                ("commit.gpgsign", "false"),
+                ("core.hooksPath", hooks.to_str().expect("UTF-8 hook path")),
+            ] {
+                git(path, &["config", "--local", key, value]);
+            }
+            fs::write(path.join("file.txt"), "one\ntwo\nthree\n").expect("write fixture");
+            stage_and_commit(path, "file.txt", "initial");
             Self {
-                path: temp.path().to_path_buf(),
-                repository,
+                path: path.to_path_buf(),
                 _temp: temp,
             }
         }
 
         fn write(&self, content: &str) {
-            fs::write(self.workdir().join("file.txt"), content).expect("write worktree file");
-        }
-
-        fn workdir(&self) -> &Path {
-            self.repository.workdir().expect("worktree")
+            fs::write(self.path.join("file.txt"), content).expect("write worktree file");
         }
 
         fn diff(&self, staged: bool) -> FileDiff {
@@ -2077,9 +2135,17 @@ mod tests {
             .expect("file diff")
         }
 
-        fn statuses(&self, status_type: StatusType) -> Vec<asyncgit::StatusItem> {
-            sync::get_status(&legacy_repo_path(&self.path), status_type, None)
-                .expect("repository status")
+        fn staged_paths(&self) -> String {
+            git(
+                &self.path,
+                &["diff", "--cached", "--name-only", "--no-renames"],
+            )
+        }
+
+        fn head(&self) -> String {
+            git(&self.path, &["rev-parse", "--verify", "HEAD"])
+                .trim()
+                .to_owned()
         }
     }
 
@@ -2087,34 +2153,6 @@ mod tests {
     fn mutate(repo: &Path, mutation: Mutation) -> RepositoryResult<()> {
         let (_, targets) = status::status(repo, 0, &mut revert::RevertWorker::default())?;
         super::mutate(repo, mutation, Some((0, &targets)))
-    }
-
-    fn stage_and_commit(repository: &Repository, message: &str) {
-        let mut index = repository.index().expect("index");
-        index
-            .add_path(Path::new("file.txt"))
-            .expect("stage fixture");
-        index.write().expect("write index");
-        let tree_id = index.write_tree().expect("write tree");
-        let tree = repository.find_tree(tree_id).expect("find tree");
-        let signature = Signature::now("Test User", "test@example.com").expect("signature");
-        let parents = repository
-            .head()
-            .ok()
-            .and_then(|head| head.peel_to_commit().ok())
-            .into_iter()
-            .collect::<Vec<_>>();
-        let parent_refs = parents.iter().collect::<Vec<_>>();
-        repository
-            .commit(
-                Some("HEAD"),
-                &signature,
-                &signature,
-                message,
-                &tree,
-                &parent_refs,
-            )
-            .expect("commit fixture");
     }
 
     fn changed_line(diff: &FileDiff) -> DiffLinePosition {
@@ -2126,92 +2164,71 @@ mod tests {
             .expect("changed diff line")
     }
 
-    fn install_hook(repository: &Repository, name: &str, body: &str) {
-        let path = repository.path().join("hooks").join(name);
+    fn install_hook(root: &Path, name: &str, body: &str) {
+        let path = root.join(".git/hooks").join(name);
         fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("write hook");
         let mut permissions = fs::metadata(&path).expect("hook metadata").permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(path, permissions).expect("make hook executable");
     }
 
-    fn history_commit(repository: &Repository, time: i64, parents: &[git2::Oid]) -> git2::Oid {
-        let tree_id = repository
-            .treebuilder(None)
-            .expect("tree builder")
-            .write()
-            .expect("empty tree");
-        let tree = repository.find_tree(tree_id).expect("tree");
-        let signature = Signature::new("Test", "test@example.com", &git2::Time::new(time, 0))
-            .expect("signature");
-        let parents = parents
-            .iter()
-            .map(|id| repository.find_commit(*id).expect("parent"))
-            .collect::<Vec<_>>();
-        repository
-            .commit(
-                None,
-                &signature,
-                &signature,
+    #[track_caller]
+    pub(crate) fn history_commit(path: &Path, tree: &str, time: i64, parents: &[&str]) -> String {
+        let date = format!("@{time} +0000");
+        let mut command = git_command(path);
+        command
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit-tree",
+                tree,
+                "-m",
                 &format!("commit {time}"),
-                &tree,
-                &parents.iter().collect::<Vec<_>>(),
-            )
-            .expect("commit")
-    }
-
-    #[cfg(feature = "grit-read")]
-    fn history_traversal(
-        repository: &Repository,
-        generation: u64,
-        session: u64,
-    ) -> RepositoryResult<HistoryTraversal> {
-        HistoryTraversal::new(repository.workdir().expect("worktree"), generation, session)
-    }
-
-    #[cfg(not(feature = "grit-read"))]
-    fn history_traversal(
-        repository: &Repository,
-        generation: u64,
-        session: u64,
-    ) -> RepositoryResult<HistoryTraversal<'_>> {
-        HistoryTraversal::new(repository, generation, session)
+            ]);
+        for parent in parents {
+            command.args(["-p", parent]);
+        }
+        git_stdout(&mut command).trim().to_owned()
     }
 
     #[test]
     fn history_pages_are_bounded_duplicate_free_and_topological_across_refs() {
         let temp = tempfile::tempdir().expect("repository directory");
-        let repository = Repository::init(temp.path()).expect("repository");
-        let root = history_commit(&repository, 1, &[]);
-        let right = history_commit(&repository, 2, &[root]);
-        let mut left = root;
+        let path = temp.path();
+        init_repo(path);
+        let tree = git(path, &["mktree"]);
+        let tree = tree.trim();
+        let root = history_commit(path, tree, 1, &[]);
+        let right = history_commit(path, tree, 2, &[&root]);
+        let mut left = Vec::<String>::new();
         for time in 3..(i64::try_from(HISTORY_PAGE_SIZE).unwrap() * 2 + 3) {
-            left = history_commit(&repository, time, &[left]);
+            let parent = left.last().unwrap_or(&root);
+            left.push(history_commit(path, tree, time, &[parent]));
         }
-        let merge = history_commit(&repository, 1000, &[left, right]);
-        let remote = history_commit(&repository, 1001, &[right]);
-        let disconnected = history_commit(&repository, 1002, &[]);
-        repository
-            .reference("refs/heads/main", merge, true, "fixture")
-            .expect("local branch");
-        repository
-            .reference("refs/remotes/origin/topic", remote, true, "fixture")
-            .expect("remote branch");
-        repository
-            .reference("refs/tags/disconnected", disconnected, true, "fixture")
-            .expect("tag");
-        repository.set_head("refs/heads/main").expect("head");
+        let merge = history_commit(path, tree, 1000, &[left.last().unwrap(), &right]);
+        let remote = history_commit(path, tree, 1001, &[&right]);
+        let disconnected = history_commit(path, tree, 1002, &[]);
+        git(path, &["update-ref", "refs/heads/main", &merge]);
+        git(path, &["update-ref", "refs/remotes/origin/topic", &remote]);
+        git(
+            path,
+            &["update-ref", "refs/tags/disconnected", &disconnected],
+        );
 
-        let mut expected = repository.revwalk().expect("walk");
-        expected
-            .set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
-            .expect("sorting");
-        for id in [merge, remote, disconnected] {
-            expected.push(id).expect("tip");
-        }
-        let expected = expected
-            .map(|id| id.expect("walk commit").to_string())
-            .collect::<Vec<_>>();
-        let mut traversal = history_traversal(&repository, 7, 11).expect("traversal");
+        // The fixture has distinct dates; assert its full order without using another walker.
+        let mut expected = vec![disconnected, remote, merge];
+        expected.extend(left.into_iter().rev());
+        expected.extend([right, root]);
+        let repository = path;
+        #[cfg(not(feature = "grit-read"))]
+        let repository = &git2::Repository::open(repository).expect("repository");
+        let mut traversal = HistoryTraversal::new(repository, 7, 11).expect("traversal");
         let mut cursor = None;
         let mut entries = Vec::new();
         loop {
@@ -2268,20 +2285,28 @@ mod tests {
     #[test]
     fn history_exhaustion_covers_empty_and_exact_page_boundaries() {
         let temp = tempfile::tempdir().expect("repository directory");
-        let repository = Repository::init(temp.path()).expect("repository");
-        let mut empty = history_traversal(&repository, 1, 1).expect("empty traversal");
+        let repository = temp.path();
+        init_repo(repository);
+        #[cfg(not(feature = "grit-read"))]
+        let repository = &git2::Repository::open(repository).expect("repository");
+        let mut empty = HistoryTraversal::new(repository, 1, 1).expect("empty traversal");
         let page = empty.page(1, None).expect("empty page");
         assert_eq!(page.entries.len(), 0);
         assert!(page.next.is_none());
 
-        let mut parents = Vec::new();
+        let path = temp.path();
+        let tree = git(path, &["mktree"]);
+        let mut parent = None;
         for time in 0..i64::try_from(HISTORY_PAGE_SIZE).unwrap() {
-            parents = vec![history_commit(&repository, time, &parents)];
+            parent = Some(history_commit(
+                path,
+                tree.trim(),
+                time,
+                parent.as_deref().as_slice(),
+            ));
         }
-        repository
-            .reference("refs/heads/main", parents[0], true, "fixture")
-            .expect("branch");
-        let mut traversal = history_traversal(&repository, 2, 2).expect("traversal");
+        git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
+        let mut traversal = HistoryTraversal::new(repository, 2, 2).expect("traversal");
         let page = traversal.page(2, None).expect("exact page");
         assert_eq!(page.entries.len(), HISTORY_PAGE_SIZE);
         assert!(page.next.is_none());
@@ -2290,15 +2315,23 @@ mod tests {
     #[test]
     fn history_cursors_reject_wrong_generations_sessions_and_replays() {
         let temp = tempfile::tempdir().expect("repository directory");
-        let repository = Repository::init(temp.path()).expect("repository");
-        let mut parents = Vec::new();
+        let path = temp.path();
+        init_repo(path);
+        let tree = git(path, &["mktree"]);
+        let mut parent = None;
         for time in 0..=i64::try_from(HISTORY_PAGE_SIZE).unwrap() {
-            parents = vec![history_commit(&repository, time, &parents)];
+            parent = Some(history_commit(
+                path,
+                tree.trim(),
+                time,
+                parent.as_deref().as_slice(),
+            ));
         }
-        repository
-            .reference("refs/heads/main", parents[0], true, "fixture")
-            .expect("branch");
-        let mut traversal = history_traversal(&repository, 3, 8).expect("traversal");
+        git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
+        let repository = path;
+        #[cfg(not(feature = "grit-read"))]
+        let repository = &git2::Repository::open(repository).expect("repository");
+        let mut traversal = HistoryTraversal::new(repository, 3, 8).expect("traversal");
         let first = traversal.page(3, None).expect("first page");
         let cursor = first.next.expect("next cursor");
         assert!(traversal.page(2, Some(cursor)).is_err());
@@ -2319,7 +2352,7 @@ mod tests {
         assert_eq!(last.entries.len(), 1);
         assert!(last.next.is_none());
         assert!(traversal.page(3, Some(cursor)).is_err());
-        let mut refreshed = history_traversal(&repository, 4, 9).expect("refreshed traversal");
+        let mut refreshed = HistoryTraversal::new(repository, 4, 9).expect("refreshed traversal");
         assert!(refreshed.page(4, Some(cursor)).is_err());
         assert_eq!(
             refreshed.page(4, None).expect("new first page").entries[0].id,
@@ -2340,7 +2373,7 @@ mod tests {
             },
         )
         .expect("stage file");
-        assert_eq!(fixture.statuses(StatusType::Stage).len(), 1);
+        assert_eq!(fixture.staged_paths(), "file.txt\n");
 
         mutate(
             &fixture.path,
@@ -2349,7 +2382,7 @@ mod tests {
             },
         )
         .expect("unstage file");
-        assert_eq!(fixture.statuses(StatusType::Stage).len(), 0);
+        assert_eq!(fixture.staged_paths(), "");
 
         mutate(
             &fixture.path,
@@ -2361,7 +2394,7 @@ mod tests {
         )
         .expect("revert file");
         assert_eq!(
-            fs::read_to_string(fixture.workdir().join("file.txt")).expect("read reverted file"),
+            fs::read_to_string(fixture.path.join("file.txt")).expect("read reverted file"),
             "one\ntwo\nthree\n",
         );
     }
@@ -2402,7 +2435,7 @@ mod tests {
             },
         )
         .expect("unstage hunk");
-        assert_eq!(fixture.statuses(StatusType::Stage).len(), 0);
+        assert_eq!(fixture.staged_paths(), "");
     }
 
     #[test]
@@ -2438,7 +2471,7 @@ mod tests {
             },
         )
         .expect("unstage line");
-        assert_eq!(fixture.statuses(StatusType::Stage).len(), 0);
+        assert_eq!(fixture.staged_paths(), "");
 
         let worktree = fixture.status_diff(false);
         mutate(
@@ -2455,7 +2488,7 @@ mod tests {
         )
         .expect("revert line");
         assert_eq!(
-            fs::read_to_string(fixture.workdir().join("file.txt")).expect("read reverted line"),
+            fs::read_to_string(fixture.path.join("file.txt")).expect("read reverted line"),
             "one\ntwo\nthree\n",
         );
     }
@@ -2463,46 +2496,53 @@ mod tests {
     #[test]
     fn creating_remote_tracking_branch_sets_upstream_and_checks_out() {
         let fixture = Fixture::new();
-        let head = fixture
-            .repository
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .id();
-        fixture
-            .repository
-            .remote("origin", "/unused-remote")
-            .unwrap();
-        fixture
-            .repository
-            .reference("refs/remotes/origin/topic", head, true, "fixture")
-            .unwrap();
+        let head = fixture.head();
+        git(
+            &fixture.path,
+            &["remote", "add", "origin", "/unused-remote"],
+        );
+        git(
+            &fixture.path,
+            &["update-ref", "refs/remotes/origin/topic", &head],
+        );
 
         mutate(
             &fixture.path,
             Mutation::CreateBranch {
                 name: "topic".into(),
-                target: head.to_string(),
+                target: head,
                 checkout: true,
                 upstream: Some("refs/remotes/origin/topic".into()),
             },
         )
         .expect("create tracking branch");
 
-        let branch = fixture
-            .repository
-            .find_branch("topic", git2::BranchType::Local)
-            .unwrap();
-        assert!(branch.is_head());
         assert_eq!(
-            branch.upstream().unwrap().get().name().unwrap(),
+            git(&fixture.path, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/topic"
+        );
+        assert_eq!(
+            git(
+                &fixture.path,
+                &["rev-parse", "--symbolic-full-name", "topic@{upstream}"]
+            )
+            .trim(),
             "refs/remotes/origin/topic"
         );
-        let config = fixture.repository.config().unwrap();
-        assert_eq!(config.get_string("branch.topic.remote").unwrap(), "origin");
         assert_eq!(
-            config.get_string("branch.topic.merge").unwrap(),
+            git(
+                &fixture.path,
+                &["config", "--local", "--get", "branch.topic.remote"]
+            )
+            .trim(),
+            "origin"
+        );
+        assert_eq!(
+            git(
+                &fixture.path,
+                &["config", "--local", "--get", "branch.topic.merge"]
+            )
+            .trim(),
             "refs/heads/topic"
         );
     }
@@ -2510,59 +2550,60 @@ mod tests {
     #[test]
     fn creating_plain_branch_does_not_set_upstream() {
         let fixture = Fixture::new();
-        let head = fixture
-            .repository
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .id();
+        let head = fixture.head();
         mutate(
             &fixture.path,
             Mutation::CreateBranch {
                 name: "plain".into(),
-                target: head.to_string(),
+                target: head.clone(),
                 checkout: false,
                 upstream: None,
             },
         )
         .expect("create plain branch");
-        let branch = fixture
-            .repository
-            .find_branch("plain", git2::BranchType::Local)
-            .unwrap();
-        assert!(!branch.is_head());
-        assert!(branch.upstream().is_err());
+        assert_eq!(
+            git(
+                &fixture.path,
+                &["rev-parse", "--verify", "refs/heads/plain"]
+            )
+            .trim(),
+            head
+        );
+        assert_ne!(
+            git(&fixture.path, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/plain"
+        );
+        assert_eq!(
+            git(
+                &fixture.path,
+                &["for-each-ref", "--format=%(upstream)", "refs/heads/plain"]
+            )
+            .trim(),
+            ""
+        );
     }
 
     #[test]
     fn missing_tracking_branch_does_not_create_local_branch() {
         let fixture = Fixture::new();
-        let head = fixture
-            .repository
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .id();
+        let head = fixture.head();
         assert!(
             mutate(
                 &fixture.path,
                 Mutation::CreateBranch {
                     name: "missing".into(),
-                    target: head.to_string(),
+                    target: head,
                     checkout: false,
                     upstream: Some("refs/remotes/origin/missing".into()),
                 },
             )
             .is_err()
         );
-        assert!(
-            fixture
-                .repository
-                .find_branch("missing", git2::BranchType::Local)
-                .is_err()
-        );
+        let missing = git_command(&fixture.path)
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/missing"])
+            .output()
+            .expect("check for missing branch");
+        assert_eq!(missing.status.code(), Some(1), "{missing:?}");
     }
 
     #[cfg(not(feature = "grit-read"))]
@@ -2572,7 +2613,7 @@ mod tests {
         fixture.write("preserve this edit\n");
         assert!(abort_revert(&legacy_repo_path(&fixture.path)).is_err());
         assert_eq!(
-            fs::read_to_string(fixture.workdir().join("file.txt")).unwrap(),
+            fs::read_to_string(fixture.path.join("file.txt")).unwrap(),
             "preserve this edit\n"
         );
     }
@@ -2581,23 +2622,30 @@ mod tests {
     fn fetch_and_push_use_configured_remote() {
         let fixture = Fixture::new();
         let remote_dir = tempfile::tempdir().expect("remote directory");
-        let remote = Repository::init_bare(remote_dir.path()).expect("bare remote");
-        fixture
-            .repository
-            .remote(
+        let remote = remote_dir.path();
+        git(
+            remote,
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                "--object-format=sha1",
+                "--template=",
+            ],
+        );
+        git(
+            &fixture.path,
+            &[
+                "remote",
+                "add",
                 "origin",
-                remote_dir.path().to_str().expect("UTF-8 remote path"),
-            )
-            .expect("add remote");
+                remote.to_str().expect("UTF-8 remote path"),
+            ],
+        );
         let (events, _receiver) = crossbeam_channel::unbounded();
 
-        let branch = fixture
-            .repository
-            .head()
-            .expect("head")
-            .shorthand()
-            .expect("branch name")
-            .to_owned();
+        let branch = git(&fixture.path, &["symbolic-ref", "--short", "HEAD"]);
+        let branch = branch.trim();
         #[cfg(not(feature = "grit-read"))]
         push(&legacy_repo_path(&fixture.path), &events).expect("push current branch");
         #[cfg(feature = "grit-read")]
@@ -2617,36 +2665,70 @@ mod tests {
                 result.message()
             );
         }
-        assert!(
-            remote
-                .find_reference(&format!("refs/heads/{branch}"))
-                .is_ok()
+        let head = fixture.head();
+        assert_eq!(
+            git(
+                remote,
+                &["rev-parse", "--verify", &format!("refs/heads/{branch}")]
+            )
+            .trim(),
+            head
         );
-        fetch(&legacy_repo_path(&fixture.path), &events).expect("fetch configured remote");
+
+        // Push may already have populated the tracking ref. Make fetch prove it can recreate it.
+        let tracking = format!("refs/remotes/origin/{branch}");
+        git(&fixture.path, &["update-ref", "-d", &tracking]);
+        let worker = RepositoryWorker::start(fixture.path.clone());
+        worker
+            .commands
+            .send(Command::Operate(OperationKind::Fetch))
+            .expect("request fetch");
+        loop {
+            let completion = worker
+                .completions
+                .recv_timeout(Duration::from_secs(10))
+                .expect("fetch completion");
+            if let Completion::OperationFinished {
+                kind: OperationKind::Fetch,
+                result,
+            } = completion
+            {
+                result.expect("fetch configured remote");
+                break;
+            }
+        }
+        assert_eq!(
+            git(&fixture.path, &["rev-parse", "--verify", &tracking]).trim(),
+            head
+        );
     }
 
     #[test]
     fn commit_runs_hooks_in_order_and_accepts_message_mutation() {
         let fixture = Fixture::new();
         fixture.write("changed\ntwo\nthree\n");
-        sync::stage_add_file(&legacy_repo_path(&fixture.path), Path::new("file.txt"))
-            .expect("stage commit");
-        let marker = fixture.repository.path().join("hook-order");
-        let marker = marker.to_string_lossy();
+        git(&fixture.path, &["add", "--", "file.txt"]);
+        let marker = fixture.path.join(".git/hook-order");
+        let marker_arg = marker
+            .to_str()
+            .expect("UTF-8 marker path")
+            .replace('\'', "'\\''");
         install_hook(
-            &fixture.repository,
+            &fixture.path,
             "pre-commit",
-            &format!("printf 'pre-output\\n'\nprintf 'pre\\n' >> '{marker}'"),
+            &format!("printf 'pre-output\\n'\nprintf 'pre\\n' >> '{marker_arg}'"),
         );
         install_hook(
-            &fixture.repository,
+            &fixture.path,
             "commit-msg",
-            &format!("printf 'commit-msg\\n' >> '{marker}'\nprintf '\\nfrom-hook\\n' >> \"$1\""),
+            &format!(
+                "printf 'commit-msg\\n' >> '{marker_arg}'\nprintf '\\nfrom-hook\\n' >> \"$1\""
+            ),
         );
         install_hook(
-            &fixture.repository,
+            &fixture.path,
             "post-commit",
-            &format!("printf 'post\\n' >> '{marker}'"),
+            &format!("printf 'post\\n' >> '{marker_arg}'"),
         );
 
         let (events_tx, events_rx) = crossbeam_channel::bounded(32);
@@ -2671,16 +2753,10 @@ mod tests {
         assert!(output.contains("pre-output"));
         assert!(output.contains("hook post-commit finished (0)"));
 
-        let head = fixture
-            .repository
-            .head()
-            .expect("head")
-            .peel_to_commit()
-            .expect("head commit");
-        assert!(head.message().expect("UTF-8 message").contains("from-hook"));
+        assert!(git(&fixture.path, &["log", "-1", "--format=%B", "HEAD"]).contains("from-hook"));
         assert_eq!(
-            fs::read_to_string(fixture.repository.path().join("hook-order")).expect("hook order"),
-            "pre\ncommit-msg\npost\n",
+            fs::read_to_string(marker).expect("hook order"),
+            "pre\ncommit-msg\npost\n"
         );
     }
 
@@ -2688,19 +2764,18 @@ mod tests {
     fn rejected_pre_commit_does_not_advance_head() {
         let fixture = Fixture::new();
         fixture.write("changed\ntwo\nthree\n");
-        sync::stage_add_file(&legacy_repo_path(&fixture.path), Path::new("file.txt"))
-            .expect("stage commit");
+        git(&fixture.path, &["add", "--", "file.txt"]);
         install_hook(
-            &fixture.repository,
+            &fixture.path,
             "pre-commit",
             "printf 'blocked\\n' >&2\nexit 1",
         );
-        let before = fixture.repository.head().expect("head").target();
+        let before = fixture.head();
 
         let error = commit(&fixture.path, CommitKind::Normal, "subject", None)
             .expect_err("hook rejects commit");
 
         assert!(error.to_string().contains("blocked"));
-        assert_eq!(fixture.repository.head().expect("head").target(), before);
+        assert_eq!(fixture.head(), before);
     }
 }

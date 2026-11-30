@@ -535,6 +535,7 @@ fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repository::tests::{git, init_repo};
 
     #[test]
     fn refresh_scope_only_upgrades() {
@@ -563,7 +564,7 @@ mod tests {
     fn worktree_watches_include_visible_paths_and_exclude_ignored_trees() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory.path();
-        let fixture = git2::Repository::init(root).expect("repository fixture");
+        init_repo(root);
         std::fs::create_dir_all(root.join("src")).expect("source directory");
         std::fs::create_dir_all(root.join("scratch/deep")).expect("untracked directory");
         std::fs::create_dir_all(root.join("node_modules/package")).expect("ignored directory");
@@ -571,14 +572,7 @@ mod tests {
         std::fs::write(root.join("src/lib.rs"), "").expect("tracked file");
         std::fs::write(root.join("scratch/deep/file"), "").expect("untracked file");
         std::fs::write(root.join("node_modules/package/file"), "").expect("ignored file");
-        let mut index = fixture.index().expect("index");
-        index
-            .add_path(Path::new(".gitignore"))
-            .expect("track ignore file");
-        index
-            .add_path(Path::new("src/lib.rs"))
-            .expect("track source file");
-        index.write().expect("write index");
+        git(root, &["add", "--", ".gitignore", "src/lib.rs"]);
 
         let repository = discover(root).expect("discover repository");
         let mut watches = HashSet::new();

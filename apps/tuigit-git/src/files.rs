@@ -480,14 +480,14 @@ fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repository::tests::{git, init_repo, stage_and_commit};
+
     #[test]
     fn tracked_membership_and_dirty_source_are_independent() {
         let dir = tempfile::tempdir().unwrap();
-        let repo = git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         std::fs::write(dir.path().join("tracked"), "original\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("tracked")).unwrap();
-        index.write().unwrap();
+        git(dir.path(), &["add", "--", "tracked"]);
         std::fs::write(dir.path().join("tracked"), "edited\n").unwrap();
         std::fs::write(dir.path().join("untracked"), "ignore").unwrap();
         let (paths, _, content) = load(
@@ -518,16 +518,9 @@ mod tests {
     #[test]
     fn history_and_blame_preserve_worktree_edits() {
         let dir = tempfile::tempdir().unwrap();
-        let repo = git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         std::fs::write(dir.path().join("a"), "old\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("a")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = git2::Signature::now("Author", "a@example.com").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
+        stage_and_commit(dir.path(), "a", "initial");
         let repo = discover(dir.path()).expect("discover fixture repository");
         assert_eq!(file_history(&repo, "a").unwrap().len(), 1);
         assert!(blame(&repo, dir.path(), "a").unwrap()[0].commit.is_some());

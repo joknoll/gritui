@@ -587,6 +587,7 @@ mod tests {
     use super::*;
     use crate::app::tests::TestApp;
     use crate::app::{Completion, FileDiff, KeyCode, KeyEvent, KeyModifiers, Path, View};
+    use crate::repository::tests::init_repo;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn entry() -> HistoryEntry {
@@ -620,7 +621,7 @@ mod tests {
 
     fn app() -> (tempfile::TempDir, TestApp) {
         let temp = tempfile::tempdir().expect("temporary repository");
-        git2::Repository::init(temp.path()).expect("repository");
+        init_repo(temp.path());
         let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
         app.view = View::History;
         app.history.entries = vec![entry()];

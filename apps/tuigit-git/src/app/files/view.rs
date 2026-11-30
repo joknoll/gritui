@@ -358,12 +358,12 @@ mod tests {
         DiffKey, DiffLineType, FileDiff, KeyCode, KeyEvent, KeyModifiers, Path, View, review,
     };
     use crate::files::{Completion as FilesCompletion, Request, Source};
-    use crate::repository::{DiffLine, Hunk};
+    use crate::repository::{DiffLine, Hunk, tests::init_repo};
 
     #[test]
     fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
         let request = app.files.request.clone();
         app.complete_files(FilesCompletion::Loaded {
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn hunk_notes_work_from_body_lines_in_every_diff_view() {
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
         let diff = FileDiff {
             hunks: vec![Hunk {
@@ -475,7 +475,7 @@ mod tests {
     fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         let command = dir.path().join("clipboard");
         std::fs::write(&command, "#!/bin/sh\ncat > \"$0.output\"\n").unwrap();
         std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn source_range_notes_mark_every_line_and_render_multiline_text() {
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
         app.files.path = Some("a".into());
         app.files.content = Content::Source(Source {
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn stale_source_and_highlight_cannot_replace_selection() {
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
         app.files.request = Request {
             revision: 2,
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
+        init_repo(dir.path());
         let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
         app.files.request.mode = Mode::History;
         app.files.path = Some("a".into());

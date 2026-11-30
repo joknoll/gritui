@@ -1078,7 +1078,10 @@ fn format_commit_date(seconds: i64, offset_minutes: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{Runtime, input_message};
+    use crate::{
+        repository::tests::{git, history_commit, init_repo},
+        runtime::{Runtime, input_message},
+    };
     use std::ops::{Deref, DerefMut};
 
     pub(super) struct TestApp {
@@ -1255,39 +1258,20 @@ mod tests {
 
     pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
         let temp = tempfile::tempdir().expect("temporary repository");
-        let repository = git2::Repository::init(temp.path()).expect("repository");
-        let tree_id = repository
-            .treebuilder(None)
-            .expect("tree builder")
-            .write()
-            .expect("empty tree");
-        let tree = repository.find_tree(tree_id).expect("tree");
-        let mut parent = None;
-        for index in 0..count {
-            let signature = git2::Signature::new(
-                "Test",
-                "test@example.com",
-                &git2::Time::new(i64::try_from(index).unwrap(), 0),
-            )
-            .expect("signature");
-            let parents = parent.iter().collect::<Vec<_>>();
-            let id = repository
-                .commit(
-                    None,
-                    &signature,
-                    &signature,
-                    &format!("commit {index}"),
-                    &tree,
-                    &parents,
-                )
-                .expect("commit");
-            parent = Some(repository.find_commit(id).expect("parent"));
-        }
-        if let Some(parent) = parent {
-            repository
-                .reference("refs/heads/main", parent.id(), true, "fixture")
-                .expect("branch");
-            repository.set_head("refs/heads/main").expect("head");
+        let path = temp.path();
+        init_repo(path);
+        if count > 0 {
+            let tree = git(path, &["mktree"]);
+            let mut parent = None;
+            for index in 0..count {
+                parent = Some(history_commit(
+                    path,
+                    tree.trim(),
+                    i64::try_from(index).unwrap(),
+                    parent.as_deref().as_slice(),
+                ));
+            }
+            git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
         }
         let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         app.request_history();
@@ -1382,14 +1366,9 @@ mod tests {
     fn history_search_loads_pages_until_the_target_is_found() {
         let (_temp, mut app) = history_app(201);
         complete_history_page(&mut app);
-        let root = git2::Repository::open(&app.root).expect("repository");
-        let mut walk = root.revwalk().expect("walk");
-        walk.push_head().expect("head");
-        let target = walk
-            .last()
-            .expect("root commit")
-            .expect("commit id")
-            .to_string();
+        let target = git(&app.root, &["rev-list", "--max-parents=0", "HEAD"])
+            .trim()
+            .to_owned();
         app.history.query = "commit 0".into();
         app.history.matches = vec![target.clone()];
         app.select_history_match();
@@ -1458,7 +1437,7 @@ mod tests {
     #[test]
     fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         let temp = tempfile::tempdir().expect("temporary repository");
-        git2::Repository::init(temp.path()).expect("initialize repository");
+        init_repo(temp.path());
         let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         app.generation = 5;
         app.status.unstaged = vec![status("alpha"), status("beta")];
@@ -1518,7 +1497,7 @@ mod tests {
     #[test]
     fn operation_output_is_sanitized_and_bounded() {
         let temp = tempfile::tempdir().expect("temporary repository");
-        git2::Repository::init(temp.path()).expect("initialize repository");
+        init_repo(temp.path());
         let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
         app.operation = Some(OperationState {
             kind: OperationKind::Fetch,

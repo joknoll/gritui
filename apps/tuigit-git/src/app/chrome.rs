@@ -609,6 +609,7 @@ mod tests {
         Event, FileDiff, HistoryAction, Instant, KeyModifiers, OperationKind, OperationState, Path,
     };
     use super::*;
+    use crate::repository::tests::{git, init_repo, stage_and_commit};
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
@@ -884,18 +885,10 @@ mod tests {
     #[test]
     fn enter_in_status_diff_stages_the_selected_hunk() {
         let temp = tempfile::tempdir().unwrap();
-        let repository = git2::Repository::init(temp.path()).unwrap();
+        init_repo(temp.path());
         let file = temp.path().join("file.txt");
         std::fs::write(&file, "before\n").unwrap();
-        let mut index = repository.index().unwrap();
-        index.add_path(Path::new("file.txt")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repository.find_tree(tree_id).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.com").unwrap();
-        repository
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
+        stage_and_commit(temp.path(), "file.txt", "initial");
         std::fs::write(&file, "after\n").unwrap();
         let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
         while app.diff.is_none() {
@@ -926,11 +919,6 @@ mod tests {
             }
             app.complete(completion);
         }
-        index.read(true).unwrap();
-        let staged = index.get_path(Path::new("file.txt"), 0).unwrap();
-        assert_eq!(
-            repository.find_blob(staged.id).unwrap().content(),
-            b"after\n"
-        );
+        assert_eq!(git(temp.path(), &["show", ":file.txt"]), "after\n");
     }
 }

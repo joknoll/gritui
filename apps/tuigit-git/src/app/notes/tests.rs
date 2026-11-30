@@ -4,7 +4,7 @@ use crate::app::tests::TestApp;
 use crate::app::*;
 use crate::app::{DiffKey, DiffLinePosition, Event, note_editor_projection};
 use crate::files::{Content, Mode};
-use crate::repository::Hunk;
+use crate::repository::{Hunk, tests::init_repo};
 
 fn editor(text: &str) -> NoteEditor {
     NoteEditor::new(None, Target::File { path: "a".into() }, None, text.into())
@@ -12,7 +12,7 @@ fn editor(text: &str) -> NoteEditor {
 
 fn app() -> (tempfile::TempDir, TestApp) {
     let dir = tempfile::tempdir().unwrap();
-    git2::Repository::init(dir.path()).unwrap();
+    init_repo(dir.path());
     let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
     app.status.focus = Focus::Diff;
     app.diff_key = Some(DiffKey {
