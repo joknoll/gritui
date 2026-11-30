@@ -1,104 +1,29 @@
-pub(super) mod branch_edit;
 mod bulk_stage;
-pub(super) mod commit;
-pub(super) mod commit_diff;
 pub(super) mod discard_partial;
-pub(super) mod file_edit;
-pub(super) mod history;
-pub(super) mod push;
-mod remote_http;
-pub(super) mod revert;
-pub(super) mod reword;
+mod file_edit;
 mod stage_partial;
 mod unstage_line;
 pub(super) mod worktree_diff;
 
-use std::{borrow::Cow, path::Path};
+use std::path::Path;
 
 use grit_lib::{
-    config::{ConfigSet, environment::RepositoryOptions},
+    config::ConfigSet,
     diff::{DiffEntry, DiffStatus},
     porcelain::status::{RenameDetection, StatusOptions, UntrackedMode},
     progress::{CancelToken, NullProgress},
-    repo::Repository,
 };
 use rootcause::prelude::ResultExt;
 
 use super::{
     Completion, DiffLinePosition, Mutation, RepositoryError, RepositoryResult, StatusItem,
-    StatusItemType,
+    StatusItemType, commit_diff, discovery::discover, revert,
 };
 use file_edit::{FileEditTargets, FileIndexAction};
 
 pub(super) struct StatusTargets {
     pub index: FileEditTargets,
     pub stage: bulk_stage::BulkStageTargets,
-}
-
-pub(crate) fn target_override() -> Option<&'static str> {
-    [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-    ]
-    .into_iter()
-    .find(|name| std::env::var_os(name).is_some())
-}
-
-pub(crate) fn discover(path: &Path) -> grit_lib::error::Result<Repository> {
-    discover_with_options(path, &RepositoryOptions::from_process())
-}
-
-fn discover_with_options(
-    path: &Path,
-    options: &RepositoryOptions,
-) -> grit_lib::error::Result<Repository> {
-    #[cfg(unix)]
-    {
-        let start = if path.is_absolute() {
-            Cow::Borrowed(path)
-        } else {
-            Cow::Owned(options.environment.discovery_cwd().join(path))
-        };
-        // TODO(grit): Remove after discovery and ownership checks both preserve path identity.
-        require_utf8_repository_path(&start)?;
-    }
-
-    // Grit still needs the original start to apply the configured ceiling rules.
-    let repo = Repository::discover(Some(path), options)?;
-
-    #[cfg(unix)]
-    for resolved in [
-        Some(repo.git_dir()),
-        Some(repo.common_git_dir()),
-        repo.work_tree(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        require_utf8_repository_path(resolved)?;
-    }
-    Ok(repo)
-}
-
-#[cfg(unix)]
-fn require_utf8_repository_path(path: &Path) -> grit_lib::error::Result<()> {
-    if path.to_str().is_none()
-        || path
-            .canonicalize()
-            .is_ok_and(|canonical| canonical.to_str().is_none())
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "cannot safely open a repository through a non-UTF-8 path",
-        )
-        .into());
-    }
-    Ok(())
 }
 
 pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction<'_>)> {
@@ -192,66 +117,6 @@ pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexA
 pub(super) enum PartialSelection {
     Hunk(u64),
     Line(DiffLinePosition),
-}
-
-pub(super) fn branches(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
-    use grit_lib::{refs::check_ref_format::RefNameRef, state::HeadState};
-
-    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
-    let refs = repo.references();
-    let head = refs
-        .head()
-        .context(RepositoryError::Operation("reading branch HEAD"))?;
-    let mut entries = Vec::new();
-    for (prefix, is_local) in [("refs/heads/", true), ("refs/remotes/", false)] {
-        for (reference, oid) in refs
-            .list(prefix)
-            .context(RepositoryError::Operation("listing branch refs"))
-            .attach(prefix)?
-        {
-            let Some(name) = reference.as_str().strip_prefix(prefix) else {
-                continue;
-            };
-            // Like the old branch list, skip refs that do not resolve to a readable commit.
-            let Ok(oid) = repo.revwalk().peel_to_commit(oid) else {
-                continue;
-            };
-            let Ok(commit) = repo.objects().read_commit(&oid) else {
-                continue;
-            };
-            let is_head = is_local
-                && matches!(&head, HeadState::Branch { refname, .. } if refname == reference.as_str());
-            let upstream = is_local
-                .then(|| repo.branches().upstream_tracking_full_ref(name))
-                .flatten()
-                .filter(|upstream| {
-                    RefNameRef::new(upstream).is_ok_and(|name| refs.resolve(name).is_ok())
-                });
-            entries.push(super::BranchEntry {
-                name: name.to_owned(),
-                reference: reference.into(),
-                id: oid.to_string(),
-                subject: commit_subject_pretty(&commit.message),
-                is_local,
-                is_head,
-                upstream,
-            });
-        }
-    }
-    Ok(entries)
-}
-
-/// Fold the first paragraph for branch and Files display, preserving leading and internal spaces.
-// TODO(grit): Remove once the pinned library exposes its pretty subject formatter publicly.
-pub(crate) fn commit_subject_pretty(message: &str) -> String {
-    let mut parts = Vec::new();
-    for line in message.trim_start_matches('\n').lines() {
-        if line.trim().is_empty() {
-            break;
-        }
-        parts.push(line.trim_end());
-    }
-    parts.join(" ")
 }
 
 pub(super) fn status(

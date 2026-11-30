@@ -17,7 +17,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{RepositoryError, RepositoryResult, discover};
+use super::{RepositoryError, RepositoryResult, discovery::discover};
 use crate::repository::{DiffLine, DiffLinePosition, DiffLineType, FileDiff, HistoryFile, Hunk};
 
 pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult<FileDiff> {

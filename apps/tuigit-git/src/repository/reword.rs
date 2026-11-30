@@ -17,7 +17,10 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discover, discover_with_options};
+use super::{
+    RepositoryError, RepositoryResult,
+    discovery::{discover, discover_with_options},
+};
 
 pub(in crate::repository) struct PendingReword {
     repo: Repository,

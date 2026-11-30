@@ -1,28 +1,44 @@
 #[cfg(feature = "grit-read")]
-pub(crate) mod grit_read;
+mod branch_edit;
 #[cfg(feature = "grit-read")]
-pub(crate) use grit_read::push::{PushBlocked, PushPreview, PushResult};
+mod commit;
 #[cfg(feature = "grit-read")]
-pub use grit_read::revert::{
-    RevertCommand, RevertEditor, RevertEvent, RevertStatus, UNMANAGED_REVERT,
-};
+mod commit_diff;
+#[cfg(feature = "grit-read")]
+pub(crate) mod discovery;
+#[cfg(feature = "grit-read")]
+mod history;
+#[cfg(feature = "grit-read")]
+mod revert;
+#[cfg(feature = "grit-read")]
+mod reword;
+#[cfg(feature = "grit-read")]
+mod status;
+#[cfg(feature = "grit-read")]
+pub(crate) use history::commit_subject_pretty;
+#[cfg(feature = "grit-read")]
+pub use revert::{RevertCommand, RevertEditor, RevertEvent, RevertStatus, UNMANAGED_REVERT};
 #[cfg(not(feature = "grit-read"))]
 mod legacy_reword;
 mod legacy_values;
 mod model;
+#[cfg(feature = "grit-read")]
+mod remote;
+#[cfg(feature = "grit-read")]
+pub(crate) use remote::push::{PushBlocked, PushPreview, PushResult};
 
 use legacy_values::repo_path as legacy_repo_path;
 pub(crate) use model::{
     DiffLine, DiffLinePosition, DiffLineType, FileDiff, Hunk, StatusItem, StatusItemType,
 };
 
+#[cfg(not(feature = "grit-read"))]
+use legacy_reword::PendingReword;
 #[cfg(feature = "grit-read")]
-use grit_read::{
+use {
     history::{HistoryTraversal, search_history},
     reword::PendingReword,
 };
-#[cfg(not(feature = "grit-read"))]
-use legacy_reword::PendingReword;
 
 #[cfg(not(feature = "grit-read"))]
 use asyncgit::sync::HookResult;
@@ -74,7 +90,7 @@ pub(crate) struct StageSnapshot {
 }
 
 #[cfg(feature = "grit-read")]
-pub(crate) use grit_read::discard_partial::{DiscardApproval, DiscardDiffSnapshot};
+pub(crate) use status::discard_partial::{DiscardApproval, DiscardDiffSnapshot};
 
 #[cfg(feature = "grit-read")]
 pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
@@ -616,9 +632,9 @@ fn run_worker(
     #[cfg(feature = "grit-read")]
     let mut status_targets = None;
     #[cfg(feature = "grit-read")]
-    let mut revert = grit_read::revert::RevertWorker::default();
+    let mut revert = revert::RevertWorker::default();
     #[cfg(feature = "grit-read")]
-    let mut push = grit_read::push::PushWorker::default();
+    let mut push = remote::push::PushWorker::default();
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
             break;
@@ -733,7 +749,7 @@ fn run_worker(
                 path,
             } => {
                 #[cfg(feature = "grit-read")]
-                let result = grit_read::commit_diff::load(repo, &id, &path);
+                let result = commit_diff::load(repo, &id, &path);
                 #[cfg(not(feature = "grit-read"))]
                 let result = git2::Oid::from_str(&id)
                     .context(RepositoryError::Operation("reading commit id"))
@@ -985,13 +1001,13 @@ fn run_highlighter(
 fn refresh(
     repo: &Path,
     generation: u64,
-    #[cfg(feature = "grit-read")] status_targets: &mut Option<grit_read::StatusTargets>,
-    #[cfg(feature = "grit-read")] revert: &mut grit_read::revert::RevertWorker,
+    #[cfg(feature = "grit-read")] status_targets: &mut Option<status::StatusTargets>,
+    #[cfg(feature = "grit-read")] revert: &mut revert::RevertWorker,
 ) -> Completion {
     #[cfg(feature = "grit-read")]
     let result = {
         *status_targets = None;
-        grit_read::status(repo, generation, revert).map(|(completion, targets)| {
+        status::status(repo, generation, revert).map(|(completion, targets)| {
             *status_targets = Some(targets);
             completion
         })
@@ -1282,7 +1298,7 @@ fn search_history(path: &Path, generation: u64, query: String) -> Completion {
 
 fn load_branches(repo: &Path, generation: u64) -> Completion {
     #[cfg(feature = "grit-read")]
-    let entries = grit_read::branches(repo).attach_with(|| repo.display().to_string());
+    let entries = branch_edit::list(repo).attach_with(|| repo.display().to_string());
     #[cfg(not(feature = "grit-read"))]
     let entries = (|| {
         let repo = &legacy_repo_path(repo);
@@ -1362,13 +1378,13 @@ struct StatusDiff {
 fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDiff> {
     #[cfg(feature = "grit-read")]
     let result = if key.staged {
-        grit_read::commit_diff::staged(repo, &key.path).map(|diff| StatusDiff {
+        commit_diff::staged(repo, &key.path).map(|diff| StatusDiff {
             diff,
             stage_snapshot: None,
             discard_snapshot: None,
         })
     } else {
-        grit_read::worktree_diff::load(repo, &key.path)
+        status::worktree_diff::load(repo, &key.path)
     };
     #[cfg(not(feature = "grit-read"))]
     let result = sync::get_diff(
@@ -1420,10 +1436,10 @@ fn highlight_diff(
 fn mutate(
     repo: &Path,
     mutation: Mutation,
-    #[cfg(feature = "grit-read")] status_targets: Option<(u64, &grit_read::StatusTargets)>,
+    #[cfg(feature = "grit-read")] status_targets: Option<(u64, &status::StatusTargets)>,
 ) -> RepositoryResult<()> {
     #[cfg(feature = "grit-read")]
-    if let Some((path, action)) = grit_read::index_file_action(&mutation) {
+    if let Some((path, action)) = status::index_file_action(&mutation) {
         let (generation, targets) = status_targets.ok_or_else(|| {
             Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
                 .attach(path.to_owned())
@@ -1550,9 +1566,7 @@ fn mutate(
         ),
         Mutation::Commit { kind, message } => commit(repo, kind, &message, None),
         #[cfg(feature = "grit-read")]
-        Mutation::CheckoutBranch { selection } => {
-            grit_read::branch_edit::checkout(repo, &selection)
-        }
+        Mutation::CheckoutBranch { selection } => branch_edit::checkout(repo, &selection),
         #[cfg(not(feature = "grit-read"))]
         Mutation::CheckoutBranch { selection } => {
             sync::checkout_branch(&legacy_repo_path(repo), &selection.name)
@@ -1570,7 +1584,7 @@ fn mutate(
             target,
             checkout,
             upstream,
-        } => grit_read::branch_edit::create(repo, &name, &target, upstream.as_deref(), checkout),
+        } => branch_edit::create(repo, &name, &target, upstream.as_deref(), checkout),
         #[cfg(not(feature = "grit-read"))]
         Mutation::CreateBranch {
             name,
@@ -1587,9 +1601,7 @@ fn mutate(
         .context(RepositoryError::Operation("creating branch"))
         .attach_with(|| format!("{name} at {target}")),
         #[cfg(feature = "grit-read")]
-        Mutation::RenameBranch { reference, name } => {
-            grit_read::branch_edit::rename(repo, &reference, &name)
-        }
+        Mutation::RenameBranch { reference, name } => branch_edit::rename(repo, &reference, &name),
         #[cfg(not(feature = "grit-read"))]
         Mutation::RenameBranch { reference, name } => at(
             rename_branch(&legacy_repo_path(repo), &reference, &name),
@@ -1597,7 +1609,7 @@ fn mutate(
             reference,
         ),
         #[cfg(feature = "grit-read")]
-        Mutation::DeleteBranch { reference } => grit_read::branch_edit::delete(repo, &reference),
+        Mutation::DeleteBranch { reference } => branch_edit::delete(repo, &reference),
         #[cfg(not(feature = "grit-read"))]
         Mutation::DeleteBranch { reference } => at(
             delete_branch(&legacy_repo_path(repo), &reference),
@@ -1609,7 +1621,7 @@ fn mutate(
             target,
             branch,
             observed_tip,
-        } => grit_read::branch_edit::soft_reset(repo, &branch, &observed_tip, &target),
+        } => branch_edit::soft_reset(repo, &branch, &observed_tip, &target),
         #[cfg(not(feature = "grit-read"))]
         Mutation::SoftReset { target } => at(
             legacy_reset(&legacy_repo_path(repo), &target, git2::ResetType::Soft),
@@ -1621,7 +1633,7 @@ fn mutate(
             target,
             branch,
             observed_tip,
-        } => grit_read::branch_edit::mixed_reset(repo, &branch, &observed_tip, &target),
+        } => branch_edit::mixed_reset(repo, &branch, &observed_tip, &target),
         #[cfg(not(feature = "grit-read"))]
         Mutation::MixedReset { target } => at(
             legacy_reset(&legacy_repo_path(repo), &target, git2::ResetType::Mixed),
@@ -1767,7 +1779,7 @@ fn abort_revert(repo: &RepoPath) -> asyncgit::Result<()> {
 
 fn prepare_commit(repo: &Path, amend: bool, completions: &Sender<Completion>) -> Completion {
     #[cfg(feature = "grit-read")]
-    let result = grit_read::commit::prepare(repo, amend, &mut |bytes| {
+    let result = commit::prepare(repo, amend, &mut |bytes| {
         let _ = completions.send(Completion::OperationOutput(bytes));
     })
     .map(|prepared| {
@@ -1951,7 +1963,7 @@ fn commit(
             )));
         }
     };
-    grit_read::commit::submit(repo, expected_amend, message, &mut |bytes| {
+    commit::submit(repo, expected_amend, message, &mut |bytes| {
         if let Some(completions) = completions {
             let _ = completions.send(Completion::OperationOutput(bytes));
         }
@@ -2073,8 +2085,7 @@ mod tests {
 
     #[cfg(feature = "grit-read")]
     fn mutate(repo: &Path, mutation: Mutation) -> RepositoryResult<()> {
-        let (_, targets) =
-            grit_read::status(repo, 0, &mut grit_read::revert::RevertWorker::default())?;
+        let (_, targets) = status::status(repo, 0, &mut revert::RevertWorker::default())?;
         super::mutate(repo, mutation, Some((0, &targets)))
     }
 
@@ -2591,7 +2602,7 @@ mod tests {
         push(&legacy_repo_path(&fixture.path), &events).expect("push current branch");
         #[cfg(feature = "grit-read")]
         {
-            use grit_read::push::{Publication, PushWorker};
+            use super::remote::push::{Publication, PushWorker};
 
             let mut worker = PushWorker::default();
             let preview = worker

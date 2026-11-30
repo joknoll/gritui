@@ -20,7 +20,7 @@ use std::{
 use thiserror::Error;
 
 #[cfg(feature = "grit-read")]
-use crate::repository::grit_read::discover;
+use crate::repository::discovery::discover;
 
 const EVENT_CAPACITY: usize = 1;
 const DEBOUNCE: Duration = Duration::from_millis(150);

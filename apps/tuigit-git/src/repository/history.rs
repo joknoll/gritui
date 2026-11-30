@@ -8,13 +8,26 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{commit_diff, discover};
+use super::{commit_diff, discovery::discover};
 use crate::repository::{
     Completion, HISTORY_PAGE_SIZE, HistoryCursor, HistoryEntry, HistoryPage, RepositoryError,
     RepositoryResult,
 };
 
 type Decorations = HashMap<ObjectId, Vec<String>>;
+
+/// Fold the first paragraph for branch and Files display, preserving leading and internal spaces.
+// TODO(grit): Remove once the pinned library exposes its pretty subject formatter publicly.
+pub(crate) fn commit_subject_pretty(message: &str) -> String {
+    let mut parts = Vec::new();
+    for line in message.trim_start_matches('\n').lines() {
+        if line.trim().is_empty() {
+            break;
+        }
+        parts.push(line.trim_end());
+    }
+    parts.join(" ")
+}
 
 pub(in crate::repository) struct HistoryTraversal {
     repo: Repository,

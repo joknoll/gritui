@@ -7,7 +7,7 @@ use rootcause::{Report, prelude::ResultExt};
 use thiserror::Error;
 
 #[cfg(feature = "grit-read")]
-use crate::repository::grit_read::{commit_subject_pretty, discover};
+use crate::repository::{commit_subject_pretty, discovery::discover};
 
 #[derive(Debug, Error)]
 #[error("{0}")]

@@ -12,8 +12,58 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discover, discover_with_options};
-use crate::repository::CheckoutSelection;
+use super::{
+    CheckoutSelection, RepositoryError, RepositoryResult,
+    discovery::{discover, discover_with_options},
+    history::commit_subject_pretty,
+};
+
+pub(super) fn list(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
+    use grit_lib::{refs::check_ref_format::RefNameRef, state::HeadState};
+
+    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let refs = repo.references();
+    let head = refs
+        .head()
+        .context(RepositoryError::Operation("reading branch HEAD"))?;
+    let mut entries = Vec::new();
+    for (prefix, is_local) in [("refs/heads/", true), ("refs/remotes/", false)] {
+        for (reference, oid) in refs
+            .list(prefix)
+            .context(RepositoryError::Operation("listing branch refs"))
+            .attach(prefix)?
+        {
+            let Some(name) = reference.as_str().strip_prefix(prefix) else {
+                continue;
+            };
+            // Like the old branch list, skip refs that do not resolve to a readable commit.
+            let Ok(oid) = repo.revwalk().peel_to_commit(oid) else {
+                continue;
+            };
+            let Ok(commit) = repo.objects().read_commit(&oid) else {
+                continue;
+            };
+            let is_head = is_local
+                && matches!(&head, HeadState::Branch { refname, .. } if refname == reference.as_str());
+            let upstream = is_local
+                .then(|| repo.branches().upstream_tracking_full_ref(name))
+                .flatten()
+                .filter(|upstream| {
+                    RefNameRef::new(upstream).is_ok_and(|name| refs.resolve(name).is_ok())
+                });
+            entries.push(super::BranchEntry {
+                name: name.to_owned(),
+                reference: reference.into(),
+                id: oid.to_string(),
+                subject: commit_subject_pretty(&commit.message),
+                is_local,
+                is_head,
+                upstream,
+            });
+        }
+    }
+    Ok(entries)
+}
 
 pub(in crate::repository) fn checkout(
     root: &Path,

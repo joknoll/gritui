@@ -15,7 +15,7 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discover};
+use super::{RepositoryError, RepositoryResult, discovery::discover};
 
 pub(in crate::repository) struct PreparedCommit {
     pub(in crate::repository) expected_amend: Option<ObjectId>,

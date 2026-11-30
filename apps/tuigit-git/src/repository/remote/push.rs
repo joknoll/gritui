@@ -22,7 +22,8 @@ use grit_lib::{
     state::HeadState,
 };
 
-use super::{super::Completion, discover_with_options, remote_http::ReadOnlyHttp};
+use super::http::ReadOnlyHttp;
+use crate::repository::{Completion, discovery::discover_with_options};
 
 type PrepareResult<T> = std::result::Result<T, PushBlocked>;
 

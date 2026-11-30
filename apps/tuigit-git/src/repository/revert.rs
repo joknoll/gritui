@@ -14,7 +14,7 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, commit, discover};
+use super::{RepositoryError, RepositoryResult, commit, discovery::discover};
 use crate::repository::CommitKind;
 
 pub enum RevertCommand {
@@ -315,7 +315,7 @@ impl RevertWorker {
         let names = approved
             .paths()
             .take(3)
-            .map(super::super::status_path_label)
+            .map(super::status_path_label)
             .collect::<Vec<_>>()
             .join(", ");
         let details = if count > 3 {
