@@ -25,5 +25,6 @@ pub(in crate::app) enum ConfirmAction {
     Mutation(Mutation),
     AbortRevert,
     PrepareRevert(String),
+    Reword { preview: u64 },
     CreateBranch { name: String, target: String },
 }

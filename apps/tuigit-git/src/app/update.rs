@@ -1,7 +1,7 @@
 use super::{
     App, Command, CommitEditor, CommitKind, Completion, ConfirmAction, Confirmation, DiffKey,
     DiffLineType, FALLBACK_REFRESH_INTERVAL, Focus, HunkDirection, Instant, KeyCode, KeyEvent,
-    KeyModifiers, Mutation, OperationKind, PageLoad, Path, PathBuf, RefreshScope, RenderMetrics,
+    KeyModifiers, OperationKind, PageLoad, Path, PathBuf, RefreshScope, RenderMetrics,
     RepositoryEvent, Side, SyntaxTarget, UnicodeWidthStr, View, prepare_emphasis, review,
 };
 
@@ -440,20 +440,16 @@ impl App {
                 self.append_operation_output(format!("{message}\n").as_bytes());
                 self.message = Some(message);
             }
-            Completion::RewordPrepared {
-                id,
-                message,
-                result,
-            } => {
+            Completion::RewordPrepared(result) => {
                 self.busy = false;
                 match result {
-                    Ok(()) => {
+                    Ok(preview) => {
                         self.confirmation = Some(Confirmation {
                             title: "Rewrite history",
-                            prompt:
-                                "Dry run succeeded. Reword this commit and rewrite its descendants?"
-                                    .into(),
-                            action: ConfirmAction::Mutation(Mutation::Reword { id, message }),
+                            prompt: preview.prompt,
+                            action: ConfirmAction::Reword {
+                                preview: preview.id,
+                            },
                         });
                     }
                     Err(error) => self.message = Some(crate::errors::concise(&error)),

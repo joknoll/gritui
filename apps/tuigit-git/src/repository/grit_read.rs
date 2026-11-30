@@ -1,4 +1,5 @@
 pub(super) mod commit_diff;
+pub(super) mod reword;
 
 use std::path::Path;
 

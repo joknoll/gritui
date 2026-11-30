@@ -115,6 +115,13 @@ impl App {
                             self.message = Some("repository operation queue is full".into());
                         }
                     }
+                    ConfirmAction::Reword { preview } => {
+                        self.busy = self
+                            .queue_repository(Command::ApplyReword { preview })
+                            .is_ok();
+                        self.message =
+                            (!self.busy).then(|| "repository operation queue is full".into());
+                    }
                     ConfirmAction::CreateBranch { name, target } => {
                         self.send_mutation(Mutation::CreateBranch {
                             name,

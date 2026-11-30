@@ -1,5 +1,12 @@
 #[cfg(feature = "grit-read")]
 pub(crate) mod grit_read;
+#[cfg(not(feature = "grit-read"))]
+mod legacy_reword;
+
+#[cfg(feature = "grit-read")]
+use grit_read::reword::PendingReword;
+#[cfg(not(feature = "grit-read"))]
+use legacy_reword::PendingReword;
 
 #[cfg(any(not(feature = "grit-read"), test))]
 use asyncgit::sync::StatusType;
@@ -102,10 +109,6 @@ pub enum Mutation {
         kind: CommitKind,
         message: String,
     },
-    Reword {
-        id: String,
-        message: String,
-    },
     CheckoutBranch {
         name: String,
     },
@@ -206,6 +209,9 @@ pub enum Command {
         id: String,
         message: String,
     },
+    ApplyReword {
+        preview: u64,
+    },
     Diff {
         generation: u64,
         key: DiffKey,
@@ -242,9 +248,19 @@ pub(crate) enum RepositoryError {
     Operation(&'static str),
     #[error("history cursor expired")]
     ExpiredCursor,
+    #[error("reword preview expired; prepare it again")]
+    ExpiredRewordPreview,
+    #[cfg(feature = "grit-read")]
+    #[error("reword target changed since preview; prepare it again")]
+    RewordTargetChanged,
 }
 
 pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
+
+pub struct RewordPreview {
+    pub id: u64,
+    pub prompt: String,
+}
 
 pub enum Completion {
     Status {
@@ -282,11 +298,7 @@ pub enum Completion {
         path: String,
         result: RepositoryResult<FileDiff>,
     },
-    RewordPrepared {
-        id: String,
-        message: String,
-        result: RepositoryResult<()>,
-    },
+    RewordPrepared(RepositoryResult<RewordPreview>),
     Diff {
         generation: u64,
         key: DiffKey,
@@ -415,6 +427,8 @@ fn run_worker(
     let history_repository = git2::Repository::discover(repo.gitpath());
     let mut history = None;
     let mut history_session = 0_u64;
+    let mut reword_preview = 0_u64;
+    let mut pending_reword = None;
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
             break;
@@ -462,13 +476,34 @@ fn run_worker(
                     .context(RepositoryError::Operation("preparing revert"))
                     .attach_with(|| id.clone()),
             },
-            Command::PrepareReword { id, message } => Completion::RewordPrepared {
-                result: reword(repo, &id, &message, true)
-                    .context(RepositoryError::Operation("checking history reword"))
-                    .attach_with(|| id.clone()),
-                id,
-                message,
-            },
+            Command::PrepareReword { id, message } => {
+                pending_reword = None;
+                let result = PendingReword::prepare(repo, id, message).map(|(pending, prompt)| {
+                    reword_preview = reword_preview.wrapping_add(1);
+                    pending_reword = Some((reword_preview, pending));
+                    RewordPreview {
+                        id: reword_preview,
+                        prompt,
+                    }
+                });
+                Completion::RewordPrepared(result)
+            }
+            Command::ApplyReword { preview } => {
+                let outcome = pending_reword
+                    .take_if(|(id, _)| *id == preview)
+                    .ok_or_else(|| Report::new(RepositoryError::ExpiredRewordPreview))
+                    .and_then(|(_, pending)| pending.apply());
+                match outcome {
+                    Ok(id) => Completion::Mutation {
+                        result: Ok(()),
+                        reworded: Some(id),
+                    },
+                    Err(error) => Completion::Mutation {
+                        result: Err(error),
+                        reworded: None,
+                    },
+                }
+            }
             Command::HistoryDiff {
                 generation,
                 id,
@@ -577,16 +612,10 @@ fn run_worker(
                 });
                 continue;
             }
-            Command::Mutate(mutation) => {
-                let reworded = match &mutation {
-                    Mutation::Reword { id, .. } => Some(id.clone()),
-                    _ => None,
-                };
-                Completion::Mutation {
-                    result: mutate(repo, mutation),
-                    reworded,
-                }
-            }
+            Command::Mutate(mutation) => Completion::Mutation {
+                result: mutate(repo, mutation),
+                reworded: None,
+            },
             Command::PrepareCommit { amend } => prepare_commit(repo, amend, completions),
             Command::Operate(kind) => {
                 operate(repo, kind, completions);
@@ -1068,11 +1097,6 @@ fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
         ),
         Mutation::Commit { kind, message } => commit(repo, kind, message, None)
             .context(RepositoryError::Operation("committing changes")),
-        Mutation::Reword { id, message } => at(
-            reword(repo, &id, &message, false),
-            "rewriting commit message",
-            id,
-        ),
         Mutation::CheckoutBranch { name } => at(
             sync::checkout_branch(repo, &name),
             "checking out branch",
@@ -1237,68 +1261,6 @@ fn abort_revert(repo: &RepoPath) -> asyncgit::Result<()> {
     repository.reset(head.as_object(), git2::ResetType::Hard, None)?;
     repository.cleanup_state()?;
     Ok(())
-}
-
-fn reword(repo: &RepoPath, id: &str, message: &str, dry_run: bool) -> asyncgit::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let generic = |message| asyncgit::Error::Generic(message);
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| generic(error.to_string()))?
-        .as_nanos();
-    let directory = std::env::temp_dir();
-    let message_path = directory.join(format!(
-        "tuigit-git-reword-{}-{nonce}.txt",
-        std::process::id()
-    ));
-    let editor_path = directory.join(format!(
-        "tuigit-git-reword-{}-{nonce}.sh",
-        std::process::id()
-    ));
-    let write_result = (|| {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&message_path)
-            .and_then(|mut file| file.write_all(message.as_bytes()))
-            .map_err(|error| generic(format!("writing reword message: {error}")))?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o700)
-            .open(&editor_path)
-            .and_then(|mut file| {
-                file.write_all(b"#!/bin/sh\ncp -- \"$TUIGIT_GIT_REWORD_MESSAGE\" \"$1\"\n")
-            })
-            .map_err(|error| generic(format!("writing reword editor: {error}")))?;
-
-        let mut command = std::process::Command::new("git");
-        command
-            .current_dir(repo.gitpath())
-            .args(["history", "reword", id, "--update-refs=head"])
-            .env("GIT_EDITOR", &editor_path)
-            .env("TUIGIT_GIT_REWORD_MESSAGE", &message_path);
-        if dry_run {
-            command.arg("--dry-run");
-        }
-        let output = command
-            .output()
-            .map_err(|error| generic(format!("starting git history reword: {error}")))?;
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(generic(if detail.is_empty() {
-                format!("git history reword exited with {}", output.status)
-            } else {
-                format!("git history reword: {detail}")
-            }));
-        }
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(message_path);
-    let _ = std::fs::remove_file(editor_path);
-    write_result
 }
 
 fn prepare_commit(repo: &RepoPath, amend: bool, completions: &Sender<Completion>) -> Completion {
