@@ -209,6 +209,14 @@ Warm dev probe, 10 alternating process pairs after two warmups, CPUs 2–5, Rust
 
 The Grit mode can win the first page on a large graph while still redoing the expensive walk on each page. These measurements do not repair the ordering mismatch. Probe and raw data: `graph-page.rs`, `graph-page.py`, `graph-page-{lexington,50k}.{csv,log}` in `/var/tmp/tuigit-grit-dev`.
 
+### Worker-owned History and search
+
+With `grit-read`, the app uses the Grit traversal for History pages, details and search. It scans reachable commits once up front, then retains a child-before-parent, newest-eligible frontier between pages. Refresh drops the traversal, and generation, session, and offset checks reject expired cursors. The History view includes a detached HEAD; search still scans named refs only.
+
+The release comparator matched legacy row order across all 250 pages and 11 ordered searches on a 50,000-commit packed fixture in three graph configurations. Warm first-page medians (seven interleaved runs) were **255.9 to 173.2 ms** without a commit-graph, **18.7 to 22.6 ms** on a graph both engines can read, and **256.5 to 23.3 ms** with a modern `GDA2` graph that libgit2 1.9.7 did not use. Without a graph, second-page median was **0.31 to 0.96 ms**. These measurements include first-page hydration, not TUI rendering; they do not model cold caches or large loose histories. No commit-graph must be generated or written. Evidence: `/var/tmp/tuigit-grit-dev/history-release.F8wQ63NF/`.
+
+The 36 normalized walkthroughs matched. Paired terminal checks matched the main, linked and unborn History panes; a search reached a result on page three, then the app refreshed on an external ref update. The PTYs restored canonical input and echo and invoked no PATH Git. Rust 1.97.1 locked builds/tests and Rust 1.100.1 all-target Clippy passed with and without the feature. Worker evidence: `/var/tmp/tuigit-grit-dev/history-worker.6KOipVMc/`.
+
 ## Implementation
 
 | Area | Legacy path | Grit opportunity and limits |

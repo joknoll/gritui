@@ -4,7 +4,10 @@ pub(crate) mod grit_read;
 mod legacy_reword;
 
 #[cfg(feature = "grit-read")]
-use grit_read::reword::PendingReword;
+use grit_read::{
+    history::{HistoryTraversal, search_history},
+    reword::PendingReword,
+};
 #[cfg(not(feature = "grit-read"))]
 use legacy_reword::PendingReword;
 
@@ -468,7 +471,8 @@ fn run_worker(
     highlight_rx: &Receiver<HighlightJob>,
     stopping: &AtomicBool,
 ) {
-    // The repository outlives its traversal without a self-referential session.
+    // The legacy libgit2 cursor borrows its repository; Grit owns the traversal.
+    #[cfg(not(feature = "grit-read"))]
     let history_repository = git2::Repository::discover(repo.gitpath());
     let mut history = None;
     let mut history_session = 0_u64;
@@ -493,13 +497,16 @@ fn run_worker(
             }
             Command::History { generation, cursor } => {
                 let page = (|| {
-                    let repository = history_repository
-                        .as_ref()
-                        .map_err(|error| {
-                            git2::Error::new(error.code(), error.class(), error.message())
-                        })
-                        .context(RepositoryError::Operation("opening history repository"))?;
                     if cursor.is_none() {
+                        #[cfg(feature = "grit-read")]
+                        let repository = repo.gitpath();
+                        #[cfg(not(feature = "grit-read"))]
+                        let repository = history_repository
+                            .as_ref()
+                            .map_err(|error| {
+                                git2::Error::new(error.code(), error.class(), error.message())
+                            })
+                            .context(RepositoryError::Operation("opening history repository"))?;
                         history_session = history_session.wrapping_add(1);
                         history = Some(HistoryTraversal::new(
                             repository,
@@ -518,7 +525,9 @@ fn run_worker(
                     page,
                 }
             }
-            Command::HistorySearch { generation, query } => search_history(repo, generation, query),
+            Command::HistorySearch { generation, query } => {
+                search_history(repo.gitpath(), generation, query)
+            }
             Command::Branches { generation } => load_branches(repo, generation),
             Command::PrepareRevert { id } => Completion::RevertPrepared {
                 result: prepare_revert(repo, &id)
@@ -794,10 +803,9 @@ fn renamed_paths(repo: &RepoPath) -> Result<Vec<(String, String)>, git2::Error> 
     Ok(renames)
 }
 
+#[cfg(not(feature = "grit-read"))]
 struct HistoryTraversal<'repo> {
     repository: &'repo git2::Repository,
-    #[cfg(feature = "grit-read")]
-    file_repository: grit_lib::repo::Repository,
     walk: git2::Revwalk<'repo>,
     decorations: HashMap<git2::Oid, Vec<String>>,
     generation: u64,
@@ -808,6 +816,7 @@ struct HistoryTraversal<'repo> {
     finished: bool,
 }
 
+#[cfg(not(feature = "grit-read"))]
 impl<'repo> HistoryTraversal<'repo> {
     fn new(
         repository: &'repo git2::Repository,
@@ -855,15 +864,8 @@ impl<'repo> HistoryTraversal<'repo> {
                 .context(RepositoryError::Operation("adding history tip"))
                 .attach_with(|| target.to_string())?;
         }
-        #[cfg(feature = "grit-read")]
-        let file_repository =
-            grit_read::discover(repository.workdir().unwrap_or(repository.path())).context(
-                RepositoryError::Operation("opening history files repository"),
-            )?;
         Ok(Self {
             repository,
-            #[cfg(feature = "grit-read")]
-            file_repository,
             walk,
             decorations,
             generation,
@@ -943,50 +945,39 @@ impl<'repo> HistoryTraversal<'repo> {
 
     fn changed_files(&self, commit: &git2::Commit<'_>) -> RepositoryResult<Vec<HistoryFile>> {
         let parent_tree = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
-        #[cfg(feature = "grit-read")]
-        {
-            let old = parent_tree.as_ref().map(git2::Tree::id);
-            grit_read::commit_diff::changed_files(
-                &self.file_repository,
-                old.as_ref().map(git2::Oid::as_bytes),
-                commit.tree_id().as_bytes(),
-            )
-        }
-        #[cfg(not(feature = "grit-read"))]
-        {
-            let tree = commit
-                .tree()
-                .context(RepositoryError::Operation("reading history tree"))?;
-            let diff = self
-                .repository
-                .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
-                .context(RepositoryError::Operation("listing changed history files"))?;
-            Ok(diff
-                .deltas()
-                .filter_map(|delta| {
-                    let path = delta
-                        .new_file()
-                        .path()
-                        .or_else(|| delta.old_file().path())?;
-                    let status = match delta.status() {
-                        git2::Delta::Added => 'A',
-                        git2::Delta::Deleted => 'D',
-                        git2::Delta::Renamed => 'R',
-                        _ => 'M',
-                    };
-                    Some(HistoryFile {
-                        path: path.to_string_lossy().into_owned(),
-                        status,
-                    })
+        let tree = commit
+            .tree()
+            .context(RepositoryError::Operation("reading history tree"))?;
+        let diff = self
+            .repository
+            .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
+            .context(RepositoryError::Operation("listing changed history files"))?;
+        Ok(diff
+            .deltas()
+            .filter_map(|delta| {
+                let path = delta
+                    .new_file()
+                    .path()
+                    .or_else(|| delta.old_file().path())?;
+                let status = match delta.status() {
+                    git2::Delta::Added => 'A',
+                    git2::Delta::Deleted => 'D',
+                    git2::Delta::Renamed => 'R',
+                    _ => 'M',
+                };
+                Some(HistoryFile {
+                    path: path.to_string_lossy().into_owned(),
+                    status,
                 })
-                .collect())
-        }
+            })
+            .collect())
     }
 }
 
-fn search_history(repo: &RepoPath, generation: u64, query: String) -> Completion {
+#[cfg(not(feature = "grit-read"))]
+fn search_history(path: &Path, generation: u64, query: String) -> Completion {
     let result = (|| {
-        let repository = git2::Repository::discover(repo.gitpath())?;
+        let repository = git2::Repository::discover(path)?;
         let needle = query.to_lowercase();
         let mut decorations = HashMap::<git2::Oid, Vec<String>>::new();
         let mut walk = repository.revwalk()?;
@@ -1762,6 +1753,24 @@ mod tests {
             .expect("commit")
     }
 
+    #[cfg(feature = "grit-read")]
+    fn history_traversal(
+        repository: &Repository,
+        generation: u64,
+        session: u64,
+    ) -> RepositoryResult<HistoryTraversal> {
+        HistoryTraversal::new(repository.workdir().expect("worktree"), generation, session)
+    }
+
+    #[cfg(not(feature = "grit-read"))]
+    fn history_traversal(
+        repository: &Repository,
+        generation: u64,
+        session: u64,
+    ) -> RepositoryResult<HistoryTraversal<'_>> {
+        HistoryTraversal::new(repository, generation, session)
+    }
+
     #[test]
     fn history_pages_are_bounded_duplicate_free_and_topological_across_refs() {
         let temp = tempfile::tempdir().expect("repository directory");
@@ -1796,7 +1805,7 @@ mod tests {
         let expected = expected
             .map(|id| id.expect("walk commit").to_string())
             .collect::<Vec<_>>();
-        let mut traversal = HistoryTraversal::new(&repository, 7, 11).expect("traversal");
+        let mut traversal = history_traversal(&repository, 7, 11).expect("traversal");
         let mut cursor = None;
         let mut entries = Vec::new();
         loop {
@@ -1854,7 +1863,7 @@ mod tests {
     fn history_exhaustion_covers_empty_and_exact_page_boundaries() {
         let temp = tempfile::tempdir().expect("repository directory");
         let repository = Repository::init(temp.path()).expect("repository");
-        let mut empty = HistoryTraversal::new(&repository, 1, 1).expect("empty traversal");
+        let mut empty = history_traversal(&repository, 1, 1).expect("empty traversal");
         let page = empty.page(1, None).expect("empty page");
         assert_eq!(page.entries.len(), 0);
         assert!(page.next.is_none());
@@ -1866,7 +1875,7 @@ mod tests {
         repository
             .reference("refs/heads/main", parents[0], true, "fixture")
             .expect("branch");
-        let mut traversal = HistoryTraversal::new(&repository, 2, 2).expect("traversal");
+        let mut traversal = history_traversal(&repository, 2, 2).expect("traversal");
         let page = traversal.page(2, None).expect("exact page");
         assert_eq!(page.entries.len(), HISTORY_PAGE_SIZE);
         assert!(page.next.is_none());
@@ -1883,7 +1892,7 @@ mod tests {
         repository
             .reference("refs/heads/main", parents[0], true, "fixture")
             .expect("branch");
-        let mut traversal = HistoryTraversal::new(&repository, 3, 8).expect("traversal");
+        let mut traversal = history_traversal(&repository, 3, 8).expect("traversal");
         let first = traversal.page(3, None).expect("first page");
         let cursor = first.next.expect("next cursor");
         assert!(traversal.page(2, Some(cursor)).is_err());
@@ -1904,7 +1913,7 @@ mod tests {
         assert_eq!(last.entries.len(), 1);
         assert!(last.next.is_none());
         assert!(traversal.page(3, Some(cursor)).is_err());
-        let mut refreshed = HistoryTraversal::new(&repository, 4, 9).expect("refreshed traversal");
+        let mut refreshed = history_traversal(&repository, 4, 9).expect("refreshed traversal");
         assert!(refreshed.page(4, Some(cursor)).is_err());
         assert_eq!(
             refreshed.page(4, None).expect("new first page").entries[0].id,

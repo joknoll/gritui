@@ -1,0 +1,324 @@
+use std::{collections::HashMap, path::Path, str};
+
+use grit_lib::{
+    objects::{CommitData, ObjectId},
+    refs::store::RefStorageFormat,
+    repo::Repository,
+    revwalk::{TopoDateCommit, TopoDateWalk},
+};
+use rootcause::{Report, prelude::ResultExt};
+
+use super::{commit_diff, discover};
+use crate::repository::{
+    Completion, HISTORY_PAGE_SIZE, HistoryCursor, HistoryEntry, HistoryPage, RepositoryError,
+    RepositoryResult,
+};
+
+type Decorations = HashMap<ObjectId, Vec<String>>;
+
+pub(in crate::repository) struct HistoryTraversal {
+    repo: Repository,
+    walk: TopoDateWalk,
+    decorations: Decorations,
+    generation: u64,
+    session: u64,
+    pub(in crate::repository) offset: usize,
+    pub(in crate::repository) pending: Vec<TopoDateCommit>,
+    exhausted: bool,
+    finished: bool,
+}
+
+impl HistoryTraversal {
+    pub(in crate::repository) fn new(
+        root: &Path,
+        generation: u64,
+        session: u64,
+    ) -> RepositoryResult<Self> {
+        let repo =
+            discover(root).context(RepositoryError::Operation("opening history repository"))?;
+        let (mut tips, decorations) = history_refs(&repo)?;
+        if let Ok(head) = repo.references().head()
+            && let Some(&oid) = head.oid()
+            && let Ok(Some(commit)) = repo.odb().peel_to_commit(oid)
+        {
+            tips.push(commit);
+        }
+        tips.sort_unstable();
+        tips.dedup();
+        let walk = repo
+            .revwalk()
+            .topo_date(&tips)
+            .context(RepositoryError::Operation("starting history traversal"))?;
+        Ok(Self {
+            repo,
+            walk,
+            decorations,
+            generation,
+            session,
+            offset: 0,
+            pending: Vec::with_capacity(HISTORY_PAGE_SIZE + 1),
+            exhausted: false,
+            finished: false,
+        })
+    }
+
+    pub(in crate::repository) fn page(
+        &mut self,
+        generation: u64,
+        cursor: Option<HistoryCursor>,
+    ) -> RepositoryResult<HistoryPage> {
+        let expected = (self.offset > 0).then_some(HistoryCursor {
+            session: self.session,
+            offset: self.offset,
+        });
+        if generation != self.generation || cursor != expected || self.finished {
+            return Err(Report::new(RepositoryError::ExpiredCursor));
+        }
+        // Retain the page until hydration succeeds, so retrying never skips a row.
+        while self.pending.len() <= HISTORY_PAGE_SIZE && !self.exhausted {
+            match self.walk.next() {
+                Some(Ok(row)) => self.pending.push(row),
+                Some(Err(error)) => {
+                    self.finished = true;
+                    return Err(error).context(RepositoryError::Operation("walking history"));
+                }
+                None => self.exhausted = true,
+            }
+        }
+        let entries = self
+            .pending
+            .iter()
+            .take(HISTORY_PAGE_SIZE)
+            .map(|row| self.entry(row).attach_with(|| row.oid.to_string()))
+            .collect::<RepositoryResult<Vec<_>>>()?;
+        self.offset += entries.len();
+        drop(self.pending.drain(..entries.len()));
+        self.finished = self.exhausted && self.pending.is_empty();
+        Ok(HistoryPage {
+            entries,
+            next: (!self.finished).then_some(HistoryCursor {
+                session: self.session,
+                offset: self.offset,
+            }),
+        })
+    }
+
+    fn entry(&self, row: &TopoDateCommit) -> RepositoryResult<HistoryEntry> {
+        let commit = self
+            .repo
+            .objects()
+            .read_commit(&row.oid)
+            .context(RepositoryError::Operation("reading history commit"))?;
+        let parent = row
+            .parents
+            .first()
+            .and_then(|id| self.repo.objects().commit_tree(id).ok());
+        let files = commit_diff::changed_files(
+            &self.repo,
+            parent.as_ref().map(ObjectId::as_bytes),
+            commit.tree.as_bytes(),
+        )?;
+        let message = commit_message(&commit);
+        let (author, email) = author_contact(&commit.author_raw);
+        let (time, time_offset_minutes) = commit_date(&commit.committer_raw);
+        Ok(HistoryEntry {
+            id: row.oid.to_string(),
+            parents: row.parents.iter().map(ToString::to_string).collect(),
+            subject: subject(message).unwrap_or_else(|| "<no subject>".to_owned()),
+            message: str::from_utf8(message)
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+            author: author.unwrap_or("<unknown>").to_owned(),
+            email: email.unwrap_or("<unknown>").to_owned(),
+            time,
+            time_offset_minutes,
+            decorations: self.decorations.get(&row.oid).cloned().unwrap_or_default(),
+            files,
+        })
+    }
+}
+
+pub(in crate::repository) fn search_history(
+    root: &Path,
+    generation: u64,
+    query: String,
+) -> Completion {
+    Completion::HistorySearch {
+        generation,
+        ids: search(root, &query),
+        query,
+    }
+}
+
+fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
+    let operation = || RepositoryError::Operation("searching history");
+    let repo = discover(root).context(operation())?;
+    // The legacy search starts from named refs only, in ref iteration order. In particular,
+    // an otherwise unreachable detached HEAD may be displayed but is not searched.
+    let (tips, decorations) = history_refs(&repo)?;
+    let walk = repo.revwalk().topo_date(&tips).context(operation())?;
+    let needle = query.to_lowercase();
+    // Every row needs its commit object, even when the walk itself used a commit-graph.
+    repo.odb().with_pack_read_context(|| {
+        let mut ids = Vec::new();
+        for row in walk {
+            let id = row.context(operation())?.oid;
+            let commit = repo.objects().read_commit(&id).context(operation())?;
+            let name = id.to_string();
+            let (author, email) = author_contact(&commit.author_raw);
+            let haystack = format!(
+                "{}\n{}\n{}\n{}\n{}\n{}",
+                name,
+                &name[..8],
+                subject(commit_message(&commit)).unwrap_or_default(),
+                author.unwrap_or_default(),
+                email.unwrap_or_default(),
+                decorations
+                    .get(&id)
+                    .map(|labels| labels.join(" "))
+                    .unwrap_or_default(),
+            );
+            if haystack.to_lowercase().contains(&needle) {
+                ids.push(name);
+            }
+        }
+        Ok(ids)
+    })
+}
+
+fn history_refs(repo: &Repository) -> RepositoryResult<(Vec<ObjectId>, Decorations)> {
+    let mut refs = repo
+        .references()
+        .list("refs/")
+        .context(RepositoryError::Operation("listing history references"))?
+        .into_iter()
+        .filter_map(|(name, oid)| {
+            let prefix = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                .into_iter()
+                .find(|prefix| name.as_str().starts_with(prefix))?;
+            Some((prefix, name, oid))
+        })
+        .collect::<Vec<_>>();
+    if repo.ref_store().format() == RefStorageFormat::Files {
+        // Grit's listing is name-ordered. The legacy files iterator yielded loose refs
+        // before non-shadowed packed refs and applied core.ignoreCase only to loose order.
+        let ignore_case = repo
+            .config()
+            .get_bool("core.ignoreCase")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        refs.sort_by_cached_key(|(_, name, _)| {
+            let packed = !repo.common_git_dir().join(name.as_str()).is_file();
+            let folded = (!packed && ignore_case).then(|| name.as_str().to_ascii_lowercase());
+            (packed, folded)
+        });
+    }
+    let mut tips = Vec::new();
+    let mut decorations = Decorations::new();
+    for (prefix, name, oid) in refs {
+        let Some(label) = name.as_str().strip_prefix(prefix) else {
+            continue;
+        };
+        if let Ok(Some(commit)) = repo.odb().peel_to_commit(oid) {
+            tips.push(commit);
+            decorations
+                .entry(commit)
+                .or_default()
+                .push(label.to_owned());
+        }
+    }
+    Ok((tips, decorations))
+}
+
+fn commit_message(commit: &CommitData) -> &[u8] {
+    let raw = commit
+        .raw_message
+        .as_deref()
+        .unwrap_or(commit.message.as_bytes());
+    let raw = raw.split(|&b| b == 0).next().unwrap_or_default();
+    let first = raw.iter().position(|&b| b != b'\n').unwrap_or(raw.len());
+    &raw[first..]
+}
+
+// Display and search used the raw UTF-8 first paragraph rather than recoding the object.
+// Collapse only whitespace that crosses a line boundary.
+fn subject(message: &[u8]) -> Option<String> {
+    let space = |b: u8| b.is_ascii_whitespace() || b == b'\x0b';
+    let mut lines = message.split(|&b| b == b'\n');
+    let mut folded = Vec::new();
+    if let Some(first) = lines.next() {
+        let end = first.iter().rposition(|&b| !space(b)).map_or(0, |i| i + 1);
+        folded.extend_from_slice(&first[..end]);
+    }
+    for line in lines {
+        let Some(start) = line.iter().position(|&b| !space(b)) else {
+            break;
+        };
+        let end = line
+            .iter()
+            .rposition(|&b| !space(b))
+            .map_or(start, |i| i + 1);
+        folded.push(b' ');
+        folded.extend_from_slice(&line[start..end]);
+    }
+    String::from_utf8(folded).ok()
+}
+
+fn author_contact(raw: &[u8]) -> (Option<&str>, Option<&str>) {
+    fn display_value(raw: &[u8]) -> Option<&str> {
+        let markup =
+            |b| b <= b' ' || matches!(b, b',' | b':' | b';' | b'<' | b'>' | b'"' | b'\\' | b'\'');
+        let start = raw.iter().position(|&b| !markup(b)).unwrap_or(raw.len());
+        let end = raw
+            .iter()
+            .rposition(|&b| !markup(b))
+            .map_or(start, |i| i + 1);
+        str::from_utf8(&raw[start..end]).ok()
+    }
+    let Some(lt) = raw.iter().rposition(|&b| b == b'<') else {
+        return (None, None);
+    };
+    let Some(gt) = raw.iter().rposition(|&b| b == b'>') else {
+        return (None, None);
+    };
+    let Some(email) = raw.get(lt + 1..gt) else {
+        return (None, None);
+    };
+    (display_value(&raw[..lt]), display_value(email))
+}
+
+// Display the object's date, not the graph's packed timestamp (which has only 34 bits).
+fn commit_date(raw: &[u8]) -> (i64, i32) {
+    let tail = raw.rsplit(|&b| b == b'>').next().unwrap_or_default();
+    let mut fields = tail
+        .split(u8::is_ascii_whitespace)
+        .filter(|s| !s.is_empty());
+    let time = fields
+        .next()
+        .and_then(|s| str::from_utf8(s).ok()?.parse().ok())
+        .unwrap_or_default();
+    let offset = fields.next().map_or(0, offset_minutes);
+    (time, offset)
+}
+
+fn offset_minutes(tz: &[u8]) -> i32 {
+    let Some((&sign, value)) = tz.split_first() else {
+        return 0;
+    };
+    if !matches!(sign, b'+' | b'-') {
+        return 0;
+    }
+    let Some(hhmm) = str::from_utf8(value)
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+    else {
+        return 0;
+    };
+    let (hours, minutes) = (hhmm / 100, hhmm % 100);
+    if hours > 14 || minutes > 59 {
+        return 0;
+    }
+    i32::from(hours * 60 + minutes) * if sign == b'-' { -1 } else { 1 }
+}

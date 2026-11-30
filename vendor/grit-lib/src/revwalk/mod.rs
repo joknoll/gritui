@@ -21,6 +21,7 @@ mod log;
 mod merge_bases;
 pub(crate) mod queries;
 mod resolve;
+mod topo_date;
 
 pub use crate::diff::{Pickaxe, PickaxeError, PickaxeKind};
 pub use crate::rev_list::CommitExtent;
@@ -41,6 +42,7 @@ pub use queries::{
     RevWalkListOptions, RevWalkParsedSpecs,
 };
 pub use resolve::{AbbrevLength, IndexDwim, Peel, ResolveOptions, ResolvePurpose};
+pub use topo_date::{TopoDateCommit, TopoDateWalk};
 
 pub mod rev_list {
     //! rev_list API (re-exported at this path).
