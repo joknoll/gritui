@@ -5132,6 +5132,10 @@ pub(crate) struct DiffIndexToWorktreeOptions {
     /// entries are not hashed. Content diffs must leave this off so a content change always
     /// carries a null worktree `new_oid` (`old_oid != new_oid`).
     pub for_status: bool,
+    /// Report external clean failures separately instead of aborting the Status scan.
+    pub status_clean_filter_failures: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+    /// Used when a builtin-only preview inspects a submodule with its own conversion context.
+    pub builtin_clean_only: bool,
     /// Report a tracked file as modified without reading it when its size differs from the
     /// index entry and its clean conversion is the identity (default `false`, implied by
     /// [`Self::for_status`]).
@@ -5184,6 +5188,8 @@ impl Default for DiffIndexToWorktreeOptions {
             thread_policy: None,
             worktree_rules: None,
             for_status: false,
+            status_clean_filter_failures: None,
+            builtin_clean_only: false,
             size_change_proves_modified: false,
             refresh_fsmonitor: true,
             command_runner: None,
@@ -5292,6 +5298,7 @@ fn parallel_process_blob_worktree_jobs(
     for_status: bool,
     skip_inaccessible_paths: bool,
     diagnostics: Option<&crate::diagnostics::DiagnosticsHandle>,
+    clean_filter_failures: Option<&std::sync::Mutex<Vec<String>>>,
     conv: &crate::crlf::ConversionConfig,
     filter_process: Option<&crate::filter_process::FilterProcessState>,
     _icase_collisions: Option<&crate::path_icase::IcaseCheckoutCollisionMap>,
@@ -5342,6 +5349,9 @@ fn parallel_process_blob_worktree_jobs(
                 stream_from,
             ) {
                 Ok(content) => content,
+                Err(err) if record_failed_clean_filter(clean_filter_failures, &rel_path, &err) => {
+                    return Ok(None);
+                }
                 Err(err)
                     if status_skips_inaccessible_worktree_error(
                         &err,
@@ -5502,6 +5512,38 @@ fn status_skips_inaccessible_worktree_error(
         })) => io_err_is_permission_denied(source),
         _ => false,
     }
+}
+
+fn is_external_clean_filter_failure(err: &Error) -> bool {
+    use crate::error::{FilterError, FilterPhase};
+
+    matches!(
+        err,
+        Error::Worktree(WorktreeError::Filter(
+            FilterError::ExternalFilterFailed {
+                phase: FilterPhase::Clean,
+                ..
+            } | FilterError::ExternalFilterSpawnFailed {
+                phase: FilterPhase::Clean,
+                ..
+            }
+        ))
+    )
+}
+
+fn record_failed_clean_filter(
+    failures: Option<&std::sync::Mutex<Vec<String>>>,
+    path: &str,
+    err: &Error,
+) -> bool {
+    let Some(failures) = failures.filter(|_| is_external_clean_filter_failure(err)) else {
+        return false;
+    };
+    failures
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(path.to_owned());
+    true
 }
 
 fn warn_and_skip_status_inaccessible(
@@ -5686,6 +5728,7 @@ fn push_index_blob_worktree_diff(
     size_change_proves_modified: bool,
     skip_inaccessible_paths: bool,
     diagnostics: Option<&crate::diagnostics::DiagnosticsHandle>,
+    clean_filter_failures: Option<&std::sync::Mutex<Vec<String>>>,
     filter_process: Option<&crate::filter_process::FilterProcessState>,
     icase_collisions: Option<&crate::path_icase::IcaseCheckoutCollisionMap>,
     result: &mut Vec<DiffEntry>,
@@ -5775,6 +5818,9 @@ fn push_index_blob_worktree_diff(
         stream_from,
     ) {
         Ok(content) => content,
+        Err(err) if record_failed_clean_filter(clean_filter_failures, path_str_ref, &err) => {
+            return Ok(());
+        }
         Err(err)
             if status_skips_inaccessible_worktree_error(
                 &err,
@@ -6000,7 +6046,11 @@ fn worktree_diff_pass1_index_entry(
                 },
             )));
         }
-        let mut flags = submodule_porcelain_flags_at_path(&sub_dir, ie.oid);
+        let mut flags = submodule_porcelain_flags_with_clean_policy(
+            &sub_dir,
+            ie.oid,
+            conv.clean_filters == crate::crlf::CleanFilters::BuiltinOnly,
+        );
         if ignore_submodule_untracked {
             flags.untracked = false;
         }
@@ -6135,10 +6185,16 @@ fn diff_index_to_worktree_inner(
         )
         .unwrap_or_else(|_| ConfigSet::new())
     };
-    let conv = rules_lock
+    let mut conv = rules_lock
         .as_ref()
         .map(|r| r.conversion().clone())
         .unwrap_or_else(|| crlf::ConversionConfig::from_config(&config));
+    let clean_filter_failures = options.status_clean_filter_failures.as_deref();
+    if clean_filter_failures.is_some() {
+        conv.clean_filters = crlf::CleanFilters::Status;
+    } else if options.builtin_clean_only {
+        conv.clean_filters = crlf::CleanFilters::BuiltinOnly;
+    }
     let legacy_attrs = if rules_lock.is_none() {
         Some(crlf::load_gitattributes_parsed(work_tree))
     } else {
@@ -6221,6 +6277,28 @@ fn diff_index_to_worktree_inner(
         }
     }
 
+    let scan_pass1 = |ie: &IndexEntry, path: &str, result: &mut Vec<DiffEntry>| {
+        match worktree_diff_pass1_index_entry(
+            odb,
+            work_tree,
+            ie,
+            path,
+            &config,
+            simplify_gitlinks,
+            ignore_submodule_untracked,
+            error_on_broken_gitlinks,
+            materialize_dirty_blobs,
+            filter_fp,
+            &conv,
+            &file_attrs_for,
+            precompose_unicode,
+            ignorecase,
+            result,
+        ) {
+            Err(err) if record_failed_clean_filter(clean_filter_failures, path, &err) => Ok(()),
+            outcome => outcome,
+        }
+    };
     if let Some(limit) = options.restrict_to_paths.as_ref() {
         let mut cursor = 0;
         for path in limit.iter() {
@@ -6239,23 +6317,7 @@ fn diff_index_to_worktree_inner(
             if !index_entry_needs_worktree_diff_pass1(ie) {
                 continue;
             }
-            worktree_diff_pass1_index_entry(
-                odb,
-                work_tree,
-                ie,
-                path.as_str(),
-                &config,
-                simplify_gitlinks,
-                ignore_submodule_untracked,
-                error_on_broken_gitlinks,
-                materialize_dirty_blobs,
-                filter_fp,
-                &conv,
-                &file_attrs_for,
-                precompose_unicode,
-                ignorecase,
-                &mut result,
-            )?;
+            scan_pass1(ie, path, &mut result)?;
         }
     } else {
         for ie in &index.entries {
@@ -6274,23 +6336,7 @@ fn diff_index_to_worktree_inner(
                 continue;
             }
             let path_stored = crate::repo_relpath::storage_string(&ie.path);
-            worktree_diff_pass1_index_entry(
-                odb,
-                work_tree,
-                ie,
-                &path_stored,
-                &config,
-                simplify_gitlinks,
-                ignore_submodule_untracked,
-                error_on_broken_gitlinks,
-                materialize_dirty_blobs,
-                filter_fp,
-                &conv,
-                &file_attrs_for,
-                precompose_unicode,
-                ignorecase,
-                &mut result,
-            )?;
+            scan_pass1(ie, &path_stored, &mut result)?;
         }
     }
 
@@ -6556,6 +6602,16 @@ fn diff_index_to_worktree_inner(
                         index.mark_content_verified(&path, oid);
                     }
                 }
+                if let (Some(failures), Some(RefreshContent::FailedCleanFilter)) =
+                    (clean_filter_failures, refresh_checks.get(entry_index))
+                {
+                    // Do not retry the filter or use this stat result to mark the path clean.
+                    failures
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(path_owned);
+                    return Ok(());
+                }
                 let ie = &index.entries[entry_index];
                 let worktree_mode =
                     mode_policy.index_mode_for_worktree(stat.git_mode, Some(ie.mode));
@@ -6698,6 +6754,7 @@ fn diff_index_to_worktree_inner(
                         size_change_proves_modified,
                         options.skip_inaccessible_paths,
                         options.diagnostics.as_ref(),
+                        clean_filter_failures,
                         filter_fp,
                         icase_collisions.as_ref(),
                         &mut result,
@@ -6724,6 +6781,7 @@ fn diff_index_to_worktree_inner(
             options.for_status,
             options.skip_inaccessible_paths,
             options.diagnostics.as_ref(),
+            clean_filter_failures,
             &conv,
             filter_fp,
             icase_collisions.as_ref(),
@@ -7951,7 +8009,7 @@ fn refresh_content_checks(
         let ie = &entries[job.entry_index];
         let file_path =
             index_entry_worktree_abs_bytes(work_tree, &ie.path, precompose_unicode, ignorecase);
-        Ok(RefreshContent::from(hash_worktree_file_with_mode(
+        let hashed = hash_worktree_file_with_mode(
             odb,
             &file_path,
             job.worktree_mode,
@@ -7960,7 +8018,16 @@ fn refresh_content_checks(
             &crate::repo_relpath::storage_string(&ie.path),
             Some(ie),
             filter_process,
-        )))
+        );
+        Ok(match hashed {
+            Err(err)
+                if conv.clean_filters == crate::crlf::CleanFilters::Status
+                    && is_external_clean_filter_failure(&err) =>
+            {
+                RefreshContent::FailedCleanFilter
+            }
+            outcome => RefreshContent::from(outcome),
+        })
     };
     let matches = if par_opts.threads.get() > 1 && jobs.len() > 1 {
         crate::parallel::try_par_map_force(&jobs, par_opts, hash_one).map_err(|e| match e {
@@ -8034,6 +8101,8 @@ impl RefreshChecks {
 enum RefreshContent {
     /// The file could not be read or clean-converted.
     Failed,
+    /// A configured external Status clean filter failed; do not retry it in the diff pass.
+    FailedCleanFilter,
     /// The cleaned file hashes to this blob id.
     Hashed(ObjectId),
 }
@@ -11874,6 +11943,14 @@ pub(crate) fn submodule_porcelain_flags_at_path(
     sub_dir: &Path,
     recorded_oid: ObjectId,
 ) -> SubmodulePorcelainFlags {
+    submodule_porcelain_flags_with_clean_policy(sub_dir, recorded_oid, false)
+}
+
+pub(crate) fn submodule_porcelain_flags_with_clean_policy(
+    sub_dir: &Path,
+    recorded_oid: ObjectId,
+    builtin_clean_only: bool,
+) -> SubmodulePorcelainFlags {
     let Some(sub_git_dir) = submodule_embedded_git_dir(sub_dir) else {
         return SubmodulePorcelainFlags::default();
     };
@@ -11925,9 +12002,22 @@ pub(crate) fn submodule_porcelain_flags_at_path(
         .unwrap_or(Ok(false));
     let staged_dirty = staged_dirty.unwrap_or(false);
 
-    let unstaged_dirty = diff_index_to_worktree(&odb, &mut sub_index, sub_dir, false, true)
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
+    let unstaged_dirty = if builtin_clean_only {
+        diff_index_to_worktree_with_options(
+            &odb,
+            &mut sub_index,
+            sub_dir,
+            DiffIndexToWorktreeOptions {
+                simplify_gitlinks: true,
+                builtin_clean_only,
+                ..Default::default()
+            },
+        )
+        .is_ok_and(|(entries, _)| !entries.is_empty())
+    } else {
+        diff_index_to_worktree(&odb, &mut sub_index, sub_dir, false, true)
+            .is_ok_and(|entries| !entries.is_empty())
+    };
 
     let mut modified = staged_dirty || unstaged_dirty;
 
@@ -11940,7 +12030,7 @@ pub(crate) fn submodule_porcelain_flags_at_path(
             continue;
         }
         let child = crate::index::worktree_path_from_index_rel(sub_dir, &e.path);
-        let nested = submodule_porcelain_flags_at_path(&child, e.oid);
+        let nested = submodule_porcelain_flags_with_clean_policy(&child, e.oid, builtin_clean_only);
         modified |= nested.modified;
     }
 

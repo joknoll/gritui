@@ -1467,6 +1467,7 @@ mod tests {
             unstaged: vec![status("stale")],
             staged: Vec::new(),
             renames: Vec::new(),
+            skipped_clean_filters: 0,
         });
         assert_eq!(
             app.state
@@ -1483,6 +1484,7 @@ mod tests {
             unstaged: vec![status("gamma"), status("beta")],
             staged: Vec::new(),
             renames: Vec::new(),
+            skipped_clean_filters: 0,
         });
         assert_eq!(
             app.state

@@ -75,6 +75,7 @@ pub(crate) struct RunningFilter {
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     caps: u32,
+    status_clean_aborted: bool,
 }
 
 /// Where filter subprocesses run and what they inherit. The environment is snapshotted on
@@ -467,6 +468,7 @@ fn spawn_running(
         stdin: Some(stdin),
         stdout: Some(stdout),
         caps,
+        status_clean_aborted: false,
     })
 }
 
@@ -509,15 +511,16 @@ fn write_packetized(stdin: &mut ChildStdin, data: &[u8]) -> std::io::Result<()> 
     Ok(())
 }
 
-/// Run clean via long-running filter `cmd` for `path` and `input`.
-pub fn apply_process_clean(
+/// Run process clean, distinguishing an absent capability from a failed invocation.
+pub(crate) fn try_process_clean(
     state: &FilterProcessState,
     cmd: &str,
     path: &str,
     input: &[u8],
-) -> Result<Vec<u8>, String> {
+    honor_status_abort: bool,
+) -> Result<Option<Vec<u8>>, String> {
     if state.process_filter_is_disabled(cmd) {
-        return Ok(input.to_vec());
+        return Ok(Some(input.to_vec()));
     }
     ensure_started(state, cmd)?;
     let arc = {
@@ -532,8 +535,8 @@ pub fn apply_process_clean(
     let mut rf = arc
         .lock()
         .map_err(|_| "filter process mutex poisoned".to_string())?;
-    if rf.caps & CAP_CLEAN == 0 {
-        return Err("filter process does not support clean".to_string());
+    if rf.caps & CAP_CLEAN == 0 || (honor_status_abort && rf.status_clean_aborted) {
+        return Ok(None);
     }
     let mut stdin = rf
         .stdin
@@ -554,6 +557,11 @@ pub fn apply_process_clean(
         let mut st = String::new();
         read_status(&mut stdout, &mut st).map_err(|e| e.to_string())?;
         if st != "success" {
+            if honor_status_abort && st == "abort" {
+                // Subsequent Status requests see no clean capability, without changing
+                // native or smudge handling on the same handle.
+                rf.status_clean_aborted = true;
+            }
             return Err(format!("filter status: {st}"));
         }
         let out = read_packetized(&mut stdout).map_err(|e| e.to_string())?;
@@ -566,7 +574,7 @@ pub fn apply_process_clean(
 
     rf.stdin = Some(stdin);
     rf.stdout = Some(stdout);
-    result
+    result.map(Some)
 }
 
 /// One path deferred by a process filter that returned `status=delayed` (Git `delayed_checkout`).

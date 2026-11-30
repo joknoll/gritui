@@ -333,6 +333,7 @@ pub enum Completion {
         unstaged: Vec<StatusItem>,
         staged: Vec<StatusItem>,
         renames: Vec<(String, String)>,
+        skipped_clean_filters: usize,
     },
     History {
         generation: u64,
@@ -785,6 +786,7 @@ fn legacy_status(repo: &RepoPath, generation: u64) -> RepositoryResult<Completio
         unstaged,
         staged,
         renames,
+        skipped_clean_filters: 0,
     })
 }
 

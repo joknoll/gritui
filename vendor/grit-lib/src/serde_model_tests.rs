@@ -64,6 +64,7 @@ fn status_model_serializes_state_operation_and_conflicts() {
         index: Index::new(),
         staged: vec![],
         unstaged: vec![],
+        skipped_clean_filter_paths: vec![],
         untracked: vec![],
         embedded_repositories: vec![],
         ignored: vec![],

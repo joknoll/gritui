@@ -285,7 +285,10 @@ fn load_worktree_new_side(
     force_read_content: bool,
 ) -> Result<(SideBytes, bool)> {
     if entry.new_mode == FileMode::GITLINK {
-        let line = worktree_gitlink_line(entry, side.work_tree);
+        let rules = side.rules.lock().unwrap_or_else(|e| e.into_inner());
+        let builtin_clean_only =
+            rules.conversion().clean_filters == crate::crlf::CleanFilters::BuiltinOnly;
+        let line = worktree_gitlink_line(entry, side.work_tree, builtin_clean_only);
         return Ok((SideBytes::from_bytes(line.into_bytes()), false));
     }
     if entry.new_mode == FileMode::ABSENT {
@@ -311,7 +314,7 @@ fn load_worktree_new_side(
 }
 
 /// The submodule's checked-out commit, with `-dirty` when its worktree is dirty.
-fn worktree_gitlink_line(entry: &DiffEntry, work_tree: &Path) -> String {
+fn worktree_gitlink_line(entry: &DiffEntry, work_tree: &Path, builtin_clean_only: bool) -> String {
     let path = entry
         .new_path
         .as_deref()
@@ -327,7 +330,11 @@ fn worktree_gitlink_line(entry: &DiffEntry, work_tree: &Path) -> String {
     };
     let dirty = entry.old_mode == FileMode::GITLINK
         && path.as_deref().is_some_and(|p| {
-            let flags = super::submodule_porcelain_flags_at_path(p, entry.old_oid);
+            let flags = super::core::submodule_porcelain_flags_with_clean_policy(
+                p,
+                entry.old_oid,
+                builtin_clean_only,
+            );
             flags.modified || flags.untracked
         });
     if dirty {
@@ -605,6 +612,7 @@ pub struct UncommittedDiff<'repo> {
     repo: &'repo Repository,
     index: Index,
     rules: Option<Arc<Mutex<WorktreeRules>>>,
+    builtin_clean_only: bool,
 }
 
 impl<'repo> UncommittedDiff<'repo> {
@@ -620,7 +628,17 @@ impl<'repo> UncommittedDiff<'repo> {
             repo,
             index,
             rules: None,
+            builtin_clean_only: false,
         }
+    }
+
+    /// Use only built-in clean conversions in worktree comparisons and content loads.
+    /// Line endings, `ident`, and `working-tree-encoding` still apply.
+    #[must_use]
+    pub fn without_external_clean_filters(mut self) -> Self {
+        self.builtin_clean_only = true;
+        self.rules = None;
+        self
     }
 
     /// The index every comparison uses.
@@ -912,10 +930,11 @@ impl<'repo> UncommittedDiff<'repo> {
         if let Some(rules) = &self.rules {
             return Ok(Arc::clone(rules));
         }
-        let rules = Arc::new(Mutex::new(WorktreeRules::from_repository(
-            self.repo,
-            &self.index,
-        )?));
+        let mut rules = WorktreeRules::from_repository(self.repo, &self.index)?;
+        if self.builtin_clean_only {
+            rules.disable_external_clean_filters();
+        }
+        let rules = Arc::new(Mutex::new(rules));
         self.rules = Some(Arc::clone(&rules));
         Ok(rules)
     }

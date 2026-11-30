@@ -152,6 +152,7 @@ impl App {
                 unstaged,
                 staged,
                 renames,
+                skipped_clean_filters,
             } if generation == self.generation => {
                 self.review.reconcile_renames(&renames);
                 let unstaged_paths = unstaged
@@ -169,6 +170,7 @@ impl App {
                     .and_then(|()| self.status.staged_tree.update(&staged_paths));
                 self.status.unstaged = unstaged;
                 self.status.staged = staged;
+                self.status.skipped_clean_filters = skipped_clean_filters;
                 self.busy = false;
                 self.status_refresh_in_flight = false;
                 if let Err(error) = tree_result {

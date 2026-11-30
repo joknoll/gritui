@@ -138,6 +138,9 @@ pub struct StatusOptions {
     /// read-only status (for example when `GIT_OPTIONAL_LOCKS=0`) set this to `false`; the
     /// default is `true`.
     pub write_index: bool,
+    /// Whether to ignore absent clean capability and record external clean-filter failures
+    /// as omitted paths instead of aborting the scan. Native behavior is the default.
+    pub skip_failed_clean_filters: bool,
 }
 
 /// Map `status.showUntrackedFiles` to [`UntrackedMode`].
@@ -189,6 +192,7 @@ impl Default for StatusOptions {
             now_unix_seconds: None,
             count_stash: false,
             write_index: true,
+            skip_failed_clean_filters: false,
         }
     }
 }
@@ -267,6 +271,14 @@ impl StatusOptions {
     #[must_use]
     pub fn with_write_index(mut self, write_index: bool) -> Self {
         self.write_index = write_index;
+        self
+    }
+
+    /// Ignore absent clean capability and report failed paths in
+    /// [`StatusModel::skipped_clean_filter_paths`], without claiming they are clean.
+    #[must_use]
+    pub fn with_skip_failed_clean_filters(mut self) -> Self {
+        self.skip_failed_clean_filters = true;
         self
     }
 }
@@ -371,6 +383,9 @@ pub struct StatusModel {
     pub staged: Vec<DiffEntry>,
     /// Unstaged changes: the index-vs-worktree diff.
     pub unstaged: Vec<DiffEntry>,
+    /// Paths omitted from `unstaged` because external clean conversion failed.
+    #[cfg_attr(feature = "serde-models", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub skipped_clean_filter_paths: Vec<String>,
     /// Untracked paths (subject to [`StatusOptions::untracked`]).
     pub untracked: Vec<String>,
     /// Untracked nested repositories that would be recorded as gitlinks if staged.
@@ -486,13 +501,14 @@ pub enum StatusAction {
 
 impl StatusModel {
     /// Whether there is nothing to commit or resolve: no staged, unstaged, untracked or
-    /// unmerged paths, and no merge in progress.
+    /// unmerged paths, no paths skipped after a clean-filter failure, and no merge in progress.
     ///
     /// Ignored paths do not count.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.staged.is_empty()
             && self.unstaged.is_empty()
+            && self.skipped_clean_filter_paths.is_empty()
             && self.untracked.is_empty()
             && self.conflict_details.is_empty()
             && !self.state.merge_in_progress
@@ -2638,6 +2654,9 @@ pub(crate) fn status(
         std::sync::Arc::clone(&watch),
     ));
     let listing_cache = crate::windows_dir_listing::spawn_listing_cache();
+    let clean_filter_failures = opts
+        .skip_failed_clean_filters
+        .then(|| Arc::new(Default::default()));
     let (unstaged_raw, index_stat_refresh_changed) =
         crate::diff::diff_index_to_worktree_with_owner_poll(
             repo.odb(),
@@ -2653,6 +2672,7 @@ pub(crate) fn status(
                 thread_policy: Some(repo.thread_policy()),
                 worktree_rules: Some(Arc::clone(&worktree_rules)),
                 for_status: true,
+                status_clean_filter_failures: clean_filter_failures.clone(),
                 command_runner: Some(repo.command_runner()),
                 fsmonitor_query_boundary: opts.fsmonitor_query_boundary,
                 cancel: Some(cancel_token.clone()),
@@ -2763,6 +2783,16 @@ pub(crate) fn status(
     let embedded_repositories =
         embedded_unregistered_git_repositories(work_tree, &index, &untracked, precompose_unicode);
 
+    let mut skipped_clean_filter_paths = clean_filter_failures.map_or_else(Vec::new, |failures| {
+        std::mem::take(
+            &mut *failures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    });
+    skipped_clean_filter_paths.sort_unstable();
+    skipped_clean_filter_paths.dedup();
+
     Ok(StatusModel {
         head,
         head_tree,
@@ -2770,6 +2800,7 @@ pub(crate) fn status(
         index,
         staged,
         unstaged,
+        skipped_clean_filter_paths,
         untracked,
         embedded_repositories,
         ignored,
@@ -3268,6 +3299,7 @@ mod guidance_tests {
             index: Index::default(),
             staged: Vec::new(),
             unstaged: Vec::new(),
+            skipped_clean_filter_paths: Vec::new(),
             untracked: Vec::new(),
             embedded_repositories: Vec::new(),
             ignored: Vec::new(),

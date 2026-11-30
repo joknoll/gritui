@@ -27,7 +27,7 @@ use crate::command_runner::{system_command_runner, CommandRunner, CommandSpec, C
 use crate::config::ConfigSet;
 use crate::error::{FilterError, FilterPhase};
 use crate::filter_process::{
-    apply_process_clean, apply_process_smudge, FilterProcessState, FilterSmudgeMeta,
+    apply_process_smudge, try_process_clean, FilterProcessState, FilterSmudgeMeta,
 };
 use encoding_rs::UTF_8;
 
@@ -369,6 +369,24 @@ impl FileAttrs {
     }
 }
 
+/// Per-operation policy for the external step of worktree-to-Git conversion.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CleanFilters {
+    #[default]
+    Native,
+    Status,
+    BuiltinOnly,
+}
+
+impl CleanFilters {
+    fn is_identity(self, attrs: &FileAttrs) -> bool {
+        self == Self::BuiltinOnly
+            || (attrs.filter_process.is_none()
+                && attrs.filter_clean.is_none()
+                && (self == Self::Status || !attrs.filter_clean_required))
+    }
+}
+
 /// Global conversion settings derived from config.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -381,6 +399,7 @@ pub struct ConversionConfig {
     pub safecrlf: SafeCrlf,
     /// Subprocess runner for clean/smudge filters and iconv helpers.
     pub command_runner: Arc<dyn CommandRunner>,
+    pub(crate) clean_filters: CleanFilters,
 }
 
 impl ConversionConfig {
@@ -420,6 +439,7 @@ impl ConversionConfig {
             eol,
             safecrlf,
             command_runner: system_command_runner(),
+            clean_filters: CleanFilters::Native,
         }
     }
 
@@ -1524,71 +1544,12 @@ pub(crate) fn convert_to_git_owned(
     file_attrs: &FileAttrs,
     opts: ConvertToGitOpts<'_>,
 ) -> Result<Vec<u8>, FilterError> {
-    let mut buf = data;
-    let owned_filter_state;
-    let filter_state = if let Some(s) = opts.filter_process {
-        s
+    // 1. Apply the external clean filter before any of the built-in conversions.
+    let mut buf = if conv.clean_filters.is_identity(file_attrs) {
+        data
     } else {
-        owned_filter_state = FilterProcessState::new(Arc::clone(&conv.command_runner));
-        &owned_filter_state
+        clean_filter(&data, rel_path, conv, file_attrs, &opts)?.unwrap_or(data)
     };
-    let runner = opts.command_runner.unwrap_or(conv.command_runner.as_ref());
-
-    // 1. Run clean filter if configured (long-running `process` overrides clean command)
-    if let Some(ref proc_cmd) = file_attrs.filter_process {
-        let name = file_attrs.filter_driver_name.as_deref().unwrap_or_default();
-        if file_attrs.filter_clean_required {
-            start_required_process_filter(
-                filter_state,
-                proc_cmd,
-                name,
-                rel_path,
-                FilterPhase::Clean,
-            )?;
-        }
-        match apply_process_clean(filter_state, proc_cmd, rel_path, &buf) {
-            Ok(filtered) => buf = filtered,
-            Err(e) => {
-                if file_attrs.filter_clean_required {
-                    if e.contains("expected git-filter-server") {
-                        return Err(filter_detail(rel_path, e));
-                    }
-                    return Err(FilterError::ExternalFilterFailed {
-                        driver: name.to_owned(),
-                        path: rel_path.to_owned(),
-                        phase: FilterPhase::Clean,
-                    });
-                }
-                if e.starts_with("filter status: abort") {
-                    filter_state.disable_process_filter(proc_cmd);
-                }
-            }
-        }
-    } else {
-        match file_attrs.filter_clean.as_ref() {
-            Some(clean_cmd) => {
-                match run_filter_command(runner, clean_cmd, &buf, rel_path, Some(filter_state)) {
-                    Ok(filtered) => buf = filtered,
-                    Err(e) if file_attrs.filter_clean_required => {
-                        let name = file_attrs.filter_driver_name.as_deref().unwrap_or_default();
-                        return Err(e.into_required_error(name, rel_path, FilterPhase::Clean));
-                    }
-                    // Like Git, an optional filter that fails leaves the content unfiltered.
-                    Err(_) => {}
-                }
-            }
-            None => {
-                if file_attrs.filter_clean_required {
-                    let name = file_attrs.filter_driver_name.as_deref().unwrap_or_default();
-                    return Err(FilterError::ExternalFilterFailed {
-                        driver: name.to_owned(),
-                        path: rel_path.to_owned(),
-                        phase: FilterPhase::Clean,
-                    });
-                }
-            }
-        }
-    }
 
     // 2. working-tree-encoding: working tree bytes → UTF-8 for the object DB (Git `encode_to_git`).
     if let Some(ref enc) = file_attrs.working_tree_encoding {
@@ -1638,6 +1599,66 @@ pub(crate) fn convert_to_git_owned(
     Ok(buf)
 }
 
+fn clean_filter(
+    data: &[u8],
+    rel_path: &str,
+    conv: &ConversionConfig,
+    attrs: &FileAttrs,
+    opts: &ConvertToGitOpts<'_>,
+) -> Result<Option<Vec<u8>>, FilterError> {
+    let owned_filter_state;
+    let filter_state = if let Some(state) = opts.filter_process {
+        state
+    } else {
+        owned_filter_state = FilterProcessState::new(Arc::clone(&conv.command_runner));
+        &owned_filter_state
+    };
+    let name = attrs.filter_driver_name.as_deref().unwrap_or_default();
+    let required = attrs.filter_clean_required;
+    let status = conv.clean_filters == CleanFilters::Status;
+    let failed = || external_filter_failed(rel_path, name, FilterPhase::Clean);
+
+    // Process filters take precedence over one-shot clean, even without clean capability.
+    if let Some(cmd) = attrs.filter_process.as_deref() {
+        if required && !status {
+            start_required_process_filter(filter_state, cmd, name, rel_path, FilterPhase::Clean)?;
+        }
+        return match try_process_clean(filter_state, cmd, rel_path, data, status) {
+            Ok(None) if required && !status => Err(failed()),
+            Ok(out) => Ok(out),
+            Err(_) if status => Err(failed()),
+            Err(e) if required && e.contains("expected git-filter-server") => {
+                Err(filter_detail(rel_path, e))
+            }
+            Err(_) if required => Err(failed()),
+            Err(e) => {
+                if e.starts_with("filter status: abort") {
+                    filter_state.disable_process_filter(cmd);
+                }
+                Ok(None)
+            }
+        };
+    }
+
+    let Some(cmd) = attrs.filter_clean.as_deref() else {
+        return if required && !status {
+            Err(failed())
+        } else {
+            Ok(None)
+        };
+    };
+    let runner = opts.command_runner.unwrap_or(conv.command_runner.as_ref());
+    match run_filter_command(runner, cmd, data, rel_path, Some(filter_state)) {
+        Ok(filtered) => Ok(Some(filtered)),
+        // Legacy Status only checks the child exit status for a required one-shot filter.
+        Err(FilterRunError::Exit { stdout, .. }) if status && !required => Ok(Some(stdout)),
+        Err(e) if required || status => {
+            Err(e.into_required_error(name, rel_path, FilterPhase::Clean))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 /// Whether [`convert_to_git_with_opts`] returns every file at a path with these attributes
 /// unchanged.
 ///
@@ -1652,9 +1673,7 @@ pub(crate) fn convert_to_git_owned(
 /// - `attrs` — the path's resolved attributes.
 #[must_use]
 pub(crate) fn git_conversion_is_identity(conv: &ConversionConfig, attrs: &FileAttrs) -> bool {
-    attrs.filter_process.is_none()
-        && attrs.filter_clean.is_none()
-        && !attrs.filter_clean_required
+    conv.clean_filters.is_identity(attrs)
         && attrs.working_tree_encoding.is_none()
         && !attrs.ident
         && input_eol_rule(conv, attrs) == InputEolRule::Never
@@ -1683,9 +1702,7 @@ pub(crate) fn worktree_allows_raw_byte_stream(
 ) -> crate::error::Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
 
-    if attrs.filter_process.is_some()
-        || attrs.filter_clean.is_some()
-        || attrs.filter_clean_required
+    if !conv.clean_filters.is_identity(attrs)
         || attrs.working_tree_encoding.is_some()
         || attrs.ident
     {
@@ -2501,7 +2518,7 @@ pub fn run_filter(
         FilterRunError::Spawn { source, .. } | FilterRunError::Io(source) => {
             filter_detail(rel_path, source.to_string())
         }
-        FilterRunError::Exit(status) => FilterError::Failed { status },
+        FilterRunError::Exit { status, .. } => FilterError::Failed { status },
     })
 }
 
@@ -2516,7 +2533,7 @@ enum FilterRunError {
     /// Piping data to or from the running command failed.
     Io(std::io::Error),
     /// The command exited with this non-zero status.
-    Exit(i32),
+    Exit { status: i32, stdout: Vec<u8> },
 }
 
 impl FilterRunError {
@@ -2526,7 +2543,7 @@ impl FilterRunError {
             Self::Spawn { program, source } => {
                 filter_spawn_failed(driver, rel_path, phase, &program, &source)
             }
-            Self::Io(_) | Self::Exit(_) => external_filter_failed(rel_path, driver, phase),
+            Self::Io(_) | Self::Exit { .. } => external_filter_failed(rel_path, driver, phase),
         }
     }
 }
@@ -2570,7 +2587,10 @@ fn run_filter_command(
         .wait_with_output()
         .map_err(FilterRunError::Io)?;
     if !output.status.success {
-        return Err(FilterRunError::Exit(output.status.code.unwrap_or(1)));
+        return Err(FilterRunError::Exit {
+            status: output.status.code.unwrap_or(1),
+            stdout: output.stdout,
+        });
     }
     Ok(output.stdout)
 }
@@ -2629,6 +2649,7 @@ mod tests {
                                 eol,
                                 safecrlf: SafeCrlf::False,
                                 command_runner: system_command_runner(),
+                                clean_filters: CleanFilters::Native,
                             };
                             let attrs = FileAttrs {
                                 text,
@@ -2919,6 +2940,7 @@ mod tests {
             eol: CoreEol::Lf,
             safecrlf: SafeCrlf::False,
             command_runner: system_command_runner(),
+            clean_filters: CleanFilters::Native,
         };
         let attrs = FileAttrs::default();
         let out =
@@ -2934,6 +2956,7 @@ mod tests {
             eol: CoreEol::Lf,
             safecrlf: SafeCrlf::False,
             command_runner: system_command_runner(),
+            clean_filters: CleanFilters::Native,
         };
         let attrs = FileAttrs::default();
         let out = convert_to_worktree_eager(blob, "x", &conv, &attrs, None, None, None).unwrap();

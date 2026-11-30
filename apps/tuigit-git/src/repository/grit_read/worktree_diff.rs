@@ -103,7 +103,9 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
             ObjectId::zero(),
         )
     });
-    let mut work = UncommittedDiff::new(&repo, index);
+    // TODO(grit): Drop the vendored switch when upstream can skip external clean
+    // filters for both metadata and payload without disabling built-in conversion.
+    let mut work = UncommittedDiff::new(&repo, index).without_external_clean_filters();
     let entries = if let Some(deletion) = deletion {
         vec![deletion]
     } else {

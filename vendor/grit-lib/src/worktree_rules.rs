@@ -246,6 +246,10 @@ impl WorktreeRules {
         &self.conversion
     }
 
+    pub(crate) fn disable_external_clean_filters(&mut self) {
+        self.conversion.clean_filters = crlf::CleanFilters::BuiltinOnly;
+    }
+
     /// Ignore engine for untracked/ignored walks (`check-ignore` semantics).
     pub fn ignore(&self) -> std::cell::Ref<'_, IgnoreMatcher> {
         self.ignore.borrow()

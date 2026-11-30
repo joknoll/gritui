@@ -368,7 +368,10 @@ pub(super) fn status(
         .with_untracked(untracked)
         .with_renames(status_renames_from_config(&config))
         .with_ahead_behind(false)
-        .with_write_index(false);
+        .with_write_index(false)
+        // TODO(grit): Drop the vendored policy when upstream Status can retain
+        // other rows and report omitted paths after a clean-filter failure.
+        .with_skip_failed_clean_filters();
     let model = repo
         .status()
         .run(&options, &mut NullProgress, &CancelToken::never())
@@ -416,6 +419,7 @@ pub(super) fn status(
             unstaged,
             staged,
             renames,
+            skipped_clean_filters: model.skipped_clean_filter_paths.len(),
         },
         targets,
     ))
