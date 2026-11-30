@@ -1,4 +1,14 @@
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
+#[cfg(not(feature = "grit-read"))]
+use git2::Repository;
+#[cfg(feature = "grit-read")]
+use grit_lib::{
+    index::IndexLoadOptions,
+    progress::{CancelToken, NullProgress},
+    repo::Repository,
+    repo_relpath::storage_bytes,
+    status::{UntrackedCachePolicy, UntrackedOptions},
+};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
@@ -8,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 use thiserror::Error;
+
+#[cfg(feature = "grit-read")]
+use crate::repository::grit_read::discover;
 
 const EVENT_CAPACITY: usize = 1;
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -149,6 +162,11 @@ impl Drop for RepositoryWatcher {
     }
 }
 
+#[cfg(not(feature = "grit-read"))]
+fn discover(root: &Path) -> Result<Repository, git2::Error> {
+    Repository::discover(root)
+}
+
 fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
     let (raw_tx, raw_rx) = unbounded();
     let mut sink = EventSink {
@@ -173,7 +191,7 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
             return;
         }
     };
-    let repository = match git2::Repository::discover(root) {
+    let repository = match discover(root) {
         Ok(repository) => repository,
         Err(error) => {
             sink.report(
@@ -185,15 +203,17 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
             return;
         }
     };
-    let git_dir = repository.path().to_path_buf();
-    let common_dir = repository.commondir().to_path_buf();
+    #[cfg(feature = "grit-read")]
+    let (git_dir, common_dir) = (repository.git_dir(), repository.common_git_dir());
+    #[cfg(not(feature = "grit-read"))]
+    let (git_dir, common_dir) = (repository.path(), repository.commondir());
     let mut installed = HashSet::new();
     update_watches(
         &mut watcher,
         &repository,
         root,
-        &git_dir,
-        &common_dir,
+        git_dir,
+        common_dir,
         &mut installed,
         &mut sink,
     );
@@ -208,7 +228,7 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        let outcome = collect_batch(first, &raw_rx, &git_dir, &common_dir);
+        let outcome = collect_batch(first, &raw_rx, git_dir, common_dir);
         if let Some(failure) = outcome.failure {
             sink.report(failure);
         }
@@ -217,8 +237,8 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
                 &mut watcher,
                 &repository,
                 root,
-                &git_dir,
-                &common_dir,
+                git_dir,
+                common_dir,
                 &mut installed,
                 &mut sink,
             );
@@ -264,7 +284,7 @@ fn classify_result(
 
 fn update_watches(
     watcher: &mut RecommendedWatcher,
-    repository: &git2::Repository,
+    repository: &Repository,
     root: &Path,
     git_dir: &Path,
     common_dir: &Path,
@@ -278,7 +298,7 @@ fn update_watches(
 }
 
 fn desired_watches(
-    repository: &git2::Repository,
+    repository: &Repository,
     root: &Path,
     git_dir: &Path,
     common_dir: &Path,
@@ -290,21 +310,71 @@ fn desired_watches(
     }]);
     watches.extend(metadata_watches(git_dir, common_dir));
     if let Err(error) = add_worktree_watches(repository, root, &mut watches) {
-        sink.report(
-            Report::<_>::new(error)
-                .context(WatchError::Paths)
-                .attach(root.display().to_string()),
-        );
+        sink.report(error.attach(root.display().to_string()));
     }
     watches
 }
 
+#[cfg(feature = "grit-read")]
 fn add_worktree_watches(
-    repository: &git2::Repository,
+    repository: &Repository,
     root: &Path,
     watches: &mut HashSet<WatchSpec>,
-) -> Result<(), git2::Error> {
-    for entry in repository.index()?.iter() {
+) -> Result<(), Report<WatchError>> {
+    // This handle outlives individual batches. Refresh ignore-related config on rebuild.
+    repository
+        .reload_config()
+        .context(WatchError::Paths)
+        .attach("reloading watcher configuration")?;
+    let mut index = repository
+        .index()
+        .load(&IndexLoadOptions::default())
+        .context(WatchError::Paths)
+        .attach("loading watcher index")?;
+    for entry in index.entries() {
+        add_byte_path_parents(root, &entry.path, watches);
+    }
+
+    // Directory coverage must not depend on whether the UI displays untracked rows.
+    let (untracked, _) = repository
+        .status()
+        .untracked(
+            &mut index,
+            &UntrackedOptions::default()
+                .with_show_all(true)
+                .with_cache(UntrackedCachePolicy::Skip),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .context(WatchError::Paths)
+        .attach("discovering untracked watch paths")?;
+    for stored in &untracked {
+        // An embedded repository is a single entry, not another tree to watch.
+        add_byte_path_parents(root, &storage_bytes(stored.trim_end_matches('/')), watches);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "grit-read")]
+fn add_byte_path_parents(root: &Path, bytes: &[u8], watches: &mut HashSet<WatchSpec>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        add_parent_watches(root, Path::new(std::ffi::OsStr::from_bytes(bytes)), watches);
+    }
+    #[cfg(not(unix))]
+    if let Ok(path) = std::str::from_utf8(bytes) {
+        add_parent_watches(root, Path::new(path), watches);
+    }
+}
+
+#[cfg(not(feature = "grit-read"))]
+fn add_worktree_watches(
+    repository: &Repository,
+    root: &Path,
+    watches: &mut HashSet<WatchSpec>,
+) -> Result<(), Report<WatchError>> {
+    for entry in repository.index().context(WatchError::Paths)?.iter() {
         if let Ok(path) = std::str::from_utf8(&entry.path) {
             add_parent_watches(root, Path::new(path), watches);
         }
@@ -315,7 +385,11 @@ fn add_worktree_watches(
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .include_ignored(false);
-    for entry in repository.statuses(Some(&mut options))?.iter() {
+    for entry in repository
+        .statuses(Some(&mut options))
+        .context(WatchError::Paths)?
+        .iter()
+    {
         if let Ok(path) = entry.path() {
             add_parent_watches(root, Path::new(path), watches);
         }
@@ -355,6 +429,16 @@ fn metadata_watches(git_dir: &Path, common_dir: &Path) -> HashSet<WatchSpec> {
         if path.is_dir() {
             watches.insert(WatchSpec {
                 path: path.to_path_buf(),
+                mode: RecursiveMode::NonRecursive,
+            });
+        }
+    }
+    #[cfg(feature = "grit-read")]
+    {
+        let info = common_dir.join("info");
+        if std::fs::symlink_metadata(&info).is_ok_and(|metadata| metadata.is_dir()) {
+            watches.insert(WatchSpec {
+                path: info,
                 mode: RecursiveMode::NonRecursive,
             });
         }
@@ -413,6 +497,14 @@ fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
         ..BatchOutcome::default()
     };
     for path in &event.paths {
+        #[cfg(feature = "grit-read")]
+        if path.file_name().is_some_and(|name| name == ".gitignore")
+            || path == &common_dir.join("config")
+            || path == &common_dir.join("info/exclude")
+            || path == &git_dir.join("config.worktree")
+        {
+            outcome.rebuild = true;
+        }
         let scope = if path == &git_dir.join("index") {
             outcome.rebuild = true;
             RefreshScope::Status
@@ -471,7 +563,7 @@ mod tests {
     fn worktree_watches_include_visible_paths_and_exclude_ignored_trees() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory.path();
-        let repository = git2::Repository::init(root).expect("repository");
+        let fixture = git2::Repository::init(root).expect("repository fixture");
         std::fs::create_dir_all(root.join("src")).expect("source directory");
         std::fs::create_dir_all(root.join("scratch/deep")).expect("untracked directory");
         std::fs::create_dir_all(root.join("node_modules/package")).expect("ignored directory");
@@ -479,7 +571,7 @@ mod tests {
         std::fs::write(root.join("src/lib.rs"), "").expect("tracked file");
         std::fs::write(root.join("scratch/deep/file"), "").expect("untracked file");
         std::fs::write(root.join("node_modules/package/file"), "").expect("ignored file");
-        let mut index = repository.index().expect("index");
+        let mut index = fixture.index().expect("index");
         index
             .add_path(Path::new(".gitignore"))
             .expect("track ignore file");
@@ -488,6 +580,7 @@ mod tests {
             .expect("track source file");
         index.write().expect("write index");
 
+        let repository = discover(root).expect("discover repository");
         let mut watches = HashSet::new();
         add_worktree_watches(&repository, root, &mut watches).expect("discover watches");
 

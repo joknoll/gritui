@@ -10,7 +10,82 @@ Commit `6547082` adds `grit-read` to `tuigit-git`. The feature uses Grit for sta
 
 A paired run of `docs/quality-pass/walkthrough.sh` matched all 36 screens. Six additional normalized screens matched for staged rename, nested discovery, ignored and untracked-file modes, linked worktree, conflicts, and unborn HEAD. Both binaries rejected a bare repository; the Grit build rejected a `GIT_DIR` override before entering the terminal. A stale index stat fixture verified unchanged index bytes and mtime during Grit refresh. Formatting, all-target Clippy with and without the feature, build, 275 unit tests and one doctest passed on Rust 1.100.0. The all-feature workspace built and passed all-target `cargo check` on Rust 1.97.1. The local SSH signing patch was not included in either worktree build.
 
-One config difference remains: with `status.renames=false`, the legacy build still shows one modified destination row for a staged rename, while the Grit build honors the option and shows a deletion and an addition. The `gix` version in the legacy backend looks up `merge.renames` for this part of status. Treat this as a compatibility decision before making the feature the default. Broader parity for submodules, sparse/split indexes, unusual paths, and rename similarity is not established.
+One config difference remains: with `status.renames=false`, the legacy build still shows one modified destination row for a staged rename, while the Grit build honors the option and shows a deletion and an addition. The `gix` version in the legacy backend looks up `merge.renames` for this part of status. Keep Grit's config-respecting behavior at cutover. Broader parity for submodules, sparse/split indexes, unusual paths, and rename similarity is not established.
+
+## Watcher on dev
+
+With `grit-read`, the watcher discovers the repository with Grit, still watching the worktree root, per-worktree Git directory, common Git directory, and refs separately. Its rebuild loads the index and walks all visible untracked paths with the untracked cache skipped. It does not run full status, inspect HEAD diffs, pair renames, or write the index. The old libgit2 path remains for the comparison build. Neither build changes the debounce or the bounded delivery to the UI.
+
+On Unix, both raw index paths and reversible Grit untracked paths retain their bytes. Worktree watch paths still pass the existing component and symlink checks. An embedded repository is a single directory entry, so its parents are watched, not its contents. Config reloads on rebuild; worktree `.gitignore`, repository `config`, linked `config.worktree`, and `info/exclude` changes request a rebuild. Global config and external exclude files are picked up on a subsequent rebuild, not independently watched. Parent-directory deduplication was not added.
+
+Both feature builds passed the three existing watcher tests; the worktree fixture now opens the production discovery path for the selected build. The 20 Git-client walkthrough screens matched the legacy binary on dev. On a separate disposable PTY fixture, an external creation in `scratch/deep` appeared, the selected file diff updated after a subsequent edit, and deletion removed the row. Staging and resetting the index externally updated status; a directory with untracked rows hidden was still installed. Linux inotify coverage confirmed exclusion of ignored trees, symlink targets, and embedded repository contents, and inclusion of a non-UTF-8 directory. In-place ignore-file edits and a new configured excludes file rebuilt coverage. A linked-worktree fixture updated its own staged/unstaged counts and refreshed history on a new ref in the common directory without watching the primary worktree directory.
+
+Separate cold-start status fixtures matched tracked dirty submodule rows and suppression with `submodule.<name>.ignore=dirty`. Grit reported the visible tracked edit on cone sparse (`sdir`) and split (`link`) indexes where legacy's watcher reported an unsupported mandatory extension and the status pane stayed empty. Index bytes stayed identical across the checks. The watcher is byte-safe, but status and action parity for non-UTF-8 paths is **not** established: Grit reports a reversible stored path for an untracked name, but its staged diff turned the same name into a replacement character (`grit-lib/src/diff/core.rs`, index-to-tree path construction). Neither the status UI nor legacy actions can treat those representations interchangeably. Keep this open for cutover.
+
+### External write to first correct TUI status frame
+
+On dev: Intel i7-10700T, Linux/ext4, C Git for fixture setup only, Rust 1.100.1 for all three release builds. Legacy and Grit status-only are `a77e2e4`; Grit status+watcher is this slice. The PTY program in `bench-tui.py` starts the same 120×34 terminal with isolated config/state and pins the observer and app to CPUs 2–5. Each app stays open for a round: three warmups and 20 measured edits plus 20 measured creations, then the variants rotate for the second round. Each sample waits for the terminal emulator to show both the correct item count and the file's `M` or `A` marker in the Unstaged pane. Resets wait for a clean frame between samples. No refresh key is sent. p50 / p95 in ms (40 samples per operation and variant):
+
+| Fixture | Operation | Legacy | Grit status only | Grit status + watcher |
+| --- | --- | ---: | ---: | ---: |
+| Lexington, 5,665 files | Edit tracked | 575.38 / 585.48 | 426.60 / 433.43 | 424.49 / 432.93 |
+| Lexington, 5,665 files | Create file | 625.26 / 672.08 | 473.75 / 526.50 | 472.40 / 483.39 |
+| Synthetic, 100,000 files | Edit tracked | 607.05 / 656.90 | 308.64 / 315.63 | 308.25 / 318.07 |
+| Synthetic, 100,000 files | Create file | 955.17 / 1006.65 | 660.52 / 672.28 | 512.20 / 566.84 |
+
+Status accounts for nearly all of the tracked-edit improvement. On creation, the new watcher removed another 148 ms from the synthetic median relative to status-only (22%); it had little effect on the Lexington median. Relative to legacy, the synthetic median improved about 2.0× for edits and 1.9× for creations. This measures the whole path to a correct status pane, not the duration of the watch rebuild in isolation.
+
+The Lexington clone is `2102c12f225c2ce669afd0d4181848e49a8ba490` (235 MiB worktree, one 361 MiB pack, four refs). The large synthetic fixture has 100,000 tracked small text files in 1,100 directories (395 MiB worktree disk usage). Only one file changes per sample. The edit normally needs no watch rebuild; a creation in the same watched directory does. This includes filesystem notification, the 150 ms debounce, the 50 ms runtime polling interval, any watch rebuild, the refresh, and PTY scheduling and parsing. It does not time startup, interactive input, physical display, or completion of syntax/diff rendering. The observer is scheduled with the program; the shared dev host is not a latency-isolated environment. These timings do not imply the status microbenchmark's 10× improvement on screen.
+
+Reproduce on dev from the watcher milestone, using a new disposable directory for `D`:
+
+```sh
+D=$(mktemp -d /var/tmp/tuigit-pty.XXXXXXXX)
+export CARGO_TARGET_DIR="$D/target"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+git worktree add --detach "$D/base" a77e2e4
+(
+  cd "$D/base"
+  cargo +1.100.1 build --locked --release -p tuigit-git
+  cp "$CARGO_TARGET_DIR/release/tuigit" "$D/tuigit-legacy"
+  cargo +1.100.1 build --locked --release -p tuigit-git --features grit-read
+  cp "$CARGO_TARGET_DIR/release/tuigit" "$D/tuigit-status"
+)
+# Invalidate the workspace package fingerprint when switching worktrees with a shared target.
+cargo +1.100.1 clean --release -p tuigit-git
+cargo +1.100.1 build --locked --release -p tuigit-git --features grit-read
+cp "$CARGO_TARGET_DIR/release/tuigit" "$D/tuigit-watcher"
+sha256sum "$D"/tuigit-*
+
+git clone --no-local /home/dev/repos/lexington "$D/lexington"
+test "$(git -C "$D/lexington" rev-parse HEAD)" = 2102c12f225c2ce669afd0d4181848e49a8ba490
+git init -qb main "$D/synthetic"
+python3 - "$D/synthetic" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+for d in range(1000):
+    directory = root / f"d{d // 10:03}" / f"s{d % 10:02}"
+    directory.mkdir(parents=True)
+    for f in range(100):
+        (directory / f"f{f:03}.txt").write_text("latency fixture\n")
+PY
+git -C "$D/synthetic" add .
+git -C "$D/synthetic" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  -c commit.gpgsign=false commit -qm Initial
+uv venv "$D/pty-env"
+uv pip install --python "$D/pty-env/bin/python" pyte==0.8.2 wcwidth==0.9.5
+for spec in "lexington lexington-aelen/README.md" "synthetic d000/s00/f000.txt"; do
+  read -r repo tracked <<< "$spec"
+  taskset -c 2-5 "$D/pty-env/bin/python" experiments/grit/bench-tui.py \
+    "$D/$repo" "$tracked" "$D/tuigit-legacy" "$D/tuigit-status" "$D/tuigit-watcher" \
+    > "$D/latency-$repo.csv"
+done
+git worktree remove "$D/base"
+```
+
+**Dev checkpoint:** Watcher and paired PTY latency measurements complete. Raw samples, build and fixture logs, and screen captures are in `/var/tmp/tuigit-grit-dev` (`latency-*.csv`, `watcher-check.log`, `watcher-verify.log`, `status-parity.log`, `walk-{legacy,watcher}`). Next: refs, history/graph and diff readers. No write path has been ported.
 
 ## Implementation
 
@@ -45,7 +120,7 @@ Paired release probes on a Ryzen 5 5500U, Linux/btrfs, Rust 1.100.0. The legacy 
 
 The mixed probes show about 3.6× lower median latency at 10k files and 9.8× at 100k. This is **synthetic backend time**, not TUI latency. The probe does not include the watcher scan, per-file diff, rendering, or interesting rename workloads. Grit's own [benchmarks](https://grit-scm.com/docs/benchmarks/index.md) compare its CLI to C Git on different fixtures and hardware; those results are not directly comparable.
 
-Next, measure peak RSS, first and subsequent refreshes, first and deep history pages, and time from a watcher event to the first correct frame. Include a real repository clone, packed and loose objects, many refs, and deep directories. Reject any fast result that changes visible rows, selection, or index side effects without a deliberate compatibility decision. Build and replay evidence was saved under `/var/tmp/tuigit-grit.Ba7C1d`, including `paired-run.log`, `app-verify.log`, `app-msrv.log`, `app-msrv-build.log`, and the paired captures.
+First and deep history pages and peak RSS still need paired measurement. Reject any fast result that changes visible rows, selection, or index side effects without a deliberate compatibility decision. First-slice build and replay evidence was saved under `/var/tmp/tuigit-grit.Ba7C1d`, including `paired-run.log`, `app-verify.log`, `app-msrv.log`, `app-msrv-build.log`, and the paired captures.
 
 ## Run
 
