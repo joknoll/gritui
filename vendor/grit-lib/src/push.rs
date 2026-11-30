@@ -257,14 +257,14 @@ pub(crate) fn push_remote_with(
     // 2–3. Decide each ref update client-side, handling atomic/dry-run/no-op
     //       early-returns; the shared planner mirrors `push_local`'s gate.
     let planned = plan_push(refs, local, &adv, opts, pre_push);
-    if planned.is_err() && !opts.dry_run {
+    if planned.is_err() && !opts.dry_run && !opts.guarded() {
         // End the command list so the server sees an empty push rather than a hang-up.
         let _ = crate::transport::send_client_flush(conn);
     }
     let mut plan = match planned? {
         PlanOutcome::Send(plan) => plan,
         PlanOutcome::Done(results) => {
-            if !opts.dry_run {
+            if !opts.dry_run && !opts.guarded() {
                 crate::transport::send_client_flush(conn)?;
             }
             return finish_push_outcome(
@@ -277,6 +277,14 @@ pub(crate) fn push_remote_with(
         }
     };
 
+    if opts.guarded()
+        && !conn
+            .capabilities()
+            .iter()
+            .any(|cap| matches!(cap.as_str(), "report-status" | "report-status-v2"))
+    {
+        return Err(RemoteError::PushGuardUnavailable.into());
+    }
     let mut sent = crate::transfer::TransferStats::default();
 
     // 4. Write the ref-update commands (first carries the cap list after a NUL),
@@ -363,92 +371,115 @@ pub(crate) fn push_remote_with(
         "push_remote: sending {} command(s)…",
         plan.decisions.len()
     );
-    conn.writer().write_all(&commands)?;
-    conn.writer().flush()?;
-
-    if let Some(pack) = &pack {
-        poll_cancel(&mut sideband, cancel)?;
-        net_trace!(
-            opts.network_trace,
-            opts.diagnostics.as_ref(),
-            "push_remote: sending pack…"
-        );
-        // The pack streams straight into the connection; a push of a whole
-        // repository never holds the packfile in memory.
-        let mut out = std::io::BufWriter::with_capacity(PACK_SEND_BUFFER, conn.writer());
-        let stats = match spooled_pack.take() {
-            Some(spooled) => {
-                let mut metered = crate::progress::ProgressWrite::new(
-                    &mut out,
-                    &mut sideband as &mut dyn crate::progress::ProgressSink,
-                );
-                let bytes = spooled.copy_to(&mut metered)?;
-                metered.finish();
-                PackStats {
-                    pack_bytes: bytes,
-                    ..PackStats::default()
-                }
-            }
-            None => {
-                let stats = pack.write_to(local, &mut out, &stop, Some(&mut sideband))?;
-                if stats.pack_bytes > 0 {
-                    use crate::progress::{ProgressPhase, ProgressSink as _, ProgressUnit};
-                    sideband.start_with_unit(
-                        ProgressPhase::SendingObjects,
-                        ProgressUnit::Bytes,
-                        Some(stats.pack_bytes),
-                    );
-                    sideband.set(stats.pack_bytes);
-                    sideband.finish();
-                }
-                stats
-            }
-        };
-        out.flush()?;
-        drop(out);
+    opts.check_approval()?;
+    let send_and_report = (|| -> Result<Vec<u8>> {
+        conn.writer().write_all(&commands)?;
         conn.writer().flush()?;
-        sent.objects = stats.object_count as u64;
-        sent.bytes = stats.pack_bytes;
-        net_trace!(
-            opts.network_trace,
-            opts.diagnostics.as_ref(),
-            "push_remote: sent pack ({bytes} bytes)",
-            bytes = sent.bytes
-        );
-    } else {
-        net_trace!(
-            opts.network_trace,
-            opts.diagnostics.as_ref(),
-            "push_remote: no pack (deletion-only / up-to-date)"
-        );
+
+        if let Some(pack) = &pack {
+            poll_cancel(&mut sideband, cancel)?;
+            net_trace!(
+                opts.network_trace,
+                opts.diagnostics.as_ref(),
+                "push_remote: sending pack…"
+            );
+            // The pack streams straight into the connection; a push of a whole
+            // repository never holds the packfile in memory.
+            let mut out = std::io::BufWriter::with_capacity(PACK_SEND_BUFFER, conn.writer());
+            let stats = match spooled_pack.take() {
+                Some(spooled) => {
+                    let mut metered = crate::progress::ProgressWrite::new(
+                        &mut out,
+                        &mut sideband as &mut dyn crate::progress::ProgressSink,
+                    );
+                    let bytes = spooled.copy_to(&mut metered)?;
+                    metered.finish();
+                    PackStats {
+                        pack_bytes: bytes,
+                        ..PackStats::default()
+                    }
+                }
+                None => {
+                    let stats = pack.write_to(local, &mut out, &stop, Some(&mut sideband))?;
+                    if stats.pack_bytes > 0 {
+                        use crate::progress::{ProgressPhase, ProgressSink as _, ProgressUnit};
+                        sideband.start_with_unit(
+                            ProgressPhase::SendingObjects,
+                            ProgressUnit::Bytes,
+                            Some(stats.pack_bytes),
+                        );
+                        sideband.set(stats.pack_bytes);
+                        sideband.finish();
+                    }
+                    stats
+                }
+            };
+            out.flush()?;
+            drop(out);
+            conn.writer().flush()?;
+            sent.objects = stats.object_count as u64;
+            sent.bytes = stats.pack_bytes;
+            net_trace!(
+                opts.network_trace,
+                opts.diagnostics.as_ref(),
+                "push_remote: sent pack ({bytes} bytes)",
+                bytes = sent.bytes
+            );
+        } else {
+            net_trace!(
+                opts.network_trace,
+                opts.diagnostics.as_ref(),
+                "push_remote: no pack (deletion-only / up-to-date)"
+            );
+        }
+
+        // 5. Read the server's report. With side-band, band 1 carries the
+        //    report-status pkt-lines and band 2/3 carry remote diagnostics; without
+        //    it the raw stream is the report-status itself.
+        //
+        // Unlike the v2 *fetch* path, we do NOT half-close the write side before
+        // reading: `git-receive-pack` has no persistent v2 serve loop — it consumes
+        // the command list and the (length-delimited) pack, writes the report, and
+        // exits. It is still reading its input while we read its report, so closing
+        // our write half early makes it see a premature EOF ("the remote end hung up
+        // unexpectedly") and abort without sending the report. The server closes its
+        // own output once the report is written; the write half is released when the
+        // connection is dropped (after the child has already exited, so the `Drop`
+        // teardown does not block).
+        //
+        // Some receive-pack hosts (notably Git-for-Windows `git daemon` on Windows)
+        // reset the TCP connection immediately after sending a complete report-status
+        // instead of shutting down cleanly. Treat that as success when the bytes we
+        // already received parse as a full report for every ref we sent.
+        conn.wait_for_response(cancel)?;
+        let raw =
+            read_receive_pack_response(conn.reader(), &sent_refs, adv.server_sideband, cancel)?;
+        if adv.server_sideband {
+            demux_report_and_remote_messages(&raw, &mut sideband)
+        } else {
+            Ok(raw)
+        }
+    })();
+    let report = send_and_report.map_err(|error| {
+        if opts.guarded() {
+            RemoteError::PushSendUnconfirmed.into()
+        } else {
+            error
+        }
+    })?;
+
+    if opts.guarded() {
+        // Proc-receive report v2 options can describe alternate refs or OIDs. Do not
+        // claim the approved ref was updated (or record tracking) on such a report.
+        let mut cursor = Cursor::new(&report);
+        loop {
+            match pkt_line::read_packet(&mut cursor) {
+                Ok(Some(Packet::Data(line))) if !line.starts_with("option ") => (),
+                Ok(Some(Packet::Flush)) if cursor.position() == report.len() as u64 => break,
+                _ => return Err(RemoteError::PushSendUnconfirmed.into()),
+            }
+        }
     }
-
-    // 5. Read the server's report. With side-band, band 1 carries the
-    //    report-status pkt-lines and band 2/3 carry remote diagnostics; without
-    //    it the raw stream is the report-status itself.
-    //
-    // Unlike the v2 *fetch* path, we do NOT half-close the write side before
-    // reading: `git-receive-pack` has no persistent v2 serve loop — it consumes
-    // the command list and the (length-delimited) pack, writes the report, and
-    // exits. It is still reading its input while we read its report, so closing
-    // our write half early makes it see a premature EOF ("the remote end hung up
-    // unexpectedly") and abort without sending the report. The server closes its
-    // own output once the report is written; the write half is released when the
-    // connection is dropped (after the child has already exited, so the `Drop`
-    // teardown does not block).
-    //
-    // Some receive-pack hosts (notably Git-for-Windows `git daemon` on Windows)
-    // reset the TCP connection immediately after sending a complete report-status
-    // instead of shutting down cleanly. Treat that as success when the bytes we
-    // already received parse as a full report for every ref we sent.
-    conn.wait_for_response(cancel)?;
-    let raw = read_receive_pack_response(conn.reader(), &sent_refs, adv.server_sideband, cancel)?;
-    let report = if adv.server_sideband {
-        demux_report_and_remote_messages(&raw, &mut sideband)?
-    } else {
-        raw
-    };
-
     apply_report_status(&report, &mut plan.decisions);
 
     let results: Vec<_> = plan.decisions.into_iter().map(|d| d.result).collect();

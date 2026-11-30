@@ -29,6 +29,8 @@ pub(in crate::app) enum ConfirmAction {
     PrepareRevert(String),
     #[cfg(feature = "grit-read")]
     ApproveRevert(u64),
+    #[cfg(feature = "grit-read")]
+    ApprovePush(u64),
     Reword {
         preview: u64,
     },

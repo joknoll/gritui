@@ -1867,13 +1867,23 @@ pub(crate) fn run_pre_push_hook(
     refs: &[PrePushRef],
 ) -> crate::error::Result<HookOutput> {
     let config = repo.config().snapshot()?;
+    run_pre_push_hook_with_config(repo, remote, url, refs, &config)
+}
+
+pub(crate) fn run_pre_push_hook_with_config(
+    repo: &Repository,
+    remote: &str,
+    url: &str,
+    refs: &[PrePushRef],
+    config: &ConfigSet,
+) -> crate::error::Result<HookOutput> {
     let algo = repo.odb().hash_algo();
     let stdin: String = refs.iter().map(|r| r.stdin_line(algo)).collect();
     let result = run_hook_opts(
         Some(repo),
         "pre-push",
         &[remote, url],
-        config.as_ref(),
+        config,
         RunHookOptions {
             stdout_to_stderr: true,
             stdin_data: Some(stdin.as_bytes()),

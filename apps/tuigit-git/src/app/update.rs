@@ -518,6 +518,42 @@ impl App {
                     self.request_branches();
                 }
             }
+            #[cfg(feature = "grit-read")]
+            Completion::PushPrepared(result) => {
+                self.busy = self.status_refresh_in_flight;
+                self.operation = None;
+                match result {
+                    Ok(preview) if self.confirmation.is_none() => {
+                        self.confirmation = Some(Confirmation {
+                            title: "Confirm push",
+                            prompt: format!(
+                                "Push {} to {} on {} (non-force)?",
+                                preview.short_oid,
+                                preview.destination.escape_default(),
+                                preview.remote.escape_default()
+                            ),
+                            action: ConfirmAction::ApprovePush(preview.token),
+                        });
+                    }
+                    Ok(preview) => {
+                        let _ = self.queue_repository(Command::DiscardPush(preview.token));
+                    }
+                    Err(reason) => self.message = Some(reason.message().into()),
+                }
+            }
+            #[cfg(feature = "grit-read")]
+            Completion::PushFinished(result) => {
+                self.busy = self.status_refresh_in_flight;
+                if let Some(operation) = &mut self.operation
+                    && operation.kind == OperationKind::Push
+                {
+                    operation.active = false;
+                }
+                let summary = result.message();
+                self.append_operation_output(format!("{summary}\n").as_bytes());
+                self.refresh();
+                self.message = Some(summary.into());
+            }
             Completion::OperationOutput(output) => self.append_operation_output(&output),
             Completion::OperationFinished { kind, result } => {
                 if kind == OperationKind::Commit {

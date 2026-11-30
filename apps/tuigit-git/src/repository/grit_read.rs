@@ -5,6 +5,8 @@ pub(super) mod commit_diff;
 pub(super) mod discard_partial;
 pub(super) mod file_edit;
 pub(super) mod history;
+pub(super) mod push;
+mod remote_http;
 pub(super) mod revert;
 pub(super) mod reword;
 mod stage_partial;

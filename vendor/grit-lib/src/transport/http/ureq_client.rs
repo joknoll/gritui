@@ -166,6 +166,7 @@ pub struct UreqHttpClient {
     operation_cancel: Mutex<Option<std::sync::Arc<crate::progress::CancelToken>>>,
     auth_settings: super::auth_exchange::HttpAuthSettings,
     pinned_pool: super::pinned::PinnedPool,
+    fixed_push_route: bool,
 }
 
 impl UreqHttpClient {
@@ -193,6 +194,7 @@ impl UreqHttpClient {
             operation_cancel: Mutex::new(None),
             auth_settings: super::auth_exchange::HttpAuthSettings::default(),
             pinned_pool: super::pinned::PinnedPool::default(),
+            fixed_push_route: false,
         }
     }
 
@@ -261,6 +263,16 @@ impl UreqHttpClient {
         provider: Box<dyn CredentialProvider + Send + Sync>,
     ) -> Self {
         self.credentials = Some(provider);
+        self
+    }
+
+    /// Do not follow redirects, save cookies, or resend a nonempty receive-pack request
+    /// after an auth challenge. Discovery and the empty streaming auth probe can still
+    /// obtain credentials. Intended for clients with an already approved push route.
+    #[must_use]
+    pub fn with_fixed_push_route(mut self) -> Self {
+        self.fixed_push_route = true;
+        self.save_cookies = false;
         self
     }
 
@@ -1567,6 +1579,11 @@ impl UreqHttpClient {
             let req = self
                 .apply_tls_for_url(req, url)
                 .map_err(map_config_err_to_ureq)?;
+            let req = if self.fixed_push_route {
+                req.config().max_redirects(0).build()
+            } else {
+                req
+            };
             self.with_request_proxy(req, proxy.clone()).call()
         });
         finish(url, result, &self.effective_timeouts())
@@ -1604,6 +1621,11 @@ impl UreqHttpClient {
             req = req.header(&name, &value);
         }
         let req = self.apply_tls_for_url(req, url)?;
+        let req = if self.fixed_push_route {
+            req.config().max_redirects(0).build()
+        } else {
+            req
+        };
         Ok(self.with_request_proxy(req, proxy))
     }
 
@@ -2232,6 +2254,24 @@ impl HttpClient for UreqHttpClient {
         body: &[u8],
         git_protocol: Option<&str>,
     ) -> crate::error::Result<Box<dyn Read + Send>> {
+        if self.fixed_push_route
+            && content_type == "application/x-git-receive-pack-request"
+            && body != b"0000"
+        {
+            let auth = self.auth_header_for_url(url);
+            let (head, reader) = self.do_post_open(
+                url,
+                content_type,
+                accept,
+                body,
+                git_protocol,
+                request_auth_for_initial(&auth),
+            )?;
+            if !(200..300).contains(&head.status) {
+                return Err(http_status_error(url, head.status));
+            }
+            return Ok(Box::new(reader));
+        }
         Ok(Box::new(self.with_auth_retry_post_stream(
             url,
             content_type,
@@ -2274,7 +2314,7 @@ impl HttpClient for UreqHttpClient {
             self.clear_auth_header();
             return Err(auth_error(url, AuthFailure::Rejected));
         }
-        if head.status >= 400 {
+        if head.status >= 400 || self.fixed_push_route && !(200..300).contains(&head.status) {
             drain_response_body(reader);
             return Err(http_status_error(url, head.status));
         }

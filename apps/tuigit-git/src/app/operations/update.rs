@@ -119,6 +119,18 @@ impl App {
                     return false;
                 };
                 match confirmation.action {
+                    #[cfg(feature = "grit-read")]
+                    ConfirmAction::ApprovePush(token) => {
+                        if self.revert_controls_blocked() {
+                            self.message =
+                                Some("Wait for the current operation before pushing".into());
+                        } else if self
+                            .queue_operation(OperationKind::Push, Command::ApplyPush(token))
+                        {
+                            return true;
+                        }
+                        self.confirmation = Some(confirmation);
+                    }
                     ConfirmAction::Mutation(mutation) => self.send_mutation(mutation),
                     #[cfg(not(feature = "grit-read"))]
                     ConfirmAction::AbortRevert => {
@@ -160,22 +172,27 @@ impl App {
                 }
                 true
             }
-            KeyCode::Char('n') => {
+            KeyCode::Char('n') | KeyCode::Esc => {
                 let Some(confirmation) = self.confirmation.take() else {
-                    return false;
+                    return key.code == KeyCode::Esc;
                 };
-                if let ConfirmAction::CreateBranch { name, target } = confirmation.action {
-                    self.send_mutation(Mutation::CreateBranch {
-                        name,
-                        target,
-                        checkout: false,
-                        upstream: None,
-                    });
+                match confirmation.action {
+                    ConfirmAction::CreateBranch { name, target }
+                        if key.code == KeyCode::Char('n') =>
+                    {
+                        self.send_mutation(Mutation::CreateBranch {
+                            name,
+                            target,
+                            checkout: false,
+                            upstream: None,
+                        });
+                    }
+                    #[cfg(feature = "grit-read")]
+                    ConfirmAction::ApprovePush(token) => {
+                        let _ = self.queue_repository(Command::DiscardPush(token));
+                    }
+                    _ => (),
                 }
-                true
-            }
-            KeyCode::Esc => {
-                self.confirmation = None;
                 true
             }
             _ => false,
@@ -356,6 +373,18 @@ impl App {
         {
             return false;
         }
+        #[cfg(feature = "grit-read")]
+        if kind == OperationKind::Push {
+            return self.queue_operation(kind, Command::PreparePush);
+        }
+        self.queue_operation(kind, Command::Operate(kind))
+    }
+
+    fn queue_operation(&mut self, kind: OperationKind, command: Command) -> bool {
+        if self.queue_repository(command).is_err() {
+            self.message = Some("repository operation queue is full".into());
+            return false;
+        }
         self.busy = true;
         self.message = None;
         self.operation = Some(OperationState {
@@ -367,12 +396,6 @@ impl App {
             active: true,
             ansi_escape: false,
         });
-        if self.queue_repository(Command::Operate(kind)).is_err() {
-            self.busy = false;
-            self.operation = None;
-            self.message = Some("repository operation queue is full".into());
-            return false;
-        }
         true
     }
 

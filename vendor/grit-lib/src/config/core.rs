@@ -1975,6 +1975,40 @@ impl ConfigFile {
         }
     }
 
+    /// Read and edit an existing config file while holding its config lock, then publish the
+    /// whole edit with one rename. A failed edit leaves the previous file intact. The closure
+    /// may revalidate inputs, but must not run hooks or perform network I/O under this lock.
+    pub fn edit_locked(
+        path: &Path,
+        scope: ConfigScope,
+        edit: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        use crate::lockfile::{LockFile, LockWait};
+        use std::io::Write as _;
+
+        let mut lock = LockFile::acquire(&config_lock_path(path), LockWait::Immediately)
+            .map_err(std::io::Error::other)?;
+        let mut config = Self::parse(path, &fs::read_to_string(path)?, scope)?;
+        edit(&mut config)?;
+        let file = lock.as_file_mut().map_err(std::io::Error::other)?;
+        #[cfg(unix)]
+        file.set_permissions(fs::metadata(path)?.permissions())?;
+        file.write_all(&config.write_bytes())?;
+        lock.commit_to(path).map_err(std::io::Error::other)?;
+        Ok(())
+    }
+
+    fn write_bytes(&self) -> Vec<u8> {
+        let content = self.raw_lines.join("\n");
+        if content.trim().is_empty() {
+            Vec::new()
+        } else if content.ends_with('\n') {
+            content.into_bytes()
+        } else {
+            format!("{content}\n").into_bytes()
+        }
+    }
+
     /// Write the file back to [`Self::path`] through `{path}.lock` and an atomic rename.
     ///
     /// The existing file's permission bits are kept. Like Git, which has no `core.fsync`
@@ -1987,14 +2021,7 @@ impl ConfigFile {
     /// `{path}.lock` already exists.
     pub fn write(&self) -> Result<()> {
         let lock_path = config_lock_path(&self.path);
-        let content = self.raw_lines.join("\n");
-        let bytes: Vec<u8> = if content.trim().is_empty() {
-            Vec::new()
-        } else if content.ends_with('\n') {
-            content.into_bytes()
-        } else {
-            format!("{content}\n").into_bytes()
-        };
+        let bytes = self.write_bytes();
 
         let mut lock_file = fs::OpenOptions::new()
             .write(true)

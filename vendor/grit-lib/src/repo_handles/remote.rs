@@ -383,6 +383,9 @@ impl<'repo> RepositoryRemotes<'repo> {
         progress: &mut dyn ProgressSink,
         cancel: &CancelToken,
     ) -> Result<PushOutcome> {
+        if options.guarded() {
+            return Err(RemoteError::PushGuardUnavailable.into());
+        }
         match endpoint {
             TransferEndpoint::Local(remote_git_dir) => crate::transfer::push_local_from(
                 self.repo,
@@ -496,6 +499,14 @@ impl<'repo> RepositoryRemotes<'repo> {
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> crate::error::Result<PushOutcome> {
         remote.push(self.repo, refs, options, progress, cancel, http_factory)
+    }
+
+    /// Map one remote ref to its configured local tracking ref without changing refs.
+    pub fn push_tracking_ref(&self, name: &str, dst: &str) -> Result<Option<String>> {
+        let config = self.repo.config().snapshot()?;
+        Ok(crate::branch_tracking::remote_tracking_ref_for_remote_ref(
+            &config, name, dst,
+        ))
     }
 
     /// Summarize a configured remote: URLs, default branch, tracking branch states, pull config.

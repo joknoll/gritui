@@ -1681,6 +1681,7 @@ pub struct SshTransport {
     ssh_env: Arc<crate::environment::Environment>,
     /// Repository config consulted for `core.sshCommand` when [`Self::ssh_command`] is `Auto`.
     ssh_config: Option<Arc<crate::config::ConfigSet>>,
+    batch_mode: bool,
 }
 
 impl std::fmt::Debug for SshTransport {
@@ -1698,6 +1699,7 @@ impl Default for SshTransport {
             command_runner: system_command_runner(),
             ssh_env: Arc::new(crate::environment::Environment::empty()),
             ssh_config: None,
+            batch_mode: false,
         }
     }
 }
@@ -1708,6 +1710,11 @@ impl SshTransport {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) const fn with_batch_mode(mut self, batch_mode: bool) -> Self {
+        self.batch_mode = batch_mode;
+        self
     }
 
     /// Use a custom [`CommandRunner`] for ssh subprocesses (tests and embedders).
@@ -1738,9 +1745,7 @@ impl SshTransport {
     pub fn with_program(program: impl Into<OsString>) -> Self {
         Self {
             ssh_command: SshCommand::Program(program.into()),
-            command_runner: system_command_runner(),
-            ssh_env: Arc::new(crate::environment::Environment::empty()),
-            ssh_config: None,
+            ..Self::default()
         }
     }
 
@@ -1750,9 +1755,7 @@ impl SshTransport {
     pub fn with_shell_command(command: impl Into<OsString>) -> Self {
         Self {
             ssh_command: SshCommand::ShellCommand(command.into()),
-            command_runner: system_command_runner(),
-            ssh_env: Arc::new(crate::environment::Environment::empty()),
-            ssh_config: None,
+            ..Self::default()
         }
     }
 
@@ -1792,13 +1795,28 @@ impl SshTransport {
             ));
         }
 
+        let (batch_option, stderr) = if self.batch_mode {
+            let option = match variant {
+                SshVariant::Ssh => Some("-oBatchMode=yes"),
+                SshVariant::Plink | SshVariant::Putty => Some("-batch"),
+                SshVariant::TortoisePlink => None, // Already adds -batch.
+                SshVariant::Simple => {
+                    return Err(ssh_transport_err("ssh variant 'simple' has no batch mode"));
+                }
+            };
+            (option, CommandStdio::Null)
+        } else {
+            (None, CommandStdio::Inherit)
+        };
+
         match resolved {
             SshCommand::ShellCommand(cmd) => {
                 let cmd = cmd.to_string_lossy();
                 let port_opt =
                     ssh_shell_connect_options_fragment(variant, opts.protocol_version, port);
+                let batch_opt = batch_option.map_or(String::new(), |option| format!(" {option}"));
                 let script = format!(
-                    "{cmd}{port_opt} {} {}",
+                    "{cmd}{batch_opt}{port_opt} {} {}",
                     shell_words::quote(&spec.ssh_host),
                     shell_words::quote(&remote_cmd),
                 );
@@ -1814,11 +1832,12 @@ impl SshTransport {
                     env,
                     stdin: CommandStdin::Pipe(Vec::new()),
                     stdout: CommandStdio::Pipe,
-                    stderr: CommandStdio::Inherit,
+                    stderr,
                 })
             }
             SshCommand::Program(prog) => {
-                let mut args = Vec::new();
+                let mut args: Vec<OsString> =
+                    batch_option.into_iter().map(OsString::from).collect();
                 push_ssh_variant_program_args(&mut args, variant, opts.protocol_version, port);
                 args.push(OsString::from(spec.ssh_host.as_str()));
                 args.push(OsString::from(remote_cmd.as_str()));
@@ -1830,7 +1849,7 @@ impl SshTransport {
                     env,
                     stdin: CommandStdin::Pipe(Vec::new()),
                     stdout: CommandStdio::Pipe,
-                    stderr: CommandStdio::Inherit,
+                    stderr,
                 })
             }
             SshCommand::Auto => unreachable!("SshCommand::resolve never yields Auto"),

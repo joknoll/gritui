@@ -477,6 +477,8 @@ pub struct Remote {
     pub name: Option<String>,
     fetch_url: RemoteUrl,
     push_url: Option<RemoteUrl>,
+    push_hook_url: Option<String>,
+    pinned_local_push_dir: Option<PathBuf>,
     /// Fetch refspecs (`+refs/heads/*:refs/remotes/<name>/*` when unset in config).
     pub fetch_refspecs: Vec<String>,
 }
@@ -511,6 +513,8 @@ impl Remote {
             name: Some(name.to_owned()),
             fetch_url: RemoteUrl::try_from(fetch_url.as_str())?,
             push_url: Some(RemoteUrl::try_from(push_url.as_str())?),
+            push_hook_url: None,
+            pinned_local_push_dir: None,
             fetch_refspecs,
         })
     }
@@ -532,8 +536,65 @@ impl Remote {
             name: None,
             fetch_url: RemoteUrl::try_from(url)?,
             push_url: None,
+            push_hook_url: None,
+            pinned_local_push_dir: None,
             fetch_refspecs: vec![Self::ANONYMOUS_FETCH_REFSPEC.to_owned()],
         })
+    }
+
+    // TODO(grit): Drop once upstream can resolve and freeze one named push route without
+    // broadening the approved refspecs or rewriting an explicit pushurl via pushInsteadOf.
+    /// Resolve exactly one configured push URL. Explicit `pushurl` uses only `insteadOf`;
+    /// otherwise `pushInsteadOf` takes precedence. Refuse URL lists instead of choosing one.
+    pub fn from_config_for_single_push(
+        config: &ConfigSet,
+        name: &str,
+    ) -> crate::error::Result<Self> {
+        if !is_valid_remote_name(name) {
+            return Err(RemoteError::InvalidRemoteName { name: name.into() }.into());
+        }
+        let explicit = config.values_all(&format!("remote.{name}.pushurl"));
+        let urls = config.values_all(&format!("remote.{name}.url"));
+        let push_hook_url = match explicit.as_slice() {
+            [url] if !url.trim().is_empty() => url_rewrite::rewrite_fetch_url(config, url),
+            [] => match urls.as_slice() {
+                [url] if !url.trim().is_empty() => url_rewrite::rewrite_push_url(config, url),
+                _ => return Err(RemoteError::PushAmbiguousUrl.into()),
+            },
+            _ => return Err(RemoteError::PushAmbiguousUrl.into()),
+        };
+        let push_url = RemoteUrl::try_from(push_hook_url.as_str())?;
+        let fetch_url = match urls.first() {
+            Some(url) => RemoteUrl::try_from(url_rewrite::rewrite_fetch_url(config, url).as_str())?,
+            None => push_url.clone(),
+        };
+        let mut fetch_refspecs = config.values_all(&format!("remote.{name}.fetch"));
+        if fetch_refspecs.is_empty() {
+            fetch_refspecs.push(format!("+refs/heads/*:refs/remotes/{name}/*"));
+        }
+        Ok(Self {
+            name: Some(name.to_owned()),
+            fetch_url,
+            push_url: Some(push_url),
+            push_hook_url: Some(push_hook_url),
+            pinned_local_push_dir: None,
+            fetch_refspecs,
+        })
+    }
+
+    /// Pin the canonical repository directory for a local push, without changing its hook URL.
+    /// Non-local remotes have nothing to pin and return `None`.
+    pub fn pin_local_push_directory(
+        &mut self,
+        repo: &Repository,
+    ) -> crate::error::Result<Option<PathBuf>> {
+        if !self.push_url().is_local() {
+            return Ok(None);
+        }
+        let path = local_git_dir_from_url(self.push_url(), repo.git_dir(), repo.work_tree())?;
+        let path = std::fs::canonicalize(path)?;
+        self.pinned_local_push_dir = Some(path.clone());
+        Ok(Some(path))
     }
 
     /// Fetch URL after config rewrite (for tests and display).
@@ -634,10 +695,22 @@ impl Remote {
         cancel: &crate::progress::CancelToken,
         http_factory: Option<&dyn HttpClientFactory>,
     ) -> crate::error::Result<PushOutcome> {
-        if opts.tracking_remote.is_none() {
+        if opts.guarded() {
+            if opts.no_verify || self.name.is_none() {
+                return Err(RemoteError::PushGuardUnavailable.into());
+            }
+            if matches!(self.push_url(), RemoteUrl::Http(_) | RemoteUrl::Https(_))
+                && http_factory.is_none()
+            {
+                return Err(RemoteError::HttpUnavailable.into());
+            }
+            opts.tracking_remote = None;
+            opts.network_trace = false;
+            opts.check_approval()?;
+        } else if opts.tracking_remote.is_none() {
             opts.tracking_remote = self.name.clone();
         }
-        if opts.resumable_threshold.is_none() {
+        if !opts.guarded() && opts.resumable_threshold.is_none() {
             opts.resumable_threshold = repo
                 .config()
                 .snapshot()
@@ -645,11 +718,15 @@ impl Remote {
                 .and_then(|c| c.get_i64("push.bundleThreshold").ok().flatten())
                 .and_then(|v| u64::try_from(v).ok());
         }
-        let url = pre_push_hook_url(self.push_url());
+        let url = self
+            .push_hook_url
+            .clone()
+            .unwrap_or_else(|| pre_push_hook_url(self.push_url()));
         let gate = PrePushGate {
             repo,
             remote: self.name.as_deref().unwrap_or(&url),
             url: &url,
+            options: &opts,
         };
         self.dispatch_push(
             repo,
@@ -665,7 +742,7 @@ impl Remote {
                 let mut connect = ConnectOptions {
                     protocol_version: 0,
                     diagnostics: Some(repo.diagnostics()),
-                    network_trace: repo.network_trace_enabled(),
+                    network_trace: !opts.guarded() && repo.network_trace_enabled(),
                     cancel: Some(crate::progress::connect_cancel_arc(
                         cancel,
                         std::sync::Arc::clone(&stack_watch),
@@ -916,19 +993,26 @@ impl Remote {
         };
         match url {
             RemoteUrl::Local(_) | RemoteUrl::File(_) => {
-                let remote_git = local_git_dir_from_url(url, repo.git_dir(), repo.work_tree())?;
+                let remote_git;
+                let path = if let Some(pinned) = &self.pinned_local_push_dir {
+                    pinned
+                } else {
+                    remote_git = local_git_dir_from_url(url, repo.git_dir(), repo.work_tree())?;
+                    &remote_git
+                };
                 Ok(push_local_from(
-                    repo,
-                    &remote_git,
-                    refs,
-                    opts,
-                    progress,
-                    cancel,
-                    pre_push,
+                    repo, path, refs, opts, progress, cancel, pre_push,
                 )?)
             }
             RemoteUrl::Http(u) | RemoteUrl::Https(u) => {
-                let client = http_client_for_operation(http_factory, repo, connect.cancel.clone())?;
+                let client = if let Some(approval) = &opts.approval {
+                    let factory = http_factory.ok_or(RemoteError::HttpUnavailable)?;
+                    let client = factory.create(&approval.config)?;
+                    client.set_operation_cancel(connect.cancel.clone());
+                    Arc::from(client)
+                } else {
+                    http_client_for_operation(http_factory, repo, connect.cancel.clone())?
+                };
                 let transport = SmartHttpTransport::new(Arc::clone(&client));
                 let mut conn =
                     transport.connect_with_owner(u, Service::ReceivePack, &connect, cancel)?;
@@ -939,7 +1023,7 @@ impl Remote {
                     opts,
                     progress,
                     cancel,
-                    Some(crate::push::BundlePushTarget {
+                    (!opts.guarded()).then_some(crate::push::BundlePushTarget {
                         client: client.as_ref(),
                         repo_url: u,
                     }),
@@ -952,7 +1036,15 @@ impl Remote {
                 Ok(over_wire(&mut *conn)?)
             }
             RemoteUrl::Ssh(u) => {
-                let transport = ssh_transport(Some(repo), None);
+                let transport = if let Some(approval) = &opts.approval {
+                    SshTransport::new()
+                        .with_command_runner(repo.command_runner())
+                        .with_ssh_environment(Arc::new(repo.environment().clone()))
+                        .with_ssh_config(Arc::clone(&approval.config))
+                        .with_batch_mode(true)
+                } else {
+                    ssh_transport(Some(repo), None)
+                };
                 let mut conn = transport.connect(u, Service::ReceivePack, &connect)?;
                 Ok(over_wire(&mut *conn)?)
             }

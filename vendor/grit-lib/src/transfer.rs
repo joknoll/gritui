@@ -1186,9 +1186,55 @@ pub struct PushOptions {
     /// lower-level [`RepositoryRemotes::push_to`](crate::repo_handles::RepositoryRemotes::push_to)
     /// has no remote name to give the hook and never runs it.
     pub no_verify: bool,
+    pub(crate) approval: Option<PushApproval>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PushApproval {
+    pub(crate) config: std::sync::Arc<crate::config::ConfigSet>,
+    check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl PushOptions {
+    // TODO(grit): Drop once upstream supports an approved source/route guard around the
+    // receive-pack hook and send boundary, with a typed unconfirmed-publication result.
+    /// Opt in to guarded push. `check` must reopen or re-read the caller's approval inputs.
+    /// It runs around the real pre-push hook after the receive-side ref decisions, and
+    /// again immediately before wire sends. Returning false aborts without sending updates.
+    /// `config` is the approved snapshot used for SSH, HTTP and pre-push hook settings.
+    ///
+    /// Guarded push requires a named remote and a hook-enabled push. It disables bundled
+    /// uploads, network tracing and automatic tracking writes, requests batch SSH, and
+    /// requires an explicit HTTP factory for HTTP(S). Callers handle tracking only after a
+    /// confirmed report. Wire errors after a send attempt become `PushSendUnconfirmed`.
+    #[must_use]
+    pub fn with_approval_check(
+        mut self,
+        config: std::sync::Arc<crate::config::ConfigSet>,
+        check: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.approval = Some(PushApproval {
+            config,
+            check: std::sync::Arc::new(check),
+        });
+        self
+    }
+
+    pub(crate) fn check_approval(&self) -> Result<()> {
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|approval| !(approval.check)())
+        {
+            return Err(RemoteError::PushApprovalChanged.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn guarded(&self) -> bool {
+        self.approval.is_some()
+    }
+
     /// Sets [`atomic`](Self::atomic).
     #[must_use]
     pub fn with_atomic(mut self, atomic: bool) -> Self {
@@ -1264,6 +1310,7 @@ pub(crate) struct PrePushGate<'a> {
     pub(crate) remote: &'a str,
     /// Second hook argument: the push URL.
     pub(crate) url: &'a str,
+    pub(crate) options: &'a PushOptions,
 }
 
 impl PrePushGate<'_> {
@@ -1280,6 +1327,9 @@ impl PrePushGate<'_> {
         let refs: Vec<crate::hooks::PrePushRef> = updates
             .into_iter()
             .filter(|(_, r)| {
+                if self.options.guarded() {
+                    return r.status == PushRefStatus::Ok;
+                }
                 !matches!(
                     r.status,
                     PushRefStatus::UpToDate
@@ -1301,8 +1351,19 @@ impl PrePushGate<'_> {
                 remote_oid: r.old_oid,
             })
             .collect();
-        crate::hooks::run_pre_push_hook(self.repo, self.remote, self.url, &refs)?;
-        Ok(())
+        self.options.check_approval()?;
+        if let Some(approval) = &self.options.approval {
+            crate::hooks::run_pre_push_hook_with_config(
+                self.repo,
+                self.remote,
+                self.url,
+                &refs,
+                &approval.config,
+            )?;
+        } else {
+            crate::hooks::run_pre_push_hook(self.repo, self.remote, self.url, &refs)?;
+        }
+        self.options.check_approval()
     }
 }
 
@@ -2833,10 +2894,15 @@ pub(crate) fn push_local_from(
     ensure_local_remote_repository(remote_git_dir)?;
     let remote_repo =
         crate::repo::Repository::open(remote_git_dir, &local.peer_repository_options())?;
-    let remote_cfg = remote_repo
-        .config()
-        .snapshot()
-        .unwrap_or_else(|_| std::sync::Arc::new(crate::config::ConfigSet::new()));
+    let remote_cfg = match remote_repo.config().snapshot() {
+        Ok(config) => config,
+        Err(error) if opts.guarded() => return Err(error),
+        Err(_) => std::sync::Arc::new(crate::config::ConfigSet::new()),
+    };
+    if opts.guarded() && !crate::hide_refs::hide_ref_patterns_receive(&remote_cfg).is_empty() {
+        // The native local reader does not filter its ref inventory like wire receive-pack.
+        return Err(RemoteError::PushGuardUnavailable.into());
+    }
     if !opts.push_options.is_empty()
         && !remote_cfg.bool_with_default("receive.advertisepushoptions", false)
     {
@@ -3004,6 +3070,7 @@ pub(crate) fn push_local_from(
         .map(|f| crate::shallow::git_shallow_hook_env(f.path()))
         .transpose()?
         .unwrap_or_default();
+    opts.check_approval()?;
     let scripts = crate::serve::ReceiveHookScripts::new(
         &remote_repo,
         &opts.push_options,

@@ -251,6 +251,12 @@ These slices passed locked default and all-feature build/test, format, strict al
 
 The UI now owns its diff and Status value types. The worker takes a standard repository path and constructs a legacy path only at call sites that still need it. The legacy boundary moves diff fields without rerendering text or recomputing hunk IDs; field order and discriminants preserve snapshot hashes. This is a dependency-removal prerequisite, not a change to engine selection or on-disk state. The locked builds and tests, formatting, strict Clippy, 36 unchanged screens, 21 exact-write PTYs, CLI alias/state checks, and a real-diff hash comparison passed. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/value-models.PKvOKqGP/`.
 
+### Guarded Push
+
+Push in the opt-in app now previews one named remote, one non-force branch destination, and the approved local tip. The worker rechecks that approval around the actual receive-pack pre-push hook before sending. It supports local repositories, file URLs, SSH, and HTTPS, and refuses ambiguous or expanding configuration instead of falling back. Tracking and upstream setup run only after a confirmed result. The app distinguishes remote rejection, remote success with incomplete local tracking or config, and an unconfirmed outcome after sending. It does not show raw transport, hook, or credential output.
+
+Locked default and all-feature builds and tests, formatting, strict Clippy, 36 unchanged normalized screens, and 26 real-terminal checks passed with disposable endpoints. The HTTPS checks covered both buffered and streamed requests. In the lost-receipt case the branch advanced, local tracking stayed unchanged, and the app told the user to check the remote before retrying. Fetch and the default engine are unchanged. Evidence: `/var/tmp/tuigit-grit-dev/shims-worker.iU1nfCHh/push-integration.iCww2lp0/`.
+
 ## Implementation
 
 | Area | Legacy path | Grit opportunity and limits |

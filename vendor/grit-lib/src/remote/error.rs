@@ -74,6 +74,18 @@ pub enum RemoteError {
     /// An atomic wire push was requested, but the remote did not advertise `atomic`.
     #[error("the remote does not support atomic pushes")]
     PushAtomicUnsupported,
+    /// A push requested a guard on a path that would not run it.
+    #[error("guarded push requires the named pre-push path")]
+    PushGuardUnavailable,
+    /// The caller did not approve the current source or push route.
+    #[error("push approval no longer matches the repository")]
+    PushApprovalChanged,
+    /// A guarded wire push attempted to send updates but did not obtain a complete report.
+    #[error("push send outcome is unconfirmed")]
+    PushSendUnconfirmed,
+    /// The guarded push route does not select exactly one URL.
+    #[error("a single nonempty push URL is required")]
+    PushAmbiguousUrl,
     /// A push update's source object is not in the local object database, so it cannot be sent.
     #[error(
         "object not found: source object {oid} for '{dst}' is missing from the local object store"
@@ -243,6 +255,10 @@ impl RemoteError {
             Self::Auth { .. } => "auth",
             Self::CredentialsUnavailable { .. } => "credentials_unavailable",
             Self::PushAtomicUnsupported => "push_atomic_unsupported",
+            Self::PushGuardUnavailable => "push_guard_unavailable",
+            Self::PushApprovalChanged => "push_approval_changed",
+            Self::PushSendUnconfirmed => "push_send_unconfirmed",
+            Self::PushAmbiguousUrl => "push_ambiguous_url",
             Self::PushSourceMissing { .. } => "push_source_missing",
             Self::PushOptionsUnsupported => "push_options_unsupported",
             Self::FetchUnshallowNotShallow => "fetch_unshallow_not_shallow",

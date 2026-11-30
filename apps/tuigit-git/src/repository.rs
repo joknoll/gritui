@@ -1,6 +1,8 @@
 #[cfg(feature = "grit-read")]
 pub(crate) mod grit_read;
 #[cfg(feature = "grit-read")]
+pub(crate) use grit_read::push::{PushBlocked, PushPreview, PushResult};
+#[cfg(feature = "grit-read")]
 pub use grit_read::revert::{
     RevertCommand, RevertEditor, RevertEvent, RevertStatus, UNMANAGED_REVERT,
 };
@@ -22,9 +24,11 @@ use grit_read::{
 #[cfg(not(feature = "grit-read"))]
 use legacy_reword::PendingReword;
 
+#[cfg(not(feature = "grit-read"))]
+use asyncgit::sync::HookResult;
 #[cfg(any(not(feature = "grit-read"), test))]
 use asyncgit::sync::StatusType;
-use asyncgit::sync::{self, HookResult, RepoPath};
+use asyncgit::sync::{self, RepoPath};
 #[cfg(not(feature = "grit-read"))]
 use asyncgit::sync::{CommitId, PrepareCommitMsgSource};
 #[cfg(feature = "grit-read")]
@@ -374,6 +378,12 @@ pub enum Command {
         amend: bool,
     },
     Operate(OperationKind),
+    #[cfg(feature = "grit-read")]
+    PreparePush,
+    #[cfg(feature = "grit-read")]
+    ApplyPush(u64),
+    #[cfg(feature = "grit-read")]
+    DiscardPush(u64),
     Stop,
 }
 
@@ -492,6 +502,10 @@ pub enum Completion {
         result: RepositoryResult<()>,
         reworded: Option<String>,
     },
+    #[cfg(feature = "grit-read")]
+    PushPrepared(Result<PushPreview, PushBlocked>),
+    #[cfg(feature = "grit-read")]
+    PushFinished(PushResult),
     OperationOutput(Vec<u8>),
     OperationFinished {
         kind: OperationKind,
@@ -603,6 +617,8 @@ fn run_worker(
     let mut status_targets = None;
     #[cfg(feature = "grit-read")]
     let mut revert = grit_read::revert::RevertWorker::default();
+    #[cfg(feature = "grit-read")]
+    let mut push = grit_read::push::PushWorker::default();
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
             break;
@@ -901,6 +917,17 @@ fn run_worker(
                 )))
             }
             Command::PrepareCommit { amend } => prepare_commit(repo, amend, completions),
+            #[cfg(feature = "grit-read")]
+            Command::PreparePush => Completion::PushPrepared(push.prepare(repo, revert.active())),
+            #[cfg(feature = "grit-read")]
+            Command::ApplyPush(token) => {
+                Completion::PushFinished(push.apply(repo, token, revert.active(), completions))
+            }
+            #[cfg(feature = "grit-read")]
+            Command::DiscardPush(token) => {
+                push.discard(token);
+                continue;
+            }
             #[cfg(feature = "grit-read")]
             Command::Operate(kind) if revert.active() => Completion::OperationFinished {
                 kind,
@@ -1796,7 +1823,12 @@ fn operate(repo: &RepoPath, kind: OperationKind, completions: &Sender<Completion
     let result = match kind {
         OperationKind::Commit => Err(asyncgit::Error::Generic("commit requires a message".into())),
         OperationKind::Fetch => fetch(repo, completions),
+        #[cfg(not(feature = "grit-read"))]
         OperationKind::Push => push(repo, completions),
+        #[cfg(feature = "grit-read")]
+        OperationKind::Push => Err(asyncgit::Error::Generic(
+            "push requires an approved target".into(),
+        )),
     }
     .context(RepositoryError::Operation(kind.label()));
     let _ = completions.send(Completion::OperationFinished { kind, result });
@@ -1811,6 +1843,7 @@ fn fetch(repo: &RepoPath, completions: &Sender<Completion>) -> asyncgit::Result<
     sync::remotes::fetch_all(repo, &credential, &None)
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn push(repo: &RepoPath, completions: &Sender<Completion>) -> asyncgit::Result<()> {
     use asyncgit::sync::remotes::push::{ProgressNotification, push_raw};
 
@@ -1890,6 +1923,7 @@ fn credentials(
     Ok(Some(credential))
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn send_hook_event(completions: &Sender<Completion>, event: sync::HookEvent) {
     let output = match event {
         sync::HookEvent::Started { hook } => format!("hook {hook} started\n").into_bytes(),
@@ -2553,7 +2587,25 @@ mod tests {
             .shorthand()
             .expect("branch name")
             .to_owned();
+        #[cfg(not(feature = "grit-read"))]
         push(&legacy_repo_path(&fixture.path), &events).expect("push current branch");
+        #[cfg(feature = "grit-read")]
+        {
+            use grit_read::push::{Publication, PushWorker};
+
+            let mut worker = PushWorker::default();
+            let preview = worker
+                .prepare(&fixture.path, false)
+                .unwrap_or_else(|reason| {
+                    panic!("{}", reason.message());
+                });
+            let result = worker.apply(&fixture.path, preview.token, false, &events);
+            assert!(
+                matches!(result, PushResult::Confirmed(Publication::Updated)),
+                "{}",
+                result.message()
+            );
+        }
         assert!(
             remote
                 .find_reference(&format!("refs/heads/{branch}"))
