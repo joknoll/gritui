@@ -181,7 +181,7 @@ fn tracked_paths(repo: &Repository) -> FilesResult<Vec<PathBuf>> {
     #[cfg(feature = "grit-read")]
     let index = repo
         .index()
-        .load(&grit_lib::index::IndexLoadOptions::default())
+        .load(&grit_lib::index::IndexLoadOptions::default().without_shared_index_freshening())
         .context(FilesError("reading tracked paths"))?;
     #[cfg(not(feature = "grit-read"))]
     let paths = index.iter().map(|entry| entry.path);

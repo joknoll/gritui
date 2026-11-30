@@ -28,6 +28,7 @@ pub struct IndexLoadOptions<'a> {
     pub sparse: SparseIndexLoad,
     /// Thread policy for parallel entry loading; `None` uses the repository's policy.
     pub parse_context: Option<IndexParseContext>,
+    skip_shared_index_freshening: bool,
 }
 
 impl<'a> IndexLoadOptions<'a> {
@@ -49,6 +50,14 @@ impl<'a> IndexLoadOptions<'a> {
     #[must_use]
     pub fn with_parse_context(mut self, parse_context: IndexParseContext) -> Self {
         self.parse_context = Some(parse_context);
+        self
+    }
+
+    /// Do not renew the split-index backing file's mtime when loading it.
+    /// Use for passive callers that do not intend to write the index.
+    #[must_use]
+    pub fn without_shared_index_freshening(mut self) -> Self {
+        self.skip_shared_index_freshening = true;
         self
     }
 }
@@ -149,10 +158,15 @@ impl<'repo> IndexFile<'repo> {
         let parse_ctx = options
             .parse_context
             .unwrap_or_else(|| IndexParseContext::from_policy(self.repo.thread_policy()));
+        let freshen_shared_index = !options.skip_shared_index_freshening;
         match options.sparse {
-            SparseIndexLoad::Expand => self.repo.load_index_at_with_context(&path, parse_ctx),
+            SparseIndexLoad::Expand => {
+                self.repo.load_index_at_with_context(&path, parse_ctx, freshen_shared_index)
+            }
             SparseIndexLoad::Preserve => {
-                self.repo.load_index_at_preserving_sparse(&path, parse_ctx)
+                self.repo.load_index_at_preserving_sparse_with_freshening(
+                    &path, parse_ctx, freshen_shared_index,
+                )
             }
         }
     }

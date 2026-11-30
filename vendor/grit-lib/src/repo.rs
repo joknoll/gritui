@@ -2192,6 +2192,7 @@ impl Repository {
         self.load_index_at_with_context(
             path,
             crate::index::IndexParseContext::from_policy(self.thread_policy()),
+            true,
         )
     }
 
@@ -2199,8 +2200,10 @@ impl Repository {
         &self,
         path: &std::path::Path,
         parse_ctx: crate::index::IndexParseContext,
+        freshen_shared_index: bool,
     ) -> crate::error::Result<Index> {
-        let mut idx = self.load_index_at_preserving_sparse(path, parse_ctx)?;
+        let mut idx =
+            self.load_index_at_preserving_sparse_with_freshening(path, parse_ctx, freshen_shared_index)?;
         let cfg = self
             .config()
             .snapshot()
@@ -2228,6 +2231,15 @@ impl Repository {
         path: &std::path::Path,
         parse_ctx: crate::index::IndexParseContext,
     ) -> crate::error::Result<Index> {
+        self.load_index_at_preserving_sparse_with_freshening(path, parse_ctx, true)
+    }
+
+    pub(crate) fn load_index_at_preserving_sparse_with_freshening(
+        &self,
+        path: &std::path::Path,
+        parse_ctx: crate::index::IndexParseContext,
+        freshen_shared_index: bool,
+    ) -> crate::error::Result<Index> {
         crate::trace::trace_span!("grit.index.read");
         let cfg = self
             .config()
@@ -2240,7 +2252,7 @@ impl Repository {
             Some(cfg.as_ref()),
             parse_ctx,
         )?;
-        crate::split_index::resolve_split_index_if_needed(&mut idx, &self.git_dir, path)?;
+        crate::split_index::resolve_split_index(&mut idx, &self.git_dir, path, freshen_shared_index)?;
         if idx.source_mtime.is_none() {
             idx.source_mtime = crate::index::index_file_mtime(path);
         }

@@ -918,6 +918,15 @@ pub fn resolve_split_index_if_needed(
     git_dir: &Path,
     index_path: &Path,
 ) -> crate::error::Result<()> {
+    resolve_split_index(index, git_dir, index_path, true)
+}
+
+pub(crate) fn resolve_split_index(
+    index: &mut Index,
+    git_dir: &Path,
+    index_path: &Path,
+    freshen: bool,
+) -> crate::error::Result<()> {
     let Some(link) = index.split_link.clone() else {
         return Ok(());
     };
@@ -956,7 +965,9 @@ pub fn resolve_split_index_if_needed(
             IndexCorruptReason::SplitIndexCorrupt,
         )));
     }
-    freshen_shared_index(&shared_path);
+    if freshen {
+        freshen_shared_index(&shared_path);
+    }
     let base_entries = Index::parse(
         &data,
         &crate::index::IndexParseOptions::default().with_hash_algo(index.hash_algo),

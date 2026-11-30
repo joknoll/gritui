@@ -2443,9 +2443,10 @@ pub(crate) fn status(
     // Load without expanding sparse-directory placeholders; expand only directories
     // a pathspec may reach so read-mostly status stays on Git's sparse index shape.
     let index_path = repo.index_path_for_env()?;
-    let mut index = repo.load_index_at_preserving_sparse(
+    let mut index = repo.load_index_at_preserving_sparse_with_freshening(
         &index_path,
         crate::index::IndexParseContext::from_policy(repo.thread_policy()),
+        persist_index_to_disk,
     )?;
     let index_mtime = index.source_mtime;
     let sparse_directory_prefixes: Vec<Vec<u8>> = index
