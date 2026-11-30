@@ -4,6 +4,7 @@ use crate::app::{
     HistoryFocus, HistoryInput, HistoryInputKind, HistoryPage, KeyCode, KeyEvent, KeyModifiers,
     MoveSelection, Mutation, Path, View, history_graph,
 };
+use crate::repository::CheckoutSelection;
 
 impl App {
     pub(in crate::app) fn handle_history_detail_key(&mut self, key: KeyEvent) -> bool {
@@ -291,7 +292,11 @@ impl App {
                 };
                 if branch.is_local {
                     self.send_mutation(Mutation::CheckoutBranch {
-                        name: branch.name.clone(),
+                        selection: CheckoutSelection {
+                            name: branch.name.clone(),
+                            reference: branch.reference.clone(),
+                            observed_tip: branch.id.clone(),
+                        },
                     });
                 } else {
                     let name = branch

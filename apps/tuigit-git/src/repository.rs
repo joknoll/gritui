@@ -159,7 +159,7 @@ pub enum Mutation {
         message: String,
     },
     CheckoutBranch {
-        name: String,
+        selection: CheckoutSelection,
     },
     CreateBranch {
         name: String,
@@ -179,6 +179,13 @@ pub enum Mutation {
         soft: bool,
     },
     AbortRevert,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckoutSelection {
+    pub name: String,
+    pub reference: String,
+    pub observed_tip: String,
 }
 
 #[derive(Clone, Debug)]
@@ -1235,11 +1242,18 @@ fn mutate(
             key.path,
         ),
         Mutation::Commit { kind, message } => commit(repo, kind, message, None),
-        Mutation::CheckoutBranch { name } => at(
-            sync::checkout_branch(repo, &name),
-            "checking out branch",
-            name,
-        ),
+        Mutation::CheckoutBranch { selection } => {
+            // The legacy writer still follows the named branch. The observed tip
+            // identifies the picker selection, not a transaction-time guard.
+            sync::checkout_branch(repo, &selection.name)
+                .context(RepositoryError::Operation("checking out branch"))
+                .attach_with(|| {
+                    format!(
+                        "{} (picker tip {})",
+                        selection.reference, selection.observed_tip
+                    )
+                })
+        }
         #[cfg(feature = "grit-read")]
         Mutation::CreateBranch {
             name,
