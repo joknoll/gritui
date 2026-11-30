@@ -2350,6 +2350,29 @@ impl Repository {
         )
     }
 
+    /// Stage a self-contained index without writing or expiring shared split-index bases.
+    /// For operations that must leave the old index readable until a second publication.
+    pub(crate) fn flush_unified_index_update(
+        &self,
+        lock: &mut crate::index::IndexLock,
+        index: &mut Index,
+    ) -> Result<()> {
+        let path = lock.index_path.clone();
+        let (skip_hash, cfg) = self.prepare_index_for_disk_write(&path, index)?;
+        write_index_file_split(
+            &path,
+            &self.git_dir,
+            index,
+            cfg.as_ref(),
+            WriteSplitIndexRequest::default().with_explicit(Some(false)),
+            skip_hash,
+            self.thread_policy(),
+            Some(lock),
+            false,
+        )
+        .map_err(|err| map_index_write_error(&self.git_dir, &path, err))
+    }
+
     /// Commit a staged index lock after a successful working-tree update.
     pub(crate) fn finish_index_update(
         &self,

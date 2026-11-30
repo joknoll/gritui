@@ -2,6 +2,7 @@ use std::path::Path;
 
 use grit_lib::{
     command_runner::hooks::PostOperationHooks,
+    config::environment::RepositoryOptions,
     objects::ObjectId,
     porcelain::branch::{
         BranchCreateOptions, BranchDeleteOptions, BranchRenameOptions, StartPoint, TrackMode,
@@ -11,7 +12,7 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discover};
+use super::{RepositoryError, RepositoryResult, discover, discover_with_options};
 use crate::repository::CheckoutSelection;
 
 pub(in crate::repository) fn checkout(
@@ -51,7 +52,38 @@ pub(in crate::repository) fn soft_reset(
     observed_tip: &str,
     target: &str,
 ) -> RepositoryResult<()> {
-    let repo = discover(root).context(RepositoryError::Operation("opening reset repository"))?;
+    reset(root, branch, observed_tip, target, Reset::Soft)
+}
+
+pub(in crate::repository) fn mixed_reset(
+    root: &Path,
+    branch: &str,
+    observed_tip: &str,
+    target: &str,
+) -> RepositoryResult<()> {
+    reset(root, branch, observed_tip, target, Reset::Mixed)
+}
+
+#[derive(Clone, Copy)]
+enum Reset {
+    Soft,
+    Mixed,
+}
+
+fn reset(
+    root: &Path,
+    branch: &str,
+    observed_tip: &str,
+    target: &str,
+    mode: Reset,
+) -> RepositoryResult<()> {
+    let mut options = RepositoryOptions::from_process();
+    if matches!(mode, Reset::Mixed) {
+        // Missing commits or trees must fail before publication, not fetch objects.
+        options.environment = options.environment.with_var("GRIT_NO_LAZY_FETCH", "1");
+    }
+    let repo = discover_with_options(root, &options)
+        .context(RepositoryError::Operation("opening reset repository"))?;
     let observed_tip = observed_tip
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading observed branch tip"))
@@ -62,9 +94,19 @@ pub(in crate::repository) fn soft_reset(
         .attach_with(|| target.to_owned())?;
     // TODO(grit): Drop the vendored guard when upstream reset can hold the
     // approved raw HEAD and branch tip through publication without clearing operation state.
-    repo.checkout()
-        .soft_reset_guarded(branch, observed_tip, target)
-        .context(RepositoryError::Operation("soft resetting branch"))
+    let checkout = repo.checkout();
+    let (result, operation) = match mode {
+        Reset::Soft => (
+            checkout.soft_reset_guarded(branch, observed_tip, target),
+            "soft resetting branch",
+        ),
+        Reset::Mixed => (
+            checkout.mixed_reset_guarded(branch, observed_tip, target),
+            "mixed reset",
+        ),
+    };
+    result
+        .context(RepositoryError::Operation(operation))
         .attach_with(|| format!("{branch} from {observed_tip} to {target}"))
 }
 

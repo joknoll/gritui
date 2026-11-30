@@ -13,7 +13,8 @@ use crate::porcelain::paths::{
     move_path, move_paths, remove_paths, MoveOptions, MoveOutcome, RemoveOptions, RemoveOutcome,
 };
 use crate::porcelain::reset::{
-    preview_reset, reset_to_commit, soft_reset_guarded, ResetOptions, ResetOutcome, ResetPreview,
+    mixed_reset_guarded, preview_reset, reset_to_commit, soft_reset_guarded, ResetOptions,
+    ResetOutcome, ResetPreview,
 };
 use crate::porcelain::restore::{
     conflict_style_from_config, restore_paths, RestoreOptions, RestoreOutcome,
@@ -175,6 +176,26 @@ impl<'repo> Checkout<'repo> {
         target: ObjectId,
     ) -> Result<()> {
         soft_reset_guarded(self.repo, branch_ref, observed_tip, target)
+    }
+
+    /// Like [`Self::soft_reset_guarded`], but also replace the current worktree's index with
+    /// the target tree. No working files are modified. A split index is read normally but
+    /// replaced with a self-contained index; existing shared bases are left alone.
+    ///
+    /// # Errors
+    ///
+    /// The guards of [`Self::soft_reset_guarded`] also apply here. Refuses an alternate
+    /// index or an index with staged changes (including intent-to-add). Serializes the new
+    /// index before moving the branch, but the branch and index publish separately. A
+    /// publication error can leave the branch moved and the old index intact, as with a soft
+    /// reset. Inspect HEAD, the branch reflog, and the staged changes rather than retrying.
+    pub fn mixed_reset_guarded(
+        &self,
+        branch_ref: &str,
+        observed_tip: ObjectId,
+        target: ObjectId,
+    ) -> Result<()> {
+        mixed_reset_guarded(self.repo, branch_ref, observed_tip, target)
     }
 
     /// Restore paths from the index or another tree into the worktree.

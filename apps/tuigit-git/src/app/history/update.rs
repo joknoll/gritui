@@ -597,6 +597,13 @@ impl App {
             return true;
         };
         let soft = matches!(action, HistoryAction::Undo | HistoryAction::SoftReset);
+        #[cfg(feature = "grit-read")]
+        let Some(head) = head.filter(|branch| branch.is_local) else {
+            self.request_branches();
+            let mode = if soft { "soft reset" } else { "mixed reset" };
+            self.message = Some(format!("{mode} requires an attached local branch"));
+            return true;
+        };
         let label = if soft {
             "Keep changes staged"
         } else {
@@ -606,13 +613,16 @@ impl App {
             "Reset the current branch to {}? {label}; working files are preserved.",
             &target[..8]
         );
+        #[cfg(feature = "grit-read")]
+        let prompt = if soft {
+            prompt
+        } else {
+            format!(
+                "Reset to {} and unstage? Files stay as-is.\nRequires no staged changes. Soft reset keeps them.",
+                &target[..8]
+            )
+        };
         let mutation = if soft {
-            #[cfg(feature = "grit-read")]
-            let Some(head) = head.filter(|branch| branch.is_local) else {
-                self.request_branches();
-                self.message = Some("soft reset requires an attached local branch".into());
-                return true;
-            };
             Mutation::SoftReset {
                 target,
                 #[cfg(feature = "grit-read")]
@@ -621,7 +631,13 @@ impl App {
                 observed_tip: head.id.clone(),
             }
         } else {
-            Mutation::MixedReset { target }
+            Mutation::MixedReset {
+                target,
+                #[cfg(feature = "grit-read")]
+                branch: head.reference.clone(),
+                #[cfg(feature = "grit-read")]
+                observed_tip: head.id.clone(),
+            }
         };
         self.confirmation = Some(Confirmation {
             title: "Reset branch",

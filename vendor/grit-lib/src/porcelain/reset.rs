@@ -5,11 +5,13 @@ use crate::error::ObjectError;
 use crate::error::RefError;
 use crate::error::{Error, Result};
 use crate::ident::Signature;
-use crate::index::{IndexError, IndexLoadOptions, SparseIndexLoad};
+use crate::index::{Index, IndexError, IndexLoadOptions, SparseIndexLoad};
 use crate::merge_base::is_ancestor;
 use crate::objects::{parse_commit, ObjectId, ObjectKind};
 use crate::porcelain::checkout::checkout_hard_to_tree_from_head_tree;
-use crate::porcelain::index_from_tree::index_from_tree_with_owned_seed_worktree_stats;
+use crate::porcelain::index_from_tree::{
+    index_from_tree_reusing_cache_tree, index_from_tree_with_owned_seed_worktree_stats,
+};
 use crate::porcelain::merge_error::MergeError;
 use crate::porcelain::orphans::compute_orphan_info;
 use crate::porcelain::switch::{
@@ -296,9 +298,44 @@ pub(crate) fn soft_reset_guarded(
     observed_tip: ObjectId,
     target: ObjectId,
 ) -> Result<()> {
+    reset_guarded(repo, branch_ref, observed_tip, target, GuardedReset::Soft)
+}
+
+pub(crate) fn mixed_reset_guarded(
+    repo: &Repository,
+    branch_ref: &str,
+    observed_tip: ObjectId,
+    target: ObjectId,
+) -> Result<()> {
+    if repo.work_tree().is_none() {
+        return Err(crate::repo::RepositoryError::RequiresWorkTree.into());
+    }
+    if repo.index_path_for_env()? != repo.index_path() {
+        return Err(std::io::Error::other("mixed reset requires the worktree's own index").into());
+    }
+    reset_guarded(repo, branch_ref, observed_tip, target, GuardedReset::Mixed)
+}
+
+#[derive(Clone, Copy)]
+enum GuardedReset {
+    Soft,
+    Mixed,
+}
+
+fn reset_guarded(
+    repo: &Repository,
+    branch_ref: &str,
+    observed_tip: ObjectId,
+    target: ObjectId,
+    mode: GuardedReset,
+) -> Result<()> {
+    let label = match mode {
+        GuardedReset::Soft => "soft reset",
+        GuardedReset::Mixed => "mixed reset",
+    };
     if !branch_ref.starts_with("refs/heads/") {
         return Err(RefError::Invalid {
-            detail: "soft reset requires a full local branch ref".into(),
+            detail: format!("{label} requires a full local branch ref"),
         }
         .into());
     }
@@ -306,14 +343,14 @@ pub(crate) fn soft_reset_guarded(
     if !repo.refs_on_disk() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "guarded soft reset requires the files or reftable ref store",
+            format!("guarded {label} requires the files or reftable ref store"),
         )
         .into());
     }
 
     refuse_active_reset(repo)?;
     // Serialize the conflict check with index writers and worktree transitions.
-    let index_lock = repo.lock_index()?;
+    let mut index_lock = repo.lock_index()?;
     let index = repo.index().load(
         &IndexLoadOptions::default()
             .with_path(&index_lock.index_path)
@@ -326,14 +363,18 @@ pub(crate) fn soft_reset_guarded(
     if target == observed_tip {
         return Err(not_earlier_commit());
     }
-    commit_tree_oid(repo, &observed_tip)?;
-    commit_tree_oid(repo, &target)?;
+    let head_tree = commit_tree_oid(repo, &observed_tip)?;
+    let target_tree = commit_tree_oid(repo, &target)?;
     if !is_ancestor(repo, target, observed_tip)? {
         return Err(not_earlier_commit());
     }
+    let replacement = match mode {
+        GuardedReset::Soft => None,
+        GuardedReset::Mixed => Some(guarded_mixed_index(repo, index, &head_tree, &target_tree)?),
+    };
 
-    // Publish only the branch and its recovery log. No follow-up writes to the
-    // HEAD log or ORIG_HEAD can fail after moving the branch.
+    // The branch reflog is the only recovery log we write. No HEAD reflog,
+    // ORIG_HEAD, hooks, or operation cleanup.
     let store = repo.ref_store_without_transaction_hooks();
     let config = repo.config().snapshot()?;
     let reflog = if refs::reflog_wanted(&store, &config, branch_ref)? {
@@ -350,34 +391,113 @@ pub(crate) fn soft_reset_guarded(
     } else {
         None
     };
-    let publication = store.prepare(
-        RefTransaction::new()
-            .update(RefUpdate::verify_raw(
-                RefName::from_trusted("HEAD"),
-                Expected::Symref(branch.clone()),
-            ))?
-            .update(
-                RefUpdate::new(branch, Some(RawRef::Direct(target)))
-                    .with_expected(Expected::Oid(observed_tip))
-                    .with_flags(RefUpdateFlags::default().with_no_deref(true))
-                    .with_reflog(reflog),
-            )?,
-    )?;
-    if let Some(files) = store.as_files() {
-        if !files.guarded_ref_has_exact_spelling(branch_ref)? {
-            return Err(RefError::Invalid {
-                detail: format!("branch '{branch_ref}' does not exist with that exact spelling"),
+    let verify_head = || {
+        RefUpdate::verify_raw(
+            RefName::from_trusted("HEAD"),
+            Expected::Symref(branch.clone()),
+        )
+    };
+    let verify_spelling = || -> Result<()> {
+        if let Some(files) = store.as_files() {
+            if !files.guarded_ref_has_exact_spelling(branch_ref)? {
+                return Err(RefError::Invalid {
+                    detail: format!(
+                        "branch '{branch_ref}' does not exist with that exact spelling"
+                    ),
+                }
+                .into());
             }
-            .into());
         }
-    }
-    // Recheck after taking both ref locks. An operation that started while planning
-    // must not be reset or cleaned up. Nothing in this path erases operation state.
+        Ok(())
+    };
+    let publication = store.prepare(
+        RefTransaction::new().update(verify_head())?.update(
+            RefUpdate::new(branch.clone(), Some(RawRef::Direct(target)))
+                .with_expected(Expected::Oid(observed_tip))
+                .with_flags(RefUpdateFlags::default().with_no_deref(true))
+                .with_reflog(reflog),
+        )?,
+    )?;
+    verify_spelling()?;
+    let Some(mut replacement) = replacement else {
+        refuse_active_reset(repo)?;
+        return publication
+            .commit()
+            .map_err(|source| RefError::SoftResetPublication { source }.into());
+    };
+
+    repo.flush_unified_index_update(&mut index_lock, &mut replacement)?;
+    // Recheck with the index and both ref locks held, after the last preflight write.
     refuse_active_reset(repo)?;
     publication
         .commit()
-        .map_err(|source| RefError::SoftResetPublication { source })?;
-    Ok(())
+        .map_err(|source| RefError::MixedResetRefPublication {
+            previous: observed_tip,
+            target,
+            source: Box::new(source),
+        })?;
+
+    // Ref commit consumes its locks. Reacquire verify-only locks before replacing
+    // the index so a ref-only writer in the gap cannot make us publish against a
+    // different HEAD or branch tip. If still at target with the old index, the
+    // result is a soft reset. Never roll the ref back.
+    (|| -> Result<()> {
+        let _verify = store.prepare(
+            RefTransaction::new()
+                .update(verify_head())?
+                .update(RefUpdate::verify_raw(branch.clone(), Expected::Oid(target)))?,
+        )?;
+        verify_spelling()?;
+        refuse_active_reset(repo)?;
+        index_lock.commit_replace_index()
+    })()
+    .map_err(|source| {
+        RefError::MixedResetIndexPublication {
+            previous: observed_tip,
+            target,
+            source: Box::new(source),
+        }
+        .into()
+    })
+}
+
+fn guarded_mixed_index(
+    repo: &Repository,
+    mut current: Index,
+    head_tree: &ObjectId,
+    target_tree: &ObjectId,
+) -> Result<Index> {
+    let config = repo.config().snapshot()?;
+    current.expand_sparse_directory_placeholders(
+        repo.odb(),
+        crate::path_validate::ProtectOptions::from_config(&config),
+    )?;
+    // Never trust the on-disk cache-tree as proof that no staged changes exist.
+    let empty_seed = Index::new();
+    let head = index_from_tree_reusing_cache_tree(repo, head_tree, &empty_seed)?;
+    if current.entries.len() != head.entries.len()
+        || !current.entries.iter().zip(&head.entries).all(|(a, b)| {
+            a.path == b.path && a.mode == b.mode && a.oid == b.oid && !a.intent_to_add()
+        })
+    {
+        return Err(std::io::Error::other(
+            "index differs from HEAD; use soft reset to keep changes staged",
+        )
+        .into());
+    }
+    let mut replacement = if head_tree == target_tree {
+        head
+    } else {
+        index_from_tree_reusing_cache_tree(repo, target_tree, &empty_seed)?
+    };
+    if let Some(sparse) = crate::sparse_checkout::SparseCheckout::load(repo)? {
+        sparse.carry_skip_worktree(&mut replacement, &current);
+        repo.clear_present_skip_worktree(&mut replacement, &config);
+    }
+    // Fresh rows have no stat cache to refresh or smudge. Do not invoke worktree
+    // filters or other pre-write housekeeping. Sparse finalization still runs.
+    replacement.suppress_pre_write_index_housekeeping = true;
+    Ok(replacement)
 }
 
 fn refuse_active_reset(repo: &Repository) -> Result<()> {

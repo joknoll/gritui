@@ -185,6 +185,10 @@ pub enum Mutation {
     },
     MixedReset {
         target: String,
+        #[cfg(feature = "grit-read")]
+        branch: String,
+        #[cfg(feature = "grit-read")]
+        observed_tip: String,
     },
     AbortRevert,
 }
@@ -1253,9 +1257,10 @@ fn mutate(
             path,
         ),
         #[cfg(feature = "grit-read")]
-        Mutation::RevertFile { path, .. } => Err(
-            Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged).attach(path),
-        ),
+        Mutation::RevertFile { path, .. } => Err(Report::<RepositoryError>::new(
+            RepositoryError::StatusSelectionChanged,
+        )
+        .attach(path)),
         Mutation::RevertHunk { key, hash, .. } => at(
             sync::reset_hunk(repo, &key.path, hash, None),
             "discarding hunk",
@@ -1334,6 +1339,13 @@ fn mutate(
             "resetting to commit",
             target,
         ),
+        #[cfg(feature = "grit-read")]
+        Mutation::MixedReset {
+            target,
+            branch,
+            observed_tip,
+        } => grit_read::branch_edit::mixed_reset(repo.gitpath(), &branch, &observed_tip, &target),
+        #[cfg(not(feature = "grit-read"))]
         Mutation::MixedReset { target } => at(
             legacy_reset(repo, &target, git2::ResetType::Mixed),
             "resetting to commit",
@@ -1435,6 +1447,7 @@ fn delete_branch(repo: &RepoPath, reference: &str) -> asyncgit::Result<()> {
     sync::delete_branch(repo, reference)
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn legacy_reset(repo: &RepoPath, target: &str, mode: git2::ResetType) -> asyncgit::Result<()> {
     if sync::repo_state(repo)? != sync::RepoState::Clean {
         return Err(asyncgit::Error::Generic(

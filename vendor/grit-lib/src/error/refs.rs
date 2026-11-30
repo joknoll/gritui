@@ -52,6 +52,30 @@ pub enum RefError {
         source: crate::refs::store::RefStoreError,
     },
 
+    /// The branch transaction failed after a mixed reset started publication.
+    #[error("branch may have moved; index left alone. Check HEAD and the branch reflog, don't repeat Uncommit ({previous} to {target}): {source}")]
+    MixedResetRefPublication {
+        /// The approved old tip, even if reflogs are disabled.
+        previous: crate::objects::ObjectId,
+        /// The approved reset target.
+        target: crate::objects::ObjectId,
+        /// The ref backend's publication failure.
+        #[source]
+        source: Box<crate::refs::store::RefStoreError>,
+    },
+
+    /// The branch reset was published, but the guarded index replacement failed.
+    #[error("branch moved; index replacement failed. Check HEAD and staged changes, don't repeat Uncommit ({previous} to {target}): {source}")]
+    MixedResetIndexPublication {
+        /// The approved old tip, even if reflogs are disabled.
+        previous: crate::objects::ObjectId,
+        /// The published reset target.
+        target: crate::objects::ObjectId,
+        /// The post-ref verification or index publication failure.
+        #[source]
+        source: Box<crate::error::Error>,
+    },
+
     /// Reftable file, stack, or transaction failure.
     #[error(transparent)]
     Reftable(#[from] crate::reftable::ReftableError),
@@ -153,6 +177,8 @@ impl RefError {
             Self::Lock(..) => "ref_lock",
             Self::Store(..) => "ref_store",
             Self::SoftResetPublication { .. } => "soft_reset_publication",
+            Self::MixedResetRefPublication { .. } => "mixed_reset_ref_publication",
+            Self::MixedResetIndexPublication { .. } => "mixed_reset_index_publication",
             Self::Reftable(..) => "reftable",
             Self::DetachedHead => "detached_head",
             Self::UnbornHead => "unborn_head",
