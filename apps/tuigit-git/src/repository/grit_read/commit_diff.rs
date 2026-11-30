@@ -1,0 +1,139 @@
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    path::Path,
+};
+
+use asyncgit::{
+    FileDiff,
+    sync::diff::{DiffLine, DiffLinePosition, DiffLineType, Hunk},
+};
+use grit_lib::{
+    diff::{
+        DiffOptions, DiffTarget, RenameDetection,
+        structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
+    },
+    objects::ObjectId,
+    worktree::pathspec::{Pathspec, PathspecGlobalFlags},
+};
+use rootcause::prelude::ResultExt;
+
+use super::{RepositoryError, RepositoryResult, discover};
+
+pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> RepositoryResult<FileDiff> {
+    let repo =
+        discover(root).context(RepositoryError::Operation("opening commit diff repository"))?;
+    let id = id
+        .parse::<ObjectId>()
+        .context(RepositoryError::Operation("reading commit id"))?;
+    let pathspec = Pathspec::scoped(
+        [format!(":(top,literal){path}")],
+        PathspecGlobalFlags::default(),
+    );
+    let options = DiffOptions::default()
+        .with_renames(RenameDetection::Off)
+        .with_indent_heuristic(false)
+        .with_word_level_inline(false);
+    let diff = repo.diff();
+    let mut files = diff
+        .files(&DiffTarget::Commit(id), &pathspec, &options)
+        .context(RepositoryError::Operation("loading commit diff"))?;
+    let stashes = repo
+        .stash()
+        .list()
+        .context(RepositoryError::Operation("reading stash refs"))?;
+    if stashes.iter().any(|entry| entry.oid == id) {
+        let commit = repo
+            .objects()
+            .read_commit(&id)
+            .context(RepositoryError::Operation("reading stash commit"))?;
+        if let Some(&untracked) = commit.parents.get(2) {
+            files.extend(
+                diff.files(&DiffTarget::Commit(untracked), &pathspec, &options)
+                    .context(RepositoryError::Operation("loading stash untracked diff"))?,
+            );
+        }
+    }
+
+    let mut out = FileDiff::default();
+    for file in files.into_iter().filter(|file| file.path == path) {
+        out.sizes = (file.old_size, file.new_size);
+        out.size_delta = i64::try_from(file.new_size)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::try_from(file.old_size).unwrap_or(i64::MAX));
+        for hunk in file.hunks {
+            let hunk = history_hunk(hunk)?;
+            out.lines += hunk.lines.len();
+            out.hunks.push(hunk);
+        }
+    }
+    Ok(out)
+}
+
+fn history_hunk(hunk: StructuredHunk) -> RepositoryResult<Hunk> {
+    let number = |value: usize| {
+        u32::try_from(value).context(RepositoryError::Operation("reading diff coordinates"))
+    };
+    // Review anchors use the existing hash of the four unified hunk coordinates.
+    let mut hasher = DefaultHasher::new();
+    (
+        number(hunk.old_start)?,
+        number(hunk.old_lines)?,
+        number(hunk.new_start)?,
+        number(hunk.new_lines)?,
+    )
+        .hash(&mut hasher);
+    let mut header = format!(
+        "@@ -{} +{} @@",
+        format_hunk_range(hunk.old_start, hunk.old_lines),
+        format_hunk_range(hunk.new_start, hunk.new_lines)
+    );
+    if let Some(context) = hunk.context {
+        header.push(' ');
+        header.push_str(&context);
+    }
+    let mut lines = vec![DiffLine {
+        line_type: DiffLineType::Header,
+        content: header.into(),
+        ..DiffLine::default()
+    }];
+    for line in hunk.lines {
+        let line_type = match line.kind {
+            StructuredLineKind::Context => DiffLineType::None,
+            StructuredLineKind::Add => DiffLineType::Add,
+            StructuredLineKind::Del => DiffLineType::Delete,
+        };
+        let text: String = line
+            .segments
+            .into_iter()
+            .map(|segment| segment.text)
+            .collect();
+        let position = DiffLinePosition {
+            old_lineno: line.old.map(number).transpose()?,
+            new_lineno: line.new.map(number).transpose()?,
+        };
+        lines.push(DiffLine {
+            line_type,
+            content: text.trim_matches(['\r', '\n']).into(),
+            position,
+        });
+        if line.no_newline_at_eof {
+            // The legacy display labels the newline change, not the preceding
+            // content change. Keep its position so review anchors are unchanged.
+            let line_type = match line.kind {
+                StructuredLineKind::Context => DiffLineType::None,
+                StructuredLineKind::Add => DiffLineType::Delete,
+                StructuredLineKind::Del => DiffLineType::Add,
+            };
+            lines.push(DiffLine {
+                line_type,
+                content: "\\ No newline at end of file".into(),
+                position,
+            });
+        }
+    }
+    Ok(Hunk {
+        header_hash: hasher.finish(),
+        lines,
+    })
+}

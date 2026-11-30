@@ -479,6 +479,9 @@ fn run_worker(
                 id,
                 path,
             } => {
+                #[cfg(feature = "grit-read")]
+                let result = grit_read::commit_diff::load(repo.gitpath(), &id, &path);
+                #[cfg(not(feature = "grit-read"))]
                 let result = git2::Oid::from_str(&id)
                     .context(RepositoryError::Operation("reading commit id"))
                     .and_then(|oid| {
@@ -489,8 +492,8 @@ fn run_worker(
                             None,
                         )
                         .context(RepositoryError::Operation("loading commit diff"))
-                    })
-                    .attach_with(|| format!("{id}:{path}"));
+                    });
+                let result = result.attach_with(|| format!("{id}:{path}"));
                 let highlight = result.as_ref().ok().map(|diff| {
                     let target = if file_history_diff {
                         SyntaxTarget::FileHistory {

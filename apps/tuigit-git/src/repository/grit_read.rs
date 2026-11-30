@@ -1,3 +1,5 @@
+pub(super) mod commit_diff;
+
 use std::path::Path;
 
 use asyncgit::{StatusItem, StatusItemType};
