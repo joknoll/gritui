@@ -117,6 +117,17 @@ fn require_utf8_repository_path(path: &Path) -> grit_lib::error::Result<()> {
 pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction)> {
     match mutation {
         Mutation::UnstageFile { path } => Some((path, FileIndexAction::Unstage)),
+        Mutation::UnstageHunk {
+            key,
+            hash,
+            snapshot,
+        } if key.staged => Some((
+            &key.path,
+            FileIndexAction::UnstageHunk {
+                hash: *hash,
+                snapshot: *snapshot,
+            },
+        )),
         Mutation::UnstageLine {
             key,
             line,
@@ -160,11 +171,6 @@ pub(super) fn legacy_status_edit(
             hash,
             snapshot,
         }
-        | Mutation::UnstageHunk {
-            key,
-            hash,
-            snapshot,
-        }
         | Mutation::RevertHunk {
             key,
             hash,
@@ -197,10 +203,6 @@ pub(super) fn legacy_status_edit(
         | Mutation::UnstageDirectory { path }
         | Mutation::RevertFile { path }
         | Mutation::StageHunk {
-            key: super::DiffKey { path, .. },
-            ..
-        }
-        | Mutation::UnstageHunk {
             key: super::DiffKey { path, .. },
             ..
         }

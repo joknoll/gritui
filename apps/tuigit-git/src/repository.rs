@@ -1219,6 +1219,7 @@ fn mutate(
             "staging hunk",
             key.path,
         ),
+        #[cfg(not(feature = "grit-read"))]
         Mutation::UnstageHunk { key, hash, .. } => at(
             sync::unstage_hunk(repo, &key.path, hash, None).map(|_| ()),
             "unstaging hunk",
@@ -1236,7 +1237,7 @@ fn mutate(
             key.path,
         ),
         #[cfg(feature = "grit-read")]
-        Mutation::UnstageLine { key, .. } => {
+        Mutation::UnstageHunk { key, .. } | Mutation::UnstageLine { key, .. } => {
             // Valid staged keys were handled by the locked index dispatcher above.
             Err(
                 Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)

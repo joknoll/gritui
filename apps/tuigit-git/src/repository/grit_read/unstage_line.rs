@@ -1,8 +1,14 @@
 use std::ops::Range;
 
-use asyncgit::sync::diff::{DiffLinePosition, DiffLineType};
+use asyncgit::{
+    FileDiff,
+    sync::diff::{DiffLinePosition, DiffLineType},
+};
 use grit_lib::{
-    diff::structured::{StructuredHunk, StructuredLineKind},
+    diff::{
+        TreeDiffStructured,
+        structured::{StructuredHunk, StructuredLineKind},
+    },
     index::{Index, IndexEntry},
     objects::{FileMode, ObjectId, ObjectKind},
     repo::Repository,
@@ -21,11 +27,7 @@ pub(super) fn reverse(
     position: DiffLinePosition,
     snapshot: u64,
 ) -> RepositoryResult<IndexEntry> {
-    let files = commit_diff::staged_structured(repo, index, tree, &entry.path)?;
-    let shown = commit_diff::staged_display(&files)?;
-    if status_diff_snapshot(&shown) != snapshot {
-        return Err(selection_changed());
-    }
+    let (files, shown) = checked_staged_diff(repo, index, tree, &entry.path, snapshot)?;
     let mut matching = shown
         .hunks
         .iter()
@@ -78,9 +80,105 @@ pub(super) fn reverse(
         _ => return Err(selection_changed()),
     }
 
+    write_replacement(repo, entry, &updated)
+}
+
+/// The caller holds the index lock and has checked the exact path and HEAD against Status.
+/// Return no entry only if the selected hunk removes an entire staged addition.
+pub(super) fn reverse_hunk(
+    repo: &Repository,
+    index: &Index,
+    path: &[u8],
+    tree: Option<&ObjectId>,
+    hash: u64,
+    snapshot: u64,
+) -> RepositoryResult<Option<IndexEntry>> {
+    let (files, shown) = checked_staged_diff(repo, index, tree, path, snapshot)?;
+    let file = match files.as_slice() {
+        [file] => file,
+        [] => return Err(selection_changed()),
+        _ => {
+            return Err(Report::new(RepositoryError::Operation(
+                "unstage the whole file to undo a staged file type change",
+            )));
+        }
+    };
+    let mut matching = shown
+        .hunks
+        .iter()
+        .zip(&file.structured.hunks)
+        .filter(|(displayed, _)| displayed.header_hash == hash);
+    let (_, hunk) = matching.next().ok_or_else(selection_changed)?;
+    if matching.next().is_some() {
+        return Err(selection_changed());
+    }
+
+    let change = &file.entry;
+    if ![change.old_mode, change.new_mode].into_iter().all(|mode| {
+        matches!(
+            mode,
+            FileMode::ABSENT | FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK
+        )
+    }) {
+        return Err(Report::new(RepositoryError::Operation(
+            "unstaging a hunk requires blob content; unstage the whole file instead",
+        )));
+    }
+    let current = index.get(path, 0);
+    let old = if change.old_mode == FileMode::ABSENT {
+        Vec::new()
+    } else {
+        read_blob(repo, &change.old_oid)?
+    };
+    let mut new = match current {
+        Some(entry) => read_blob(repo, &entry.oid)?,
+        None => Vec::new(),
+    };
+    let old_range = hunk_bytes(&old, hunk.old_start, hunk.old_lines)?;
+    let new_range = hunk_bytes(&new, hunk.new_start, hunk.new_lines)?;
+    let Some(entry) = current else {
+        if old_range != (0..old.len()) {
+            return Err(selection_changed());
+        }
+        return Ok(Some(IndexEntry::new(
+            path.to_vec(),
+            change.old_oid,
+            change.old_mode,
+        )));
+    };
+    if change.old_mode == FileMode::ABSENT && new_range == (0..new.len()) {
+        return Ok(None);
+    }
+
+    // The diff compares raw lines (including CR and the final LF). Its context is
+    // identical on both sides; keep all bytes outside the selected ranges untouched.
+    new.splice(new_range, old[old_range].iter().copied());
+    write_replacement(repo, entry, &new).map(Some)
+}
+
+fn checked_staged_diff(
+    repo: &Repository,
+    index: &Index,
+    tree: Option<&ObjectId>,
+    path: &[u8],
+    snapshot: u64,
+) -> RepositoryResult<(Vec<TreeDiffStructured>, FileDiff)> {
+    let files = commit_diff::staged_structured(repo, index, tree, path)?;
+    let shown = commit_diff::staged_display(&files)?;
+    if status_diff_snapshot(&shown) != snapshot {
+        return Err(selection_changed());
+    }
+    Ok((files, shown))
+}
+
+fn write_replacement(
+    repo: &Repository,
+    entry: &IndexEntry,
+    updated: &[u8],
+) -> RepositoryResult<IndexEntry> {
     let oid = repo
         .odb()
-        .write(ObjectKind::Blob, &updated)
+        .write(ObjectKind::Blob, updated)
         .context(RepositoryError::Operation(
             "writing partially unstaged blob",
         ))?;
@@ -97,10 +195,7 @@ fn deletion_boundary(hunks: &[StructuredHunk], old: usize) -> Option<usize> {
             .lines
             .iter()
             .position(|line| line.kind == StructuredLineKind::Del && line.old == Some(old))?;
-        // A zero-length range starts after the named line, not at it.
-        let start = hunk
-            .new_start
-            .checked_sub(usize::from(hunk.new_lines != 0))?;
+        let start = hunk_start(hunk.new_start, hunk.new_lines)?;
         start.checked_add(
             hunk.lines[..row]
                 .iter()
@@ -114,6 +209,17 @@ fn zero_based(row: u32) -> RepositoryResult<usize> {
     usize::try_from(row)
         .context(RepositoryError::Operation("reading new line coordinate"))?
         .checked_sub(1)
+        .ok_or_else(selection_changed)
+}
+
+fn hunk_start(start: usize, count: usize) -> Option<usize> {
+    // A zero-length unified range starts after the named line, not at it.
+    start.checked_sub(usize::from(count != 0))
+}
+
+fn hunk_bytes(bytes: &[u8], start: usize, count: usize) -> RepositoryResult<Range<usize>> {
+    hunk_start(start, count)
+        .and_then(|start| row_bytes(bytes, start, count))
         .ok_or_else(selection_changed)
 }
 

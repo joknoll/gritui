@@ -24,12 +24,25 @@ use super::{RepositoryError, RepositoryResult, discover};
 #[derive(Clone, Copy)]
 pub(in crate::repository) enum FileIndexAction {
     Unstage,
+    UnstageHunk {
+        hash: u64,
+        snapshot: u64,
+    },
     UnstageLine {
         position: DiffLinePosition,
         snapshot: u64,
     },
     StageDeletion,
     StageContents,
+}
+
+impl FileIndexAction {
+    fn unstages(self) -> bool {
+        matches!(
+            self,
+            Self::Unstage | Self::UnstageHunk { .. } | Self::UnstageLine { .. }
+        )
+    }
 }
 
 pub(in crate::repository) struct FileEditTargets {
@@ -167,9 +180,9 @@ impl FileEditTargets {
         let worktree_target = self.worktree.get(path);
         let unavailable = || selection_changed("not a distinct status path for this action");
         if !match action {
-            FileIndexAction::Unstage | FileIndexAction::UnstageLine { .. } => {
-                self.staged.contains_key(path)
-            }
+            FileIndexAction::Unstage
+            | FileIndexAction::UnstageHunk { .. }
+            | FileIndexAction::UnstageLine { .. } => self.staged.contains_key(path),
             FileIndexAction::StageDeletion => matches!(
                 worktree_target,
                 Some(WorktreeTarget {
@@ -203,10 +216,7 @@ impl FileEditTargets {
             )
             .context(RepositoryError::Operation("loading locked index"))?;
         let current = exact_index_state(&index, &path)?;
-        let matches_selection = if matches!(
-            action,
-            FileIndexAction::Unstage | FileIndexAction::UnstageLine { .. }
-        ) {
+        let matches_selection = if action.unstages() {
             matches!(&current, SelectedIndex::Merged(entry) if Some(entry) == staged_target)
         } else {
             worktree_target.is_some_and(|target| current == target.index)
@@ -237,17 +247,22 @@ impl FileEditTargets {
                     super::unstage_line::reverse(&repo, &index, current, tree, position, snapshot)?;
                 index.add_or_replace(entry);
             }
-            FileIndexAction::Unstage => {
-                let leaf = if let Some(tree) = self.checked_head_tree(&repo)? {
+            FileIndexAction::Unstage | FileIndexAction::UnstageHunk { .. } => {
+                let tree = self.checked_head_tree(&repo)?;
+                let replacement = if let FileIndexAction::UnstageHunk { hash, snapshot } = action {
+                    super::unstage_line::reverse_hunk(&repo, &index, &path, tree, hash, snapshot)?
+                } else if let Some(tree) = tree {
                     repo.odb()
                         .tree_entry_at_path(tree, &path)
                         .context(RepositoryError::Operation("looking up exact HEAD path"))?
                         .filter(|entry| entry.mode != FileMode::TREE)
+                        .map(|leaf| from_head(path.to_vec(), &leaf))
+                        .transpose()?
                 } else {
                     None
                 };
-                if let Some(leaf) = leaf {
-                    check_path(&path, leaf.mode, protect)?;
+                if let Some(mut entry) = replacement {
+                    check_path(&path, entry.mode, protect)?;
                     if index
                         .entries()
                         .iter()
@@ -263,7 +278,7 @@ impl FileEditTargets {
                             .context(RepositoryError::Operation("reading sparse checkout rules"))?
                             .is_some_and(|sparse| !sparse.includes_index_path(&path)),
                     };
-                    let entry = from_head(path.into_owned(), &leaf, skip_worktree)?;
+                    entry.set_skip_worktree(skip_worktree);
                     if skip_worktree {
                         index.version = index.version.max(3);
                     }
@@ -399,11 +414,7 @@ fn check_path(path: &[u8], mode: FileMode, protect: ProtectOptions) -> Repositor
         .context(RepositoryError::Operation("validating exact index path"))
 }
 
-fn from_head(
-    path: Vec<u8>,
-    entry: &TreeEntry,
-    skip_worktree: bool,
-) -> RepositoryResult<IndexEntry> {
+fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {
     if !matches!(
         entry.mode,
         FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
@@ -411,9 +422,7 @@ fn from_head(
         return Err(operation("cannot restore an unsupported HEAD file mode"));
     }
     // The worktree may hold different content: don't attach its cached stat data.
-    let mut restored = IndexEntry::new(path, entry.oid, entry.mode);
-    restored.set_skip_worktree(skip_worktree);
-    Ok(restored)
+    Ok(IndexEntry::new(path, entry.oid, entry.mode))
 }
 
 fn operation(message: &'static str) -> Report<RepositoryError> {
