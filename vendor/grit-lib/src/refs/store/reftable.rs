@@ -819,16 +819,18 @@ impl PreparedRefTransaction for ReftablePrepared<'_> {
             .prepared
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Some(batch) = guard_state.take() else {
+        let Some(mut batch) = guard_state.take() else {
             return Ok(());
         };
-        for mut stack_batch in batch.stacks {
+        // A verify-only shared stack has no table to write, so retain its lock even
+        // while a linked worktree publishes HEAD to its separate stack.
+        for stack_batch in &mut batch.stacks {
             if !stack_batch.updates.is_empty() {
                 stack_batch
                     .stack
                     .write_transaction_under_lock(
                         &mut stack_batch.lock,
-                        stack_batch.updates,
+                        std::mem::take(&mut stack_batch.updates),
                         &stack_batch.opts,
                     )
                     .map_err(map_reftable_err)?;

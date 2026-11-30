@@ -655,7 +655,7 @@ pub(crate) fn ref_lock_names_for_updates(
     let mut names = BTreeSet::new();
     for update in updates {
         if update.flags.log_only {
-            if update.reflog.is_some() {
+            if update.reflog.is_some() || update.is_verify_only() {
                 names.insert(update.name.as_str().to_owned());
             }
             continue;

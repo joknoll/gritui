@@ -4956,7 +4956,16 @@ pub(crate) fn list_refs_in(
     prefix: &str,
 ) -> Result<Vec<(String, ObjectId)>> {
     if repo.refs_on_disk() {
-        list_refs(repo.git_dir(), prefix)
+        // TODO(grit): Remove once the on-disk reftable listing routes shared
+        // refs to the common stack when called from a linked worktree.
+        let git_dir = if (prefix == "refs/heads/" || prefix == "refs/remotes/")
+            && repo.ref_store().format() == RefStorageFormat::Reftable
+        {
+            repo.common_git_dir()
+        } else {
+            repo.git_dir()
+        };
+        list_refs(git_dir, prefix)
     } else {
         list_refs_for_repository(repo, prefix)
     }

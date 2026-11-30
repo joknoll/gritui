@@ -23,7 +23,8 @@ use crate::porcelain::checkout::{
 };
 use crate::porcelain::checkout_reflog::{
     append_head_checkout_reflog, checkout_reflog_from_label, finish_switch_ref_updates,
-    is_already_detached_at, is_already_on_branch, switch_create_reflog_source_label,
+    is_already_detached_at, is_already_on_branch, prepare_guarded_checkout_head,
+    switch_create_reflog_source_label,
 };
 use crate::porcelain::orphans::{
     compute_orphan_info, OrphanComputation, OrphanedCommitSummary, DEFAULT_ORPHAN_LIMIT,
@@ -538,6 +539,63 @@ pub(crate) fn switch_repository(
     Ok(outcome)
 }
 
+pub(crate) fn switch_existing_guarded(
+    repo: &Repository,
+    branch_ref: &str,
+    target_oid: ObjectId,
+    hooks: PostOperationHooks,
+    progress: &mut dyn crate::progress::ProgressSink,
+    cancel: &crate::progress::CancelToken,
+) -> Result<()> {
+    let branch = branch_ref
+        .strip_prefix("refs/heads/")
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| RefError::Invalid {
+            detail: format!("expected a full local branch ref, got '{branch_ref}'"),
+        })?;
+    let target = RefName::new(branch_ref)?;
+    if !repo.refs_on_disk() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "guarded checkout requires the files or reftable ref store",
+        )
+        .into());
+    }
+
+    crate::progress::poll_cancel(progress, cancel)?;
+    let mut index_lock = repo.lock_index()?;
+    if let Some(op) = crate::state::operation_blocking_switch(repo.git_dir())? {
+        return Err(MergeError::OperationInProgress(op).into());
+    }
+    let head_before = resolve_head_for_repository(repo)?;
+    let publication =
+        prepare_guarded_checkout_head(repo, &head_before, target, target_oid, branch)?;
+    crate::worktree::ensure_branch_not_checked_out_elsewhere(repo, branch)?;
+    let index = repo.load_index_preserving_sparse()?;
+    let already_on_target = matches!(
+        &head_before,
+        HeadState::Branch { refname, .. } if refname == branch_ref
+    );
+    let needs_checkout = !already_on_target || needs_initial_checkout(&index);
+    if needs_checkout {
+        let signal = crate::progress::CancelSignal::new(cancel);
+        let prepared = prepare_switch_transition(repo, index, &head_before, target_oid, &signal)?;
+        signal.poll()?;
+        checkout_prepared_tree_transition(repo, prepared, Some(&mut index_lock), progress, cancel)?;
+        publication.commit().map_err(|source| {
+            crate::worktree::WorktreeError::CheckoutHeadPublication { source }
+        })?;
+    } else {
+        crate::progress::poll_cancel(progress, cancel)?;
+        publication.commit()?;
+    }
+    drop(index_lock);
+    if hooks.enabled() {
+        run_post_checkout(repo, head_before.oid().copied(), target_oid, true);
+    }
+    Ok(())
+}
+
 fn switch_without_hooks(
     repo: &Repository,
     opts: &SwitchOptions,
@@ -681,7 +739,7 @@ fn needs_initial_checkout(index: &Index) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn switch_to_target(
     repo: &Repository,
-    mut index: Index,
+    index: Index,
     index_lock: Option<&mut IndexLock>,
     branch_ref: &str,
     target_oid: ObjectId,
@@ -696,52 +754,9 @@ fn switch_to_target(
     cancel: &crate::progress::CancelToken,
 ) -> Result<SwitchOutcome> {
     let head_before = resolve_head_for_repository(repo)?;
-    let checkout_head = if needs_initial_checkout(&index) {
-        None
-    } else {
-        head_before.oid().copied()
-    };
-    let (target_tree, head_tree) = match checkout_head {
-        None => (repo.odb().commit_tree(&target_oid)?, None),
-        Some(head) if head == target_oid => {
-            let tree = repo.odb().commit_tree(&target_oid)?;
-            (tree, Some(tree))
-        }
-        Some(head) => {
-            let (target_res, head_res) = std::thread::scope(|scope| {
-                let target = scope.spawn(|| repo.odb().commit_tree(&target_oid));
-                let head = scope.spawn(|| repo.odb().commit_tree(&head));
-                (target.join(), head.join())
-            });
-            (
-                target_res.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
-                Some(head_res.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?),
-            )
-        }
-    };
-    match head_tree.as_ref() {
-        Some(head) => crate::porcelain::index_from_tree::prepare_index_for_head_transition(
-            repo,
-            head,
-            &target_tree,
-            &mut index,
-        )?,
-        None => crate::porcelain::index_from_tree::prepare_index_for_tree_transition(
-            repo,
-            &target_tree,
-            &mut index,
-        )?,
-    }
-    let snapshot = WorktreeSnapshot { index, head_tree };
-
     let cancel_signal = crate::progress::CancelSignal::new(cancel);
-    cancel_signal.poll()?;
-    let prepared = prepare_tree_switch_allow_local_with_snapshot(
-        repo,
-        &target_tree,
-        snapshot,
-        &cancel_signal,
-    )?;
+    let prepared =
+        prepare_switch_transition(repo, index, &head_before, target_oid, &cancel_signal)?;
     let changed_paths = count_unique_tree_change_paths(&prepared.plan.tree_changes);
     let stranded = stranded_by_leaving_detached_head(repo, &head_before, target_oid)?;
     let dry_run_collisions = switch_path_collisions(repo, &prepared.index)?;
@@ -807,6 +822,58 @@ fn switch_to_target(
         SwitchOutcome::new(branch_label, created, detached, target_oid, false, 0)
             .with_stranded(stranded)
             .with_path_collisions(path_collisions),
+    )
+}
+
+fn prepare_switch_transition(
+    repo: &Repository,
+    mut index: Index,
+    head_before: &HeadState,
+    target_oid: ObjectId,
+    cancel: &crate::progress::CancelSignal<'_>,
+) -> Result<PreparedSwitch> {
+    let checkout_head = if needs_initial_checkout(&index) {
+        None
+    } else {
+        head_before.oid().copied()
+    };
+    let (target_tree, head_tree) = match checkout_head {
+        None => (repo.odb().commit_tree(&target_oid)?, None),
+        Some(head) if head == target_oid => {
+            let tree = repo.odb().commit_tree(&target_oid)?;
+            (tree, Some(tree))
+        }
+        Some(head) => {
+            let (target_res, head_res) = std::thread::scope(|scope| {
+                let target = scope.spawn(|| repo.odb().commit_tree(&target_oid));
+                let head = scope.spawn(|| repo.odb().commit_tree(&head));
+                (target.join(), head.join())
+            });
+            (
+                target_res.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
+                Some(head_res.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?),
+            )
+        }
+    };
+    match head_tree.as_ref() {
+        Some(head) => crate::porcelain::index_from_tree::prepare_index_for_head_transition(
+            repo,
+            head,
+            &target_tree,
+            &mut index,
+        )?,
+        None => crate::porcelain::index_from_tree::prepare_index_for_tree_transition(
+            repo,
+            &target_tree,
+            &mut index,
+        )?,
+    }
+    cancel.poll()?;
+    prepare_tree_switch_allow_local_with_snapshot(
+        repo,
+        &target_tree,
+        WorktreeSnapshot { index, head_tree },
+        cancel,
     )
 }
 

@@ -912,6 +912,33 @@ impl FilesRefStore {
         Ok(None)
     }
 
+    // Opening a loose ref on a case-insensitive filesystem can succeed for a different
+    // spelling. Check the directory entries too, while the ref slot is locked. Packed
+    // lookup already compares names literally.
+    fn guarded_ref_has_exact_spelling(&self, name: &str) -> io::Result<bool> {
+        let route = self.route(name);
+        match fs::symlink_metadata(route.storage_dir.join(&route.storage_name)) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(err) => return Err(err),
+        }
+        let mut dir = route.storage_dir;
+        for part in Path::new(&route.storage_name).iter() {
+            let mut found = false;
+            for entry in fs::read_dir(&dir)? {
+                if entry?.file_name() == part {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Ok(false);
+            }
+            dir.push(part);
+        }
+        Ok(true)
+    }
+
     fn ref_listing_entry(
         &self,
         name: String,
@@ -1318,9 +1345,8 @@ impl FilesRefStore {
     }
 
     /// Take the locks of `names` that `prepare` holds, recording them in `ref_locks`: the
-    /// `carried` ref (the first update's, which commit keeps writing under), and every other
-    /// ref whose lock path is not plainly absent right now, so a lock held elsewhere is waited
-    /// for, and a path that cannot hold a lock is reported, before anything is written.
+    /// first write and verify-only refs, and every other ref whose lock path is not plainly
+    /// absent. A held or unusable lock is handled before anything is written.
     ///
     /// Commit re-takes the other locks one update at a time, so creating and removing each
     /// uncontended lock here would only add a file create and unlink per ref.
@@ -1331,7 +1357,7 @@ impl FilesRefStore {
     fn take_prepare_locks<'a>(
         &self,
         names: impl IntoIterator<Item = &'a str>,
-        carried: Option<&str>,
+        must_hold: &BTreeSet<&str>,
         wait: LockWait,
         ref_locks: &mut HashMap<String, PathBuf>,
     ) -> StoreResult<()> {
@@ -1347,7 +1373,7 @@ impl FilesRefStore {
                 fs::symlink_metadata(&lock),
                 Err(err) if err.kind() == io::ErrorKind::NotFound
             );
-            if carried != Some(name) && absent {
+            if !must_hold.contains(name) && absent {
                 continue;
             }
             if let Err(err) = self.lock_ref(name, &lock, wait) {
@@ -2061,7 +2087,11 @@ impl FilesRefStore {
         #[cfg(test)]
         tests::run_after_recheck_hook();
 
-        self.persist_reflog_appends_for_update(running, update, persisted_reflogs)?;
+        if let Err(err) = self.persist_reflog_appends_for_update(running, update, persisted_reflogs)
+        {
+            release(&held);
+            return Err(err);
+        }
 
         for name in &targets {
             let Some(lock_path) = held.remove(name) else {
@@ -2191,6 +2221,10 @@ impl FilesRefStore {
         }
         let mut running = before.clone();
         for (idx, update) in updates.iter().enumerate() {
+            if update.is_verify_only() {
+                // Already checked under the lock retained by FilesPrepared::commit.
+                continue;
+            }
             if update.flags.log_only {
                 self.persist_update_locked(
                     update,
@@ -2427,17 +2461,20 @@ impl RefStore for FilesRefStore {
         let lock_names = ref_lock_names_for_updates(&preliminary, &updates);
         let ref_lock_wait = LockWait::files_ref_lock_for_git_dir(&self.common_dir);
 
-        let carried = updates
+        let must_hold = updates
             .iter()
             .find(|u| !u.flags.log_only)
-            .map(|u| u.name.as_str());
+            .into_iter()
+            .chain(updates.iter().filter(|u| u.is_verify_only()))
+            .map(|u| u.name.as_str())
+            .collect();
         #[cfg(test)]
         tests::run_after_prepare_load_hook();
 
         let mut ref_locks: HashMap<String, PathBuf> = HashMap::new();
         self.take_prepare_locks(
             lock_names.iter().map(|s| s.as_str()),
-            carried,
+            &must_hold,
             ref_lock_wait,
             &mut ref_locks,
         )?;
@@ -2454,9 +2491,25 @@ impl RefStore for FilesRefStore {
             return Err(err);
         }
 
-        if let Err(err) =
-            simulate_batch_apply(&preliminary, &updates, &reflog_renames, &case_only_renames)
-        {
+        let verify = || -> StoreResult<()> {
+            simulate_batch_apply(&preliminary, &updates, &reflog_renames, &case_only_renames)?;
+            for update in updates.iter().filter(|u| u.is_verify_only()) {
+                let name = update.name.as_str();
+                if !self.guarded_ref_has_exact_spelling(name).map_err(|err| {
+                    RefStoreError::Corrupt {
+                        detail: err.to_string(),
+                    }
+                })? {
+                    return Err(RefStoreError::ExpectedMismatch {
+                        name: name.to_owned(),
+                        expected: update.expected.clone(),
+                        actual: None,
+                    });
+                }
+            }
+            Ok(())
+        };
+        if let Err(err) = verify() {
             for acquired in ref_locks.values() {
                 let _ = fs::remove_file(acquired);
             }
@@ -2538,7 +2591,7 @@ impl RefStore for FilesRefStore {
 
         self.take_prepare_locks(
             changed.iter().map(|s| s.as_str()),
-            carried,
+            &must_hold,
             ref_lock_wait,
             &mut ref_locks,
         )?;
@@ -2715,16 +2768,19 @@ impl PreparedRefTransaction for FilesPrepared<'_> {
             return Ok(());
         }
 
-        // The first update is written before any other ref, so it keeps the lock it took in
-        // `prepare` instead of releasing and re-creating it. Any other lock `prepare` took (only
-        // ones another writer held) is released here; each ref is locked again when its update
-        // is written, so other writers can touch later refs mid-batch.
+        // Keep the first write's lock for publication and all verify-only locks until
+        // publication is over. Other updates still re-take their locks when written.
         let mut ref_locks = std::mem::take(&mut batch.ref_locks);
         let mut carried = batch
             .updates
             .iter()
             .find(|u| !u.flags.log_only)
             .and_then(|u| ref_locks.remove_entry(u.name.as_str()));
+        for update in batch.updates.iter().filter(|u| u.is_verify_only()) {
+            if let Some((name, lock)) = ref_locks.remove_entry(update.name.as_str()) {
+                batch.ref_locks.insert(name, lock);
+            }
+        }
         for lock in ref_locks.values() {
             let _ = fs::remove_file(lock);
         }
@@ -2737,7 +2793,10 @@ impl PreparedRefTransaction for FilesPrepared<'_> {
         if let Some((_, lock)) = carried {
             let _ = fs::remove_file(lock);
         }
-        // Pruning runs after every lock of the batch is gone: a leftover lock file would make
+        for lock in batch.ref_locks.values() {
+            let _ = fs::remove_file(lock);
+        }
+        // Pruning runs after every ref lock of the batch is gone: a leftover lock file would make
         // its directory look non-empty (issue #1317). Deepest first, so a parent is only
         // checked once its emptied children are removed.
         let mut emptied_dirs: Vec<_> = emptied_dirs.into_inner().into_iter().collect();
@@ -2746,19 +2805,16 @@ impl PreparedRefTransaction for FilesPrepared<'_> {
             prune_empty_ref_dirs(storage_dir, dir);
         }
         self.store.invalidate_packed_cache_after_write();
+        if let Some(p) = &batch.packed_lock {
+            let _ = fs::remove_file(p);
+        }
         if let Err(err) = persisted {
-            if let Some(p) = &batch.packed_lock {
-                let _ = fs::remove_file(p);
-            }
             return Err(match err {
                 Error::Ref(RefError::Store(store_err)) => store_err,
                 other => RefStoreError::Corrupt {
                     detail: other.to_string(),
                 },
             });
-        }
-        if let Some(p) = &batch.packed_lock {
-            let _ = fs::remove_file(p);
         }
         self.committed = true;
         Ok(())

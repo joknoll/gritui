@@ -1244,36 +1244,32 @@ fn mutate(
             key.path,
         ),
         Mutation::Commit { kind, message } => commit(repo, kind, message, None),
+        #[cfg(feature = "grit-read")]
         Mutation::CheckoutBranch { selection } => {
-            // The legacy writer still follows the named branch. The observed tip
-            // identifies the picker selection, not a transaction-time guard.
-            sync::checkout_branch(repo, &selection.name)
-                .context(RepositoryError::Operation("checking out branch"))
-                .attach_with(|| {
-                    format!(
-                        "{} (picker tip {})",
-                        selection.reference, selection.observed_tip
-                    )
-                })
+            grit_read::branch_edit::checkout(repo.gitpath(), &selection)
         }
+        #[cfg(not(feature = "grit-read"))]
+        Mutation::CheckoutBranch { selection } => sync::checkout_branch(repo, &selection.name)
+            .context(RepositoryError::Operation("checking out branch"))
+            .attach_with(|| {
+                format!(
+                    "{} (picker tip {})",
+                    selection.reference, selection.observed_tip
+                )
+            }),
         #[cfg(feature = "grit-read")]
         Mutation::CreateBranch {
             name,
             target,
             checkout,
             upstream,
-        } => {
-            grit_read::branch_edit::create(repo.gitpath(), &name, &target, upstream.as_deref())?;
-            // Checkout remains a separate step. Keep the created branch if it fails.
-            if checkout {
-                at(
-                    sync::checkout_branch(repo, &name),
-                    "branch created, but checkout failed",
-                    name,
-                )?;
-            }
-            Ok(())
-        }
+        } => grit_read::branch_edit::create(
+            repo.gitpath(),
+            &name,
+            &target,
+            upstream.as_deref(),
+            checkout,
+        ),
         #[cfg(not(feature = "grit-read"))]
         Mutation::CreateBranch {
             name,

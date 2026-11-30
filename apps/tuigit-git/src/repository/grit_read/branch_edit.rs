@@ -1,20 +1,56 @@
 use std::path::Path;
 
 use grit_lib::{
+    command_runner::hooks::PostOperationHooks,
     objects::ObjectId,
     porcelain::branch::{
         BranchCreateOptions, BranchDeleteOptions, BranchRenameOptions, StartPoint, TrackMode,
     },
+    progress::{CancelToken, NullProgress},
+    repo::Repository,
 };
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{RepositoryError, RepositoryResult, discover};
+use crate::repository::CheckoutSelection;
+
+pub(in crate::repository) fn checkout(
+    root: &Path,
+    selection: &CheckoutSelection,
+) -> RepositoryResult<()> {
+    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let tip = selection
+        .observed_tip
+        .parse::<ObjectId>()
+        .context(RepositoryError::Operation("reading selected branch tip"))
+        .attach_with(|| selection.observed_tip.clone())?;
+    checkout_exact(&repo, &selection.reference, tip)
+        .context(RepositoryError::Operation("checking out branch"))
+        .attach_with(|| format!("{} ({}) at {tip}", selection.name, selection.reference))
+}
+
+fn checkout_exact(
+    repo: &Repository,
+    reference: &str,
+    tip: ObjectId,
+) -> grit_lib::error::Result<()> {
+    // TODO(grit): Drop the vendored guard when upstream holds the approved raw
+    // branch ref and its observed tip through checkout publication.
+    repo.checkout().switch_existing_guarded(
+        reference,
+        tip,
+        PostOperationHooks::Skip,
+        &mut NullProgress,
+        &CancelToken::never(),
+    )
+}
 
 pub(in crate::repository) fn create(
     root: &Path,
     name: &str,
     target: &str,
     upstream: Option<&str>,
+    checkout: bool,
 ) -> RepositoryResult<()> {
     let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
     let oid = target
@@ -31,7 +67,8 @@ pub(in crate::repository) fn create(
         }
         None => (target, TrackMode::Never),
     };
-    repo.branches()
+    let created = repo
+        .branches()
         .create(
             &BranchCreateOptions::at_head(name)
                 .with_start(Some(StartPoint::new(oid, label)))
@@ -39,6 +76,14 @@ pub(in crate::repository) fn create(
         )
         .context(RepositoryError::Operation("creating branch"))
         .attach_with(|| format!("{name} at {target}"))?;
+    // Creation is separate. A failed checkout must not remove the branch.
+    if checkout {
+        checkout_exact(&repo, &format!("refs/heads/{}", created.name), created.oid)
+            .context(RepositoryError::Operation(
+                "branch created, but checkout failed",
+            ))
+            .attach_with(|| created.name)?;
+    }
     Ok(())
 }
 

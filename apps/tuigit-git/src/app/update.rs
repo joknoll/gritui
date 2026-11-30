@@ -925,8 +925,15 @@ impl App {
         let refresh = std::mem::take(&mut self.pending_refresh);
         let refresh_history = matches!(refresh, RefreshScope::History)
             && (self.view == View::History || !self.history.entries.is_empty());
-        if self.request_status_refresh() && refresh_history {
-            self.request_history();
+        if self.request_status_refresh() {
+            if refresh_history {
+                self.request_history();
+            }
+            // The refresh advances the generation and can obsolete a branch
+            // list already requested by the checkout completion.
+            if self.history.branches_open {
+                self.request_branches();
+            }
         } else if !self.status_refresh_in_flight {
             self.pending_refresh.merge(refresh);
         }

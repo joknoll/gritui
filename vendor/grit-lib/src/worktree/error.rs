@@ -273,6 +273,14 @@ pub enum WorktreeError {
         paths: Vec<String>,
     },
 
+    /// Index and worktree changes succeeded, but publishing the checked-out ref failed.
+    #[error("could not publish HEAD after updating the index and worktree; check repository state before retrying")]
+    CheckoutHeadPublication {
+        /// Ref-store publication failure.
+        #[source]
+        source: crate::refs::store::RefStoreError,
+    },
+
     /// A checkout failed or was cancelled before it finished, and putting the work tree back
     /// failed for some paths.
     ///
@@ -375,6 +383,7 @@ impl WorktreeError {
             Self::MoveMissingIndexEntry { .. } => "move_missing_index_entry",
             Self::WouldOverwrite { .. } => "would_overwrite",
             Self::DirtyWorktree { .. } => "dirty_worktree",
+            Self::CheckoutHeadPublication { .. } => "checkout_head_publication",
             Self::CheckoutRollbackIncomplete { .. } => "checkout_rollback_incomplete",
             Self::UnmergedConflictMarkers { .. } => "unmerged_conflict_markers",
             Self::Filter(_) => "filter",

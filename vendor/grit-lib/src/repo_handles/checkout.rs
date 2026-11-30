@@ -19,8 +19,8 @@ use crate::porcelain::restore::{
     conflict_style_from_config, restore_paths, RestoreOptions, RestoreOutcome,
 };
 use crate::porcelain::switch::{
-    resolve_create_branch, resolve_revision_spec, resolve_switch_target, switch_repository,
-    SwitchMode, SwitchOptions, SwitchOutcome,
+    resolve_create_branch, resolve_revision_spec, resolve_switch_target, switch_existing_guarded,
+    switch_repository, SwitchMode, SwitchOptions, SwitchOutcome,
 };
 use crate::progress::{poll_cancel, CancelToken, ProgressSink};
 use crate::repo::Repository;
@@ -70,6 +70,31 @@ impl<'repo> Checkout<'repo> {
         cancel: &CancelToken,
     ) -> Result<SwitchOutcome> {
         switch_repository(self.repo, opts, progress, cancel)
+    }
+
+    /// Switch to the selected `refs/heads/*` ref only if its raw value is the observed commit.
+    /// No DWIM or symbolic destination is accepted. On files and reftable, the ref-store
+    /// locks protect the selected ref against other Git writers through `HEAD` publication.
+    /// An attached source must also be a direct ref or an unborn branch.
+    ///
+    /// This operation refuses during paused operations and does not create branches. To
+    /// keep a newly created branch on a checkout refusal, create it before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// Failure to verify or reserve the refs leaves `HEAD`, the index and the worktree
+    /// unchanged. Index and `HEAD` publication are separate: a late I/O error can leave
+    /// either part published even when this method returns an error. No `post-checkout`
+    /// hook runs on error.
+    pub fn switch_existing_guarded(
+        &self,
+        branch_ref: &str,
+        observed_tip: ObjectId,
+        hooks: crate::hooks::PostOperationHooks,
+        progress: &mut dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        switch_existing_guarded(self.repo, branch_ref, observed_tip, hooks, progress, cancel)
     }
 
     /// Align the index and tracked worktree with tree `to`, optionally diffing from `from`.

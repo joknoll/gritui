@@ -325,6 +325,23 @@ impl RefUpdate {
         }
     }
 
+    /// Compare a raw ref and hold its writer lock without updating it or its reflog.
+    pub(crate) fn verify_raw(name: RefName, expected: Expected) -> Self {
+        Self::new(name, None).with_expected(expected).with_flags(
+            RefUpdateFlags::default()
+                .with_log_only(true)
+                .with_no_deref(true),
+        )
+    }
+
+    pub(crate) fn is_verify_only(&self) -> bool {
+        self.flags.log_only
+            && self.flags.no_deref
+            && self.new_value.is_none()
+            && self.reflog.is_none()
+            && self.expected != Expected::Any
+    }
+
     /// Sets [`name`](Self::name).
     #[must_use]
     pub fn with_name(mut self, name: RefName) -> Self {

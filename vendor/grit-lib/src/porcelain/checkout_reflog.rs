@@ -7,7 +7,8 @@ use crate::ident_resolve::resolve_loose_committer_identity_with;
 use crate::objects::ObjectId;
 use crate::refs::handle::ExistingRef;
 use crate::refs::store::{
-    Expected, RawRef, RefName, RefNameRef, RefUpdate, RefUpdateFlags, ReflogUpdate,
+    Expected, PreparedRefTransaction, RawRef, RefName, RefNameRef, RefStoreError, RefTransaction,
+    RefUpdate, RefUpdateFlags, ReflogUpdate,
 };
 use crate::refs::{
     append_reflog_on_store, commit_ref_update_on_store, create_ref_with_reflog_on_store,
@@ -188,6 +189,70 @@ fn restore_head(repo: &Repository, head_before: &HeadState) -> Result<()> {
         HeadState::Detached { oid } => write_head(repo, &RawRef::Direct(*oid)),
         HeadState::Invalid => Ok(()),
     }
+}
+
+/// Reserve HEAD publication and verify the exact direct refs used for the transition.
+/// The checkout holds this prepared transaction across the worktree and index writes.
+pub(crate) fn prepare_guarded_checkout_head<'repo>(
+    repo: &'repo Repository,
+    head: &HeadState,
+    branch_ref: RefName,
+    target_oid: ObjectId,
+    branch_label: &str,
+) -> Result<Box<dyn PreparedRefTransaction + 'repo>> {
+    let (expected, source) = match head {
+        HeadState::Branch { refname, oid, .. } => {
+            let name = RefName::new(refname)?;
+            let source = if name == branch_ref {
+                // The destination guard also protects the source, but only if both
+                // snapshots observed the same tip.
+                if *oid != Some(target_oid) {
+                    return Err(RefStoreError::ExpectedMismatch {
+                        name: refname.clone(),
+                        expected: Expected::Oid(target_oid),
+                        actual: oid.map(RawRef::Direct),
+                    }
+                    .into());
+                }
+                None
+            } else {
+                Some(RefUpdate::verify_raw(
+                    name.clone(),
+                    oid.map_or(Expected::Missing, Expected::Oid),
+                ))
+            };
+            (Expected::Symref(name), source)
+        }
+        HeadState::Detached { oid } => (Expected::Oid(*oid), None),
+        HeadState::Invalid => return Err(crate::error::RefError::InvalidHead.into()),
+    };
+    let store = repo.ref_store();
+    let config = repo.config().snapshot()?;
+    let reflog = if crate::refs::reflog_wanted(store, &config, "HEAD")? {
+        checkout_reflog_from_label(head).map(|from| ReflogUpdate {
+            identity: checkout_reflog_identity(repo),
+            message: format!("checkout: moving from {from} to {branch_label}"),
+            time: time::OffsetDateTime::UNIX_EPOCH,
+            old_oid: Some(head.oid().copied().unwrap_or_else(zero_oid)),
+            new_oid: Some(target_oid),
+        })
+    } else {
+        None
+    };
+    let head_update = RefUpdate::new(
+        RefName::from_trusted("HEAD"),
+        Some(RawRef::Symbolic(branch_ref.as_str().to_owned())),
+    )
+    .with_expected(expected)
+    .with_reflog(reflog)
+    .with_flags(RefUpdateFlags::default().with_no_deref(true));
+    let mut txn = RefTransaction::new()
+        .update(RefUpdate::verify_raw(branch_ref, Expected::Oid(target_oid)))?
+        .update(head_update)?;
+    if let Some(source) = source {
+        txn.push_update(source)?;
+    }
+    Ok(store.prepare(txn)?)
 }
 
 /// Create branch (if needed), move `HEAD`, append checkout reflog; roll back branch on failure.
