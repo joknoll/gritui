@@ -1102,6 +1102,13 @@ fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
             "checking out branch",
             name,
         ),
+        #[cfg(feature = "grit-read")]
+        Mutation::CreateBranch {
+            name,
+            target,
+            checkout: false,
+            upstream: None,
+        } => grit_read::branch_edit::create(repo.gitpath(), name, target),
         Mutation::CreateBranch {
             name,
             target,
@@ -1115,6 +1122,11 @@ fn mutate(repo: &RepoPath, mutation: Mutation) -> RepositoryResult<()> {
             "renaming branch",
             reference,
         ),
+        #[cfg(feature = "grit-read")]
+        Mutation::DeleteBranch { reference } => {
+            grit_read::branch_edit::delete(repo.gitpath(), &reference)
+        }
+        #[cfg(not(feature = "grit-read"))]
         Mutation::DeleteBranch { reference } => at(
             delete_branch(repo, &reference),
             "deleting branch",
@@ -1184,6 +1196,7 @@ fn rename_branch(repo: &RepoPath, reference: &str, name: &str) -> asyncgit::Resu
     sync::rename_branch(repo, reference, name)
 }
 
+#[cfg(not(feature = "grit-read"))]
 fn delete_branch(repo: &RepoPath, reference: &str) -> asyncgit::Result<()> {
     let repository = git2::Repository::discover(repo.gitpath())?;
     let branch = git2::Branch::wrap(repository.find_reference(reference)?);
@@ -1902,7 +1915,16 @@ mod tests {
             .peel_to_commit()
             .unwrap()
             .id();
-        create_branch(&fixture.path, "plain", &head.to_string(), false, None).unwrap();
+        mutate(
+            &fixture.path,
+            Mutation::CreateBranch {
+                name: "plain".into(),
+                target: head.to_string(),
+                checkout: false,
+                upstream: None,
+            },
+        )
+        .expect("create plain branch");
         let branch = fixture
             .repository
             .find_branch("plain", git2::BranchType::Local)

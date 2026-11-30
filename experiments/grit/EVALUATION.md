@@ -109,6 +109,35 @@ The first real SSH fixture failed with `user.signingkey=~/.ssh/fixture_ed25519`.
 
 Disposable PTY runs covered cancel, dirty-tree success, a linked worktree, externally moved HEAD, signer refusal, SSH with `~/`, OpenPGP and X.509. Successful signed runs verified all three replacement signatures with C Git outside the app. The fixtures kept backup refs, tags, an empty descendant, and exact config, index and worktree bytes. Reword issued no `git` subprocess under a failing stub, and the terminal returned to canonical input with echo on after success, cancellation and failure. All 36 walkthrough screens matched (`strict-reword`). A signed Fedora `gnupg2-smime` RPM was downloaded, verified and extracted under the dev scratch directory, not installed. With its `gpgsm` on PATH, locked Rust 1.97.1 workspace tests passed in both feature configurations (275 unit tests and one doctest each); 1.100.1 all-target Clippy passed. Evidence: `reword-verify.py`, `reword-final.log`, `reword-clippy.log`, and `gpgsm-download.log`.
 
+## Branch writes and cutover gaps on dev
+
+The opt-in branch picker now uses Grit for create-without-checkout and safe local delete. Plain creation does not set upstream or touch HEAD. Safe delete uses the resolved upstream, falls back to HEAD when the upstream is gone, refuses branches checked out in another worktree, and verifies the ref value it deletes. A disposable PTY with packed refs proved these cases, including refusal when a branch was merged into HEAD but not into its existing upstream, and deletion of only the selected branch's config section. Exact index and worktree bytes stayed unchanged. Neither action invoked a failing `git` stub. The existing plain-create test now goes through the production mutation dispatch. Both locked Rust 1.97.1 workspace test runs, the all-feature build, 1.100.1 all-target Clippy, and the 36-screen walkthrough passed (`branch-edit-{final,verify,clippy}.log`).
+
+Remaining cutover gaps at the 0.5.33 pin:
+
+| Slice | Evidence and requirement |
+| --- | --- |
+| History graph and search | The clock-skewed explicit ancestor fixture above changes visible order. Graph-enabled `commits_stream` is unavailable. Need a stateful, date-priority, child-before-parent walk across refs, not skip/limit replay. |
+| Branch checkout | `Checkout::switch` trusts the OID in `SwitchMode::Existing` and attaches HEAD by name after updating checkout state. Passing an older resolved OID after the branch moved succeeded, leaving `HEAD:file=two` but `:file=one`. Need verification of the target ref with the checkout transaction. |
+| Branch rename | `porcelain/branch.rs::rename_branch` treats distinct case-folded refs with equal OIDs as the same branch. Renaming `topic` to existing `Topic` with `force: false` succeeded and removed `topic` on this case-sensitive filesystem. Need no-force collision detection that distinguishes separate refs. |
+| Create with tracking | With fetch refspec `+refs/heads/actual:refs/remotes/origin/renamed`, `Branches::set_upstream` wrote `refs/heads/renamed` as `branch.<name>.merge`; C Git wrote `refs/heads/actual`. `branch_tracking.rs::upstream_config_for_branch_ref` splits the destination name rather than reverse-mapping the configured fetch refspec. The three branch probes made no network calls (`branch-write-probe.log`). |
+| Status diffs and file actions | Staged diff paths can be lossy while untracked paths use reversible storage encoding. A selected row must carry one unambiguous raw path through status, diff and mutation before switching these writes. `porcelain/restore.rs::restore_paths_with_lock` also refuses index-only restore with conflict stages and leaves untracked paths untouched, unlike the legacy reset-index and discard contracts. Whole-file stage/unstage/discard and hunk writes remain on legacy. |
+| Individual lines | `HunkSelection::ranges` addresses only new-side line numbers, with no way to identify an individual deleted row. `porcelain/hunk_select.rs` rejects ranges on the staged side. The legacy UI also unstages selected lines and discards line changes. Need exact, stale-checked line identities for both sides rather than widening a selection to a hunk. |
+| Commit and amend | `CommitScope::Staged` fits the index requirement. But `CommitRequest::hooks` can skip verifying hooks only; `prepare-commit-msg` still runs inside commit, after pre-commit. Tuigit streams it before the editor opens, then streams pre-commit, commit-msg and post-commit on submit. Grit's hook output mode is capture or inherit, and the request lacks an expected amend OID from the editor. The migration needs a split hook phase with streamed output, and an expected-tip check inside commit, not a second prepare hook or a preflight-only compare. |
+
+Reset/revert and fetch/prune/push have not been migrated or verified end to end on Grit. They are remaining work, not established library blockers. The dependency tree still includes `asyncgit`, git2/libgit2, and gix (`dependency-tree.txt`); this is not a cutover. The failing-stub checks are scoped to the migrated operations, not the entire client.
+
+### History traversal-only page measurements
+
+Warm dev probe, 10 alternating process pairs after two warmups, CPUs 2–5, Rust 1.97.1 debug libraries. The probe asks for 200 ordered OIDs per page from HEAD and verifies identical OIDs on these two fixtures. Legacy keeps the cursor and measures a deep page **after** consuming the intervening commits; Grit `DateOrderWalk` makes a fresh `rev_list` call with skip and max_count. Times exclude repo open, display, commit details and changed-file counts. Peak RSS is the highest process `VmHWM` in the samples for each variant, not TUI memory.
+
+| Fixture | Offset | Legacy first / deep median ms | Grit first / deep median ms | Legacy / Grit peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Lexington (348 commits reachable from HEAD) | 200 | 9.337 / 0.033 | 44.724 / 41.485 | 14,128 / 18,288 |
+| 50,000 linear packed commits with commit-graph | 20,000 | 644.201 / 0.036 | 517.216 / 508.893 | 45,300 / 49,644 |
+
+The Grit mode can win the first page on a large graph while still redoing the expensive walk on each page. These measurements do not repair the ordering mismatch. Probe and raw data: `graph-page.rs`, `graph-page.py`, `graph-page-{lexington,50k}.{csv,log}` in `/var/tmp/tuigit-grit-dev`.
+
 ## Implementation
 
 | Area | Legacy path | Grit opportunity and limits |
@@ -142,7 +171,7 @@ Paired release probes on a Ryzen 5 5500U, Linux/btrfs, Rust 1.100.0. The legacy 
 
 The mixed probes show about 3.6× lower median latency at 10k files and 9.8× at 100k. This is **synthetic backend time**, not TUI latency. The probe does not include the watcher scan, per-file diff, rendering, or interesting rename workloads. Grit's own [benchmarks](https://grit-scm.com/docs/benchmarks/index.md) compare its CLI to C Git on different fixtures and hardware; those results are not directly comparable.
 
-First and deep history pages and peak RSS still need paired measurement. Reject any fast result that changes visible rows, selection, or index side effects without a deliberate compatibility decision. First-slice build and replay evidence was saved under `/var/tmp/tuigit-grit.Ba7C1d`, including `paired-run.log`, `app-verify.log`, `app-msrv.log`, `app-msrv-build.log`, and the paired captures.
+See the dev history traversal measurements above for first/deep page costs and peak RSS. Reject any fast result that changes visible rows, selection, or index side effects without a deliberate compatibility decision. First-slice build and replay evidence was saved under `/var/tmp/tuigit-grit.Ba7C1d`, including `paired-run.log`, `app-verify.log`, `app-msrv.log`, `app-msrv-build.log`, and the paired captures.
 
 ## Run
 
