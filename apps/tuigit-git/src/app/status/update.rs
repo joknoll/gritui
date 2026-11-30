@@ -257,6 +257,11 @@ impl App {
         }
         #[cfg(feature = "grit-read")]
         let snapshot = crate::repository::status_diff_snapshot(self.diff.as_ref()?);
+        #[cfg(feature = "grit-read")]
+        let stage_snapshot = self
+            .stage_snapshot
+            .filter(|(generation, _)| *generation == self.generation)
+            .map(|(_, snapshot)| snapshot);
         match self.selected_diff_row()? {
             DiffRow::Header(hash) => Some(if revert {
                 Mutation::RevertHunk {
@@ -277,7 +282,7 @@ impl App {
                     key,
                     hash,
                     #[cfg(feature = "grit-read")]
-                    snapshot,
+                    snapshot: stage_snapshot,
                 }
             }),
             DiffRow::Line(line, DiffLineType::Add | DiffLineType::Delete) => Some(if revert {
@@ -299,7 +304,7 @@ impl App {
                     key,
                     line,
                     #[cfg(feature = "grit-read")]
-                    snapshot,
+                    snapshot: stage_snapshot,
                 }
             }),
             DiffRow::Line(_, DiffLineType::None | DiffLineType::Header) => None,

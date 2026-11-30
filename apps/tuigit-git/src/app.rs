@@ -195,6 +195,8 @@ pub struct App {
     diff_staged: bool,
     diff_key: Option<DiffKey>,
     diff: Option<FileDiff>,
+    #[cfg(feature = "grit-read")]
+    stage_snapshot: Option<(u64, crate::repository::StageSnapshot)>,
     syntax: Vec<Vec<StyledSpan>>,
     emphasis: Vec<Vec<(usize, usize)>>,
     diff_max_width: usize,
@@ -252,6 +254,8 @@ impl App {
             diff_staged: false,
             diff_key: None,
             diff: None,
+            #[cfg(feature = "grit-read")]
+            stage_snapshot: None,
             syntax: Vec::new(),
             emphasis: Vec::new(),
             diff_max_width: 0,

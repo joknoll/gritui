@@ -23,12 +23,33 @@ use super::{
     RepositoryError, RepositoryResult,
     commit_diff::{append_file, diff_options},
     discover,
+    stage_partial::StagePatch,
 };
+use crate::repository::StatusDiff;
 
-pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryResult<FileDiff> {
+pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryResult<StatusDiff> {
     let repo = discover(root).context(RepositoryError::Operation(
         "opening worktree diff repository",
     ))?;
+    let index = repo
+        .index()
+        .load(&IndexLoadOptions::default().without_shared_index_freshening())
+        .context(RepositoryError::Operation("reading worktree diff index"))?;
+    let (diff, patch) = load_from_index(&repo, stored_path, index)?;
+    let stage_snapshot = patch
+        .map(|patch| patch.snapshot(&repo, &diff))
+        .transpose()?;
+    Ok(StatusDiff {
+        diff,
+        stage_snapshot,
+    })
+}
+
+pub(super) fn load_from_index(
+    repo: &Repository,
+    stored_path: &str,
+    index: Index,
+) -> RepositoryResult<(FileDiff, Option<StagePatch>)> {
     let worktree = repo
         .work_tree()
         .ok_or_else(|| Report::new(RepositoryError::Operation("diff requires a working tree")))?;
@@ -40,10 +61,6 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
         PathValidationKind::Worktree,
     )
     .context(RepositoryError::Operation("validating worktree diff path"))?;
-    let index = repo
-        .index()
-        .load(&IndexLoadOptions::default().without_shared_index_freshening())
-        .context(RepositoryError::Operation("reading worktree diff index"))?;
     let metadata = worktree_metadata(worktree, &path)
         .context(RepositoryError::Operation("reading worktree diff path"))?;
 
@@ -51,42 +68,57 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
     if (1..=3).any(|stage| index.get(&path, stage).is_some()) {
         // A conflict has no stage-0 baseline. Do not make its markers stageable hunks.
         append_file(&mut out, 0, metadata.as_ref().map_or(0, Metadata::len), &[])?;
-        return Ok(out);
+        return Ok((out, None));
     }
     let Some(tracked) = index.get(&path, 0) else {
         // A rename destination absent from the index is an untracked addition in the
         // single-path diff. Do not substitute the rename source's blob.
         let Some(metadata) = metadata else {
-            return Ok(out);
+            return Ok((out, None));
         };
         if !inside_superproject(worktree, &index, &path)? {
-            return Ok(out);
+            return Ok((out, None));
         }
-        let mut ignore = IgnoreMatcher::from_repository(&repo)
+        let mut ignore = IgnoreMatcher::from_repository(repo)
             .context(RepositoryError::Operation("loading worktree ignore rules"))?;
         let abs = worktree_path_from_index_rel(worktree, &path);
         if metadata.is_dir() {
-            return match single_untracked_child(&repo, &index, &mut ignore, worktree, &path, abs)? {
-                Some((child, metadata)) => load_untracked(&child, &metadata),
-                None => Ok(out),
+            return match single_untracked_child(repo, &index, &mut ignore, worktree, &path, abs)? {
+                Some((child, metadata)) => Ok((load_untracked(&child, &metadata)?, None)),
+                None => Ok((out, None)),
             };
         }
         if is_ignored(
             &mut ignore,
-            &repo,
+            repo,
             &index,
             &as_utf8_for_matching(stored_path),
             false,
         )? {
-            return Ok(out);
+            return Ok((out, None));
         }
-        return load_untracked(&abs, &metadata);
+        return Ok((load_untracked(&abs, &metadata)?, None));
     };
 
     if tracked.skip_worktree() || tracked.assume_unchanged() {
-        return Ok(out);
+        return Ok((out, None));
     }
     let index_size = u64::from(tracked.size);
+    let baseline = (tracked.oid, tracked.mode);
+    let mut stageable = !tracked.intent_to_add()
+        && tracked.mode.is_regular()
+        && metadata.as_ref().is_some_and(Metadata::is_file);
+    #[cfg(not(unix))]
+    {
+        stageable &= std::str::from_utf8(&path).is_ok();
+    }
+    #[cfg(windows)]
+    {
+        stageable &= !path.contains(&b'\\') && !path.contains(&b':');
+    }
+    // A boundary we cannot check must not get a writable snapshot, but should
+    // not prevent the user from viewing the diff.
+    stageable = stageable && matches!(inside_superproject(worktree, &index, &path), Ok(true));
     let deletion = metadata.is_none().then(|| {
         DiffEntry::new(
             DiffStatus::Deleted,
@@ -100,7 +132,7 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
     });
     // TODO(grit): Drop the vendored switch when upstream can skip external clean
     // filters for both metadata and payload without disabling built-in conversion.
-    let mut work = UncommittedDiff::new(&repo, index).without_external_clean_filters();
+    let mut work = UncommittedDiff::new(repo, index).without_external_clean_filters();
     let entries = if let Some(deletion) = deletion {
         vec![deletion]
     } else {
@@ -117,10 +149,12 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
         })
         .flat_map(split_type_change)
         .collect();
-    for change in work
+    let changes = work
         .load_worktree_changes(entries)
-        .context(RepositoryError::Operation("loading worktree diff"))?
-    {
+        .context(RepositoryError::Operation("loading worktree diff"))?;
+    stageable &= changes.len() == 1;
+    let mut staging = None;
+    for change in changes {
         // Compare repository-form bytes, but report filesystem size for the live side.
         let old_size = match change.old_mode {
             FileMode::ABSENT => 0,
@@ -145,8 +179,40 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
             set_default_hunk_context(&mut hunks, &change.old_bytes.data);
         }
         append_file(&mut out, old_size, new_size, &hunks)?;
+        if stageable
+            && !hunks.is_empty()
+            && change.status == DiffStatus::Modified
+            && change.old_path.is_none()
+            && storage_bytes(&change.path) == path
+            && (change.old_oid, change.old_mode) == baseline
+            && change.new_mode.is_regular()
+            && stable_regular_file(worktree, &path, metadata.as_ref())
+        {
+            staging = Some(StagePatch { change, hunks });
+        }
     }
-    Ok(out)
+    Ok((out, staging))
+}
+
+fn stable_regular_file(worktree: &Path, path: &[u8], before: Option<&Metadata>) -> bool {
+    let (Some(a), Ok(Some(b))) = (before, worktree_metadata(worktree, path)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (a.dev(), a.ino(), a.mode(), a.ctime(), a.ctime_nsec())
+            != (b.dev(), b.ino(), b.mode(), b.ctime(), b.ctime_nsec())
+        {
+            return false;
+        }
+    }
+    b.is_file()
+        && a.len() == b.len()
+        && a.modified()
+            .ok()
+            .zip(b.modified().ok())
+            .is_some_and(|(a, b)| a == b)
 }
 
 fn single_untracked_child(

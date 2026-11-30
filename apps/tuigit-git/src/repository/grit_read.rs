@@ -4,6 +4,7 @@ pub(super) mod commit_diff;
 pub(super) mod file_edit;
 pub(super) mod history;
 pub(super) mod reword;
+mod stage_partial;
 mod unstage_line;
 pub(super) mod worktree_diff;
 
@@ -116,6 +117,28 @@ fn require_utf8_repository_path(path: &Path) -> grit_lib::error::Result<()> {
 
 pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction)> {
     match mutation {
+        Mutation::StageHunk {
+            key,
+            hash,
+            snapshot,
+        } if !key.staged => Some((
+            &key.path,
+            FileIndexAction::StagePartial {
+                selection: PartialSelection::Hunk(*hash),
+                snapshot: *snapshot,
+            },
+        )),
+        Mutation::StageLine {
+            key,
+            line,
+            snapshot,
+        } if !key.staged => Some((
+            &key.path,
+            FileIndexAction::StagePartial {
+                selection: PartialSelection::Line(*line),
+                snapshot: *snapshot,
+            },
+        )),
         Mutation::UnstageFile { path } => Some((path, FileIndexAction::Unstage)),
         Mutation::UnstageHunk {
             key,
@@ -175,22 +198,12 @@ pub(super) fn legacy_status_edit(
     status: Option<(u64, &StatusTargets)>,
 ) -> RepositoryResult<Mutation> {
     let selection = match &mutation {
-        Mutation::StageHunk {
-            key,
-            hash,
-            snapshot,
-        }
-        | Mutation::RevertHunk {
+        Mutation::RevertHunk {
             key,
             hash,
             snapshot,
         } => Some((key, *snapshot, PartialSelection::Hunk(*hash))),
-        Mutation::StageLine {
-            key,
-            line,
-            snapshot,
-        }
-        | Mutation::RevertLine {
+        Mutation::RevertLine {
             key,
             line,
             snapshot,
@@ -210,14 +223,6 @@ pub(super) fn legacy_status_edit(
     match &mut mutation {
         Mutation::StageDirectory { path }
         | Mutation::UnstageDirectory { path }
-        | Mutation::StageHunk {
-            key: super::DiffKey { path, .. },
-            ..
-        }
-        | Mutation::StageLine {
-            key: super::DiffKey { path, .. },
-            ..
-        }
         | Mutation::RevertHunk {
             key: super::DiffKey { path, .. },
             ..
@@ -236,7 +241,7 @@ pub(super) fn legacy_status_edit(
 }
 
 #[derive(Clone, Copy)]
-enum PartialSelection {
+pub(super) enum PartialSelection {
     Hunk(u64),
     Line(DiffLinePosition),
 }
@@ -248,7 +253,7 @@ fn verify_partial_status_edit(
     selection: PartialSelection,
 ) -> RepositoryResult<()> {
     let path = legacy_status_path(&key.path)?;
-    let current = super::load_diff(repo, key)?;
+    let current = super::load_diff(repo, key)?.diff;
     if status_diff_snapshot(&current) != snapshot {
         return Err(Report::new(RepositoryError::StatusSelectionChanged));
     }

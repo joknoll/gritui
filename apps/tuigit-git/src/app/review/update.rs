@@ -744,6 +744,8 @@ mod tests {
                 generation: app.generation,
                 key: app.diff_key.clone().unwrap(),
                 diff: app.diff.clone().unwrap(),
+                #[cfg(feature = "grit-read")]
+                stage_snapshot: None,
             });
             assert_eq!(app.diff_selected, 0); // confirms the completion was accepted
         };

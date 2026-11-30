@@ -320,6 +320,8 @@ impl App {
                 generation,
                 key,
                 diff,
+                #[cfg(feature = "grit-read")]
+                stage_snapshot,
             } => {
                 if self.view != View::Status
                     || generation != self.generation
@@ -338,6 +340,10 @@ impl App {
                     .max()
                     .unwrap_or(0);
                 self.diff = Some(diff);
+                #[cfg(feature = "grit-read")]
+                {
+                    self.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
+                }
                 self.syntax.clear();
                 self.diff_selected = 0;
                 self.diff_horizontal = 0;

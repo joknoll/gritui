@@ -50,6 +50,17 @@ pub struct DiffKey {
     pub staged: bool,
 }
 
+/// The displayed diff and both repository-form byte sides used to build it.
+#[cfg(feature = "grit-read")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageSnapshot {
+    display: u64,
+    index_oid: grit_lib::objects::ObjectId,
+    index_mode: grit_lib::objects::FileMode,
+    worktree_oid: grit_lib::objects::ObjectId,
+    worktree_mode: grit_lib::objects::FileMode,
+}
+
 #[cfg(feature = "grit-read")]
 pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -119,7 +130,7 @@ pub enum Mutation {
         key: DiffKey,
         hash: u64,
         #[cfg(feature = "grit-read")]
-        snapshot: u64,
+        snapshot: Option<StageSnapshot>,
     },
     UnstageHunk {
         key: DiffKey,
@@ -131,7 +142,7 @@ pub enum Mutation {
         key: DiffKey,
         line: DiffLinePosition,
         #[cfg(feature = "grit-read")]
-        snapshot: u64,
+        snapshot: Option<StageSnapshot>,
     },
     UnstageLine {
         key: DiffKey,
@@ -381,6 +392,8 @@ pub enum Completion {
         generation: u64,
         key: DiffKey,
         diff: FileDiff,
+        #[cfg(feature = "grit-read")]
+        stage_snapshot: Option<StageSnapshot>,
     },
     DiffUnavailable {
         generation: u64,
@@ -662,12 +675,18 @@ fn run_worker(
                 reply
             }
             Command::Diff { generation, key } => match load_diff(repo, &key) {
-                Ok(diff) => {
+                Ok(StatusDiff {
+                    diff,
+                    #[cfg(feature = "grit-read")]
+                    stage_snapshot,
+                }) => {
                     if completions
                         .send(Completion::Diff {
                             generation,
                             key: key.clone(),
                             diff: diff.clone(),
+                            #[cfg(feature = "grit-read")]
+                            stage_snapshot,
                         })
                         .is_err()
                     {
@@ -1133,15 +1152,25 @@ fn prepare_revert(repo: &RepoPath, id: &str) -> asyncgit::Result<String> {
     Ok(format!("Revert \"{subject}\"\n\nThis reverts commit {id}."))
 }
 
-fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<FileDiff> {
+struct StatusDiff {
+    diff: FileDiff,
+    #[cfg(feature = "grit-read")]
+    stage_snapshot: Option<StageSnapshot>,
+}
+
+fn load_diff(repo: &RepoPath, key: &DiffKey) -> RepositoryResult<StatusDiff> {
     #[cfg(feature = "grit-read")]
     let result = if key.staged {
-        grit_read::commit_diff::staged(repo.gitpath(), &key.path)
+        grit_read::commit_diff::staged(repo.gitpath(), &key.path).map(|diff| StatusDiff {
+            diff,
+            stage_snapshot: None,
+        })
     } else {
         grit_read::worktree_diff::load(repo.gitpath(), &key.path)
     };
     #[cfg(not(feature = "grit-read"))]
     let result = sync::get_diff(repo, key.path.as_bytes(), key.staged, None)
+        .map(|diff| StatusDiff { diff })
         .context(RepositoryError::Operation("diff failed"));
     result.attach_with(|| key.path.clone())
 }
@@ -1220,6 +1249,7 @@ fn mutate(
             "staging directory",
             path,
         ),
+        #[cfg(not(feature = "grit-read"))]
         Mutation::StageHunk { key, hash, .. } => at(
             sync::stage_hunk(repo, &key.path, hash, None),
             "staging hunk",
@@ -1231,6 +1261,7 @@ fn mutate(
             "unstaging hunk",
             key.path,
         ),
+        #[cfg(not(feature = "grit-read"))]
         Mutation::StageLine { key, line, .. } => at(
             sync::stage_lines(repo, &key.path, false, &[line]),
             "staging line",
@@ -1243,8 +1274,11 @@ fn mutate(
             key.path,
         ),
         #[cfg(feature = "grit-read")]
-        Mutation::UnstageHunk { key, .. } | Mutation::UnstageLine { key, .. } => {
-            // Valid staged keys were handled by the locked index dispatcher above.
+        Mutation::StageHunk { key, .. }
+        | Mutation::StageLine { key, .. }
+        | Mutation::UnstageHunk { key, .. }
+        | Mutation::UnstageLine { key, .. } => {
+            // Valid keys were handled by the locked index dispatcher above.
             Err(
                 Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
                     .attach(key.path),
@@ -1765,6 +1799,10 @@ mod tests {
         }
 
         fn diff(&self, staged: bool) -> FileDiff {
+            self.status_diff(staged).diff
+        }
+
+        fn status_diff(&self, staged: bool) -> StatusDiff {
             load_diff(
                 &self.path,
                 &DiffKey {
@@ -2079,7 +2117,7 @@ mod tests {
                 key: key.clone(),
                 hash,
                 #[cfg(feature = "grit-read")]
-                snapshot: status_diff_snapshot(&fixture.diff(false)),
+                snapshot: fixture.status_diff(false).stage_snapshot,
             },
         )
         .expect("stage hunk");
@@ -2117,7 +2155,7 @@ mod tests {
                 key: key.clone(),
                 line: changed_line(&fixture.diff(false)),
                 #[cfg(feature = "grit-read")]
-                snapshot: status_diff_snapshot(&fixture.diff(false)),
+                snapshot: fixture.status_diff(false).stage_snapshot,
             },
         )
         .expect("stage line");

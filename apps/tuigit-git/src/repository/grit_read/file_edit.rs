@@ -24,7 +24,8 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discover};
+use super::{PartialSelection, RepositoryError, RepositoryResult, discover};
+use crate::repository::StageSnapshot;
 
 #[derive(Clone, Copy)]
 pub(in crate::repository) enum FileIndexAction {
@@ -39,6 +40,10 @@ pub(in crate::repository) enum FileIndexAction {
     },
     StageDeletion,
     StageContents,
+    StagePartial {
+        selection: PartialSelection,
+        snapshot: Option<StageSnapshot>,
+    },
     Discard {
         opening_generation: u64,
     },
@@ -215,7 +220,7 @@ impl FileEditTargets {
         &self,
         root: &Path,
         generation: u64,
-        path: &str,
+        stored_path: &str,
         action: FileIndexAction,
     ) -> RepositoryResult<()> {
         if generation != self.generation
@@ -223,13 +228,13 @@ impl FileEditTargets {
         {
             return Err(selection_changed("status generation no longer matches"));
         }
-        let worktree_target = self.worktree.get(path);
+        let worktree_target = self.worktree.get(stored_path);
         let discard = worktree_target.and_then(|target| target.discard.as_ref());
         let unavailable = || selection_changed("not a distinct status path for this action");
         if !match action {
             FileIndexAction::Unstage
             | FileIndexAction::UnstageHunk { .. }
-            | FileIndexAction::UnstageLine { .. } => self.staged.contains_key(path),
+            | FileIndexAction::UnstageLine { .. } => self.staged.contains_key(stored_path),
             FileIndexAction::StageDeletion => matches!(
                 worktree_target,
                 Some(WorktreeTarget {
@@ -244,12 +249,13 @@ impl FileEditTargets {
                     ..
                 })
             ),
+            FileIndexAction::StagePartial { .. } => worktree_target.is_some(),
             FileIndexAction::Discard { .. } => discard.is_some(),
         } {
             return Err(unavailable());
         }
-        let staged_target = self.staged.get(path);
-        let path = storage_bytes(path);
+        let staged_target = self.staged.get(stored_path);
+        let path = storage_bytes(stored_path);
         let repo = discover(root).context(RepositoryError::Operation("opening file repository"))?;
         let index_file = repo.index();
         let mut lock = index_file
@@ -348,6 +354,25 @@ impl FileEditTargets {
                         "there is no exact staged entry to remove",
                     ));
                 }
+            }
+            FileIndexAction::StagePartial {
+                selection,
+                snapshot,
+            } => {
+                let (Some(entry), Some(snapshot)) = (current, snapshot) else {
+                    return Err(operation(
+                        "partial staging requires a tracked regular-file diff",
+                    ));
+                };
+                let replacement = super::stage_partial::forward(
+                    &repo,
+                    &index,
+                    entry,
+                    stored_path,
+                    selection,
+                    snapshot,
+                )?;
+                index.add_or_replace(replacement);
             }
             FileIndexAction::StageContents => {
                 let Some(WorktreeTarget {
