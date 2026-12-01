@@ -872,7 +872,7 @@ pub(crate) fn write_index_file_split(
         fsmonitor_last_update: index.fsmonitor_last_update.clone(),
         fsmonitor_dirty: index.fsmonitor_dirty.clone(),
         fsmonitor_raw_extension: index.fsmonitor_raw_extension.clone(),
-        resolve_undo: None,
+        resolve_undo: index.resolve_undo.clone(),
         split_link: Some(link),
         cache_tree_root: index.cache_tree_root,
         cache_tree: index.cache_tree.clone(),
