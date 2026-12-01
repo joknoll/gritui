@@ -6,6 +6,7 @@ use std::{
 use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
+    error::Error as GritError,
     index::{
         Index, IndexEntry, IndexLoadOptions, SparseIndexLoad, sparse_checkout::SparseCheckout,
     },
@@ -287,6 +288,8 @@ impl FileEditTargets {
             .begin_update()
             .context(RepositoryError::Operation("locking index for file edit"))?;
         // Read the current index only after locking, so unrelated newer edits survive.
+        // TODO(grit): Use the public load once it can keep shared-index mtimes unchanged
+        // on a refused edit.
         let mut index = index_file
             .load(
                 &IndexLoadOptions::default()
@@ -469,6 +472,17 @@ impl FileEditTargets {
                 }
                 index.remove(&path);
             }
+        }
+        if matches!(action, FileIndexAction::Unstage) {
+            // Deliberate whole-file unstage uses Grit's normal post-index-change hook.
+            let result = index_file.commit_update(&mut lock, &mut index, false);
+            let context = if matches!(&result, Err(GritError::Hook(_))) {
+                // Grit runs this hook only after replacing the index.
+                "file unstaged, but post-index-change hook failed"
+            } else {
+                "writing index after unstage"
+            };
+            return result.context(RepositoryError::Operation(context));
         }
         index_file
             .commit_update_without_hook(&mut lock, &mut index)
