@@ -225,14 +225,24 @@ pub(in crate::repository) fn rename(
     Ok(())
 }
 
-pub(in crate::repository) fn delete(root: &Path, reference: &str) -> RepositoryResult<()> {
+pub(in crate::repository) fn delete(
+    root: &Path,
+    reference: &str,
+    observed_tip: &str,
+) -> RepositoryResult<()> {
     let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
     let name = reference.strip_prefix("refs/heads/").ok_or_else(|| {
         Report::<RepositoryError>::new(RepositoryError::Operation("can only delete local branches"))
             .attach(reference.to_owned())
     })?;
+    let tip = observed_tip
+        .parse::<ObjectId>()
+        .context(RepositoryError::Operation("reading selected branch tip"))
+        .attach_with(|| observed_tip.to_owned())?;
+    // TODO(grit): Drop the vendored option when upstream can safely delete a
+    // branch using the approved direct tip as its ref transaction expectation.
     repo.branches()
-        .delete(name, &BranchDeleteOptions::default())
+        .delete(name, &BranchDeleteOptions::default().with_expected_tip(tip))
         .context(RepositoryError::Operation("deleting branch"))
         .attach_with(|| reference.to_owned())?;
     Ok(())

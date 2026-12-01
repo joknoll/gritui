@@ -206,6 +206,7 @@ pub enum Mutation {
     },
     DeleteBranch {
         reference: String,
+        observed_tip: String,
     },
     SoftReset {
         target: String,
@@ -982,7 +983,10 @@ fn mutate(
             upstream,
         } => branch_edit::create(repo, &name, &target, upstream.as_deref(), checkout),
         Mutation::RenameBranch { reference, name } => branch_edit::rename(repo, &reference, &name),
-        Mutation::DeleteBranch { reference } => branch_edit::delete(repo, &reference),
+        Mutation::DeleteBranch {
+            reference,
+            observed_tip,
+        } => branch_edit::delete(repo, &reference, &observed_tip),
         Mutation::SoftReset {
             target,
             branch,

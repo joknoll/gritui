@@ -92,7 +92,7 @@ impl<'repo> Branches<'repo> {
 
     /// Delete `refs/heads/<name>` when checks pass.
     pub fn delete(&self, name: &str, opts: &BranchDeleteOptions) -> Result<DeletedBranch> {
-        delete_branch(self.repo, name, opts.mode, opts.dry_run)
+        delete_branch(self.repo, name, opts)
     }
 
     /// Rename a local branch, updating config and worktree `HEAD`s.

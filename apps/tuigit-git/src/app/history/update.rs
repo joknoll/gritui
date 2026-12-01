@@ -368,6 +368,7 @@ impl App {
                     ),
                     action: ConfirmAction::Mutation(Mutation::DeleteBranch {
                         reference: branch.reference.clone(),
+                        observed_tip: branch.id.clone(),
                     }),
                 });
             }

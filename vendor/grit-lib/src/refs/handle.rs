@@ -246,12 +246,9 @@ impl<'repo> References<'repo> {
     pub(crate) fn delete_verified(&self, name: &str, existing: &ExistingRef) -> Result<()> {
         ensure_refname_safe_for_storage(name)?;
         let name_ref = RefNameRef::from_trusted(name);
-        let (expected, no_deref) = match &existing.raw {
-            RawRef::Symbolic(target) => (
-                Expected::Symref(RefName::from_trusted(target.clone())),
-                true,
-            ),
-            RawRef::Direct(oid) => (Expected::Oid(*oid), false),
+        let expected = match &existing.raw {
+            RawRef::Symbolic(target) => Expected::Symref(RefName::from_trusted(target.clone())),
+            RawRef::Direct(oid) => Expected::Oid(*oid),
         };
         let store = self.store();
         commit_ref_update_on_store(
@@ -262,7 +259,8 @@ impl<'repo> References<'repo> {
                 expected,
                 reflog: None,
                 flags: RefUpdateFlags {
-                    no_deref,
+                    // A direct ref may have become symbolic since the snapshot.
+                    no_deref: true,
                     ..RefUpdateFlags::default()
                 },
             },
