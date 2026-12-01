@@ -4,7 +4,6 @@ members = [
   "apps/ticgitui",
   "apps/tuigit-git",
   "crates/tuigit-highlight",
-  "crates/asyncgit",
 ]
 exclude = ["vendor/grit-lib"]
 default-members = [

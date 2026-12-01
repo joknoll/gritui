@@ -1,5 +1,7 @@
 # tuigit-git implementation plan
 
+This is the historical plan from before the Grit migration. For the current executable and Git engine, see the [Grit evaluation](../../../experiments/grit/EVALUATION.md).
+
 ## Purpose
 
 Build a Linux-first, minimal terminal Git client on selected GitUI backend code. The `tuigit-git` package installs `tuigit`; the older review application's Pi `live-edit` protocol is not included. The client stages, commits, fetches, pushes, browses history and files, manages branches, and adds plain review notes to source and diffs. Worktree management remains planned.
