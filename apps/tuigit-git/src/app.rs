@@ -192,18 +192,14 @@ pub struct App {
     diff_horizontal: u16,
     diff_staged: bool,
     diff_key: Option<DiffKey>,
-    #[cfg(feature = "grit-read")]
     discard_approval: Option<crate::repository::DiscardApproval>,
     diff: Option<FileDiff>,
-    #[cfg(feature = "grit-read")]
     stage_snapshot: Option<(u64, crate::repository::StageSnapshot)>,
     syntax: Vec<Vec<StyledSpan>>,
     emphasis: Vec<Vec<(usize, usize)>>,
     diff_max_width: usize,
     busy: bool,
-    #[cfg(feature = "grit-read")]
     grit_revert: crate::repository::RevertStatus,
-    #[cfg(feature = "grit-read")]
     grit_revert_request: bool,
     message: Option<String>,
     help_open: bool,
@@ -257,18 +253,14 @@ impl App {
             diff_horizontal: 0,
             diff_staged: false,
             diff_key: None,
-            #[cfg(feature = "grit-read")]
             discard_approval: None,
             diff: None,
-            #[cfg(feature = "grit-read")]
             stage_snapshot: None,
             syntax: Vec::new(),
             emphasis: Vec::new(),
             diff_max_width: 0,
             busy: false,
-            #[cfg(feature = "grit-read")]
             grit_revert: crate::repository::RevertStatus::None,
-            #[cfg(feature = "grit-read")]
             grit_revert_request: false,
             message: None,
             help_open: false,
@@ -1078,6 +1070,7 @@ fn format_commit_date(seconds: i64, offset_minutes: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repository::{RevertCommand, RevertEvent, RevertStatus, tests::stage_and_commit};
     use crate::{
         repository::tests::{git, history_commit, init_repo},
         runtime::{Runtime, input_message},
@@ -1461,7 +1454,6 @@ mod tests {
             staged: Vec::new(),
             renames: Vec::new(),
             skipped_clean_filters: 0,
-            #[cfg(feature = "grit-read")]
             revert: crate::repository::RevertStatus::None,
         });
         assert_eq!(
@@ -1480,7 +1472,6 @@ mod tests {
             staged: Vec::new(),
             renames: Vec::new(),
             skipped_clean_filters: 0,
-            #[cfg(feature = "grit-read")]
             revert: crate::repository::RevertStatus::None,
         });
         assert_eq!(
@@ -1522,126 +1513,221 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "grit-read"))]
-    fn revert_editor_app() -> (tempfile::TempDir, TestApp) {
-        let temp = tempfile::tempdir().expect("temporary repository");
-        let repository = git2::Repository::init(temp.path()).expect("repository");
-        let signature = git2::Signature::now("Test", "test@example.com").unwrap();
-        for content in ["before\n", "after\n"] {
-            std::fs::write(temp.path().join("file.txt"), content).unwrap();
-            let mut index = repository.index().unwrap();
-            index.add_path(Path::new("file.txt")).unwrap();
-            index.write().unwrap();
-            let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
-            let parent = repository
-                .head()
-                .ok()
-                .and_then(|head| head.peel_to_commit().ok());
-            let parents = parent.iter().collect::<Vec<_>>();
-            repository
-                .commit(
-                    Some("HEAD"),
-                    &signature,
-                    &signature,
-                    content.trim(),
-                    &tree,
-                    &parents,
-                )
-                .unwrap();
+    fn finish_revert_status_refresh(app: &mut TestApp) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.status_refresh_in_flight {
+            let completion = app
+                .runtime
+                .repository
+                .completions
+                .recv_deadline(deadline)
+                .expect("status refresh");
+            if let Completion::RefreshFailed { error, .. } = &completion {
+                panic!("status refresh failed: {error:?}");
+            }
+            app.complete(completion);
         }
-        let head = repository.head().unwrap().peel_to_commit().unwrap();
-        repository.revert(&head, None).expect("prepare revert");
-        let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+    }
+
+    fn receive_revert_event(app: &mut TestApp) -> RevertEvent {
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let completion = app
                 .runtime
                 .repository
                 .completions
-                .recv_timeout(Duration::from_secs(10))
-                .expect("initial status");
-            let status_ready = matches!(completion, Completion::Status { .. });
-            app.complete(completion);
-            if status_ready {
-                break;
+                .recv_deadline(deadline)
+                .expect("revert completion");
+            if let Completion::Revert(event) = completion {
+                return event;
             }
+            app.complete(completion);
         }
-        app.editor = Some(CommitEditor {
-            kind: CommitKind::Revert,
-            message: "Revert after".into(),
-        });
-        (temp, app)
     }
 
-    #[cfg(not(feature = "grit-read"))]
+    fn revert_message(head: &str) -> String {
+        format!("Revert \"after\"\n\nThis reverts commit {head}.")
+    }
+
+    fn assert_revert_on_disk(path: &Path, head: &str, worktree: &str) {
+        assert_eq!(git(path, &["rev-parse", "--verify", "HEAD"]).trim(), head);
+        assert_eq!(
+            git(path, &["diff", "--cached", "--name-only"]),
+            "file.txt\n"
+        );
+        assert_eq!(git(path, &["show", ":file.txt"]), "before\n");
+        assert_eq!(
+            std::fs::read_to_string(path.join("file.txt")).expect("revert worktree file"),
+            worktree
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join(".git/REVERT_HEAD")).expect("revert head marker"),
+            format!("{head}\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join(".git/MERGE_MSG")).expect("revert message marker"),
+            format!("{}\n", revert_message(head))
+        );
+    }
+
+    fn revert_editor_app() -> (tempfile::TempDir, TestApp, String) {
+        let temp = tempfile::tempdir().expect("temporary repository");
+        let path = temp.path();
+        init_repo(path);
+        git(path, &["config", "--local", "core.hooksPath", ".git/hooks"]);
+        for content in ["before\n", "after\n"] {
+            std::fs::write(path.join("file.txt"), content).expect("write fixture file");
+            stage_and_commit(path, "file.txt", content.trim());
+        }
+        let head = git(path, &["rev-parse", "--verify", "HEAD"])
+            .trim()
+            .to_owned();
+        let mut app = TestApp::new(path.to_path_buf(), View::Status, 30, None, None);
+        finish_revert_status_refresh(&mut app);
+        assert!(app.request_revert(RevertCommand::PreviewPrepare {
+            source: head.clone()
+        }));
+        app.flush();
+        let RevertEvent::Preview(result) = receive_revert_event(&mut app) else {
+            panic!("expected a prepare preview");
+        };
+        app.complete(Completion::Revert(RevertEvent::Preview(Ok(
+            result.expect("preview revert")
+        ))));
+        assert!(app.confirmation.is_some());
+        assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
+        let RevertEvent::Prepared(result) = receive_revert_event(&mut app) else {
+            panic!("expected a prepared revert");
+        };
+        let prepared = result.expect("prepare revert");
+        let operation = prepared.operation;
+        app.complete(Completion::Revert(RevertEvent::Prepared(Ok(prepared))));
+        finish_revert_status_refresh(&mut app);
+
+        let editor = app.editor.as_ref().expect("prepared revert editor");
+        assert!(
+            matches!(editor.kind, CommitKind::PreparedRevert { operation: id, .. } if id == operation)
+        );
+        assert_eq!(editor.message, revert_message(&head));
+        assert!(app.grit_revert == RevertStatus::Owned(operation));
+        assert!(!app.commit_editor_hidden);
+        assert!(!app.busy);
+        assert_revert_on_disk(path, &head, "before\n");
+        (temp, app, head)
+    }
+
+    fn preview_revert_abort(app: &mut TestApp) {
+        assert!(app.commit_editor_hidden);
+        assert!(app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE)));
+        let RevertEvent::Preview(result) = receive_revert_event(app) else {
+            panic!("expected an abort preview");
+        };
+        app.complete(Completion::Revert(RevertEvent::Preview(Ok(
+            result.expect("preview abort")
+        ))));
+        let confirmation = app.confirmation.as_ref().expect("abort confirmation");
+        assert!(matches!(
+            confirmation.action,
+            ConfirmAction::ApproveRevert(_)
+        ));
+        assert_eq!(confirmation.title, "Abort revert");
+        assert!(confirmation.prompt.contains("1 revert path(s)"));
+        assert!(confirmation.prompt.ends_with("(file.txt)"));
+        assert!(app.editor.is_some());
+        assert!(!app.busy);
+    }
+
     #[test]
     fn revert_editor_escape_requires_confirmation_and_cancel_preserves_edits() {
         for cancel in [KeyCode::Esc, KeyCode::Char('n')] {
-            let (temp, mut app) = revert_editor_app();
-            std::fs::write(temp.path().join("file.txt"), "additional edit\n").unwrap();
-            app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-            assert!(matches!(
-                app.confirmation
-                    .as_ref()
-                    .map(|confirmation| &confirmation.action),
-                Some(ConfirmAction::AbortRevert)
-            ));
-            assert!(app.editor.is_some());
-            assert!(!app.busy);
-            app.handle_key(KeyEvent::new(cancel, KeyModifiers::NONE));
+            let (temp, mut app, head) = revert_editor_app();
+            std::fs::write(temp.path().join("file.txt"), "additional edit\n")
+                .expect("edit revert path");
+            assert!(app.handle_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE)));
+            let draft = app.editor.as_ref().expect("revert draft").message.clone();
+            assert!(app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+            assert!(app.commit_editor_hidden);
             assert!(app.confirmation.is_none());
-            assert_eq!(app.editor.as_ref().unwrap().message, "Revert after");
+            assert!(!app.grit_revert_request);
+            preview_revert_abort(&mut app);
+            assert!(app.handle_key(KeyEvent::new(cancel, KeyModifiers::NONE)));
+            assert!(app.confirmation.is_none());
+            assert!(app.commit_editor_hidden);
+            assert!(!app.grit_revert_request);
+            assert_eq!(app.editor.as_ref().expect("retained draft").message, draft);
             drop(app);
-            assert_eq!(
-                std::fs::read_to_string(temp.path().join("file.txt")).unwrap(),
-                "additional edit\n"
-            );
-            assert_eq!(
-                git2::Repository::open(temp.path()).unwrap().state(),
-                git2::RepositoryState::Revert
-            );
+            assert_revert_on_disk(temp.path(), &head, "additional edit\n");
         }
     }
 
-    #[cfg(not(feature = "grit-read"))]
     #[test]
     fn revert_editor_confirmed_abort_restores_head_and_clears_state() {
-        let (temp, mut app) = revert_editor_app();
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(app.editor.is_none());
-        assert!(app.busy);
-        loop {
-            let completion = app
-                .runtime
-                .repository
-                .completions
-                .recv_timeout(Duration::from_secs(10))
-                .expect("abort completion");
-            if let Completion::Mutation { result, reworded } = completion {
-                assert!(result.is_ok(), "{result:?}");
-                app.complete(Completion::Mutation { result, reworded });
-                break;
-            }
-        }
+        let (temp, mut app, head) = revert_editor_app();
+        let path = temp.path();
+        std::fs::write(path.join("file.txt"), "discard this edit\n").expect("edit revert path");
+        std::fs::write(path.join("unrelated.txt"), "staged edit\n").expect("write unrelated file");
+        git(path, &["add", "--", "unrelated.txt"]);
+        std::fs::write(path.join("unrelated.txt"), "working edit\n").expect("edit unrelated file");
+
+        assert!(app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        preview_revert_abort(&mut app);
+        assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
         assert!(app.confirmation.is_none());
+        assert!(app.grit_revert_request);
+        assert!(app.busy);
+        let RevertEvent::Aborted(result) = receive_revert_event(&mut app) else {
+            panic!("expected an abort completion");
+        };
+        let warning = result.expect("abort prepared revert");
+        assert!(warning.is_none(), "{warning:?}");
+        app.complete(Completion::Revert(RevertEvent::Aborted(Ok(warning))));
+        finish_revert_status_refresh(&mut app);
+        assert!(app.confirmation.is_none());
+        assert!(app.editor.is_none());
+        assert!(!app.commit_editor_hidden);
+        assert!(!app.busy);
+        assert!(app.grit_revert == RevertStatus::None);
+        drop(app);
+
+        assert_eq!(git(path, &["rev-parse", "--verify", "HEAD"]).trim(), head);
         assert_eq!(
-            std::fs::read_to_string(temp.path().join("file.txt")).unwrap(),
-            "after\n"
+            git(path, &["diff", "--cached", "--name-only"]),
+            "unrelated.txt\n"
+        );
+        assert_eq!(git(path, &["show", ":file.txt"]), "after\n");
+        assert_eq!(git(path, &["show", ":unrelated.txt"]), "staged edit\n");
+        assert_eq!(
+            std::fs::read(path.join("file.txt")).expect("restored file"),
+            b"after\n"
         );
         assert_eq!(
-            git2::Repository::open(temp.path()).unwrap().state(),
-            git2::RepositoryState::Clean
+            std::fs::read(path.join("unrelated.txt")).expect("unrelated file"),
+            b"working edit\n"
+        );
+        assert!(
+            !path
+                .join(".git/REVERT_HEAD")
+                .try_exists()
+                .expect("check revert head marker")
+        );
+        assert!(
+            !path
+                .join(".git/MERGE_MSG")
+                .try_exists()
+                .expect("check revert message marker")
         );
     }
 
-    #[cfg(not(feature = "grit-read"))]
     #[test]
     fn revert_editor_cannot_abort_while_mutation_or_operation_is_active() {
-        let (temp, mut app) = revert_editor_app();
+        let (temp, mut app, head) = revert_editor_app();
+        let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let abort = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE);
         app.busy = true;
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.handle_key(escape));
         assert!(app.confirmation.is_none());
         assert!(app.editor.is_some());
+        assert!(!app.commit_editor_hidden);
         app.busy = false;
         app.operation = Some(OperationState {
             kind: OperationKind::Commit,
@@ -1652,40 +1738,37 @@ mod tests {
             active: true,
             ansi_escape: false,
         });
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.handle_key(escape));
         assert!(app.confirmation.is_none());
         assert!(app.editor.is_some());
         assert!(app.commit_editor_hidden);
+        assert!(!app.handle_key(abort));
+        assert!(!app.grit_revert_request);
+        assert!(app.confirmation.is_none());
+
         app.complete(Completion::OperationFinished {
             kind: OperationKind::Commit,
             result: Err(rootcause::Report::new(
                 crate::repository::RepositoryError::Operation("hook rejected commit"),
             )),
         });
-        while app.status_refresh_in_flight {
-            let completion = app
-                .runtime
-                .repository
-                .completions
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
-            app.complete(completion);
-        }
+        finish_revert_status_refresh(&mut app);
         assert!(!app.commit_editor_hidden);
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.handle_key(escape));
         app.busy = true;
-        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(!app.handle_key(abort));
+        assert!(!app.grit_revert_request);
+        assert!(app.confirmation.is_none());
+
+        app.busy = false;
+        preview_revert_abort(&mut app);
+        app.busy = true;
+        assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
         assert!(app.confirmation.is_some());
         assert!(app.editor.is_some());
+        assert!(!app.grit_revert_request);
         drop(app);
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("file.txt")).unwrap(),
-            "before\n"
-        );
-        assert_eq!(
-            git2::Repository::open(temp.path()).unwrap().state(),
-            git2::RepositoryState::Revert
-        );
+        assert_revert_on_disk(temp.path(), &head, "before\n");
     }
 
     fn status(path: &str) -> StatusItem {

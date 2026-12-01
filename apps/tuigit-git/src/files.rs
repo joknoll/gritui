@@ -1,12 +1,8 @@
 //! Read-only Files adapter. The index defines membership; content comes from the worktree.
-#[cfg(not(feature = "grit-read"))]
-use git2::{Oid as ObjectId, Repository};
-#[cfg(feature = "grit-read")]
 use grit_lib::{objects::ObjectId, repo::Repository};
 use rootcause::{Report, prelude::ResultExt};
 use thiserror::Error;
 
-#[cfg(feature = "grit-read")]
 use crate::repository::{commit_subject_pretty, discovery::discover};
 
 #[derive(Debug, Error)]
@@ -176,16 +172,10 @@ impl Worker {
 }
 
 fn tracked_paths(repo: &Repository) -> FilesResult<Vec<PathBuf>> {
-    #[cfg(not(feature = "grit-read"))]
-    let index = repo.index().context(FilesError("reading tracked paths"))?;
-    #[cfg(feature = "grit-read")]
     let index = repo
         .index()
         .load(&grit_lib::index::IndexLoadOptions::default().without_shared_index_freshening())
         .context(FilesError("reading tracked paths"))?;
-    #[cfg(not(feature = "grit-read"))]
-    let paths = index.iter().map(|entry| entry.path);
-    #[cfg(feature = "grit-read")]
     let paths = index.entries().iter().map(|entry| &entry.path);
     let mut paths = paths
         .map(|bytes| {
@@ -257,11 +247,6 @@ fn read_source(root: &Path, path: &str) -> FilesResult<Source> {
     })
 }
 
-#[cfg(not(feature = "grit-read"))]
-fn discover(root: &Path) -> Result<Repository, git2::Error> {
-    Repository::discover(root)
-}
-
 fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<String>, Content)> {
     let repo = discover(root)
         .context(FilesError("discovering Git repository"))
@@ -286,7 +271,6 @@ fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<Str
     Ok((paths, path, content))
 }
 
-#[cfg(feature = "grit-read")]
 fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     use grit_lib::{
         ident::parse_signature,
@@ -343,45 +327,6 @@ fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     Ok(rows)
 }
 
-#[cfg(not(feature = "grit-read"))]
-fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
-    let mut walk = repo
-        .revwalk()
-        .context(FilesError("starting file history traversal"))?;
-    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
-        .context(FilesError("setting file history sort order"))?;
-    walk.push_head()
-        .context(FilesError("finding history HEAD"))?;
-    let mut rows = Vec::new();
-    for id in walk {
-        let commit = repo
-            .find_commit(id.context(FilesError("traversing history"))?)
-            .context(FilesError("looking up file history commit"))?;
-        let tree = commit
-            .tree()
-            .context(FilesError("reading file history tree"))?;
-        let current = tree.get_path(Path::new(path)).ok().map(|e| e.id());
-        let changed = if commit.parent_count() == 0 {
-            current.is_some()
-        } else {
-            let parent = commit
-                .parent(0)
-                .and_then(|commit| commit.tree())
-                .context(FilesError("reading parent tree"))?;
-            current != parent.get_path(Path::new(path)).ok().map(|e| e.id())
-        };
-        if changed {
-            rows.push(FileCommit {
-                id: commit.id().to_string(),
-                author: commit.author().name().unwrap_or("?").to_owned(),
-                subject: commit.summary().ok().flatten().unwrap_or("").to_owned(),
-            });
-        }
-    }
-    Ok(rows)
-}
-
-#[cfg(feature = "grit-read")]
 fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLine>> {
     use grit_lib::{
         blame::{BlameDiffAlgorithm, BlameOptions, build_line_map},
@@ -439,38 +384,6 @@ fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLin
             BlameLine {
                 commit,
                 author,
-                text,
-            }
-        })
-        .collect())
-}
-
-#[cfg(not(feature = "grit-read"))]
-fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLine>> {
-    let source = read_source(root, path)?;
-    let base = repo
-        .blame_file(Path::new(path), None)
-        .context(FilesError("reading file blame"))?;
-    let blame = base
-        .blame_buffer(source.text.as_bytes())
-        .context(FilesError("blaming worktree contents"))?;
-    Ok(source
-        .lines
-        .into_iter()
-        .enumerate()
-        .map(|(index, text)| {
-            let hunk = blame.get_line(index + 1);
-            BlameLine {
-                commit: hunk
-                    .as_ref()
-                    .map(git2::BlameHunk::final_commit_id)
-                    .filter(|oid| !oid.is_zero()),
-                author: hunk
-                    .and_then(|h| {
-                        h.final_signature()
-                            .map(|s| s.name().unwrap_or("?").to_owned())
-                    })
-                    .unwrap_or_default(),
                 text,
             }
         })

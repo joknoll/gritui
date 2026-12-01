@@ -23,33 +23,14 @@ pub(in crate::app) struct Confirmation {
 
 pub(in crate::app) enum ConfirmAction {
     Mutation(Mutation),
-    #[cfg(not(feature = "grit-read"))]
-    AbortRevert,
-    #[cfg(not(feature = "grit-read"))]
-    PrepareRevert(String),
-    #[cfg(feature = "grit-read")]
     ApproveRevert(u64),
-    #[cfg(feature = "grit-read")]
     ApprovePush(u64),
-    Reword {
-        preview: u64,
-    },
-    CreateBranch {
-        name: String,
-        target: String,
-    },
+    Reword { preview: u64 },
+    CreateBranch { name: String, target: String },
 }
 
 impl ConfirmAction {
     pub(in crate::app) const fn is_revert(&self) -> bool {
-        match self {
-            #[cfg(not(feature = "grit-read"))]
-            Self::AbortRevert => true,
-            #[cfg(not(feature = "grit-read"))]
-            Self::PrepareRevert(_) => true,
-            #[cfg(feature = "grit-read")]
-            Self::ApproveRevert(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::ApproveRevert(_))
     }
 }

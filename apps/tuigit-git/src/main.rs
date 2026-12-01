@@ -33,7 +33,6 @@ enum AppError {
     Discover,
     #[error("repository has no working tree")]
     NoWorktree,
-    #[cfg(feature = "grit-read")]
     #[error("experimental Grit reads do not support the {0} override")]
     RepositoryOverride(&'static str),
     #[error("loading configuration")]
@@ -87,7 +86,6 @@ fn run() -> Result<(), Report<AppError>> {
 }
 
 fn discover_worktree(path: &Path) -> Result<PathBuf, Report<AppError>> {
-    #[cfg(feature = "grit-read")]
     let worktree = {
         // While writes use a different engine, do not accept overrides that can redirect one
         // engine to a different repository, index, or ref namespace than the other.
@@ -96,10 +94,6 @@ fn discover_worktree(path: &Path) -> Result<PathBuf, Report<AppError>> {
         }
         repository::discovery::discover(path).map(|repo| repo.work_tree().map(Path::to_path_buf))
     };
-    #[cfg(not(feature = "grit-read"))]
-    let worktree =
-        git2::Repository::discover(path).map(|repo| repo.workdir().map(Path::to_path_buf));
-
     worktree
         .context(AppError::Discover)
         .attach_with(|| path.display().to_string())?

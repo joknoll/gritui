@@ -4348,12 +4348,10 @@ checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
 name = "tuigit-git"
 version = "0.1.0"
 dependencies = [
- "asyncgit",
  "clap",
  "crossbeam-channel",
  "crossterm",
  "dirs",
- "git2",
  "grit-lib",
  "notify",
  "ratatui",

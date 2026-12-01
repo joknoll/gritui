@@ -153,7 +153,6 @@ impl App {
                 staged,
                 renames,
                 skipped_clean_filters,
-                #[cfg(feature = "grit-read")]
                 revert,
             } if generation == self.generation => {
                 self.review.reconcile_renames(&renames);
@@ -173,7 +172,6 @@ impl App {
                 self.status.unstaged = unstaged;
                 self.status.staged = staged;
                 self.status.skipped_clean_filters = skipped_clean_filters;
-                #[cfg(feature = "grit-read")]
                 {
                     self.busy = self.grit_revert_request;
                     self.grit_revert = revert;
@@ -189,10 +187,6 @@ impl App {
                         self.editor = None;
                         self.commit_editor_hidden = false;
                     }
-                }
-                #[cfg(not(feature = "grit-read"))]
-                {
-                    self.busy = false;
                 }
                 self.status_refresh_in_flight = false;
                 if let Err(error) = tree_result {
@@ -260,21 +254,7 @@ impl App {
                 }
                 Err(error) => self.message = Some(crate::errors::concise(&error)),
             },
-            #[cfg(feature = "grit-read")]
             Completion::Revert(event) => self.complete_revert(event),
-            #[cfg(not(feature = "grit-read"))]
-            Completion::RevertPrepared { result } => {
-                self.busy = false;
-                match result {
-                    Ok(message) => {
-                        self.editor = Some(CommitEditor {
-                            kind: CommitKind::Revert,
-                            message,
-                        });
-                    }
-                    Err(error) => self.message = Some(crate::errors::concise(&error)),
-                }
-            }
             Completion::FileHistoryDiff {
                 generation,
                 id,
@@ -345,9 +325,7 @@ impl App {
                 generation,
                 key,
                 diff,
-                #[cfg(feature = "grit-read")]
                 stage_snapshot,
-                #[cfg(feature = "grit-read")]
                 discard_snapshot,
             } => {
                 if self.view != View::Status
@@ -358,7 +336,6 @@ impl App {
                 }
                 self.history.diff = None;
                 self.diff_key = Some(key.clone());
-                #[cfg(feature = "grit-read")]
                 {
                     self.discard_approval =
                         discard_snapshot.map(|snapshot| crate::repository::DiscardApproval {
@@ -375,7 +352,6 @@ impl App {
                     .max()
                     .unwrap_or(0);
                 self.diff = Some(diff);
-                #[cfg(feature = "grit-read")]
                 {
                     self.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
                 }
@@ -453,7 +429,6 @@ impl App {
                 }
                 self.review.mark_content_unavailable(&key.path);
                 self.diff = None;
-                #[cfg(feature = "grit-read")]
                 {
                     self.discard_approval = None;
                 }
@@ -518,7 +493,6 @@ impl App {
                     self.request_branches();
                 }
             }
-            #[cfg(feature = "grit-read")]
             Completion::PushPrepared(result) => {
                 self.busy = self.status_refresh_in_flight;
                 self.operation = None;
@@ -541,7 +515,6 @@ impl App {
                     Err(reason) => self.message = Some(reason.message().into()),
                 }
             }
-            #[cfg(feature = "grit-read")]
             Completion::PushFinished(result) => {
                 self.busy = self.status_refresh_in_flight;
                 if let Some(operation) = &mut self.operation
@@ -572,7 +545,6 @@ impl App {
                         self.message = Some(crate::errors::concise(error));
                     }
                     if kind == OperationKind::Commit && result.is_ok() {
-                        #[cfg(feature = "grit-read")]
                         if self.editor.as_ref().is_some_and(|editor| {
                             matches!(editor.kind, CommitKind::PreparedRevert { .. })
                         }) {
@@ -596,13 +568,8 @@ impl App {
                 }
             }
             Completion::RefreshFailed { generation, error } if generation == self.generation => {
-                #[cfg(feature = "grit-read")]
                 {
                     self.busy = self.grit_revert_request;
-                }
-                #[cfg(not(feature = "grit-read"))]
-                {
-                    self.busy = false;
                 }
                 self.status_refresh_in_flight = false;
                 self.message = Some(crate::errors::concise(&error));
@@ -617,7 +584,6 @@ impl App {
         true
     }
 
-    #[cfg(feature = "grit-read")]
     fn complete_revert(&mut self, event: crate::repository::RevertEvent) {
         use crate::repository::{RevertEvent, RevertStatus};
         if let RevertEvent::Warning(warning) = event {
@@ -675,7 +641,6 @@ impl App {
         }
     }
 
-    #[cfg(feature = "grit-read")]
     fn open_revert_editor(
         &mut self,
         result: crate::repository::RepositoryResult<crate::repository::RevertEditor>,
@@ -916,11 +881,9 @@ impl App {
             KeyCode::Char('y') => self.copy_review(),
             KeyCode::Enter => self.stage_selected(),
             KeyCode::Char('r') => self.confirm_revert(),
-            #[cfg(feature = "grit-read")]
             KeyCode::Char('c') if self.grit_revert != crate::repository::RevertStatus::None => {
                 self.prepare_commit(false)
             }
-            #[cfg(feature = "grit-read")]
             KeyCode::Char('A') => match self.grit_revert {
                 crate::repository::RevertStatus::Owned(operation) => self
                     .request_revert(crate::repository::RevertCommand::PreviewAbort { operation }),
@@ -1071,7 +1034,6 @@ impl App {
         self.last_fallback_refresh = self.now;
         self.diff = None;
         self.diff_key = None;
-        #[cfg(feature = "grit-read")]
         {
             self.discard_approval = None;
         }

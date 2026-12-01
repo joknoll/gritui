@@ -564,24 +564,10 @@ impl App {
         if matches!(action, HistoryAction::Reword) {
             return self.edit_history_message();
         }
-        #[cfg(feature = "grit-read")]
         if matches!(action, HistoryAction::Revert) {
             return self.request_revert(crate::repository::RevertCommand::PreviewPrepare {
                 source: entry.id,
             });
-        }
-        #[cfg(not(feature = "grit-read"))]
-        if matches!(action, HistoryAction::Revert) {
-            self.confirmation = Some(Confirmation {
-                title: "Revert commit",
-                prompt: format!(
-                    "Create a commit reverting {} {}?",
-                    &entry.id[..8],
-                    entry.subject
-                ),
-                action: ConfirmAction::PrepareRevert(entry.id.clone()),
-            });
-            return true;
         }
         let head = self.history.branches.iter().find(|branch| branch.is_head);
         let target = match action {
@@ -604,7 +590,6 @@ impl App {
             return true;
         };
         let soft = matches!(action, HistoryAction::Undo | HistoryAction::SoftReset);
-        #[cfg(feature = "grit-read")]
         let Some(head) = head.filter(|branch| branch.is_local) else {
             self.request_branches();
             let mode = if soft { "soft reset" } else { "mixed reset" };
@@ -620,7 +605,6 @@ impl App {
             "Reset the current branch to {}? {label}; working files are preserved.",
             &target[..8]
         );
-        #[cfg(feature = "grit-read")]
         let prompt = if soft {
             prompt
         } else {
@@ -632,17 +616,13 @@ impl App {
         let mutation = if soft {
             Mutation::SoftReset {
                 target,
-                #[cfg(feature = "grit-read")]
                 branch: head.reference.clone(),
-                #[cfg(feature = "grit-read")]
                 observed_tip: head.id.clone(),
             }
         } else {
             Mutation::MixedReset {
                 target,
-                #[cfg(feature = "grit-read")]
                 branch: head.reference.clone(),
-                #[cfg(feature = "grit-read")]
                 observed_tip: head.id.clone(),
             }
         };

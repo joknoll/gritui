@@ -242,13 +242,11 @@ impl App {
                 .selected_status(false)
                 .map(|item| Mutation::RevertFile {
                     path: item.path.clone(),
-                    #[cfg(feature = "grit-read")]
                     opening_generation: self.generation,
                 }),
             Focus::Staged => None,
             Focus::Diff => {
                 let mutation = self.diff_mutation(true);
-                #[cfg(feature = "grit-read")]
                 if mutation.is_none()
                     && self
                         .diff_key
@@ -284,14 +282,11 @@ impl App {
         if (revert && key.staged) || self.selected_key().as_ref() != Some(&key) {
             return None;
         }
-        #[cfg(feature = "grit-read")]
         let snapshot = crate::repository::status_diff_snapshot(self.diff.as_ref()?);
-        #[cfg(feature = "grit-read")]
         let stage_snapshot = self
             .stage_snapshot
             .filter(|(generation, _)| *generation == self.generation)
             .map(|(_, snapshot)| snapshot);
-        #[cfg(feature = "grit-read")]
         let approval = || {
             self.discard_approval
                 .as_ref()
@@ -303,21 +298,18 @@ impl App {
                 Mutation::RevertHunk {
                     key,
                     hash,
-                    #[cfg(feature = "grit-read")]
                     approval: approval()?,
                 }
             } else if key.staged {
                 Mutation::UnstageHunk {
                     key,
                     hash,
-                    #[cfg(feature = "grit-read")]
                     snapshot,
                 }
             } else {
                 Mutation::StageHunk {
                     key,
                     hash,
-                    #[cfg(feature = "grit-read")]
                     snapshot: stage_snapshot,
                 }
             }),
@@ -325,21 +317,18 @@ impl App {
                 Mutation::RevertLine {
                     key,
                     line,
-                    #[cfg(feature = "grit-read")]
                     approval: approval()?,
                 }
             } else if key.staged {
                 Mutation::UnstageLine {
                     key,
                     line,
-                    #[cfg(feature = "grit-read")]
                     snapshot,
                 }
             } else {
                 Mutation::StageLine {
                     key,
                     line,
-                    #[cfg(feature = "grit-read")]
                     snapshot: stage_snapshot,
                 }
             }),

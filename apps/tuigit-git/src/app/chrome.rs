@@ -181,7 +181,6 @@ impl App {
                     shortcut("1/2/3", "Switch view"),
                 ];
             }
-            #[cfg(feature = "grit-read")]
             if self.editor.as_ref().is_some_and(|editor| {
                 matches!(
                     editor.kind,
@@ -275,7 +274,6 @@ impl App {
                     ),
                     shortcut("l", "Open diff"),
                 ];
-                #[cfg(feature = "grit-read")]
                 if matches!(self.grit_revert, crate::repository::RevertStatus::Owned(_)) {
                     hints.extend([
                         shortcut("c", "Continue revert"),
@@ -442,7 +440,6 @@ impl App {
                     .as_secs()
             ));
         }
-        #[cfg(feature = "grit-read")]
         if self.grit_revert == crate::repository::RevertStatus::Unmanaged
             && self
                 .message
@@ -464,7 +461,6 @@ impl App {
         let mut spans = Vec::new();
         let mut used = 0;
         let message = self.message.as_deref();
-        #[cfg(feature = "grit-read")]
         let message = message.or_else(|| {
             (self.grit_revert == crate::repository::RevertStatus::Unmanaged)
                 .then_some(crate::repository::UNMANAGED_REVERT)
@@ -802,9 +798,6 @@ mod tests {
         app.confirmation = Some(Confirmation {
             title: "Revert commit",
             prompt: "Revert?".into(),
-            #[cfg(not(feature = "grit-read"))]
-            action: ConfirmAction::PrepareRevert("unreachable".into()),
-            #[cfg(feature = "grit-read")]
             action: ConfirmAction::ApproveRevert(0),
         });
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));

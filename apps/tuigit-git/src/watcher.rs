@@ -1,7 +1,4 @@
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
-#[cfg(not(feature = "grit-read"))]
-use git2::Repository;
-#[cfg(feature = "grit-read")]
 use grit_lib::{
     index::IndexLoadOptions,
     progress::{CancelToken, NullProgress},
@@ -19,7 +16,6 @@ use std::{
 };
 use thiserror::Error;
 
-#[cfg(feature = "grit-read")]
 use crate::repository::discovery::discover;
 
 const EVENT_CAPACITY: usize = 1;
@@ -162,11 +158,6 @@ impl Drop for RepositoryWatcher {
     }
 }
 
-#[cfg(not(feature = "grit-read"))]
-fn discover(root: &Path) -> Result<Repository, git2::Error> {
-    Repository::discover(root)
-}
-
 fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
     let (raw_tx, raw_rx) = unbounded();
     let mut sink = EventSink {
@@ -203,10 +194,7 @@ fn run(root: &Path, events: Sender<RepositoryEvent>, stop: &Receiver<()>) {
             return;
         }
     };
-    #[cfg(feature = "grit-read")]
     let (git_dir, common_dir) = (repository.git_dir(), repository.common_git_dir());
-    #[cfg(not(feature = "grit-read"))]
-    let (git_dir, common_dir) = (repository.path(), repository.commondir());
     let mut installed = HashSet::new();
     update_watches(
         &mut watcher,
@@ -315,7 +303,6 @@ fn desired_watches(
     watches
 }
 
-#[cfg(feature = "grit-read")]
 fn add_worktree_watches(
     repository: &Repository,
     root: &Path,
@@ -355,7 +342,6 @@ fn add_worktree_watches(
     Ok(())
 }
 
-#[cfg(feature = "grit-read")]
 fn add_byte_path_parents(root: &Path, bytes: &[u8], watches: &mut HashSet<WatchSpec>) {
     #[cfg(unix)]
     {
@@ -366,35 +352,6 @@ fn add_byte_path_parents(root: &Path, bytes: &[u8], watches: &mut HashSet<WatchS
     if let Ok(path) = std::str::from_utf8(bytes) {
         add_parent_watches(root, Path::new(path), watches);
     }
-}
-
-#[cfg(not(feature = "grit-read"))]
-fn add_worktree_watches(
-    repository: &Repository,
-    root: &Path,
-    watches: &mut HashSet<WatchSpec>,
-) -> Result<(), Report<WatchError>> {
-    for entry in repository.index().context(WatchError::Paths)?.iter() {
-        if let Ok(path) = std::str::from_utf8(&entry.path) {
-            add_parent_watches(root, Path::new(path), watches);
-        }
-    }
-
-    let mut options = git2::StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    for entry in repository
-        .statuses(Some(&mut options))
-        .context(WatchError::Paths)?
-        .iter()
-    {
-        if let Ok(path) = entry.path() {
-            add_parent_watches(root, Path::new(path), watches);
-        }
-    }
-    Ok(())
 }
 
 fn add_parent_watches(root: &Path, relative: &Path, watches: &mut HashSet<WatchSpec>) {
@@ -433,7 +390,6 @@ fn metadata_watches(git_dir: &Path, common_dir: &Path) -> HashSet<WatchSpec> {
             });
         }
     }
-    #[cfg(feature = "grit-read")]
     {
         let info = common_dir.join("info");
         if std::fs::symlink_metadata(&info).is_ok_and(|metadata| metadata.is_dir()) {
@@ -497,7 +453,6 @@ fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
         ..BatchOutcome::default()
     };
     for path in &event.paths {
-        #[cfg(feature = "grit-read")]
         if path.file_name().is_some_and(|name| name == ".gitignore")
             || path == &common_dir.join("config")
             || path == &common_dir.join("info/exclude")

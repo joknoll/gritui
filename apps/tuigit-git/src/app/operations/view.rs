@@ -43,9 +43,6 @@ impl App {
         let title = match editor.kind {
             CommitKind::Normal => "Commit",
             CommitKind::Amend(_) => "Amend",
-            #[cfg(not(feature = "grit-read"))]
-            CommitKind::Revert => "Revert commit",
-            #[cfg(feature = "grit-read")]
             CommitKind::PreparedRevert { .. } => "Revert commit",
         };
         let message = if editor.message.is_empty() {

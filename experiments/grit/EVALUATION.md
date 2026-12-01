@@ -1,6 +1,6 @@
 # Grit evaluation
 
-**Recommendation:** Continue toward one Git engine for `tuigit`. Use the opt-in discovery and status slice to establish parity before making it the default. Reword preview remains the most promising new feature. Do not keep a third engine permanently just to replace a few lines in one operation.
+**Current state:** Grit is the only production Git engine for `gritui` and its `tuigit` compatibility command. The `grit-read` gate and the app's legacy dependencies are gone. The checkpoints below describe the earlier opt-in migration. The existing `tuigit-git/config.toml` and `tuigit-git/ui.toml` paths are unchanged.
 
 This worktree branches from `quality-pass` at `2ad650a`. The probes under `experiments/grit/` compare the engines in standalone binaries. The application originally used `grit-lib` 0.5.33. It now uses the vendored MIT-licensed `grit-lib` 0.6.0 sources from exact upstream revision [`6c0ca7d`](https://github.com/gitbutlerapp/grit/commit/6c0ca7d8ce5b3bef81f26d8992ca5f326480a3a9), not a moving `main`. The standalone historical probes retain their own pins. The [library guide](https://grit-scm.com/docs/grit-lib.md) is a moving target; use the pinned source for API details. The public API is organized by domain, but 0.x minor upgrades may still require adapter changes.
 
@@ -302,10 +302,10 @@ See the dev history traversal measurements above for first/deep page costs and p
 
 ## Run
 
-To try the app on a disposable checkout from the experiment worktree root:
+Grit is the only engine in current `gritui` builds. The `grit-read` flag mentioned in earlier checkpoints was removed at cutover. To try the app on a disposable checkout:
 
 ```sh
-cargo run --locked -p tuigit-git --features grit-read -- /path/to/disposable-repo
+cargo run --locked -p tuigit-git -- /path/to/disposable-repo
 ```
 
 To reproduce the isolated refresh comparison, build the legacy probe from the pinned baseline. This checkout no longer carries the legacy probe or its path dependency. The baseline can be extracted without adding a linked worktree:
