@@ -398,8 +398,6 @@ pub struct BranchDeleteOptions {
     pub mode: BranchDeleteMode,
     /// Validate only; leave refs, reflogs, and config unchanged.
     pub dry_run: bool,
-    /// If set, require the branch to point directly to this tip before deletion.
-    pub expected_tip: Option<ObjectId>,
 }
 
 impl BranchDeleteOptions {
@@ -416,13 +414,6 @@ impl BranchDeleteOptions {
         self.dry_run = dry_run;
         self
     }
-
-    /// Sets [`expected_tip`](Self::expected_tip). Symbolic refs are not accepted.
-    #[must_use]
-    pub const fn with_expected_tip(mut self, tip: ObjectId) -> Self {
-        self.expected_tip = Some(tip);
-        self
-    }
 }
 
 /// Result of [`Branches::delete`](crate::repo_handles::Branches::delete).
@@ -437,10 +428,9 @@ pub struct DeletedBranch {
 
 /// Delete `refs/heads/<name>`, its reflog, and the `branch.<name>` config section.
 ///
-/// `name` is a short local branch name. `opts.mode` controls the merge-state
-/// check; `opts.dry_run` returns the branch's name and old tip without writing.
-/// If `opts.expected_tip` is set, the same direct ref snapshot is checked
-/// against that tip and used as the deletion transaction's expectation.
+/// `name` is a short local branch name. `mode` controls the merge-state check;
+/// `dry_run` validates the deletion and returns the branch's name and old tip
+/// without changing refs, reflogs, or config.
 ///
 /// # Errors
 ///
@@ -452,13 +442,12 @@ pub struct DeletedBranch {
 ///
 /// Invalid names return [`BranchError::InvalidName`], missing branches return
 /// [`BranchError::NotFound`], and safe deletion of an unmerged branch returns
-/// [`BranchError::NotFullyMerged`]. A wrong or symbolic tip at snapshot time
-/// returns [`BranchError::DeleteTipChanged`] when a tip is required. Backend,
-/// config, and I/O errors propagate.
+/// [`BranchError::NotFullyMerged`]. Backend, config, and I/O errors propagate.
 pub(crate) fn delete_branch(
     repo: &Repository,
     name: &str,
-    opts: &BranchDeleteOptions,
+    mode: BranchDeleteMode,
+    dry_run: bool,
 ) -> Result<DeletedBranch> {
     RefName::branch(name).map_err(|reason| {
         Error::Branch(BranchError::InvalidName {
@@ -482,17 +471,9 @@ pub(crate) fn delete_branch(
                 name: name.to_owned(),
             })
         })?;
-    if let Some(expected) = opts.expected_tip {
-        if existing.raw != RawRef::Direct(expected) {
-            return Err(Error::Branch(BranchError::DeleteTipChanged {
-                name: name.to_owned(),
-                expected,
-            }));
-        }
-    }
     let oid = existing.oid;
 
-    if opts.mode == BranchDeleteMode::Safe {
+    if mode == BranchDeleteMode::Safe {
         let (merged, base_label) = merge_status(repo, name, oid, &head)?;
         if !merged {
             return Err(Error::Branch(BranchError::NotFullyMerged {
@@ -502,7 +483,7 @@ pub(crate) fn delete_branch(
         }
     }
 
-    if opts.dry_run {
+    if dry_run {
         return Ok(DeletedBranch {
             name: name.to_owned(),
             oid,
@@ -1165,12 +1146,7 @@ mod tests {
         let (_tmp, repo) = init();
         commit(&repo, "one");
         let current = current(&repo);
-        let err = delete_branch(
-            &repo,
-            &current,
-            &BranchDeleteOptions::default().with_mode(BranchDeleteMode::Force),
-        )
-        .unwrap_err();
+        let err = delete_branch(&repo, &current, BranchDeleteMode::Force, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -1207,12 +1183,7 @@ mod tests {
     fn delete_missing_branch_is_typed() {
         let (_tmp, repo) = init();
         commit(&repo, "one");
-        let err = delete_branch(
-            &repo,
-            "nope",
-            &BranchDeleteOptions::default().with_mode(BranchDeleteMode::Force),
-        )
-        .unwrap_err();
+        let err = delete_branch(&repo, "nope", BranchDeleteMode::Force, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -1229,7 +1200,7 @@ mod tests {
         create_branch(&repo, &BranchCreateOptions::at_head("topic")).unwrap();
         commit(&repo, "two");
 
-        let deleted = delete_branch(&repo, "topic", &BranchDeleteOptions::default()).unwrap();
+        let deleted = delete_branch(&repo, "topic", BranchDeleteMode::Safe, false).unwrap();
         assert_eq!(
             deleted,
             DeletedBranch {
@@ -1249,7 +1220,7 @@ mod tests {
         let current = current(&repo);
         refs::write_ref(repo.git_dir(), &format!("{HEADS_PREFIX}{current}"), &first).unwrap();
 
-        let err = delete_branch(&repo, "topic", &BranchDeleteOptions::default()).unwrap_err();
+        let err = delete_branch(&repo, "topic", BranchDeleteMode::Safe, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -1259,12 +1230,7 @@ mod tests {
         );
         assert!(branch_exists(&repo, "topic"));
 
-        let deleted = delete_branch(
-            &repo,
-            "topic",
-            &BranchDeleteOptions::default().with_mode(BranchDeleteMode::Force),
-        )
-        .unwrap();
+        let deleted = delete_branch(&repo, "topic", BranchDeleteMode::Force, false).unwrap();
         assert_eq!(deleted.oid, second);
         assert!(!branch_exists(&repo, "topic"));
     }

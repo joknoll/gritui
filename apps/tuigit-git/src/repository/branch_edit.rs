@@ -2,12 +2,17 @@ use std::path::Path;
 
 use grit_lib::{
     command_runner::hooks::PostOperationHooks,
-    config::environment::RepositoryOptions,
+    config::{ConfigScope, ConfigWriteOptions, environment::RepositoryOptions},
+    error::{ConfigError, Error as GritError, RefError},
     objects::ObjectId,
     porcelain::branch::{
         BranchCreateOptions, BranchDeleteOptions, BranchRenameOptions, StartPoint, TrackMode,
     },
     progress::{CancelToken, NullProgress},
+    refs::{
+        commit_ref_update_on_store,
+        store::{Expected, RefName, RefStoreError, RefUpdate, RefUpdateFlags},
+    },
     repo::Repository,
 };
 use rootcause::{Report, prelude::ResultExt};
@@ -239,11 +244,59 @@ pub(in crate::repository) fn delete(
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading selected branch tip"))
         .attach_with(|| observed_tip.to_owned())?;
-    // TODO(grit): Drop the vendored option when upstream can safely delete a
-    // branch using the approved direct tip as its ref transaction expectation.
-    repo.branches()
-        .delete(name, &BranchDeleteOptions::default().with_expected_tip(tip))
-        .context(RepositoryError::Operation("deleting branch"))
+    // Reuse Grit's merge and worktree checks, but don't let the dry run authorize
+    // a later delete by name. The transaction must enforce the displayed tip itself.
+    let checked = repo
+        .branches()
+        .delete(name, &BranchDeleteOptions::default().with_dry_run(true))
+        .context(RepositoryError::Operation("checking branch deletion"))
         .attach_with(|| reference.to_owned())?;
-    Ok(())
+    let changed = || {
+        RepositoryError::Operation(
+            "branch no longer points directly at the selected commit; select it again",
+        )
+    };
+    if checked.oid != tip {
+        return Err(
+            Report::<RepositoryError>::new(changed()).attach(format!("{reference} at {tip}"))
+        );
+    }
+
+    let ref_name = RefName::new(reference)
+        .context(RepositoryError::Operation("reading selected branch ref"))?;
+    let store = repo.references().store();
+    let update = RefUpdate::new(ref_name.clone(), None)
+        .with_expected(Expected::Oid(tip))
+        .with_flags(RefUpdateFlags::default().with_no_deref(true));
+    let deletion = commit_ref_update_on_store(store, update);
+    let context = if matches!(
+        &deletion,
+        Err(GritError::Ref(RefError::Store(
+            RefStoreError::ExpectedMismatch { .. }
+        )))
+    ) {
+        changed()
+    } else {
+        RepositoryError::Operation("deleting branch")
+    };
+    deletion
+        .context(context)
+        .attach_with(|| reference.to_owned())?;
+
+    // Keep the normal branch cleanup; these writes are not part of the ref transaction.
+    store
+        .delete_reflog(ref_name.as_ref())
+        .context(RepositoryError::Operation(
+            "branch deleted, but clearing its reflog failed",
+        ))?;
+    match repo.config().remove_section(
+        ConfigScope::Local,
+        &format!("branch.{name}"),
+        &ConfigWriteOptions::default(),
+    ) {
+        Ok(_) | Err(GritError::Config(ConfigError::SectionNotFound { .. })) => Ok(()),
+        Err(error) => Err(error).context(RepositoryError::Operation(
+            "branch deleted, but clearing its config failed",
+        )),
+    }
 }

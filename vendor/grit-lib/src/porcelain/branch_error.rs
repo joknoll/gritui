@@ -22,15 +22,6 @@ pub enum BranchError {
         name: String,
     },
 
-    /// The branch does not directly point to the tip required for deletion.
-    #[error("branch '{name}' no longer points directly at {expected}; select it again")]
-    DeleteTipChanged {
-        /// Short branch name.
-        name: String,
-        /// Tip required for deletion.
-        expected: ObjectId,
-    },
-
     /// `grit switch -` / `@{-N}` when HEAD has no previous checkout in the reflog.
     #[error("there is no previous branch to go back to")]
     NoPreviousBranch,
@@ -123,7 +114,6 @@ impl BranchError {
             Self::CheckedOut { .. } => "branch_checked_out_in_worktree",
             Self::ListNamesDateSort => "branch_list_names_date_sort",
             Self::AlreadyExists { .. }
-            | Self::DeleteTipChanged { .. }
             | Self::NoPreviousBranch
             | Self::InvalidName { .. }
             | Self::NotFullyMerged { .. }
