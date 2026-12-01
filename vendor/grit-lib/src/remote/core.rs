@@ -486,7 +486,8 @@ pub struct Remote {
 impl Remote {
     /// Load `remote.<name>.url`, optional `pushurl`, and `fetch` refspecs from `config`.
     ///
-    /// Applies `url.*.insteadOf` / `pushInsteadOf` rewrites.
+    /// Applies `url.*.insteadOf` / `pushInsteadOf` rewrites (`pushInsteadOf` is
+    /// skipped when `pushurl` is set).
     ///
     /// # Errors
     ///
@@ -499,11 +500,15 @@ impl Remote {
                 remote: Some(name.to_owned()),
             })?;
         let fetch_url = url_rewrite::rewrite_fetch_url(config, &raw_url);
-        let push_source = config
+        let explicit_pushurl = config
             .value(&format!("remote.{name}.pushurl"))
-            .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| raw_url.clone());
-        let push_url = url_rewrite::rewrite_push_url(config, push_source.as_str());
+            .filter(|u| !u.trim().is_empty());
+        let push_source = explicit_pushurl.clone().unwrap_or_else(|| raw_url.clone());
+        let push_url = if explicit_pushurl.is_some() {
+            url_rewrite::rewrite_instead_of_url(config, push_source.as_str())
+        } else {
+            url_rewrite::rewrite_push_url(config, push_source.as_str())
+        };
         let mut fetch_refspecs = config.values_all(&format!("remote.{name}.fetch"));
         fetch_refspecs.retain(|s| !s.trim().is_empty());
         if fetch_refspecs.is_empty() {
@@ -543,7 +548,7 @@ impl Remote {
     }
 
     // TODO(grit): Drop once upstream can resolve and freeze one named push route without
-    // broadening the approved refspecs or rewriting an explicit pushurl via pushInsteadOf.
+    // broadening the approved refspecs.
     /// Resolve exactly one configured push URL. Explicit `pushurl` uses only `insteadOf`;
     /// otherwise `pushInsteadOf` takes precedence. Refuse URL lists instead of choosing one.
     pub fn from_config_for_single_push(
@@ -556,7 +561,7 @@ impl Remote {
         let explicit = config.values_all(&format!("remote.{name}.pushurl"));
         let urls = config.values_all(&format!("remote.{name}.url"));
         let push_hook_url = match explicit.as_slice() {
-            [url] if !url.trim().is_empty() => url_rewrite::rewrite_fetch_url(config, url),
+            [url] if !url.trim().is_empty() => url_rewrite::rewrite_instead_of_url(config, url),
             [] => match urls.as_slice() {
                 [url] if !url.trim().is_empty() => url_rewrite::rewrite_push_url(config, url),
                 _ => return Err(RemoteError::PushAmbiguousUrl.into()),
@@ -1991,6 +1996,69 @@ mod tests {
             "ssh://push.example/org/repo.git"
         );
         assert_eq!(remote.fetch_url().to_url_string(), "short:org/repo.git");
+    }
+
+    #[test]
+    fn push_insteadof_ignored_when_pushurl_explicit() {
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override(
+            "url.https://rewritten.example.invalid/.pushInsteadOf",
+            "https://source.example.invalid/",
+        )
+        .unwrap();
+        cfg.add_command_override(
+            "remote.origin.url",
+            "https://source.example.invalid/project.git",
+        )
+        .unwrap();
+        cfg.add_command_override(
+            "remote.origin.pushurl",
+            "https://source.example.invalid/explicit.git",
+        )
+        .unwrap();
+        let remote = Remote::from_config(&cfg, "origin").unwrap();
+        assert_eq!(
+            remote.push_url().to_url_string(),
+            "https://source.example.invalid/explicit.git"
+        );
+        assert_eq!(
+            remote.fetch_url().to_url_string(),
+            "https://source.example.invalid/project.git"
+        );
+    }
+
+    #[test]
+    fn insteadof_applied_to_explicit_pushurl() {
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("url.https://github.com/.insteadOf", "gh:")
+            .unwrap();
+        cfg.add_command_override("remote.origin.url", "gh:org/repo.git")
+            .unwrap();
+        cfg.add_command_override("remote.origin.pushurl", "gh:org/push.git")
+            .unwrap();
+        let remote = Remote::from_config(&cfg, "origin").unwrap();
+        assert_eq!(
+            remote.push_url().to_url_string(),
+            "https://github.com/org/push.git"
+        );
+    }
+
+    #[test]
+    fn insteadof_wins_over_push_insteadof_on_explicit_pushurl() {
+        let mut cfg = ConfigSet::new();
+        cfg.add_command_override("url.https://a.example/.insteadOf", "https://long.prefix/")
+            .unwrap();
+        cfg.add_command_override("url.https://b.example/.pushInsteadOf", "https://long.")
+            .unwrap();
+        cfg.add_command_override("remote.origin.url", "https://long.prefix/repo.git")
+            .unwrap();
+        cfg.add_command_override("remote.origin.pushurl", "https://long.prefix/explicit.git")
+            .unwrap();
+        let remote = Remote::from_config(&cfg, "origin").unwrap();
+        assert_eq!(
+            remote.push_url().to_url_string(),
+            "https://a.example/explicit.git"
+        );
     }
 
     #[test]

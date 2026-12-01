@@ -635,10 +635,15 @@ pub(crate) fn file_diff_from_tree_structured(
     let mut structured = t.structured;
     if !t.binary && !structured.hunks.is_empty() {
         if let Ok(Some(matcher)) = funcname_attrs.matcher_arc_for_path(repo, config, &path) {
-            if let Ok((old_bytes, _)) = super::tree_content::load_old_side(repo.odb(), e) {
+            if let (Ok((old_bytes, _)), Ok((new_bytes, _))) = (
+                super::tree_content::load_old_side(repo.odb(), e),
+                super::tree_content::load_new_side(repo.odb(), e),
+            ) {
+                let (old_text, _) =
+                    crate::diff::structured::side_texts_for_diff(&old_bytes, &new_bytes);
                 crate::diff::structured::apply_patch_funcname_to_hunks(
                     &mut structured.hunks,
-                    &crate::diff::structured::side_text_for_diff(&old_bytes),
+                    &old_text,
                     Some(&matcher),
                 );
             }
@@ -743,9 +748,11 @@ fn build_file_diff(
     let mut structured = fc.structured(diff_options.clone());
     if !fc.binary && !structured.hunks.is_empty() {
         if let Ok(Some(matcher)) = funcname_attrs.matcher_arc_for_path(repo, config, &fc.path) {
+            let (old_text, _) =
+                crate::diff::structured::side_texts_for_diff(&fc.old_bytes, &fc.new_bytes);
             crate::diff::structured::apply_patch_funcname_to_hunks(
                 &mut structured.hunks,
-                &crate::diff::structured::side_text_for_diff(&fc.old_bytes),
+                &old_text,
                 Some(&matcher),
             );
         }
@@ -977,52 +984,66 @@ pub(super) fn diff_index_to_tree_for_paths(
     head_tree: Option<&ObjectId>,
     paths: &BTreeSet<String>,
 ) -> Result<Vec<DiffEntry>> {
+    let odb = repo.odb();
     let mut result = Vec::new();
     for path in paths {
-        result.extend(diff_index_to_tree_path(repo, index, head_tree, path.as_bytes())?);
+        let index_entry = index.get(path.as_bytes(), 0);
+        if index_entry.is_some_and(|e| e.intent_to_add()) {
+            continue;
+        }
+        let tree_side = match head_tree {
+            Some(t) => odb
+                .tree_entry_at_path(t, path.as_bytes())?
+                .map(|e| (e.oid, e.mode)),
+            None => None,
+        };
+        let (idx_oid, idx_mode) = index_entry
+            .map(|e| (e.oid, e.mode))
+            .unwrap_or((ObjectId::zero(), FileMode::ABSENT));
+        let (tree_oid, tree_mode) = tree_side.unwrap_or((ObjectId::zero(), FileMode::new(0)));
+        if index_entry.is_none() && tree_side.is_none() {
+            continue;
+        }
+        if index_entry.is_some() && tree_side.is_none() {
+            result.push(DiffEntry {
+                status: DiffStatus::Added,
+                old_path: None,
+                new_path: Some(path.clone()),
+                old_mode: FileMode::ABSENT,
+                new_mode: idx_mode,
+                old_oid: ObjectId::zero(),
+                new_oid: idx_oid,
+                score: None,
+            });
+            continue;
+        }
+        if index_entry.is_none() {
+            result.push(DiffEntry {
+                status: DiffStatus::Deleted,
+                old_path: Some(path.clone()),
+                new_path: None,
+                old_mode: tree_mode,
+                new_mode: FileMode::ABSENT,
+                old_oid: tree_oid,
+                new_oid: ObjectId::zero(),
+                score: None,
+            });
+            continue;
+        }
+        if idx_oid != tree_oid || idx_mode != tree_mode {
+            result.push(DiffEntry {
+                status: DiffStatus::for_content_change(tree_mode, idx_mode),
+                old_path: Some(path.clone()),
+                new_path: Some(path.clone()),
+                old_mode: tree_mode,
+                new_mode: idx_mode,
+                old_oid: tree_oid,
+                new_oid: idx_oid,
+                score: None,
+            });
+        }
     }
     Ok(result)
-}
-
-pub(super) fn diff_index_to_tree_path(
-    repo: &Repository,
-    index: &Index,
-    head_tree: Option<&ObjectId>,
-    path: &[u8],
-) -> Result<Option<DiffEntry>> {
-    let index_entry = index.get(path, 0);
-    if index_entry.is_some_and(|e| e.intent_to_add())
-        || (1..=3).any(|stage| index.get(path, stage).is_some())
-    {
-        return Ok(None);
-    }
-    let tree_side = match head_tree {
-        Some(tree) => repo
-            .odb()
-            .tree_entry_at_path(tree, path)?
-            .filter(|e| e.mode != FileMode::TREE),
-        None => None,
-    };
-    let (new_oid, new_mode) = index_entry.map_or((ObjectId::zero(), FileMode::ABSENT), |e| (e.oid, e.mode));
-    let (old_oid, old_mode) = tree_side.map_or((ObjectId::zero(), FileMode::ABSENT), |e| (e.oid, e.mode));
-    let status = match (old_mode, new_mode) {
-        (FileMode::ABSENT, FileMode::ABSENT) => return Ok(None),
-        (FileMode::ABSENT, _) => DiffStatus::Added,
-        (_, FileMode::ABSENT) => DiffStatus::Deleted,
-        _ if new_oid == old_oid && new_mode == old_mode => return Ok(None),
-        _ => DiffStatus::for_content_change(old_mode, new_mode),
-    };
-    let stored = crate::repo_relpath::storage_string(path);
-    Ok(Some(DiffEntry {
-        status,
-        old_path: (old_mode != FileMode::ABSENT).then(|| stored.clone()),
-        new_path: (new_mode != FileMode::ABSENT).then_some(stored),
-        old_mode,
-        new_mode,
-        old_oid,
-        new_oid,
-        score: None,
-    }))
 }
 
 fn staged_changes(

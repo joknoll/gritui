@@ -223,17 +223,15 @@ fn load_from_index_map<T>(
         } else {
             metadata.as_ref().map_or(0, Metadata::len)
         };
-        let mut hunks = change.structured(diff_options()).hunks;
-        if !hunks.is_empty()
-            && !repo
-                .diff()
-                .apply_file_change_funcname(&change, &mut hunks)
-                .context(RepositoryError::Operation(
-                    "reading worktree diff hunk headers",
-                ))?
-        {
-            set_default_hunk_context(&mut hunks, &change.old_bytes.data);
-        }
+        // Use the same hunks for display and selection. Driver matches affect only
+        // the optional label, not the coordinates or the change's source bytes.
+        let mut hunks = repo
+            .diff()
+            .file_diffs_from_changes(std::slice::from_ref(&change), diff_options())
+            .context(RepositoryError::Operation("building worktree diff hunks"))?
+            .pop()
+            .map_or_else(Vec::new, |file| file.hunks);
+        fill_missing_hunk_context(&mut hunks, &change.old_bytes.data);
         append_file(&mut out, old_size, new_size, &hunks)?;
         if stageable
             && !hunks.is_empty()
@@ -424,7 +422,7 @@ fn load_untracked(abs: &Path, metadata: &Metadata) -> RepositoryResult<FileDiff>
     Ok(out)
 }
 
-fn set_default_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) {
+fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) {
     // The legacy header labels a hunk with the nearest preceding unindented
     // identifier line (80 bytes max), without expanding the hunk's context.
     let mut lines = old.split(|byte| *byte == b'\n');
@@ -445,8 +443,10 @@ fn set_default_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) {
             }
         }
         consumed = before;
-        hunk.context =
-            label.map(|line| String::from_utf8_lossy(&line[..line.len().min(80)]).into_owned());
+        if hunk.context.is_none() {
+            hunk.context =
+                label.map(|line| String::from_utf8_lossy(&line[..line.len().min(80)]).into_owned());
+        }
     }
 }
 

@@ -6,10 +6,11 @@ use std::{
 
 use grit_lib::{
     diff::{
-        DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions, TreeDiffStructured,
+        DiffEntry, DiffOptions, DiffStatus, DiffTarget, RenameDetection, TreeDiffOptions,
+        TreeDiffStructured,
         structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
     },
-    index::{Index, IndexLoadOptions},
+    index::{Index, IndexEntry, IndexLoadOptions},
     objects::{FileMode, ObjectId},
     repo::Repository,
     repo_relpath::{storage_bytes, storage_string},
@@ -44,10 +45,7 @@ pub(super) fn staged_structured(
 ) -> RepositoryResult<Vec<TreeDiffStructured>> {
     let diff = repo.diff();
     // A rename destination is displayed as an addition, as in the legacy single-path diff.
-    let Some(entry) = diff
-        .index_to_tree_path(index, tree, path)
-        .context(RepositoryError::Operation("looking up staged file"))?
-    else {
+    let Some(entry) = staged_entry(repo, index, tree, path)? else {
         return Ok(Vec::new());
     };
     // The legacy single-file diff displays type changes as a deletion and an addition.
@@ -68,6 +66,54 @@ pub(super) fn staged_structured(
     };
     diff.structured(entries, &diff_options())
         .context(RepositoryError::Operation("loading staged diff"))
+}
+
+// Project just the selected byte path into the app's single-file diff, not a pathspec.
+fn staged_entry(
+    repo: &Repository,
+    index: &Index,
+    tree: Option<&ObjectId>,
+    path: &[u8],
+) -> RepositoryResult<Option<DiffEntry>> {
+    const TYPE_BITS: u32 = 0o170_000;
+
+    let indexed = index.get(path, 0);
+    if indexed.is_some_and(IndexEntry::intent_to_add)
+        || (1..=3).any(|stage| index.get(path, stage).is_some())
+    {
+        return Ok(None);
+    }
+    let committed = tree
+        .map(|tree| repo.odb().tree_entry_at_path(tree, path))
+        .transpose()
+        .context(RepositoryError::Operation("looking up staged file"))?
+        .flatten()
+        .filter(|entry| entry.mode != FileMode::TREE);
+    let (old_oid, old_mode) = committed.map_or((ObjectId::zero(), FileMode::ABSENT), |entry| {
+        (entry.oid, entry.mode)
+    });
+    let (new_oid, new_mode) = indexed.map_or((ObjectId::zero(), FileMode::ABSENT), |entry| {
+        (entry.oid, entry.mode)
+    });
+    if old_oid == new_oid && old_mode == new_mode {
+        return Ok(None);
+    }
+    let status = match (old_mode, new_mode) {
+        (FileMode::ABSENT, _) => DiffStatus::Added,
+        (_, FileMode::ABSENT) => DiffStatus::Deleted,
+        _ if old_mode.bits() & TYPE_BITS != new_mode.bits() & TYPE_BITS => DiffStatus::TypeChanged,
+        _ => DiffStatus::Modified,
+    };
+    let stored = storage_string(path);
+    Ok(Some(DiffEntry::new(
+        status,
+        (!old_mode.is_absent()).then(|| stored.clone()),
+        (!new_mode.is_absent()).then_some(stored),
+        old_mode,
+        new_mode,
+        old_oid,
+        new_oid,
+    )))
 }
 
 pub(super) fn staged_display(files: &[TreeDiffStructured]) -> RepositoryResult<FileDiff> {

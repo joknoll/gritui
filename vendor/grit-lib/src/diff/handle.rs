@@ -166,20 +166,6 @@ impl<'repo> Diff<'repo> {
         self.pair_with_tree_sources(entries, tree, None, None, options)
     }
 
-    /// Compare one exact repo-relative byte path in an expanded index to a tree.
-    /// The result does not pair renames or interpret pathspec magic.
-    ///
-    /// # Errors
-    /// Propagates tree and object database read errors.
-    pub fn index_to_tree_path(
-        &self,
-        index: &Index,
-        tree: Option<&ObjectId>,
-        path: &[u8],
-    ) -> Result<Option<DiffEntry>> {
-        crate::diff::targets::diff_index_to_tree_path(self.repo, index, tree, path)
-    }
-
     /// Diff the working tree against the index (Git `diff-files`).
     ///
     /// Entries whose stat data matches the index are not read; a changed file's work-tree
@@ -427,36 +413,6 @@ impl<'repo> Diff<'repo> {
         opts: DiffOptions,
     ) -> Result<Vec<FileDiff>> {
         crate::diff::targets::file_diffs_from_changes(self.repo, changes, opts)
-    }
-
-    /// Fill missing hunk contexts using the file change's `.gitattributes` funcname driver.
-    ///
-    /// Returns `true` when a matcher is configured, even if no line matched, so
-    /// callers can use their own default only when there is no driver matcher.
-    ///
-    /// # Errors
-    ///
-    /// Propagates config, attribute and pattern errors.
-    pub fn apply_file_change_funcname(
-        &self,
-        change: &FileChange,
-        hunks: &mut [crate::diff::structured::StructuredHunk],
-    ) -> Result<bool> {
-        use crate::diff::funcname_attrs::PatchFuncnameAttrs;
-        use crate::diff::structured::{apply_patch_funcname_to_hunks, side_text_for_diff};
-
-        let config = self.repo.config().snapshot()?;
-        let attrs = PatchFuncnameAttrs::load_for_diff(self.repo)?;
-        let path = crate::repo_relpath::as_utf8_for_matching(&change.path);
-        let Some(matcher) = attrs.matcher_arc_for_path(self.repo, config.as_ref(), &path)? else {
-            return Ok(false);
-        };
-        apply_patch_funcname_to_hunks(
-            hunks,
-            &side_text_for_diff(&change.old_bytes),
-            Some(&matcher),
-        );
-        Ok(true)
     }
 
     /// Patch-style rows from tree diff entries with `.gitattributes` funcname context.

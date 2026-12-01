@@ -2,7 +2,11 @@
 
 **Current state:** Grit is the only production Git engine for `gritui` and its `tuigit` compatibility command. The `grit-read` gate and the app's legacy dependencies are gone. The checkpoints below describe the earlier opt-in migration. The existing `tuigit-git/config.toml` and `tuigit-git/ui.toml` paths are unchanged.
 
-This worktree branches from `quality-pass` at `2ad650a`. The probes under `experiments/grit/` compare the engines in standalone binaries. The application originally used `grit-lib` 0.5.33. It now uses the vendored MIT-licensed `grit-lib` 0.6.0 sources from exact upstream revision [`6c0ca7d`](https://github.com/gitbutlerapp/grit/commit/6c0ca7d8ce5b3bef81f26d8992ca5f326480a3a9), not a moving `main`. The standalone historical probes retain their own pins. The [library guide](https://grit-scm.com/docs/grit-lib.md) is a moving target; use the pinned source for API details. The public API is organized by domain, but 0.x minor upgrades may still require adapter changes.
+This worktree branches from `quality-pass` at `2ad650a`. The probes under `experiments/grit/` compare the engines in standalone binaries. The application originally used `grit-lib` 0.5.33. It now uses the vendored MIT-licensed `grit-lib` 0.6.0 sources from exact upstream revision [`b209180`](https://github.com/gitbutlerapp/grit/commit/b20918055c4cb45b35f1c5d9e00ffea9b9cb6ba3), not a moving `main`. The standalone historical probes retain their own pins. The [library guide](https://grit-scm.com/docs/grit-lib.md) is a moving target; use the pinned source for API details. The public API is organized by domain, but 0.x minor upgrades may still require adapter changes.
+
+The rebase to `b209180` takes upstream fixes for [invalid UTF-8 diff contents](https://github.com/gitbutlerapp/grit/issues/2596), [linked reftable branch listing](https://github.com/gitbutlerapp/grit/issues/2597), and [explicit push URL rewriting](https://github.com/gitbutlerapp/grit/issues/2598). The app now builds its single-path staged diff via public index and object APIs and uses public worktree diff rendering. Hunk labels may fall back to the app's default when a diff driver finds no match; the selected coordinates and source bytes still come from the same diff.
+
+This is not a switch to an unmodified dependency. Keep the remaining patches where the public API cannot carry an approved target through a locked write, preserve the split index's shared bases, or distinguish a confirmed transfer from an incomplete or unknown outcome.
 
 ## First slice
 
