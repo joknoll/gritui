@@ -164,7 +164,7 @@ impl<'repo> IndexFile<'repo> {
                 self.repo.load_index_at_with_context(&path, parse_ctx, freshen_shared_index)
             }
             SparseIndexLoad::Preserve => {
-                self.repo.load_index_at_preserving_sparse_with_freshening(
+                self.repo.load_index_at_preserving_sparse_with_freshen(
                     &path, parse_ctx, freshen_shared_index,
                 )
             }

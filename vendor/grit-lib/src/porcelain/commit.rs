@@ -1235,7 +1235,7 @@ fn record_edited_index(
             .into());
         }
     }
-    let mut index = repo.load_index_at_preserving_sparse_with_freshening(
+    let mut index = repo.load_index_at_preserving_sparse_with_freshen(
         &index_lock.index_path,
         IndexParseContext::from_policy(repo.thread_policy()),
         false,

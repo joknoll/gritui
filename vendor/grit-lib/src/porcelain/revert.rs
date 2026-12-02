@@ -566,7 +566,7 @@ fn regular_tree_entry(
 }
 
 fn read_index(repo: &Repository) -> Result<Index> {
-    repo.load_index_at_preserving_sparse_with_freshening(
+    repo.load_index_at_preserving_sparse_with_freshen(
         &repo.index_path_for_env()?,
         IndexParseContext::from_policy(repo.thread_policy()),
         false,
