@@ -5,9 +5,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use crate::highlight::{StyledSpan, SyntaxHighlighter};
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use grit_lib::repo_relpath::worktree_abs;
-use gritui_highlight::{StyledSpan, SyntaxHighlighter};
 
 use crate::repository::{Completion, FileDiff, SyntaxTarget};
 

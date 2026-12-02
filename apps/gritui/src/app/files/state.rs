@@ -1,10 +1,10 @@
+use crate::highlight::StyledSpan;
 use crate::{
     files::{Content, Mode, Request},
     path_tree::Tree,
     repository::FileDiff,
 };
 use grit_lib::repo_relpath::storage_bytes;
-use gritui_highlight::StyledSpan;
 
 pub(in crate::app) struct State {
     pub(in crate::app) tree: Tree<()>,

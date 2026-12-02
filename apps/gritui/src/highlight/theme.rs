@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use toml::{Value, value::Table};
 
-use crate::SyntaxStyle;
+use super::SyntaxStyle;
 
 pub struct Theme {
     scopes: HashMap<String, SyntaxStyle>,
@@ -10,8 +10,8 @@ pub struct Theme {
 
 impl Theme {
     pub fn embedded_dark_plus() -> Self {
-        let value: Value = toml::from_str(include_str!("../assets/dark_plus.toml"))
-            .expect("embedded Dark+ theme parses");
+        let value: Value =
+            toml::from_str(include_str!("dark_plus.toml")).expect("embedded Dark+ theme parses");
         Self::from_table(value.as_table().expect("embedded Dark+ theme is a table"))
     }
 

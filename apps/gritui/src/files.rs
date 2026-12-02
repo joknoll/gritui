@@ -13,8 +13,8 @@ use crate::repository::{commit_subject_pretty, discovery::discover};
 pub(crate) struct FilesError(&'static str);
 
 type FilesResult<T> = Result<T, Report<FilesError>>;
+use crate::highlight::{StyledSpan, SyntaxHighlighter};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
-use gritui_highlight::{StyledSpan, SyntaxHighlighter};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},

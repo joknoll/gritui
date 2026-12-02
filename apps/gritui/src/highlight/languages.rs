@@ -10,7 +10,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::{HighlightError, Result};
+use super::{HighlightError, Result};
 use regex::Regex;
 use rootcause::{Report, prelude::ResultExt};
 use ropey::RopeSlice;

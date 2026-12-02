@@ -1,6 +1,6 @@
 use crate::app::chrome;
+use crate::highlight::{StyledSpan, SyntaxStyle};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
-use gritui_highlight::{StyledSpan, SyntaxStyle};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},

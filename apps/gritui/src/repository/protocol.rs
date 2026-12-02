@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use crate::highlight::StyledSpan;
 use grit_lib::objects::ObjectId as AmendCommitId;
-use gritui_highlight::StyledSpan;
 use rootcause::Report;
 use thiserror::Error;
 

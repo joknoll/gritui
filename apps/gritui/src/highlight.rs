@@ -21,14 +21,14 @@ pub enum HighlightError {
     Parse,
 }
 
-#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StyledSpan {
     pub start: usize,
     pub end: usize,
     pub style: SyntaxStyle,
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Independent modifiers are also the JSON protocol fields"

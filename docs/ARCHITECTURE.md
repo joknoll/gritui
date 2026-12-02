@@ -3,8 +3,7 @@
 ## Workspace
 
 - `apps/gritui`: Git status, history, file browsing, and session-only review notes.
-- `crates/gritui-highlight`: Helix runtime discovery and syntax highlighting as a
-  Rust library and a standalone JSON-lines service.
+- `apps/gritui/src/highlight`: Helix runtime discovery and syntax highlighting.
 
 The applications share a workspace and dependencies, not runtime state. GritUI
 uses one exact, unmodified `grit-lib` Git revision from its manifest.

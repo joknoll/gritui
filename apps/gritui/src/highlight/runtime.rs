@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::{HighlightError, Result};
+use super::{HighlightError, Result};
 use rootcause::{Report, handlers::Debug as DebugContext, prelude::ResultExt};
 use tree_house::tree_sitter::Grammar;
 

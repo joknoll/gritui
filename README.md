@@ -7,7 +7,6 @@ My git terminal UI.
 ## The slop line
 
 - [`gritui`](apps/gritui): Git staging, history, source browsing, and session-only review notes.
-- [`gritui-highlight`](crates/gritui-highlight): a highlighting library and JSON-lines service.
 
 The older review application's Pi live-edit protocol is not included.
 
@@ -31,11 +30,10 @@ gritui /path/to/repository
 
 This installs to Cargo's bin directory (normally `~/.cargo/bin`, which must be on `PATH`). Run `just install` again after pulling changes to update it.
 
-The default build includes GritUI and the highlighter. Without `just`, or to install them individually:
+Without `just`:
 
 ```sh
 cargo install --locked --path apps/gritui --bin gritui --force
-cargo install --locked --path crates/gritui-highlight
 ```
 
 Neither building nor running through Cargo changes installed binaries.

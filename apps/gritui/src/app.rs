@@ -1,9 +1,9 @@
 use crate::path_tree::MoveSelection;
 
+use crate::highlight::StyledSpan;
 #[cfg(test)]
 use crossterm::event::Event;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use gritui_highlight::StyledSpan;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},

@@ -716,31 +716,18 @@ dependencies = [
  "crossterm",
  "dirs",
  "grit-lib",
- "gritui-highlight",
  "notify",
  "ratatui",
+ "regex",
  "rootcause",
+ "ropey",
  "serde",
  "similar 2.7.0",
  "tempfile",
  "thiserror",
  "toml",
- "unicode-width",
-]
-
-[[package]]
-name = "gritui-highlight"
-version = "0.1.0"
-dependencies = [
- "regex",
- "rootcause",
- "ropey",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
  "tree-house",
+ "unicode-width",
 ]
 
 [[package]]
