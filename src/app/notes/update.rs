@@ -285,65 +285,32 @@ impl App {
             };
             (key.path.clone(), self.diff.file.as_ref())
         };
-        let Some(diff) = diff else {
-            return self
-                .review
-                .draft
-                .notes
-                .iter()
-                .filter_map(|note| match &note.target {
-                    Target::File { path: target }
-                    | Target::Hunk { path: target, .. }
-                    | Target::Lines { path: target, .. }
-                        if target == &path =>
-                    {
-                        Some((0, note.id))
-                    }
-                    _ => None,
-                })
-                .collect();
-        };
+        // A note whose line or hunk is not in the shown diff sits at the top.
+        let lines: Vec<_> = diff
+            .into_iter()
+            .flat_map(|diff| &diff.hunks)
+            .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)))
+            .collect();
         self.review
             .draft
             .notes
             .iter()
             .filter_map(|note| {
-                let mut index = 0;
-                for hunk in &diff.hunks {
-                    for line in &hunk.lines {
-                        let matches = match &note.target {
-                            Target::File { path: target } => target == &path,
-                            Target::Hunk {
-                                path: target,
-                                header,
-                            } => target == &path && *header == hunk.header_hash,
-                            Target::Lines {
-                                path: target,
-                                side,
-                                end,
-                                ..
-                            } => {
-                                let (line_side, line_number) = line_anchor(line);
-                                target == &path && *side == line_side && line_number == Some(*end)
-                            }
-                            Target::Source { .. } => false,
-                        };
-                        if matches {
-                            return Some((index, note.id));
-                        }
-                        index += 1;
-                    }
+                let (Target::File { path: target }
+                | Target::Hunk { path: target, .. }
+                | Target::Lines { path: target, .. }) = &note.target
+                else {
+                    return None;
+                };
+                if target != &path {
+                    return None;
                 }
-                match &note.target {
-                    Target::File { path: target }
-                    | Target::Hunk { path: target, .. }
-                    | Target::Lines { path: target, .. }
-                        if target == &path =>
-                    {
-                        Some((0, note.id))
-                    }
-                    _ => None,
-                }
+                let index = lines.iter().position(|(hunk, line)| match &note.target {
+                    Target::Hunk { header, .. } => *header == hunk.header_hash,
+                    Target::Lines { side, end, .. } => line_anchor(line) == (*side, Some(*end)),
+                    Target::File { .. } | Target::Source { .. } => true,
+                });
+                Some((index.unwrap_or(0), note.id))
             })
             .collect()
     }
