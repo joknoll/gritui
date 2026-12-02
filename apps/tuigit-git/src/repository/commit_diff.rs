@@ -26,7 +26,7 @@ pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult
         discover(root).context(RepositoryError::Operation("opening staged diff repository"))?;
     let index = repo
         .index()
-        .load(&IndexLoadOptions::default().without_shared_index_freshening())
+        .load(&IndexLoadOptions::default())
         .context(RepositoryError::Operation("reading staged diff index"))?;
     let head = repo
         .references()

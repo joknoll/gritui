@@ -1,10 +1,15 @@
-use std::{collections::HashMap, path::Path, str};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    str,
+};
 
 use grit_lib::{
     objects::{CommitData, ObjectId},
+    progress::{CancelToken, NullProgress},
     refs::store::RefStorageFormat,
     repo::Repository,
-    revwalk::{TopoDateCommit, TopoDateWalk},
+    revwalk::RevWalkListOptions,
 };
 use rootcause::{Report, prelude::ResultExt};
 
@@ -31,12 +36,13 @@ pub(crate) fn commit_subject_pretty(message: &str) -> String {
 
 pub(in crate::repository) struct HistoryTraversal {
     repo: Repository,
-    walk: TopoDateWalk,
+    walk: std::vec::IntoIter<ObjectId>,
+    shallow: HashSet<ObjectId>,
     decorations: Decorations,
     generation: u64,
     session: u64,
     pub(in crate::repository) offset: usize,
-    pub(in crate::repository) pending: Vec<TopoDateCommit>,
+    pub(in crate::repository) pending: Vec<ObjectId>,
     exhausted: bool,
     finished: bool,
 }
@@ -58,13 +64,15 @@ impl HistoryTraversal {
         }
         tips.sort_unstable();
         tips.dedup();
-        let walk = repo
-            .revwalk()
-            .topo_date(&tips)
-            .context(RepositoryError::Operation("starting history traversal"))?;
+        // Freeze the ordered ids for this cursor. Later ref moves cannot change page boundaries.
+        let walk = walk(&repo, &tips)
+            .context(RepositoryError::Operation("starting history traversal"))?
+            .into_iter();
+        let shallow = repo.revwalk().shallow_boundary_oids();
         Ok(Self {
             repo,
             walk,
+            shallow,
             decorations,
             generation,
             session,
@@ -90,11 +98,7 @@ impl HistoryTraversal {
         // Retain the page until hydration succeeds, so retrying never skips a row.
         while self.pending.len() <= HISTORY_PAGE_SIZE && !self.exhausted {
             match self.walk.next() {
-                Some(Ok(row)) => self.pending.push(row),
-                Some(Err(error)) => {
-                    self.finished = true;
-                    return Err(error).context(RepositoryError::Operation("walking history"));
-                }
+                Some(oid) => self.pending.push(oid),
                 None => self.exhausted = true,
             }
         }
@@ -102,7 +106,7 @@ impl HistoryTraversal {
             .pending
             .iter()
             .take(HISTORY_PAGE_SIZE)
-            .map(|row| self.entry(row).attach_with(|| row.oid.to_string()))
+            .map(|oid| self.entry(oid).attach_with(|| oid.to_string()))
             .collect::<RepositoryResult<Vec<_>>>()?;
         self.offset += entries.len();
         drop(self.pending.drain(..entries.len()));
@@ -116,14 +120,18 @@ impl HistoryTraversal {
         })
     }
 
-    fn entry(&self, row: &TopoDateCommit) -> RepositoryResult<HistoryEntry> {
+    fn entry(&self, oid: &ObjectId) -> RepositoryResult<HistoryEntry> {
         let commit = self
             .repo
             .objects()
-            .read_commit(&row.oid)
+            .read_commit(oid)
             .context(RepositoryError::Operation("reading history commit"))?;
-        let parent = row
-            .parents
+        let parents = if self.shallow.contains(oid) {
+            &[][..]
+        } else {
+            &commit.parents
+        };
+        let parent = parents
             .first()
             .and_then(|id| self.repo.objects().commit_tree(id).ok());
         let files = commit_diff::changed_files(
@@ -135,8 +143,8 @@ impl HistoryTraversal {
         let (author, email) = author_contact(&commit.author_raw);
         let (time, time_offset_minutes) = commit_date(&commit.committer_raw);
         Ok(HistoryEntry {
-            id: row.oid.to_string(),
-            parents: row.parents.iter().map(ToString::to_string).collect(),
+            id: oid.to_string(),
+            parents: parents.iter().map(ToString::to_string).collect(),
             subject: subject(message).unwrap_or_else(|| "<no subject>".to_owned()),
             message: str::from_utf8(message)
                 .unwrap_or_default()
@@ -146,7 +154,7 @@ impl HistoryTraversal {
             email: email.unwrap_or("<unknown>").to_owned(),
             time,
             time_offset_minutes,
-            decorations: self.decorations.get(&row.oid).cloned().unwrap_or_default(),
+            decorations: self.decorations.get(oid).cloned().unwrap_or_default(),
             files,
         })
     }
@@ -170,13 +178,12 @@ fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
     // The legacy search starts from named refs only, in ref iteration order. In particular,
     // an otherwise unreachable detached HEAD may be displayed but is not searched.
     let (tips, decorations) = history_refs(&repo)?;
-    let walk = repo.revwalk().topo_date(&tips).context(operation())?;
+    let walk = walk(&repo, &tips).context(operation())?;
     let needle = query.to_lowercase();
     // Every row needs its commit object, even when the walk itself used a commit-graph.
     repo.odb().with_pack_read_context(|| {
         let mut ids = Vec::new();
-        for row in walk {
-            let id = row.context(operation())?.oid;
+        for id in walk {
             let commit = repo.objects().read_commit(&id).context(operation())?;
             let name = id.to_string();
             let (author, email) = author_contact(&commit.author_raw);
@@ -198,6 +205,20 @@ fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
         }
         Ok(ids)
     })
+}
+
+fn walk(repo: &Repository, tips: &[ObjectId]) -> grit_lib::error::Result<Vec<ObjectId>> {
+    if tips.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = tips.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let tokens = ids.iter().map(String::as_str).collect::<Vec<_>>();
+    repo.revwalk().commits(
+        &tokens,
+        &RevWalkListOptions::default(),
+        &mut NullProgress,
+        &CancelToken::never(),
+    )
 }
 
 fn history_refs(repo: &Repository) -> RepositoryResult<(Vec<ObjectId>, Decorations)> {

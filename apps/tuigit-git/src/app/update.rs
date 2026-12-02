@@ -1,7 +1,7 @@
 use super::{
-    App, Command, CommitEditor, CommitKind, Completion, ConfirmAction, Confirmation, DiffKey,
-    DiffLine, DiffLineType, FALLBACK_REFRESH_INTERVAL, Focus, HunkDirection, Instant, KeyCode,
-    KeyEvent, KeyModifiers, OperationKind, PageLoad, Path, PathBuf, RefreshScope, RenderMetrics,
+    App, Command, CommitEditor, Completion, ConfirmAction, Confirmation, DiffKey, DiffLine,
+    DiffLineType, FALLBACK_REFRESH_INTERVAL, Focus, HunkDirection, Instant, KeyCode, KeyEvent,
+    KeyModifiers, OperationKind, PageLoad, Path, PathBuf, RefreshScope, RenderMetrics,
     RepositoryEvent, Side, SyntaxTarget, UnicodeWidthStr, View, prepare_emphasis, review,
 };
 
@@ -152,7 +152,6 @@ impl App {
                 unstaged,
                 staged,
                 renames,
-                skipped_clean_filters,
                 revert,
             } if generation == self.generation => {
                 self.review.reconcile_renames(&renames);
@@ -171,7 +170,6 @@ impl App {
                     .and_then(|()| self.status.staged_tree.update(&staged_paths));
                 self.status.unstaged = unstaged;
                 self.status.staged = staged;
-                self.status.skipped_clean_filters = skipped_clean_filters;
                 {
                     self.busy = self.grit_revert_request;
                     self.grit_revert = revert;
@@ -179,13 +177,6 @@ impl App {
                         && self.message.as_deref() == Some(crate::repository::UNMANAGED_REVERT)
                     {
                         self.message = None;
-                    }
-                    if self.editor.as_ref().is_some_and(|editor| {
-                        matches!(editor.kind, CommitKind::PreparedRevert { operation, .. }
-                            if revert != crate::repository::RevertStatus::Owned(operation))
-                    }) {
-                        self.editor = None;
-                        self.commit_editor_hidden = false;
                     }
                 }
                 self.status_refresh_in_flight = false;
@@ -493,40 +484,6 @@ impl App {
                     self.request_branches();
                 }
             }
-            Completion::PushPrepared(result) => {
-                self.busy = self.status_refresh_in_flight;
-                self.operation = None;
-                match result {
-                    Ok(preview) if self.confirmation.is_none() => {
-                        self.confirmation = Some(Confirmation {
-                            title: "Confirm push",
-                            prompt: format!(
-                                "Push {} to {} on {} (non-force)?",
-                                preview.short_oid,
-                                preview.destination.escape_default(),
-                                preview.remote.escape_default()
-                            ),
-                            action: ConfirmAction::ApprovePush(preview.token),
-                        });
-                    }
-                    Ok(preview) => {
-                        let _ = self.queue_repository(Command::DiscardPush(preview.token));
-                    }
-                    Err(reason) => self.message = Some(reason.message().into()),
-                }
-            }
-            Completion::PushFinished(result) => {
-                self.busy = self.status_refresh_in_flight;
-                if let Some(operation) = &mut self.operation
-                    && operation.kind == OperationKind::Push
-                {
-                    operation.active = false;
-                }
-                let summary = result.message();
-                self.append_operation_output(format!("{summary}\n").as_bytes());
-                self.refresh();
-                self.message = Some(summary.into());
-            }
             Completion::OperationOutput(output) => self.append_operation_output(&output),
             Completion::OperationFinished { kind, result } => {
                 if kind == OperationKind::Commit {
@@ -545,11 +502,6 @@ impl App {
                         self.message = Some(crate::errors::concise(error));
                     }
                     if kind == OperationKind::Commit && result.is_ok() {
-                        if self.editor.as_ref().is_some_and(|editor| {
-                            matches!(editor.kind, CommitKind::PreparedRevert { .. })
-                        }) {
-                            self.grit_revert = crate::repository::RevertStatus::None;
-                        }
                         self.editor = None;
                     }
                 }
@@ -586,11 +538,6 @@ impl App {
 
     fn complete_revert(&mut self, event: crate::repository::RevertEvent) {
         use crate::repository::{RevertEvent, RevertStatus};
-        if let RevertEvent::Warning(warning) = event {
-            self.append_operation_output(format!("{warning}\n").as_bytes());
-            self.message = Some(warning);
-            return;
-        }
         self.grit_revert_request = false;
         self.busy = self.status_refresh_in_flight;
         if let Some(operation) = &mut self.operation
@@ -598,64 +545,39 @@ impl App {
         {
             operation.active = false;
         }
-        match event {
+        let message = match event {
             RevertEvent::Preview(Ok(preview)) => {
                 self.confirmation = Some(Confirmation {
                     title: preview.title,
                     prompt: preview.prompt,
                     action: ConfirmAction::ApproveRevert(preview.id),
                 });
+                return;
             }
-            RevertEvent::Prepared(Ok(prepared)) => {
-                self.grit_revert = RevertStatus::Owned(prepared.operation);
-                self.view = View::Status;
-                self.status.focus = Focus::Unstaged;
-                self.diff_fullscreen = false;
-                match prepared.editor {
-                    Some(result) => self.open_revert_editor(result),
-                    None => self.message = Some(
-                        "Revert has conflicts. Resolve and stage each file · c continue · A abort"
-                            .into(),
-                    ),
+            RevertEvent::Finished(Ok(status)) => {
+                self.grit_revert = status;
+                if matches!(status, RevertStatus::Owned(_)) {
+                    self.view = View::Status;
+                    self.status.focus = Focus::Unstaged;
+                    self.diff_fullscreen = false;
+                    "Revert has conflicts. Resolve and stage each file · c continue · A abort"
+                        .into()
+                } else {
+                    self.request_history();
+                    "Revert committed".into()
                 }
-                self.refresh();
             }
-            RevertEvent::Editor(result) => {
-                self.open_revert_editor(result);
-                self.refresh();
-            }
-            RevertEvent::Aborted(Ok(warning)) => {
+            RevertEvent::Aborted(Ok(())) => {
                 self.grit_revert = RevertStatus::None;
-                self.editor = None;
-                self.commit_editor_hidden = false;
-                self.message = Some(warning.unwrap_or_else(|| "Revert aborted".into()));
-                self.refresh();
+                "Revert aborted".into()
             }
-            RevertEvent::Prepared(Err(error))
-            | RevertEvent::Preview(Err(error))
-            | RevertEvent::Aborted(Err(error)) => {
-                self.message = Some(crate::errors::concise(&error));
-                self.refresh();
-            }
-            RevertEvent::Warning(_) => (),
-        }
-    }
-
-    fn open_revert_editor(
-        &mut self,
-        result: crate::repository::RepositoryResult<crate::repository::RevertEditor>,
-    ) {
-        match result {
-            Ok(prepared) => {
-                self.editor = Some(CommitEditor {
-                    kind: prepared.kind,
-                    message: prepared.message,
-                });
-                self.message = prepared.warning;
-                self.commit_editor_hidden = false;
-            }
-            Err(error) => self.message = Some(crate::errors::concise(&error)),
-        }
+            RevertEvent::Preview(Err(error))
+            | RevertEvent::Finished(Err(error))
+            | RevertEvent::Aborted(Err(error)) => crate::errors::concise(&error),
+        };
+        self.append_operation_output(format!("{message}\n").as_bytes());
+        self.refresh();
+        self.message = Some(message);
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {

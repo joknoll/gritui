@@ -1,8 +1,11 @@
 use std::path::Path;
 
 use crossbeam_channel::Sender;
-use grit_lib::progress::{CancelToken, NullProgress};
-use rootcause::{Report, prelude::ResultExt};
+use grit_lib::{
+    progress::{CancelToken, NullProgress},
+    remote::transfer::FetchAllOptions,
+};
+use rootcause::prelude::ResultExt;
 
 use super::http::ReadOnlyHttp;
 use crate::repository::{Completion, RepositoryError, RepositoryResult, discovery::discover};
@@ -12,16 +15,33 @@ pub(in crate::repository) fn run(
     completions: &Sender<Completion>,
 ) -> RepositoryResult<()> {
     let repo = discover(root).context(RepositoryError::Operation("opening fetch repository"))?;
-    let count = repo
+    let results = repo
         .remotes()
-        .fetch_guarded_named_all(
+        .fetch_all(
+            &FetchAllOptions::default(),
             &mut NullProgress,
             &CancelToken::never(),
-            &ReadOnlyHttp(repo.environment()),
+            Some(&ReadOnlyHttp(repo.environment())),
         )
-        .map_err(|error| Report::new(RepositoryError::Fetch(error)))?;
-    let _ = completions.try_send(Completion::OperationOutput(
-        format!("Updated {count} refs\n").into_bytes(),
-    ));
-    Ok(())
+        .context(RepositoryError::Operation("fetching configured remotes"))?;
+    let mut first_error = None;
+    for (name, result) in results {
+        match result
+            .context(RepositoryError::Operation("fetching remote"))
+            .attach_with(|| name.clone())
+        {
+            Ok(outcome) => {
+                let _ = completions.try_send(Completion::OperationOutput(
+                    format!("{name}: {} ref results\n", outcome.updates.len()).into_bytes(),
+                ));
+            }
+            Err(error) => {
+                let _ = completions.try_send(Completion::OperationOutput(
+                    format!("{}\n", crate::errors::concise(&error)).into_bytes(),
+                ));
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }

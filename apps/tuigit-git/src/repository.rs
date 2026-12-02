@@ -7,10 +7,9 @@ mod revert;
 mod reword;
 mod status;
 pub(crate) use history::commit_subject_pretty;
-pub use revert::{RevertCommand, RevertEditor, RevertEvent, RevertStatus, UNMANAGED_REVERT};
+pub use revert::{RevertCommand, RevertEvent, RevertStatus, UNMANAGED_REVERT};
 mod model;
 mod remote;
-pub(crate) use remote::push::{PushBlocked, PushPreview, PushResult};
 
 pub(crate) use model::{
     DiffLine, DiffLinePosition, DiffLineType, FileDiff, Hunk, StatusItem, StatusItemType,
@@ -103,7 +102,6 @@ impl OperationKind {
 pub enum CommitKind {
     Normal,
     Amend(AmendCommitId),
-    PreparedRevert { operation: u64, editor: u64 },
 }
 
 /// With Grit, bulk unstage selects captured staged Status paths, not a pathspec.
@@ -317,9 +315,6 @@ pub enum Command {
         amend: bool,
     },
     Operate(OperationKind),
-    PreparePush,
-    ApplyPush(u64),
-    DiscardPush(u64),
     Stop,
 }
 
@@ -345,10 +340,10 @@ pub enum SyntaxTarget {
 pub(crate) enum RepositoryError {
     #[error("{0}")]
     Operation(&'static str),
-    #[error("{name}: {detail}")]
-    CommitHook { name: &'static str, detail: String },
-    #[error("{0}")]
-    Fetch(grit_lib::repo_handles::GuardedFetchError),
+    #[error("Abort would overwrite local changes in: {0}")]
+    AbortWouldOverwrite(String),
+    #[error("commit hook output: {0}")]
+    CommitHook(String),
     #[error("history cursor expired")]
     ExpiredCursor,
     #[error("reword preview expired; prepare it again")]
@@ -372,7 +367,6 @@ pub enum Completion {
         unstaged: Vec<StatusItem>,
         staged: Vec<StatusItem>,
         renames: Vec<(String, String)>,
-        skipped_clean_filters: usize,
         revert: RevertStatus,
     },
     History {
@@ -429,8 +423,6 @@ pub enum Completion {
         result: RepositoryResult<()>,
         reworded: Option<String>,
     },
-    PushPrepared(Result<PushPreview, PushBlocked>),
-    PushFinished(PushResult),
     OperationOutput(Vec<u8>),
     OperationFinished {
         kind: OperationKind,
@@ -538,7 +530,6 @@ fn run_worker(
     let mut pending_reword = None;
     let mut status_targets = None;
     let mut revert = revert::RevertWorker::default();
-    let mut push = remote::push::PushWorker::default();
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
             break;
@@ -573,11 +564,7 @@ fn run_worker(
             }
             Command::HistorySearch { generation, query } => search_history(repo, generation, query),
             Command::Branches { generation } => load_branches(repo, generation),
-            Command::Revert(command) => {
-                Completion::Revert(revert.handle(repo, command, &mut |bytes| {
-                    let _ = completions.send(Completion::OperationOutput(bytes));
-                }))
-            }
+            Command::Revert(command) => Completion::Revert(revert.handle(repo, command)),
             Command::PrepareReword { id, message } => {
                 pending_reword = None;
                 let prepared = PendingReword::prepare(repo, id, message);
@@ -712,23 +699,12 @@ fn run_worker(
                 mutation: Mutation::Commit { kind, message },
                 ..
             } => {
-                let result = if let CommitKind::PreparedRevert { operation, editor } = kind {
-                    revert
-                        .submit(repo, operation, editor, &message, &mut |bytes| {
-                            let _ = completions.send(Completion::OperationOutput(bytes));
-                        })
-                        .map(|warning| {
-                            if let Some(warning) = warning {
-                                let _ = completions
-                                    .send(Completion::Revert(RevertEvent::Warning(warning)));
-                            }
-                        })
-                } else if revert.active() {
+                let result = if revert.active() {
                     Err(Report::new(RepositoryError::Operation(
                         "finish or abort the active revert before committing",
                     )))
                 } else {
-                    commit(repo, kind, &message, Some(completions))
+                    commit(repo, kind, &message)
                 };
                 let _ = completions.send(Completion::OperationFinished {
                     kind: OperationKind::Commit,
@@ -783,15 +759,7 @@ fn run_worker(
                     "finish or abort the active revert before committing",
                 )))
             }
-            Command::PrepareCommit { amend } => prepare_commit(repo, amend, completions),
-            Command::PreparePush => Completion::PushPrepared(push.prepare(repo, revert.active())),
-            Command::ApplyPush(token) => {
-                Completion::PushFinished(push.apply(repo, token, revert.active(), completions))
-            }
-            Command::DiscardPush(token) => {
-                push.discard(token);
-                continue;
-            }
+            Command::PrepareCommit { amend } => prepare_commit(repo, amend),
             Command::Operate(kind) if revert.active() => Completion::OperationFinished {
                 kind,
                 result: Err(Report::new(RepositoryError::Operation(
@@ -974,7 +942,7 @@ fn mutate(
                     .attach(key.path),
             )
         }
-        Mutation::Commit { kind, message } => commit(repo, kind, &message, None),
+        Mutation::Commit { kind, message } => commit(repo, kind, &message),
         Mutation::CheckoutBranch { selection } => branch_edit::checkout(repo, &selection),
         Mutation::CreateBranch {
             name,
@@ -1000,21 +968,15 @@ fn mutate(
     }
 }
 
-fn prepare_commit(repo: &Path, amend: bool, completions: &Sender<Completion>) -> Completion {
-    let result = commit::prepare(repo, amend, &mut |bytes| {
-        let _ = completions.send(Completion::OperationOutput(bytes));
-    })
-    .map(|prepared| {
-        let kind = prepared
-            .expected_amend
-            .map_or(CommitKind::Normal, CommitKind::Amend);
-        (kind, prepared.message, prepared.warning)
-    });
+fn prepare_commit(repo: &Path, amend: bool) -> Completion {
+    let result = commit::prepare(repo, amend);
     match result.context(RepositoryError::Operation("opening commit editor failed")) {
-        Ok((kind, message, warning)) => Completion::PreparedCommit {
-            kind,
-            message,
-            warning,
+        Ok(prepared) => Completion::PreparedCommit {
+            kind: prepared
+                .expected_amend
+                .map_or(CommitKind::Normal, CommitKind::Amend),
+            message: prepared.message,
+            warning: None,
         },
         Err(error) => Completion::PrepareCommitFailed(error),
     }
@@ -1029,34 +991,18 @@ fn operate(repo: &Path, kind: OperationKind, completions: &Sender<Completion>) {
             "commit requires a message",
         ))),
         OperationKind::Fetch => remote::fetch::run(repo, completions),
-        OperationKind::Push => Err(Report::new(RepositoryError::Operation(
-            "push requires an approved target",
-        ))),
+        OperationKind::Push => remote::push::run(repo, completions),
     };
     let _ = completions.send(Completion::OperationFinished { kind, result });
 }
 
-fn commit(
-    repo: &Path,
-    kind: CommitKind,
-    message: &str,
-    completions: Option<&Sender<Completion>>,
-) -> RepositoryResult<()> {
+fn commit(repo: &Path, kind: CommitKind, message: &str) -> RepositoryResult<()> {
     let expected_amend = match kind {
         CommitKind::Normal => None,
         CommitKind::Amend(approved) => Some(approved),
-        CommitKind::PreparedRevert { .. } => {
-            return Err(Report::new(RepositoryError::Operation(
-                "revert requires its repository worker",
-            )));
-        }
     };
-    commit::submit(repo, expected_amend, message, &mut |bytes| {
-        if let Some(completions) = completions {
-            let _ = completions.send(Completion::OperationOutput(bytes));
-        }
-    })
-    .context(RepositoryError::Operation("committing changes"))
+    commit::submit(repo, expected_amend, message)
+        .context(RepositoryError::Operation("committing changes"))
 }
 
 #[cfg(test)]
@@ -1662,7 +1608,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             crate::errors::concise(&error),
-            "revert operation expired; only this session's prepared revert can be continued or aborted"
+            "revert operation expired; only this session's active revert can be continued or aborted"
         );
         drop(worker);
 
@@ -1716,22 +1662,7 @@ pub(crate) mod tests {
 
         let branch = git(&fixture.path, &["symbolic-ref", "--short", "HEAD"]);
         let branch = branch.trim();
-        {
-            use super::remote::push::{Publication, PushWorker};
-
-            let mut worker = PushWorker::default();
-            let preview = worker
-                .prepare(&fixture.path, false)
-                .unwrap_or_else(|reason| {
-                    panic!("{}", reason.message());
-                });
-            let result = worker.apply(&fixture.path, preview.token, false, &events);
-            assert!(
-                matches!(result, PushResult::Confirmed(Publication::Updated)),
-                "{}",
-                result.message()
-            );
-        }
+        super::remote::push::run(&fixture.path, &events).expect("push configured remote");
         let head = fixture.head();
         assert_eq!(
             git(
@@ -1798,27 +1729,7 @@ pub(crate) mod tests {
             &format!("printf 'post\\n' >> '{marker_arg}'"),
         );
 
-        let (events_tx, events_rx) = crossbeam_channel::bounded(32);
-        commit(
-            &fixture.path,
-            CommitKind::Normal,
-            "subject",
-            Some(&events_tx),
-        )
-        .expect("commit with hooks");
-
-        let output = events_rx
-            .try_iter()
-            .filter_map(|event| match event {
-                Completion::OperationOutput(bytes) => Some(bytes),
-                _ => None,
-            })
-            .flatten()
-            .collect::<Vec<_>>();
-        let output = String::from_utf8(output).expect("UTF-8 hook events");
-        assert!(output.contains("hook pre-commit started"));
-        assert!(output.contains("pre-output"));
-        assert!(output.contains("hook post-commit finished (0)"));
+        commit(&fixture.path, CommitKind::Normal, "subject").expect("commit with hooks");
 
         assert!(git(&fixture.path, &["log", "-1", "--format=%B", "HEAD"]).contains("from-hook"));
         assert_eq!(
@@ -1839,8 +1750,8 @@ pub(crate) mod tests {
         );
         let before = fixture.head();
 
-        let error = commit(&fixture.path, CommitKind::Normal, "subject", None)
-            .expect_err("hook rejects commit");
+        let error =
+            commit(&fixture.path, CommitKind::Normal, "subject").expect_err("hook rejects commit");
 
         assert!(error.to_string().contains("blocked"));
         assert_eq!(fixture.head(), before);

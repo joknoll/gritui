@@ -43,7 +43,6 @@ impl App {
         let title = match editor.kind {
             CommitKind::Normal => "Commit",
             CommitKind::Amend(_) => "Amend",
-            CommitKind::PreparedRevert { .. } => "Revert commit",
         };
         let message = if editor.message.is_empty() {
             Text::from(Line::styled(

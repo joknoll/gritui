@@ -22,7 +22,7 @@ clap.workspace = true
 crossbeam-channel.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
-grit-lib = { version = "=0.6.0", features = ["http-ureq"] }
+grit-lib = { git = "https://github.com/gitbutlerapp/grit.git", rev = "956079063cdc7daa67558e1e9f0bb4305192fd05", features = ["http-ureq"] }
 notify.workspace = true
 ratatui.workspace = true
 rootcause.workspace = true

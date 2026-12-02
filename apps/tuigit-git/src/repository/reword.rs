@@ -177,7 +177,7 @@ impl PendingReword {
 
 // Grit expands SSH key paths using an empty environment. Resolve the
 // same configured key in a signing-only handle without changing Git config.
-fn signing_repository(
+pub(super) fn signing_repository(
     repo: &Repository,
     config: &ConfigSet,
 ) -> RepositoryResult<Option<Repository>> {
@@ -209,13 +209,14 @@ fn signing_repository(
     let setting = ConfigOverride::new("user.signingkey", Some(resolved))
         .context(RepositoryError::Operation("resolving SSH signing key"))?;
     environment.push_config_override(&setting);
-    let root = repo
-        .work_tree()
-        .ok_or_else(|| Report::new(RepositoryError::Operation("reword requires a worktree")))?;
+    let root = repo.work_tree().ok_or_else(|| {
+        Report::new(RepositoryError::Operation(
+            "signing operation requires a worktree",
+        ))
+    })?;
     let options = RepositoryOptions::with_environment(environment);
-    let signing = discover_with_options(root, &options).context(RepositoryError::Operation(
-        "opening reword signing repository",
-    ))?;
+    let signing = discover_with_options(root, &options)
+        .context(RepositoryError::Operation("opening signing repository"))?;
     Ok(Some(signing))
 }
 

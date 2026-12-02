@@ -181,17 +181,6 @@ impl App {
                     shortcut("1/2/3", "Switch view"),
                 ];
             }
-            if self.editor.as_ref().is_some_and(|editor| {
-                matches!(
-                    editor.kind,
-                    crate::repository::CommitKind::PreparedRevert { .. }
-                )
-            }) {
-                return vec![
-                    shortcut("Ctrl-s", "Commit revert"),
-                    shortcut("Esc", "Back to Status"),
-                ];
-            }
             return vec![
                 shortcut("Ctrl-s", "Commit"),
                 shortcut("Ctrl-a", "Amend"),

@@ -1,18 +1,18 @@
-use std::sync::Arc;
+use std::{fs, io::Write as _, path::PathBuf, sync::Arc};
 
 use grit_lib::{
     diff::structured::{StructuredHunk, StructuredLineKind},
-    index::{Index, IndexLock},
+    index::{Index, worktree_path_from_index_rel},
     objects::{FileMode, ObjectId, ObjectKind},
-    porcelain::restore::{DiscardSnapshot, DiscardText},
     repo::Repository,
     repo_relpath::storage_bytes,
+    worktree::{crlf::convert_to_worktree_eager, worktree_rules::WorktreeRules},
 };
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
     PartialSelection, RepositoryError, RepositoryResult,
-    worktree_diff::{self, WorktreePatch, selected_hunk},
+    worktree_diff::{self, WorktreePatch, selected_hunk, worktree_metadata},
 };
 use crate::repository::{FileDiff, status_diff_snapshot};
 
@@ -23,10 +23,7 @@ pub(crate) struct DiscardApproval {
 }
 
 #[derive(Debug)]
-pub(crate) struct DiscardDiffSnapshot {
-    leaf: DiscardSnapshot,
-    diff: DiffFingerprint,
-}
+pub(crate) struct DiscardDiffSnapshot(DiffFingerprint);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DiffFingerprint {
@@ -45,25 +42,19 @@ impl WorktreePatch {
         index: &Index,
         path: &[u8],
         shown: &FileDiff,
-        leaf: DiscardSnapshot,
     ) -> RepositoryResult<Arc<DiscardDiffSnapshot>> {
-        let text = DiscardText::read(repo, index, path, &leaf)
-            .context(RepositoryError::Operation("reading exact discard sides"))?;
-        let diff = self.fingerprint(repo, shown, &text)?;
-        Ok(Arc::new(DiscardDiffSnapshot { leaf, diff }))
+        let text = read_sides(repo, index, path, self)?;
+        Ok(Arc::new(DiscardDiffSnapshot(
+            self.fingerprint(repo, shown, &text)?,
+        )))
     }
 
     fn fingerprint(
         &self,
         repo: &Repository,
         shown: &FileDiff,
-        text: &DiscardText<'_>,
+        text: &SelectedText,
     ) -> RepositoryResult<DiffFingerprint> {
-        let (raw, clean) = text.worktree_sides();
-        let (checkout, indexed) = text.index_sides();
-        if indexed != self.change.old_bytes.data || clean != self.change.new_bytes.data {
-            return Err(selection_changed());
-        }
         let hash = |bytes| {
             repo.odb()
                 .hash(ObjectKind::Blob, bytes)
@@ -73,9 +64,9 @@ impl WorktreePatch {
             display: status_diff_snapshot(shown),
             index: (self.change.old_oid, self.change.old_mode),
             worktree_mode: self.change.new_mode,
-            raw: hash(raw)?,
-            clean: hash(clean)?,
-            checkout: hash(checkout)?,
+            raw: hash(&text.raw)?,
+            clean: hash(&self.change.new_bytes.data)?,
+            checkout: hash(&text.checkout)?,
         })
     }
 }
@@ -83,32 +74,72 @@ impl WorktreePatch {
 /// Reverse the selected coordinates of the exact displayed diff under the caller's index lock.
 pub(super) fn reverse(
     repo: &Repository,
-    index: Index,
-    lock: &IndexLock,
+    index: &Index,
     stored_path: &str,
     selection: PartialSelection,
     approved: &DiscardDiffSnapshot,
-    status: &DiscardSnapshot,
 ) -> RepositoryResult<()> {
-    if !approved.leaf.same_present_leaf(status) {
-        return Err(selection_changed());
-    }
     let raw_path = storage_bytes(stored_path);
-    // Validate the selected name and its parent chain before re-reading the displayed diff.
-    let text = DiscardText::read(repo, &index, &raw_path, &approved.leaf)
-        .context(RepositoryError::Operation("checking exact discard sides"))?;
-    let (shown, patch) = worktree_diff::load_from_index(repo, stored_path, index)?;
+    let (shown, patch) = worktree_diff::load_from_index(repo, stored_path, index.clone())?;
     let patch = patch.ok_or_else(selection_changed)?;
-    if patch.fingerprint(repo, &shown, &text)? != approved.diff {
+    let text = read_sides(repo, index, &raw_path, &patch)?;
+    if patch.fingerprint(repo, &shown, &text)? != approved.0 {
         return Err(selection_changed());
     }
     let hunk = selected_hunk(&shown, selection)?;
     let hunk = patch.hunks.get(hunk).ok_or_else(selection_changed)?;
-    let (raw, clean) = reverse_bytes(&text, hunk, selection)?;
-    text.publish(repo, lock, &raw, &clean)
-        .context(RepositoryError::Operation(
-            "publishing partial worktree discard",
-        ))
+    let bytes = reverse_bytes(&text, &patch, hunk, selection)?;
+
+    let operation = || RepositoryError::Operation("writing selected worktree lines");
+    let parent = text.path.parent().ok_or_else(selection_changed)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).context(operation())?;
+    file.write_all(&bytes).context(operation())?;
+    file.as_file()
+        .set_permissions(text.permissions)
+        .context(operation())?;
+    file.persist(&text.path).context(operation())?;
+    Ok(())
+}
+
+struct SelectedText {
+    path: PathBuf,
+    permissions: fs::Permissions,
+    raw: Vec<u8>,
+    checkout: Vec<u8>,
+}
+
+fn read_sides(
+    repo: &Repository,
+    index: &Index,
+    raw_path: &[u8],
+    patch: &WorktreePatch,
+) -> RepositoryResult<SelectedText> {
+    let operation = || RepositoryError::Operation("reading selected worktree lines");
+    let root = repo.work_tree().ok_or_else(selection_changed)?;
+    let meta = worktree_metadata(root, raw_path)
+        .context(operation())?
+        .filter(fs::Metadata::is_file)
+        .ok_or_else(selection_changed)?;
+    let abs = worktree_path_from_index_rel(root, raw_path);
+    let raw = fs::read(&abs).context(operation())?;
+    let rel = String::from_utf8_lossy(raw_path);
+    let rules = WorktreeRules::from_repository(repo, index).context(operation())?;
+    let checkout = convert_to_worktree_eager(
+        &patch.change.old_bytes.data,
+        &rel,
+        rules.conversion(),
+        &rules.file_attrs(&rel, false),
+        Some(&patch.change.old_oid.to_string()),
+        None,
+        Some(rules.filter_process()),
+    )
+    .context(operation())?;
+    Ok(SelectedText {
+        path: abs,
+        permissions: meta.permissions(),
+        raw,
+        checkout,
+    })
 }
 
 struct Row<'a> {
@@ -139,12 +170,13 @@ fn paired_rows<'a>((raw, clean): (&'a [u8], &'a [u8])) -> RepositoryResult<Vec<R
 }
 
 fn reverse_bytes(
-    text: &DiscardText<'_>,
+    text: &SelectedText,
+    patch: &WorktreePatch,
     hunk: &StructuredHunk,
     selection: PartialSelection,
-) -> RepositoryResult<(Vec<u8>, Vec<u8>)> {
-    let old = paired_rows(text.index_sides())?;
-    let new = paired_rows(text.worktree_sides())?;
+) -> RepositoryResult<Vec<u8>> {
+    let old = paired_rows((&text.checkout, &patch.change.old_bytes.data))?;
+    let new = paired_rows((&text.raw, &patch.change.new_bytes.data))?;
     let range_start = |start: usize, count| {
         // A zero-length range starts after the named line, not at it.
         start
@@ -207,12 +239,10 @@ fn reverse_bytes(
             "partial discard would join an unterminated line to another line",
         )));
     }
-    let (mut raw, mut clean) = (Vec::new(), Vec::new());
-    for row in out {
-        raw.extend_from_slice(row.raw);
-        clean.extend_from_slice(row.clean);
-    }
-    Ok((raw, clean))
+    Ok(out
+        .into_iter()
+        .flat_map(|row| row.raw.iter().copied())
+        .collect())
 }
 
 fn next_row<'a, 'b>(

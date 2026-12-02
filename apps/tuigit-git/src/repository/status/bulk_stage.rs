@@ -13,18 +13,14 @@ use grit_lib::{
     },
     objects::{FileMode, ObjectId},
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
-    porcelain::{
-        restore::DiscardSnapshot,
-        staging::stage_exact_worktree_file,
-        status::{StatusModel, UntrackedMode},
-    },
+    porcelain::status::{StatusModel, UntrackedMode},
     repo::Repository,
     repo_relpath::{directory_marker_stored, display, storage_bytes, storage_string},
     worktree::ignore::IgnoreMatcher,
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discover, status_untracked_mode};
+use super::{RepositoryError, RepositoryResult, discover, selected_path, status_untracked_mode};
 use crate::repository::BulkScope;
 
 pub(in crate::repository) struct BulkStageTargets {
@@ -124,12 +120,12 @@ impl BulkStageTargets {
             let path = storage_bytes(path).into_owned();
             let target = repo
                 .work_tree()
-                .and_then(|root| DiscardSnapshot::capture(root, &path, config).ok())
+                .and_then(|root| selected_path::present(root, &path, config).ok())
                 .map_or(
                     Target::Blocked("cannot verify the selected conflict leaf"),
-                    |leaf| Target::Exact {
+                    |present| Target::Exact {
                         index: snapshot(&model.index, &path),
-                        change: if leaf.is_present() {
+                        change: if present {
                             Change::Contents(None)
                         } else {
                             Change::Deletion
@@ -138,14 +134,6 @@ impl BulkStageTargets {
                 );
             paths.insert(path, target);
         }
-        for path in &model.skipped_clean_filter_paths {
-            paths
-                .entry(storage_bytes(path).into_owned())
-                .or_insert(Target::Blocked(
-                    "status could not verify the file's clean conversion",
-                ));
-        }
-
         let mut collapsed = BTreeMap::new();
         if untracked_mode != UntrackedMode::No {
             let mut ignores = IgnoreMatcher::from_repository(repo);
@@ -241,11 +229,7 @@ impl BulkStageTargets {
             .begin_update()
             .context(RepositoryError::Operation("locking index for bulk stage"))?;
         let mut index = index_file
-            .load(
-                &IndexLoadOptions::default()
-                    .with_sparse(SparseIndexLoad::Preserve)
-                    .without_shared_index_freshening(),
-            )
+            .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
             .context(RepositoryError::Operation("loading locked index"))?;
         let config = repo
             .config()
@@ -346,16 +330,12 @@ impl BulkStageTargets {
                         .attach(shown(path)),
                 );
             }
-            let present = DiscardSnapshot::capture(worktree, path, &config)
-                .context(RepositoryError::Operation(
-                    "checking exact worktree leaf for bulk stage",
-                ))
-                .attach_with(|| shown(path))?
-                .is_present();
+            let present =
+                selected_path::present(worktree, path, &config).attach_with(|| shown(path))?;
             if present
                 && !tracked
                 && ignores
-                    .is_exact_untracked_leaf_ignored(&repo, &index, path)
+                    .is_path_ignored(&repo, Some(&index), &String::from_utf8_lossy(path), false)
                     .context(RepositoryError::Operation(
                         "checking exact bulk stage ignores",
                     ))?
@@ -373,20 +353,18 @@ impl BulkStageTargets {
             }
         }
 
+        let mut contents = Vec::new();
         for (path, change) in changes {
             match change {
-                Change::Contents(mode) => stage_exact_worktree_file(&repo, &mut index, path, mode)
-                    .context(RepositoryError::Operation(
-                        "staging exact bulk file contents",
-                    ))
-                    .attach_with(|| shown(path))?,
+                Change::Contents(_) => contents.push(path),
                 Change::Deletion => {
                     index.remove(path);
                 }
             }
         }
+        selected_path::stage(&repo, &mut index, &contents)?;
         index_file
-            .commit_unified_update_without_hook(&mut lock, &mut index)
+            .commit_update(&mut lock, &mut index, false)
             .context(RepositoryError::Operation("writing index after bulk stage"))
     }
 }
@@ -412,16 +390,18 @@ fn capture_untracked(
     targets: &mut BTreeMap<Vec<u8>, Target>,
     path: Vec<u8>,
 ) {
-    // Status can match ignore rules through a lossy spelling. Consult the raw
-    // path for such rows, including ignore files inside a non-UTF-8 directory.
+    // TODO(grit): Use the raw path when IgnoreMatcher can distinguish non-UTF-8 names and rules.
+    // The index and file edits retain the original bytes.
     let target = if std::str::from_utf8(&path).is_err() {
-        let check = || -> grit_lib::error::Result<bool> {
+        let check = || -> RepositoryResult<bool> {
             let worktree = repo
                 .work_tree()
-                .ok_or(grit_lib::repo::RepositoryError::RequiresWorkTree)?;
-            DiscardSnapshot::capture(worktree, &path, config)?;
-            let ignores = ignores.ok_or_else(|| io::Error::other("could not load ignore rules"))?;
-            ignores.is_exact_untracked_leaf_ignored(repo, index, &path)
+                .ok_or_else(|| operation("bulk stage requires a worktree"))?;
+            selected_path::present(worktree, &path, config)?;
+            let ignores = ignores.ok_or_else(|| operation("could not load ignore rules"))?;
+            ignores
+                .is_path_ignored(repo, Some(index), &String::from_utf8_lossy(&path), false)
+                .context(RepositoryError::Operation("checking worktree ignores"))
         };
         match check() {
             Ok(true) => return,

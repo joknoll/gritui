@@ -1,34 +1,38 @@
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, path::Path};
 
 use grit_lib::{
-    error::Error as GritError,
+    config::{
+        environment::{ConfigOverride, RepositoryOptions},
+        ident_resolve::{IdentRole, resolve_signature_with},
+    },
+    diff::TreeDiffOptions,
+    ident::Signature,
+    index::{Index, IndexLoadOptions},
     objects::ObjectId,
-    porcelain::revert::{PrepareRevertOutcome, PreparedRevert, RevertAbort},
+    porcelain::{
+        replay::ReplayDirection,
+        replay_sequence::{ReplaySequenceRequest, SequenceOutcome},
+        status::IgnoredMode,
+    },
     progress::{CancelToken, NullProgress},
     repo::Repository,
+    repo_relpath::{display, storage_bytes, storage_string},
     state::HeadState,
-    worktree::WorktreeError,
+    status::{UntrackedCachePolicy, UntrackedOptions},
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, commit, discovery::discover};
-use crate::repository::CommitKind;
+use super::{
+    RepositoryError, RepositoryResult,
+    discovery::{discover, discover_with_options},
+    reword::signing_repository,
+};
 
 pub enum RevertCommand {
-    PreviewPrepare {
-        source: String,
-    },
-    PreviewAbort {
-        operation: u64,
-    },
+    PreviewPrepare { source: String },
+    PreviewAbort { operation: u64 },
     Approve(u64),
-    Continue {
-        operation: u64,
-        draft: Option<String>,
-    },
+    Continue { operation: u64 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,14 +43,12 @@ pub enum RevertStatus {
 }
 
 pub const UNMANAGED_REVERT: &str =
-    "Can't manage this revert in GritUI. Finish it outside this session.";
+    "Revert started outside this session. Use git revert --continue or --abort.";
 
 pub enum RevertEvent {
     Preview(RepositoryResult<RevertPreview>),
-    Prepared(RepositoryResult<OpenedRevert>),
-    Editor(RepositoryResult<RevertEditor>),
-    Aborted(RepositoryResult<Option<String>>),
-    Warning(String),
+    Finished(RepositoryResult<RevertStatus>),
+    Aborted(RepositoryResult<()>),
 }
 
 pub struct RevertPreview {
@@ -55,42 +57,24 @@ pub struct RevertPreview {
     pub prompt: String,
 }
 
-pub struct OpenedRevert {
-    pub operation: u64,
-    // Checkout may succeed even if opening the editor fails. Keep ownership in that case.
-    pub editor: Option<RepositoryResult<RevertEditor>>,
-}
-
-pub struct RevertEditor {
-    pub kind: CommitKind,
-    pub message: String,
-    pub warning: Option<String>,
-}
-
 #[derive(Default)]
 pub(in crate::repository) struct RevertWorker {
     serial: u64,
     approval: Option<(u64, Approval)>,
-    active: Option<Active>,
+    active: Option<ActiveRevert>,
 }
 
-struct Active {
+struct ActiveRevert {
     id: u64,
-    operation: PreparedRevert,
-    editor: Option<(u64, ObjectId)>,
+    source: ObjectId,
+    head: HeadState,
+    // Captured once, before the user can edit or stage a resolution.
+    abort_paths: Option<BTreeSet<Vec<u8>>>,
 }
 
 enum Approval {
-    Prepare {
-        git_dir: PathBuf,
-        worktree: PathBuf,
-        head: HeadState,
-        source: ObjectId,
-    },
-    Abort {
-        operation: u64,
-        approved: RevertAbort,
-    },
+    Start { head: HeadState, source: ObjectId },
+    Abort(u64),
 }
 
 impl RevertWorker {
@@ -104,12 +88,9 @@ impl RevertWorker {
         in_progress: bool,
     ) -> RevertStatus {
         if let Some(active) = &self.active
-            && active.operation.validate(repo).is_ok()
+            && has_source(repo, active.source)
         {
             return RevertStatus::Owned(active.id);
-        }
-        if has_revert_marker(repo) {
-            return RevertStatus::Unmanaged;
         }
         self.active = None;
         if in_progress {
@@ -123,242 +104,151 @@ impl RevertWorker {
         &mut self,
         root: &Path,
         command: RevertCommand,
-        output: &mut dyn FnMut(Vec<u8>),
     ) -> RevertEvent {
         match command {
             RevertCommand::PreviewPrepare { source } => {
-                self.approval = None;
-                let result = self.preview_prepare(root, &source);
-                RevertEvent::Preview(result)
+                RevertEvent::Preview(self.preview_start(root, &source))
             }
             RevertCommand::PreviewAbort { operation } => {
                 self.approval = None;
-                let result = self.preview_abort(root, operation);
-                RevertEvent::Preview(result)
+                RevertEvent::Preview(self.preview_abort(root, operation))
             }
-            RevertCommand::Continue { operation, draft } => {
+            RevertCommand::Continue { operation } => {
                 self.approval = None;
-                RevertEvent::Editor(self.open_editor(root, operation, draft, output))
+                RevertEvent::Finished(self.continue_revert(root, operation))
             }
-            RevertCommand::Approve(id) => {
-                let Some((_, approval)) = self.approval.take_if(|(approved, _)| *approved == id)
-                else {
-                    return RevertEvent::Preview(Err(error(
-                        "revert approval expired; preview it again",
-                    )));
-                };
-                match approval {
-                    Approval::Prepare {
-                        git_dir,
-                        worktree,
-                        head,
-                        source,
-                    } => RevertEvent::Prepared(
-                        self.prepare(root, &git_dir, &worktree, &head, source, output),
-                    ),
-                    Approval::Abort {
-                        operation,
-                        approved,
-                    } => RevertEvent::Aborted(self.abort(root, operation, approved, output)),
+            RevertCommand::Approve(id) => match self.approval.take() {
+                Some((saved, Approval::Start { head, source })) if saved == id => {
+                    RevertEvent::Finished(self.start(root, id, &head, source))
                 }
-            }
+                Some((saved, Approval::Abort(operation))) if saved == id => {
+                    RevertEvent::Aborted(self.abort(root, operation))
+                }
+                _ => RevertEvent::Finished(Err(error("revert approval expired; select it again"))),
+            },
         }
     }
 
-    fn preview_prepare(&mut self, root: &Path, source: &str) -> RepositoryResult<RevertPreview> {
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening revert repository"))?;
-        match self.status(&repo, false) {
-            RevertStatus::Owned(_) => return Err(error("finish or abort the active revert first")),
-            RevertStatus::Unmanaged => return Err(error(UNMANAGED_REVERT)),
-            RevertStatus::None => (),
+    fn preview_start(&mut self, root: &Path, source: &str) -> RepositoryResult<RevertPreview> {
+        self.approval = None;
+        let operation = || RepositoryError::Operation("reading revert target");
+        let repo = discover(root).context(operation())?;
+        if self.active() {
+            return Err(error("finish or abort the active revert first"));
         }
-        let worktree = repo
-            .work_tree()
-            .ok_or_else(|| error("revert requires a worktree"))?;
-        let oid = ObjectId::from_hex(source)
-            .context(RepositoryError::Operation("reading revert target"))?;
-        if oid.to_hex() != source {
-            return Err(error("revert requires a full commit ID"));
+        if repo.git_dir().join("REVERT_HEAD").exists() {
+            return Err(error(UNMANAGED_REVERT));
         }
-        let commit = repo
-            .objects()
-            .read_commit(&oid)
-            .context(RepositoryError::Operation("reading revert target"))?;
+        let oid = ObjectId::from_hex(source).context(operation())?;
+        let commit = repo.objects().read_commit(&oid).context(operation())?;
         if commit.parents.len() > 1 {
             return Err(error("reverting merge commits requires mainline selection"));
         }
-        let head = repo
-            .references()
-            .head()
-            .context(RepositoryError::Operation("reading revert HEAD"))?;
+        let head = repo.references().head().context(operation())?;
         let tip = head
             .oid()
             .ok_or_else(|| error("revert requires an existing HEAD"))?
             .to_hex();
         let branch = head.branch_name().unwrap_or("detached HEAD");
         let prompt = format!(
-            "Stage the inverse of {} on {branch} ({})?\nRequires a clean index and worktree. Does not commit.\nContinue or abort here before quitting GritUI.",
+            "Revert {} on {branch} ({})?\nA clean revert creates a commit immediately.",
             &source[..8],
             &tip[..8]
         );
-        let approval = Approval::Prepare {
-            git_dir: repo.git_dir().to_owned(),
-            worktree: worktree.to_owned(),
-            head,
-            source: oid,
-        };
-        Ok(self.remember(approval, "Revert commit", prompt))
-    }
-
-    fn prepare(
-        &mut self,
-        root: &Path,
-        git_dir: &Path,
-        worktree: &Path,
-        head: &HeadState,
-        source: ObjectId,
-        output: &mut dyn FnMut(Vec<u8>),
-    ) -> RepositoryResult<OpenedRevert> {
-        if self.active() {
-            return Err(error("finish or abort the active revert first"));
-        }
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening revert repository"))?;
-        guard_unmanaged_revert(&repo)?;
-        if repo.git_dir() != git_dir || repo.work_tree() != Some(worktree) {
-            return Err(error("worktree changed after revert approval"));
-        }
-        let (operation, outcome) = repo
-            .merge()
-            .prepare_revert(source, head, &mut NullProgress, CancelToken::never_ref())
-            .map_err(|error| revert_write_error("preparing revert", error, output))?;
-        let id = self.next_id();
-        self.active = Some(Active {
-            id,
-            operation,
-            editor: None,
-        });
-        let editor = matches!(outcome, PrepareRevertOutcome::Prepared { .. })
-            .then(|| self.open_editor(root, id, None, output));
-        Ok(OpenedRevert {
-            operation: id,
-            editor,
-        })
-    }
-
-    fn open_editor(
-        &mut self,
-        root: &Path,
-        id: u64,
-        draft: Option<String>,
-        output: &mut dyn FnMut(Vec<u8>),
-    ) -> RepositoryResult<RevertEditor> {
-        let editor = self.next_id();
-        let active = self.active_mut(id)?;
-        active.editor = None;
-        let repo = discover(root).context(RepositoryError::Operation("opening revert editor"))?;
-        let phase = RepositoryError::Operation("checking staged revert");
-        let before = active.operation.staged_tree(&repo).context(phase)?;
-        let mut message = draft.unwrap_or_else(|| active.operation.message().to_owned());
-        let warning = commit::prepare_revert_message(&repo, &mut message, output)?;
-        let after = active
-            .operation
-            .staged_tree(&repo)
-            .context(RepositoryError::Operation("checking staged revert"))?;
-        if after != before {
-            return Err(error(
-                "prepare-commit-msg changed the staged revert; review it and continue again",
-            ));
-        }
-        active.editor = Some((editor, before));
-        Ok(RevertEditor {
-            kind: CommitKind::PreparedRevert {
-                operation: id,
-                editor,
-            },
-            message,
-            warning,
-        })
-    }
-
-    pub(in crate::repository) fn submit(
-        &mut self,
-        root: &Path,
-        id: u64,
-        editor: u64,
-        message: &str,
-        output: &mut dyn FnMut(Vec<u8>),
-    ) -> RepositoryResult<Option<String>> {
-        self.approval = None;
-        let active = self.active_mut(id)?;
-        let (_, tree) = active
-            .editor
-            .filter(|(approved, _)| *approved == editor)
-            .ok_or_else(|| error("revert editor expired; continue the revert again"))?;
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening revert repository"))?;
-        let warning = commit::submit_revert(&repo, &active.operation, tree, message, output)?;
-        self.active = None;
-        Ok(warning)
-    }
-
-    fn preview_abort(&mut self, root: &Path, id: u64) -> RepositoryResult<RevertPreview> {
-        let active = self.active_mut(id)?;
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening revert repository"))?;
-        let approved = active
-            .operation
-            .preview_abort(&repo)
-            .context(RepositoryError::Operation("previewing revert abort"))?;
-        let count = approved.paths().count();
-        let names = approved
-            .paths()
-            .take(3)
-            .map(super::status_path_label)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let details = if count > 3 {
-            format!(" ({names}, …)")
-        } else if count > 0 {
-            format!(" ({names})")
-        } else {
-            String::new()
-        };
-        let prompt = format!(
-            "Discard staged and working edits at {count} revert path(s)?\nThis also discards your conflict resolutions.\nChanges at other paths are kept.{details}"
-        );
         Ok(self.remember(
-            Approval::Abort {
-                operation: id,
-                approved,
-            },
-            "Abort revert",
+            Approval::Start { head, source: oid },
+            "Revert commit",
             prompt,
         ))
     }
 
-    fn abort(
+    fn start(
         &mut self,
         root: &Path,
         id: u64,
-        approved: RevertAbort,
-        output: &mut dyn FnMut(Vec<u8>),
-    ) -> RepositoryResult<Option<String>> {
-        let active = self.active_mut(id)?;
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening revert repository"))?;
-        let warning = active
-            .operation
-            .abort(&repo, approved, &mut NullProgress, CancelToken::never_ref())
-            .map_err(|error| revert_write_error("aborting revert", error, output))?;
-        self.active = None;
-        Ok(warning.map(|err| format!("Revert aborted, but marker cleanup failed: {err}")))
+        head: &HeadState,
+        source: ObjectId,
+    ) -> RepositoryResult<RevertStatus> {
+        let operation = || RepositoryError::Operation("reverting selected commit");
+        let repo = discover(root).context(operation())?;
+        let (committer, signing) = replay_identity(&repo)?;
+        let repo = signing.as_ref().unwrap_or(&repo);
+        if repo.references().head().context(operation())? != *head {
+            return Err(error("HEAD changed; select the revert again"));
+        }
+        let request = ReplaySequenceRequest::new(vec![source], ReplayDirection::Revert, committer);
+        let outcome = repo
+            .merge()
+            .start_sequence(&request, &mut NullProgress, &CancelToken::never())
+            .context(operation())?;
+        if matches!(
+            outcome,
+            SequenceOutcome::Conflicts { .. } | SequenceOutcome::Empty { .. }
+        ) {
+            let mut active = ActiveRevert {
+                id,
+                source,
+                head: head.clone(),
+                abort_paths: None,
+            };
+            let paths = revert_paths(repo, head).map(|paths| active.abort_paths = Some(paths));
+            self.active = Some(active);
+            paths?;
+        }
+        self.finished(id, &outcome)
     }
 
-    fn active_mut(&mut self, id: u64) -> RepositoryResult<&mut Active> {
-        self.active.as_mut().filter(|active| active.id == id)
-            .ok_or_else(|| error("revert operation expired; only this session's prepared revert can be continued or aborted"))
+    fn continue_revert(&mut self, root: &Path, id: u64) -> RepositoryResult<RevertStatus> {
+        let operation = || RepositoryError::Operation("continuing revert");
+        let repo = discover(root).context(operation())?;
+        let (committer, signing) = replay_identity(&repo)?;
+        let repo = signing.as_ref().unwrap_or(&repo);
+        self.active_revert(repo, id)?;
+        let outcome = repo
+            .merge()
+            .continue_sequence(&committer, &mut NullProgress, &CancelToken::never())
+            .context(operation())?;
+        self.finished(id, &outcome)
+    }
+
+    fn preview_abort(&mut self, root: &Path, id: u64) -> RepositoryResult<RevertPreview> {
+        let repo =
+            discover(root).context(RepositoryError::Operation("checking revert in progress"))?;
+        self.active_revert(&repo, id)?;
+        Ok(self.remember(
+            Approval::Abort(id),
+            "Abort revert",
+            "Abort this revert and discard changes to its files?".into(),
+        ))
+    }
+
+    fn abort(&mut self, root: &Path, id: u64) -> RepositoryResult<()> {
+        let operation = || RepositoryError::Operation("aborting revert");
+        let repo = discover(root).context(operation())?;
+        let active = self.active_revert(&repo, id)?;
+        check_abort_scope(root, &repo, active)?;
+        repo.merge().abort_sequence().context(operation())?;
+        self.active = None;
+        Ok(())
+    }
+
+    fn active_revert(&self, repo: &Repository, id: u64) -> RepositoryResult<&ActiveRevert> {
+        self.active.as_ref().filter(|active| active.id == id && has_source(repo, active.source))
+            .ok_or_else(|| error("revert operation expired; only this session's active revert can be continued or aborted"))
+    }
+
+    fn finished(&mut self, id: u64, outcome: &SequenceOutcome) -> RepositoryResult<RevertStatus> {
+        match outcome {
+            SequenceOutcome::Completed { .. } => {
+                self.active = None;
+                Ok(RevertStatus::None)
+            }
+            SequenceOutcome::Conflicts { .. } => Ok(RevertStatus::Owned(id)),
+            SequenceOutcome::Empty { .. } => {
+                Err(error("Revert is empty. Abort it or finish it with git."))
+            }
+            _ => Err(error("Grit returned an unexpected revert result")),
+        }
     }
 
     fn remember(
@@ -367,47 +257,164 @@ impl RevertWorker {
         title: &'static str,
         prompt: String,
     ) -> RevertPreview {
-        let id = self.next_id();
-        self.approval = Some((id, approval));
-        RevertPreview { id, title, prompt }
-    }
-
-    fn next_id(&mut self) -> u64 {
         self.serial = self.serial.wrapping_add(1);
-        self.serial
-    }
-}
-
-fn revert_write_error(
-    phase: &'static str,
-    error: GritError,
-    output: &mut dyn FnMut(Vec<u8>),
-) -> Report<RepositoryError> {
-    let phase = if let GritError::Worktree(WorktreeError::CheckoutRollbackIncomplete {
-        unrestored,
-        ..
-    }) = &error
-    {
-        output(format!("Revert rollback incomplete: {error}\n").into_bytes());
-        for path in unrestored {
-            output(format!("{path}\n").into_bytes());
+        self.approval = Some((self.serial, approval));
+        RevertPreview {
+            id: self.serial,
+            title,
+            prompt,
         }
-        "Revert rollback incomplete; see commit output (O)"
-    } else {
-        phase
-    };
-    Report::<GritError>::new(error).context(RepositoryError::Operation(phase))
-}
-
-pub(super) fn guard_unmanaged_revert(repo: &Repository) -> RepositoryResult<()> {
-    if has_revert_marker(repo) {
-        return Err(error(UNMANAGED_REVERT));
     }
-    Ok(())
 }
 
-fn has_revert_marker(repo: &Repository) -> bool {
-    !matches!(fs::symlink_metadata(repo.git_dir().join("REVERT_HEAD")), Err(err) if err.kind() == io::ErrorKind::NotFound)
+fn revert_paths(repo: &Repository, head: &HeadState) -> RepositoryResult<BTreeSet<Vec<u8>>> {
+    let operation = || RepositoryError::Operation("recording revert paths");
+    let index = repo
+        .index()
+        .load(&IndexLoadOptions::default())
+        .context(operation())?;
+    staged_paths(repo, head, &index).context(operation())
+}
+
+fn staged_paths(
+    repo: &Repository,
+    head: &HeadState,
+    index: &Index,
+) -> grit_lib::error::Result<BTreeSet<Vec<u8>>> {
+    let tree = head.tree(repo.odb())?;
+    let staged = repo
+        .diff()
+        .index_to_tree(index, tree.as_ref(), &TreeDiffOptions::default())?;
+    Ok(staged
+        .entries
+        .iter()
+        .map(|entry| storage_bytes(entry.path()).into_owned())
+        .chain(
+            index
+                .entries()
+                .iter()
+                .filter(|entry| entry.stage() != 0)
+                .map(|entry| entry.path.clone()),
+        )
+        .collect())
+}
+
+// TODO(grit): Remove the scope check when abort_sequence preserves unrelated local edits.
+fn check_abort_scope(
+    root: &Path,
+    repo: &Repository,
+    active: &ActiveRevert,
+) -> RepositoryResult<()> {
+    let allowed = active
+        .abort_paths
+        .as_ref()
+        .ok_or_else(|| error("cannot verify revert paths; use git revert --abort"))?;
+    let operation = || RepositoryError::Operation("checking local changes before revert abort");
+    let head = repo.references().head().context(operation())?;
+    if head != active.head {
+        return Err(error(
+            "HEAD changed since the revert started; use git revert --abort",
+        ));
+    }
+
+    // A hard reset can overwrite paths hidden by fsmonitor or assume-unchanged.
+    // Disable those shortcuts for this scan without changing config or the on-disk index.
+    let mut environment = repo.environment().clone();
+    let setting =
+        ConfigOverride::new("core.fsmonitor", Some("false".into())).context(operation())?;
+    environment.push_config_override(&setting);
+    let scan = discover_with_options(root, &RepositoryOptions::with_environment(environment))
+        .context(operation())?;
+    let mut index = scan
+        .index()
+        .load(&IndexLoadOptions::default())
+        .context(operation())?;
+    let mut changed = staged_paths(&scan, &head, &index).context(operation())?;
+    for entry in index.entries_mut() {
+        entry.set_assume_unchanged(false);
+        entry.set_fsmonitor_valid(false);
+    }
+    let unstaged = scan
+        .diff()
+        .index_to_worktree(
+            &mut index,
+            &TreeDiffOptions::default(),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .context(operation())?;
+    changed.extend(
+        unstaged
+            .entries
+            .iter()
+            .map(|entry| storage_bytes(entry.path()).into_owned()),
+    );
+
+    let options = UntrackedOptions::default()
+        .with_show_all(true)
+        .with_ignored_mode(IgnoredMode::Traditional)
+        .with_cache(UntrackedCachePolicy::Skip);
+    let (untracked, ignored) = scan
+        .status()
+        .untracked(
+            &mut index,
+            &options,
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .context(operation())?;
+    changed.extend(untracked.iter().map(|path| untracked_path(path)));
+    // Ignore build products elsewhere, but not an ignored file that could obstruct
+    // restoring one of the revert paths (including its parent or children).
+    changed.extend(
+        ignored
+            .iter()
+            .map(|path| untracked_path(path))
+            .filter(|path| {
+                allowed
+                    .iter()
+                    .any(|other| below(path, other) || below(other, path))
+            }),
+    );
+    let blocked = changed
+        .difference(allowed)
+        .map(|path| display(&storage_string(path), false))
+        .collect::<Vec<_>>();
+    if blocked.is_empty() {
+        Ok(())
+    } else {
+        Err(Report::new(RepositoryError::AbortWouldOverwrite(
+            blocked.join(", "),
+        )))
+    }
+}
+
+fn untracked_path(stored: &str) -> Vec<u8> {
+    let raw = storage_bytes(stored.strip_suffix('/').unwrap_or(stored));
+    raw.strip_suffix(b"/").unwrap_or(&raw).to_vec()
+}
+
+fn below(path: &[u8], parent: &[u8]) -> bool {
+    path.strip_prefix(parent)
+        .is_some_and(|suffix| suffix.starts_with(b"/"))
+}
+
+fn replay_identity(repo: &Repository) -> RepositoryResult<(Signature, Option<Repository>)> {
+    let operation = || RepositoryError::Operation("reading revert identity");
+    let config = repo.config().snapshot().context(operation())?;
+    let committer = resolve_signature_with(
+        repo.environment(),
+        &config,
+        IdentRole::Committer,
+        repo.identity_now(),
+    )
+    .context(operation())?;
+    Ok((committer, signing_repository(repo, &config)?))
+}
+
+fn has_source(repo: &Repository, source: ObjectId) -> bool {
+    std::fs::read_to_string(repo.git_dir().join("REVERT_HEAD"))
+        .is_ok_and(|value| value.trim() == source.to_hex())
 }
 
 fn error(text: &'static str) -> Report<RepositoryError> {

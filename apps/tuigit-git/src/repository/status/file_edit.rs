@@ -13,10 +13,10 @@ use grit_lib::{
     objects::{FileMode, ObjectId, TreeEntry},
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
     porcelain::{
-        restore::{DiscardSnapshot, discard_exact_worktree_file},
-        staging::stage_exact_worktree_file,
+        restore::RestoreOptions,
         status::{StatusModel, UntrackedMode},
     },
+    progress::{CancelToken, NullProgress},
     repo_relpath::{
         storage_bytes, stored_directory_marker_parent, stored_path_is_directory_marker,
     },
@@ -29,7 +29,7 @@ mod bulk_unstage;
 use super::{
     PartialSelection, RepositoryError, RepositoryResult,
     discard_partial::{self, DiscardApproval},
-    discover,
+    discover, selected_path,
 };
 use crate::repository::{DiffLinePosition, StageSnapshot};
 use bulk_unstage::BulkUnstageTargets;
@@ -90,7 +90,7 @@ pub(in crate::repository) struct FileEditTargets {
 struct WorktreeTarget {
     index: SelectedIndex,
     change: WorktreeChange,
-    discard: Option<DiscardSnapshot>,
+    discard: Option<bool>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -101,7 +101,7 @@ enum SelectedIndex {
 
 #[derive(Clone, Copy)]
 enum WorktreeChange {
-    Contents(Option<FileMode>),
+    Contents,
     Deleted,
 }
 
@@ -141,8 +141,8 @@ impl FileEditTargets {
             (path.to_owned(), target)
         }));
         let capture_discard = |path: &[u8], present| {
-            let snapshot = DiscardSnapshot::capture(worktree?, path, config).ok()?;
-            (snapshot.is_present() == present).then_some(snapshot)
+            let observed = selected_path::present(worktree?, path, config).ok()?;
+            (observed == present).then_some(observed)
         };
         let unstaged = model.unstaged.iter().filter_map(|row| {
             let change = match row.status {
@@ -151,9 +151,7 @@ impl FileEditTargets {
                 | DiffStatus::TypeChanged
                 | DiffStatus::Added
                 | DiffStatus::Renamed
-                | DiffStatus::Copied => WorktreeChange::Contents(
-                    (row.new_mode != FileMode::ABSENT).then_some(row.new_mode),
-                ),
+                | DiffStatus::Copied => WorktreeChange::Contents,
                 _ => return None,
             };
             Some((
@@ -192,7 +190,7 @@ impl FileEditTargets {
                 stored_directory_marker_parent(path),
                 Some(WorktreeTarget {
                     index: SelectedIndex::Merged(None),
-                    change: WorktreeChange::Contents(mode),
+                    change: WorktreeChange::Contents,
                     discard: mode
                         .is_none()
                         .then(|| capture_discard(&storage_bytes(path), true))
@@ -210,7 +208,7 @@ impl FileEditTargets {
                 path.clone(),
                 Some(WorktreeTarget {
                     index: SelectedIndex::Unmerged(conflict_entries),
-                    change: WorktreeChange::Contents(None),
+                    change: WorktreeChange::Contents,
                     discard: None,
                 }),
             )
@@ -252,7 +250,7 @@ impl FileEditTargets {
             return Err(selection_changed("status generation no longer matches"));
         }
         let worktree_target = self.worktree.get(stored_path);
-        let discard = worktree_target.and_then(|target| target.discard.as_ref());
+        let discard = worktree_target.and_then(|target| target.discard);
         let unavailable = || selection_changed("not a distinct status path for this action");
         if !match action {
             FileIndexAction::Unstage
@@ -268,15 +266,13 @@ impl FileEditTargets {
             FileIndexAction::StageContents => matches!(
                 worktree_target,
                 Some(WorktreeTarget {
-                    change: WorktreeChange::Contents(_),
+                    change: WorktreeChange::Contents,
                     ..
                 })
             ),
             FileIndexAction::StagePartial { .. } => worktree_target.is_some(),
             FileIndexAction::Discard { .. } => discard.is_some(),
-            FileIndexAction::DiscardPartial { .. } => {
-                discard.is_some_and(DiscardSnapshot::is_present)
-            }
+            FileIndexAction::DiscardPartial { .. } => discard == Some(true),
         } {
             return Err(unavailable());
         }
@@ -288,14 +284,8 @@ impl FileEditTargets {
             .begin_update()
             .context(RepositoryError::Operation("locking index for file edit"))?;
         // Read the current index only after locking, so unrelated newer edits survive.
-        // TODO(grit): Use the public load once it can keep shared-index mtimes unchanged
-        // on a refused edit.
         let mut index = index_file
-            .load(
-                &IndexLoadOptions::default()
-                    .with_sparse(SparseIndexLoad::Preserve)
-                    .without_shared_index_freshening(),
-            )
+            .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
             .context(RepositoryError::Operation("loading locked index"))?;
         let current = exact_index_state(&index, &path)?;
         let matches_selection = if action.unstages() {
@@ -324,10 +314,34 @@ impl FileEditTargets {
                 {
                     return Err(selection_changed("the untracked file display mode changed"));
                 }
-                // TODO(grit): Drop the vendored restore when upstream supports an exact
-                // byte path and selected-leaf checks without rewriting the index.
-                return discard_exact_worktree_file(&repo, &index, &lock, &path, snapshot)
-                    .context(RepositoryError::Operation("discarding exact file changes"));
+                let worktree = repo
+                    .work_tree()
+                    .ok_or_else(|| operation("discard requires a worktree"))?;
+                if selected_path::present(worktree, &path, &config)? != snapshot
+                    || index
+                        .entries()
+                        .iter()
+                        .any(|entry| is_below(&entry.path, &path))
+                {
+                    return Err(selection_changed(
+                        "selected path is no longer the same kind of leaf",
+                    ));
+                }
+                if current.is_none() {
+                    return selected_path::remove_untracked(worktree, &path);
+                }
+                drop(lock);
+                return repo
+                    .checkout()
+                    .restore(
+                        &RestoreOptions::new(vec![selected_path::literal(&path)]),
+                        &mut NullProgress,
+                        &CancelToken::never(),
+                    )
+                    .map(|_| ())
+                    .context(RepositoryError::Operation(
+                        "discarding selected file changes",
+                    ));
             }
             FileIndexAction::DiscardPartial {
                 selection,
@@ -335,12 +349,10 @@ impl FileEditTargets {
             } => {
                 return discard_partial::reverse(
                     &repo,
-                    index,
-                    &lock,
+                    &index,
                     stored_path,
                     selection,
                     &approval.snapshot,
-                    discard.ok_or_else(unavailable)?,
                 );
             }
             FileIndexAction::UnstageLine { position, snapshot } => {
@@ -417,29 +429,13 @@ impl FileEditTargets {
                 index.add_or_replace(replacement);
             }
             FileIndexAction::StageContents => {
-                let Some(WorktreeTarget {
-                    change: WorktreeChange::Contents(mode),
-                    ..
-                }) = worktree_target
-                else {
-                    return Err(unavailable());
-                };
-                // TODO(grit): Drop the vendored primitive when upstream stages a single
-                // raw path with compatible built-in conversion under the caller's lock.
-                if matches!(
-                    worktree_target.map(|target| &target.index),
-                    Some(SelectedIndex::Unmerged(_))
-                ) {
-                    grit_lib::porcelain::staging::stage_exact_conflict_resolution(
-                        &repo, &mut index, &path,
-                    )
-                    .context(RepositoryError::Operation(
-                        "staging exact conflict resolution",
-                    ))?;
-                } else {
-                    stage_exact_worktree_file(&repo, &mut index, &path, *mode)
-                        .context(RepositoryError::Operation("staging exact file contents"))?;
+                let worktree = repo
+                    .work_tree()
+                    .ok_or_else(|| operation("stage requires a worktree"))?;
+                if !selected_path::present(worktree, &path, &config)? {
+                    return Err(selection_changed("selected worktree file is missing"));
                 }
+                selected_path::stage(&repo, &mut index, &[&path])?;
             }
             FileIndexAction::StageDeletion => {
                 let Some(entry) = current else {
@@ -460,14 +456,10 @@ impl FileEditTargets {
                         "the index path does not name one exact Windows path",
                     ));
                 }
-                let changes = repo
-                    .diff()
-                    .index_to_worktree_path(&mut index, &path)
-                    .context(RepositoryError::Operation(
-                        "rechecking the selected deletion",
-                    ))?;
-                if !matches!(changes.as_slice(), [change] if change.status == DiffStatus::Deleted && storage_bytes(change.path()) == path)
-                {
+                let root = repo
+                    .work_tree()
+                    .ok_or_else(|| operation("stage requires a worktree"))?;
+                if selected_path::present(root, &path, &config)? {
                     return Err(selection_changed("the worktree path is no longer deleted"));
                 }
                 index.remove(&path);
@@ -489,7 +481,7 @@ impl FileEditTargets {
             return result.context(RepositoryError::Operation(context));
         }
         index_file
-            .commit_update_without_hook(&mut lock, &mut index)
+            .commit_update(&mut lock, &mut index, false)
             .context(RepositoryError::Operation("writing index after file edit"))
     }
 

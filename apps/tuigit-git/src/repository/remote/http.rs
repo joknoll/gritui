@@ -26,7 +26,7 @@ impl ReadOnlyHttp<'_> {
 
 impl HttpClientFactory for ReadOnlyHttp<'_> {
     fn create(&self, config: &ConfigSet) -> Result<Box<dyn HttpClient>> {
-        Ok(Box::new(self.client(config)?.with_fixed_fetch_route()))
+        Ok(Box::new(self.client(config)?))
     }
 
     fn create_for_preflight(&self, config: &ConfigSet) -> Result<Box<dyn HttpClient>> {

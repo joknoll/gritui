@@ -6,15 +6,15 @@ use std::{
 
 use grit_lib::{
     diff::{
-        DiffEntry, DiffStatus, FileChange, UncommittedDiff,
+        DiffEntry, DiffStatus, DiffTarget, FileChange, RenameDetection, UncommittedDiff,
         structured::{SideBytes, StructuredHunk, structured_file_diff},
     },
     index::{Index, IndexLoadOptions, worktree_path_from_index_rel},
     objects::{FileMode, ObjectId},
     path_validate::{PathValidationKind, ProtectOptions, validate_component, validate_path},
-    porcelain::restore::DiscardSnapshot,
     repo::Repository,
     repo_relpath::{as_utf8_for_matching, storage_bytes},
+    worktree::pathspec::PathspecOptions,
     worktree::{crlf::is_binary, ignore::IgnoreMatcher},
 };
 use rootcause::{Report, prelude::ResultExt};
@@ -65,22 +65,13 @@ pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryR
     ))?;
     let index = repo
         .index()
-        .load(&IndexLoadOptions::default().without_shared_index_freshening())
+        .load(&IndexLoadOptions::default())
         .context(RepositoryError::Operation("reading worktree diff index"))?;
     let path = storage_bytes(stored_path);
-    // Capture before the displayed payload is read. An unsafe or changing leaf should
-    // lose its discard approval, not its preview.
-    let leaf = index
-        .get(&path, 0)
-        .filter(|entry| entry.mode.is_regular())
-        .and_then(|_| {
-            let config = repo.config().snapshot().ok()?;
-            DiscardSnapshot::capture(repo.work_tree()?, &path, &config).ok()
-        });
     let (diff, snapshots) =
         load_from_index_map(&repo, stored_path, index, |index, diff, patch| {
             let stage = patch.snapshot(&repo, diff)?;
-            let discard = leaf.and_then(|leaf| patch.capture(&repo, index, &path, diff, leaf).ok());
+            let discard = patch.capture(&repo, index, &path, diff).ok();
             Ok((stage, discard))
         })?;
     let (stage_snapshot, discard_snapshot) =
@@ -186,14 +177,27 @@ fn load_from_index_map<T>(
             ObjectId::zero(),
         )
     });
-    // TODO(grit): Drop the vendored switch when upstream can skip external clean
-    // filters for both metadata and payload without disabling built-in conversion.
-    let mut work = UncommittedDiff::new(repo, index).without_external_clean_filters();
+    let mut work = UncommittedDiff::new(repo, index);
     let entries = if let Some(deletion) = deletion {
         vec![deletion]
     } else {
-        work.unstaged_entries_path(&path)
-            .context(RepositoryError::Operation("looking up worktree diff path"))?
+        let operation = || RepositoryError::Operation("looking up worktree diff path");
+        let pathspec = repo
+            .pathspec(
+                &[super::selected_path::literal(&path)],
+                &PathspecOptions::default(),
+            )
+            .context(operation())?;
+        work.entries(
+            &DiffTarget::WorktreeVsIndex,
+            &pathspec,
+            &diff_options().with_renames(RenameDetection::Off),
+        )
+        .context(operation())?
+        .entries
+        .into_iter()
+        .filter(|entry| storage_bytes(entry.path()) == path)
+        .collect()
     };
     let entries = entries
         .into_iter()
@@ -468,7 +472,7 @@ fn split_type_change(mut entry: DiffEntry) -> impl Iterator<Item = DiffEntry> {
     [Some(removed), Some(entry)].into_iter().flatten()
 }
 
-fn worktree_metadata(worktree: &Path, path: &[u8]) -> std::io::Result<Option<Metadata>> {
+pub(super) fn worktree_metadata(worktree: &Path, path: &[u8]) -> std::io::Result<Option<Metadata>> {
     // Treat paths hidden by a replaced parent as absent, never read through its symlink.
     for (end, _) in path.iter().enumerate().filter(|&(_, b)| *b == b'/') {
         let parent = worktree_path_from_index_rel(worktree, &path[..end]);

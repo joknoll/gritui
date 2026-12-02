@@ -315,7 +315,7 @@ fn add_worktree_watches(
         .attach("reloading watcher configuration")?;
     let mut index = repository
         .index()
-        .load(&IndexLoadOptions::default().without_shared_index_freshening())
+        .load(&IndexLoadOptions::default())
         .context(WatchError::Paths)
         .attach("loading watcher index")?;
     for entry in index.entries() {

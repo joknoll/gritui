@@ -134,11 +134,7 @@ impl FileEditTargets {
         // Reload after locking. Rows staged outside this snapshot are retained, even inside
         // the selected directory. Never expand sparse placeholders to manufacture targets.
         let mut index = index_file
-            .load(
-                &IndexLoadOptions::default()
-                    .with_sparse(SparseIndexLoad::Preserve)
-                    .without_shared_index_freshening(),
-            )
+            .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
             .context(RepositoryError::Operation("loading locked index"))?;
         let tree = self.checked_head_tree(&repo)?;
         let config = repo
@@ -221,7 +217,7 @@ impl FileEditTargets {
         index.remove_paths_and_insert(selected.keys().copied(), replacements);
         self.checked_head_tree(&repo)?;
         index_file
-            .commit_unified_update_without_hook(&mut lock, &mut index)
+            .commit_update(&mut lock, &mut index, false)
             .context(RepositoryError::Operation(
                 "writing index after bulk unstage",
             ))

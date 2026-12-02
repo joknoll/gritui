@@ -174,7 +174,7 @@ impl Worker {
 fn tracked_paths(repo: &Repository) -> FilesResult<Vec<PathBuf>> {
     let index = repo
         .index()
-        .load(&grit_lib::index::IndexLoadOptions::default().without_shared_index_freshening())
+        .load(&grit_lib::index::IndexLoadOptions::default())
         .context(FilesError("reading tracked paths"))?;
     let paths = index.entries().iter().map(|entry| &entry.path);
     let mut paths = paths

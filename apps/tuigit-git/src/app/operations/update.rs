@@ -1,6 +1,6 @@
 use crate::app::{
-    App, Command, CommitKind, ConfirmAction, KeyCode, KeyEvent, KeyModifiers, Mutation,
-    OPERATION_OUTPUT_LIMIT, OperationKind, OperationState,
+    App, Command, ConfirmAction, KeyCode, KeyEvent, KeyModifiers, Mutation, OPERATION_OUTPUT_LIMIT,
+    OperationKind, OperationState,
 };
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
@@ -16,34 +16,11 @@ impl App {
             }
             return true;
         }
-        let busy = self.busy;
-        let busy = if self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| matches!(editor.kind, CommitKind::PreparedRevert { .. }))
-        {
-            self.revert_controls_blocked()
-        } else {
-            busy
-        };
-        if busy || self.operation.as_ref().is_some_and(|op| op.active) {
+        if self.busy || self.operation.as_ref().is_some_and(|op| op.active) {
             return true;
         }
         if key.code == KeyCode::Esc {
-            if self
-                .editor
-                .as_ref()
-                .is_some_and(|editor| matches!(editor.kind, CommitKind::PreparedRevert { .. }))
-            {
-                self.commit_editor_hidden = true;
-                self.view = crate::app::View::Status;
-                self.request_selected_diff();
-                self.message = Some("Revert pending · c continue · A abort".into());
-                return true;
-            }
-            {
-                self.editor = None;
-            }
+            self.editor = None;
             return true;
         }
         if key.code == KeyCode::Char('a') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -99,16 +76,17 @@ impl App {
                     return false;
                 };
                 match confirmation.action {
-                    ConfirmAction::ApprovePush(token) => {
+                    ConfirmAction::ApprovePush => {
                         if self.revert_controls_blocked() {
                             self.message =
                                 Some("Wait for the current operation before pushing".into());
-                        } else if self
-                            .queue_operation(OperationKind::Push, Command::ApplyPush(token))
-                        {
-                            return true;
+                            self.confirmation = Some(confirmation);
+                        } else {
+                            self.queue_operation(
+                                OperationKind::Push,
+                                Command::Operate(OperationKind::Push),
+                            );
                         }
-                        self.confirmation = Some(confirmation);
                     }
                     ConfirmAction::Mutation(mutation) => self.send_mutation(mutation),
                     ConfirmAction::ApproveRevert(id) => {
@@ -146,9 +124,6 @@ impl App {
                             checkout: false,
                             upstream: None,
                         });
-                    }
-                    ConfirmAction::ApprovePush(token) => {
-                        let _ = self.queue_repository(Command::DiscardPush(token));
                     }
                     _ => (),
                 }
@@ -215,14 +190,8 @@ impl App {
                     self.message = Some("Finish or abort the revert before amending".into());
                     return true;
                 }
-                let draft = self.editor.as_ref().and_then(|editor| {
-                    matches!(editor.kind, CommitKind::PreparedRevert { operation: id, .. } if id == operation)
-                        .then(|| editor.message.clone())
-                });
-                return self.request_revert(crate::repository::RevertCommand::Continue {
-                    operation,
-                    draft,
-                });
+                return self
+                    .request_revert(crate::repository::RevertCommand::Continue { operation });
             }
             crate::repository::RevertStatus::Unmanaged => {
                 self.message = Some(crate::repository::UNMANAGED_REVERT.into());
@@ -329,7 +298,12 @@ impl App {
             return false;
         }
         if kind == OperationKind::Push {
-            return self.queue_operation(kind, Command::PreparePush);
+            self.confirmation = Some(crate::app::Confirmation {
+                title: "Confirm push",
+                prompt: "Push using this repository's configured remote and refspecs?".into(),
+                action: ConfirmAction::ApprovePush,
+            });
+            return true;
         }
         self.queue_operation(kind, Command::Operate(kind))
     }

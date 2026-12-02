@@ -1,25 +1,31 @@
-use std::path::Path;
+use std::{io, path::Path};
 
 use grit_lib::{
-    command_runner::hooks::PostOperationHooks,
-    config::{ConfigScope, ConfigWriteOptions, environment::RepositoryOptions},
+    config::{
+        ConfigScope, ConfigWriteOptions, ident_resolve::resolve_loose_committer_identity_with,
+    },
     error::{ConfigError, Error as GritError, RefError},
+    ident::parse_signature,
     objects::ObjectId,
-    porcelain::branch::{
-        BranchCreateOptions, BranchDeleteOptions, BranchRenameOptions, StartPoint, TrackMode,
+    porcelain::{
+        branch::{
+            BranchCreateOptions, BranchDeleteOptions, BranchRenameOptions, StartPoint, TrackMode,
+        },
+        reset::{ResetMode, ResetOptions},
+        switch::{SwitchMode, SwitchOptions},
     },
     progress::{CancelToken, NullProgress},
     refs::{
         commit_ref_update_on_store,
-        store::{Expected, RefName, RefStoreError, RefUpdate, RefUpdateFlags},
+        store::{Expected, RawRef, RefName, RefStoreError, RefUpdate, RefUpdateFlags},
     },
     repo::Repository,
+    state::HeadState,
 };
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    CheckoutSelection, RepositoryError, RepositoryResult,
-    discovery::{discover, discover_with_options},
+    CheckoutSelection, RepositoryError, RepositoryResult, discovery::discover,
     history::commit_subject_pretty,
 };
 
@@ -90,15 +96,25 @@ fn checkout_exact(
     reference: &str,
     tip: ObjectId,
 ) -> grit_lib::error::Result<()> {
-    // TODO(grit): Drop the vendored guard when upstream holds the approved raw
-    // branch ref and its observed tip through checkout publication.
-    repo.checkout().switch_existing_guarded(
-        reference,
-        tip,
-        PostOperationHooks::Skip,
+    let branch = reference
+        .strip_prefix("refs/heads/")
+        .ok_or_else(|| io::Error::other("checkout requires a local branch"))?;
+    let name = RefName::new(reference)?;
+    if repo.ref_store().read_raw(&name)? != Some(RawRef::Direct(tip)) {
+        return Err(io::Error::other(
+            "branch no longer points at the selected commit; select it again",
+        )
+        .into());
+    }
+    repo.checkout().switch(
+        &SwitchOptions::new(SwitchMode::Existing {
+            branch: branch.to_owned(),
+            oid: tip,
+        }),
         &mut NullProgress,
         &CancelToken::never(),
-    )
+    )?;
+    Ok(())
 }
 
 pub(in crate::repository) fn soft_reset(
@@ -107,7 +123,7 @@ pub(in crate::repository) fn soft_reset(
     observed_tip: &str,
     target: &str,
 ) -> RepositoryResult<()> {
-    reset(root, branch, observed_tip, target, Reset::Soft)
+    reset(root, branch, observed_tip, target, ResetMode::Soft)
 }
 
 pub(in crate::repository) fn mixed_reset(
@@ -116,13 +132,7 @@ pub(in crate::repository) fn mixed_reset(
     observed_tip: &str,
     target: &str,
 ) -> RepositoryResult<()> {
-    reset(root, branch, observed_tip, target, Reset::Mixed)
-}
-
-#[derive(Clone, Copy)]
-enum Reset {
-    Soft,
-    Mixed,
+    reset(root, branch, observed_tip, target, ResetMode::Mixed)
 }
 
 fn reset(
@@ -130,15 +140,10 @@ fn reset(
     branch: &str,
     observed_tip: &str,
     target: &str,
-    mode: Reset,
+    mode: ResetMode,
 ) -> RepositoryResult<()> {
-    let mut options = RepositoryOptions::from_process();
-    if matches!(mode, Reset::Mixed) {
-        // Missing commits or trees must fail before publication, not fetch objects.
-        options.environment = options.environment.with_var("GRIT_NO_LAZY_FETCH", "1");
-    }
-    let repo = discover_with_options(root, &options)
-        .context(RepositoryError::Operation("opening reset repository"))?;
+    let operation = || RepositoryError::Operation("resetting current branch");
+    let repo = discover(root).context(operation())?;
     let observed_tip = observed_tip
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading observed branch tip"))
@@ -147,22 +152,33 @@ fn reset(
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading reset target"))
         .attach_with(|| target.to_owned())?;
-    // TODO(grit): Drop the vendored guard when upstream reset can hold the
-    // approved raw HEAD and branch tip through publication without clearing operation state.
-    let checkout = repo.checkout();
-    let (result, operation) = match mode {
-        Reset::Soft => (
-            checkout.soft_reset_guarded(branch, observed_tip, target),
-            "soft resetting branch",
-        ),
-        Reset::Mixed => (
-            checkout.mixed_reset_guarded(branch, observed_tip, target),
-            "mixed reset",
-        ),
-    };
-    result
-        .context(RepositoryError::Operation(operation))
-        .attach_with(|| format!("{branch} from {observed_tip} to {target}"))
+    let config = repo.config().snapshot().context(operation())?;
+    let identity =
+        resolve_loose_committer_identity_with(repo.environment(), &config, repo.identity_now());
+    let identity = parse_signature(&identity)
+        .ok_or_else(|| io::Error::other("invalid reflog identity"))
+        .context(operation())?;
+    let head = repo.references().head().context(operation())?;
+    if !matches!(head, HeadState::Branch { refname, oid, .. } if refname == branch && oid == Some(observed_tip))
+    {
+        return Err(Report::<RepositoryError>::new(operation())
+            .attach("current branch or tip changed; select the target again"));
+    }
+    if target == observed_tip
+        || !repo
+            .revwalk()
+            .is_ancestor(target, observed_tip)
+            .context(operation())?
+    {
+        return Err(Report::<RepositoryError>::new(operation())
+            .attach("reset target must be an earlier commit on the current branch"));
+    }
+    let options = ResetOptions::new(target, mode, identity, format!("reset: moving to {target}"));
+    repo.checkout()
+        .reset(&options, &mut NullProgress, &CancelToken::never())
+        .context(operation())
+        .attach_with(|| format!("{branch} from {observed_tip} to {target}"))?;
+    Ok(())
 }
 
 pub(in crate::repository) fn create(

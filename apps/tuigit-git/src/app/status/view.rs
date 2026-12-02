@@ -113,22 +113,11 @@ impl App {
                 Line::styled(text, style)
             })
             .collect::<Vec<_>>();
-        let skipped = if focus == Focus::Unstaged {
-            self.status.skipped_clean_filters
-        } else {
-            0
-        };
-        let title = if skipped == 0 {
-            format!(" {title} · {} ", items.len())
-        } else {
-            format!(" {title} · {} · {skipped} skipped ", items.len())
-        };
+        let title = format!(" {title} · {} ", items.len());
         let lines = if items.is_empty() {
             vec![Line::styled(
                 if focus == Focus::Staged {
                     "No staged changes"
-                } else if skipped != 0 {
-                    "Status incomplete: clean filter failed"
                 } else {
                     "Working tree clean"
                 },
