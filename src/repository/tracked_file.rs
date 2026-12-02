@@ -11,12 +11,6 @@ use crate::{
     path_label::stored_path_label,
     repository::{commit_subject_pretty, discovery::discover},
 };
-
-#[derive(Debug, Error)]
-#[error("{0}")]
-pub(crate) struct FilesError(&'static str);
-
-type FilesResult<T> = Result<T, Report<FilesError>>;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use std::{
     collections::hash_map::DefaultHasher,
@@ -26,7 +20,18 @@ use std::{
     thread,
 };
 
-const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
+const SOURCE_LIMIT_MIB: u64 = 2;
+const SOURCE_LIMIT: u64 = SOURCE_LIMIT_MIB * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub(crate) enum FilesError {
+    #[error("{0}")]
+    Operation(&'static str),
+    #[error("source exceeds {SOURCE_LIMIT_MIB} MiB; file notes only")]
+    TooLarge,
+}
+
+type FilesResult<T> = Result<T, Report<FilesError>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -136,7 +141,7 @@ fn tracked_paths(repo: &Repository) -> FilesResult<Vec<Vec<u8>>> {
     let mut index = repo
         .index()
         .load(&grit_lib::index::IndexLoadOptions::default())
-        .context(FilesError("reading tracked paths"))?;
+        .context(FilesError::Operation("reading tracked paths"))?;
     let mut paths: Vec<_> = index
         .entries_mut()
         .drain(..)
@@ -149,55 +154,57 @@ fn tracked_paths(repo: &Repository) -> FilesResult<Vec<Vec<u8>>> {
 
 fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
     #[cfg(not(unix))]
-    std::str::from_utf8(path).context(FilesError("tracked path is not UTF-8"))?;
+    std::str::from_utf8(path).context(FilesError::Operation("tracked path is not UTF-8"))?;
     let relative = worktree_path_from_index_rel(Path::new(""), path);
     if relative
         .components()
         .any(|part| !matches!(part, Component::Normal(_)))
     {
-        return Err(Report::new(FilesError("invalid tracked path")));
+        return Err(Report::new(FilesError::Operation("invalid tracked path")));
     }
     // Do not follow tracked symlinks, including directory components, outside the worktree.
     let mut full = root.to_path_buf();
     for component in relative.components() {
         full.push(component);
         if std::fs::symlink_metadata(&full)
-            .context(FilesError("reading source metadata"))
+            .context(FilesError::Operation("reading source metadata"))
             .attach_with(|| full.display().to_string())?
             .file_type()
             .is_symlink()
         {
-            return Err(Report::new(FilesError("symlink content is unavailable")));
+            return Err(Report::new(FilesError::Operation(
+                "symlink content is unavailable",
+            )));
         }
     }
     let file = std::fs::File::open(&full)
-        .context(FilesError("opening source file"))
+        .context(FilesError::Operation("opening source file"))
         .attach_with(|| full.display().to_string())?;
     let metadata = file
         .metadata()
-        .context(FilesError("reading opened source metadata"))?;
+        .context(FilesError::Operation("reading opened source metadata"))?;
     if !metadata.is_file() {
-        return Err(Report::new(FilesError("not a regular source file")));
+        return Err(Report::new(FilesError::Operation(
+            "not a regular source file",
+        )));
     }
     if metadata.len() > SOURCE_LIMIT {
-        return Err(Report::new(FilesError(
-            "source exceeds 2 MiB; file notes only",
-        )));
+        return Err(Report::new(FilesError::TooLarge));
     }
     let mut bytes = Vec::new();
     file.take(SOURCE_LIMIT + 1)
         .read_to_end(&mut bytes)
-        .context(FilesError("reading source file"))?;
+        .context(FilesError::Operation("reading source file"))?;
     if bytes.len() as u64 > SOURCE_LIMIT {
-        return Err(Report::new(FilesError(
-            "source exceeds 2 MiB; file notes only",
-        )));
+        return Err(Report::new(FilesError::TooLarge));
     }
     if bytes.contains(&0) {
-        return Err(Report::new(FilesError("binary content; file notes only")));
+        return Err(Report::new(FilesError::Operation(
+            "binary content; file notes only",
+        )));
     }
-    let text =
-        String::from_utf8(bytes).context(FilesError("non-UTF-8 content; file notes only"))?;
+    let text = String::from_utf8(bytes)
+        .context(FilesError::Operation("non-UTF-8 content; file notes only"))?;
     let mut hash = DefaultHasher::new();
     text.hash(&mut hash);
     Ok(Source {
@@ -209,7 +216,7 @@ fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
 
 fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
     let repo = discover(root)
-        .context(FilesError("discovering Git repository"))
+        .context(FilesError::Operation("discovering Git repository"))
         .attach_with(|| root.display().to_string())?;
     let paths = tracked_paths(&repo)?;
     let path = request
@@ -254,7 +261,7 @@ fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<FileCommit>> 
             &mut NullProgress,
             &CancelToken::never(),
         )
-        .context(FilesError("traversing file history"))?;
+        .context(FilesError::Operation("traversing file history"))?;
     // Git path-limited log simplifies merges differently. Keep the same exact path
     // comparison against each visited commit's first parent, ignoring mode-only changes.
     let path_at = |tree: ObjectId| {
@@ -269,7 +276,7 @@ fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<FileCommit>> 
         let commit = repo
             .objects()
             .read_commit(&id)
-            .context(FilesError("reading file history commit"))
+            .context(FilesError::Operation("reading file history commit"))
             .attach_with(|| id.to_string())?;
         let current = path_at(commit.tree);
         let previous = commit
@@ -278,7 +285,7 @@ fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<FileCommit>> 
             .map(|id| {
                 repo.objects()
                     .commit_tree(id)
-                    .context(FilesError("reading parent tree"))
+                    .context(FilesError::Operation("reading parent tree"))
                     .attach_with(|| id.to_string())
             })
             .transpose()?
@@ -307,21 +314,21 @@ fn blame(repo: &Repository, root: &Path, path: &[u8]) -> FilesResult<Vec<BlameLi
     let walk = repo.revwalk();
     let start = walk
         .resolve("HEAD", &ResolveOptions::default())
-        .context(FilesError("finding blame HEAD"))?;
+        .context(FilesError::Operation("finding blame HEAD"))?;
     let tree = repo
         .objects()
         .commit_tree(&start)
-        .context(FilesError("finding committed blame source"))?;
+        .context(FilesError::Operation("finding committed blame source"))?;
     let blob = repo
         .odb()
         .tree_entry_at_path(&tree, path)
-        .context(FilesError("finding committed blame source"))?
-        .ok_or_else(|| Report::new(FilesError("finding committed blame source")))?
+        .context(FilesError::Operation("finding committed blame source"))?
+        .ok_or_else(|| Report::new(FilesError::Operation("finding committed blame source")))?
         .oid;
     let committed = repo
         .objects()
         .read(&blob)
-        .context(FilesError("reading committed blame source"))?;
+        .context(FilesError::Operation("reading committed blame source"))?;
     let base = repo
         .diff()
         .blame(
@@ -330,7 +337,7 @@ fn blame(repo: &Repository, root: &Path, path: &[u8]) -> FilesResult<Vec<BlameLi
             &mut NullProgress,
             &CancelToken::never(),
         )
-        .context(FilesError("reading file blame"))?;
+        .context(FilesError::Operation("reading file blame"))?;
     // Blame exactly the bytes the source pane shows. Grit's Worktree and Contents
     // modes run clean filters and can change the number or identity of visible lines.
     let before: Vec<_> = committed
