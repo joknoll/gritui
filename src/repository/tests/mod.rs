@@ -1,6 +1,7 @@
 mod branches;
 mod log;
 mod operations;
+mod tracked_file;
 mod worktree;
 
 use super::{

@@ -42,6 +42,8 @@ undocumented_unsafe_blocks = "deny"
 missing_errors_doc = "allow"
 # Drawing and update functions keep ordered decisions together instead of splitting by length.
 too_many_lines = "allow"
+# Theme modifiers (bold, italic, ...) are independent flags that combine freely.
+struct_excessive_bools = "allow"
 
 [profile.release]
 lto = true

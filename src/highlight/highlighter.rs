@@ -8,10 +8,6 @@ pub(crate) struct StyledSpan {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Theme modifiers are independent flags that combine freely"
-)]
 pub(crate) struct SyntaxStyle {
     pub(crate) foreground: Option<(u8, u8, u8)>,
     pub(crate) bold: bool,

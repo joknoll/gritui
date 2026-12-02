@@ -21,7 +21,7 @@ use std::{
 };
 
 const SOURCE_LIMIT_MIB: u64 = 2;
-const SOURCE_LIMIT: u64 = SOURCE_LIMIT_MIB * 1024 * 1024;
+pub(super) const SOURCE_LIMIT: u64 = SOURCE_LIMIT_MIB * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub(crate) enum FilesError {
@@ -73,10 +73,10 @@ pub(crate) enum Content {
     Unavailable(String),
 }
 
-struct LoadedFiles {
-    paths: Vec<Vec<u8>>,
-    path: Option<Vec<u8>>,
-    content: Content,
+pub(super) struct LoadedFiles {
+    pub(super) paths: Vec<Vec<u8>>,
+    pub(super) path: Option<Vec<u8>>,
+    pub(super) content: Content,
 }
 
 pub(crate) enum FileLoad {
@@ -152,7 +152,7 @@ fn tracked_paths(repo: &Repository) -> FilesResult<Vec<Vec<u8>>> {
     Ok(paths)
 }
 
-fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
+pub(super) fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
     #[cfg(not(unix))]
     std::str::from_utf8(path).context(FilesError::Operation("tracked path is not UTF-8"))?;
     let relative = worktree_path_from_index_rel(Path::new(""), path);
@@ -214,7 +214,7 @@ fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
     })
 }
 
-fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
+pub(super) fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
     let repo = discover(root)
         .context(FilesError::Operation("discovering Git repository"))
         .attach_with(|| root.display().to_string())?;
@@ -246,7 +246,7 @@ fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
     })
 }
 
-fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<FileCommit>> {
+pub(super) fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<FileCommit>> {
     use grit_lib::{
         ident::parse_signature,
         progress::{CancelToken, NullProgress},
@@ -302,7 +302,7 @@ fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<FileCommit>> 
     Ok(rows)
 }
 
-fn blame(repo: &Repository, root: &Path, path: &[u8]) -> FilesResult<Vec<BlameLine>> {
+pub(super) fn blame(repo: &Repository, root: &Path, path: &[u8]) -> FilesResult<Vec<BlameLine>> {
     use grit_lib::{
         blame::{BlameDiffAlgorithm, BlameOptions, build_line_map},
         ident::parse_signature,
@@ -370,118 +370,4 @@ fn blame(repo: &Repository, root: &Path, path: &[u8]) -> FilesResult<Vec<BlameLi
             }
         })
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::repository::tests::{git, init_repo, stage_and_commit};
-
-    #[test]
-    fn tracked_membership_and_dirty_source_are_independent() {
-        let dir = tempfile::tempdir().unwrap();
-        init_repo(dir.path());
-        std::fs::write(dir.path().join("tracked"), "original\n").unwrap();
-        git(dir.path(), &["add", "--", "tracked"]);
-        std::fs::write(dir.path().join("tracked"), "edited\n").unwrap();
-        std::fs::write(dir.path().join("untracked"), "ignore").unwrap();
-        let LoadedFiles { paths, content, .. } = load(
-            dir.path(),
-            &Request {
-                revision: 1,
-                path: None,
-                mode: Mode::Source,
-            },
-        )
-        .unwrap();
-        assert_eq!(paths, vec![b"tracked".to_vec()]);
-        assert!(matches!(content, Content::Source(source) if source.lines == ["edited"]));
-        std::fs::remove_file(dir.path().join("tracked")).unwrap();
-        let LoadedFiles { paths, content, .. } = load(
-            dir.path(),
-            &Request {
-                revision: 2,
-                path: None,
-                mode: Mode::Source,
-            },
-        )
-        .unwrap();
-        assert_eq!(paths.len(), 1);
-        assert!(matches!(content, Content::Unavailable(_)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn files_source_history_and_blame_use_the_exact_index_path() {
-        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-
-        let dir = tempfile::tempdir().expect("fixture directory");
-        let root = dir.path();
-        init_repo(root);
-        let raw = b"path-\xff";
-        let utf8 = "path-�";
-        std::fs::write(root.join(OsStr::from_bytes(raw)), "raw source\n").expect("write raw path");
-        std::fs::write(root.join(utf8), "other source\n").expect("write UTF-8 path");
-        stage_and_commit(root, ".", "initial");
-        std::fs::write(root.join(utf8), "other edit\n").expect("edit UTF-8 path");
-        stage_and_commit(root, utf8, "only the UTF-8 path changes");
-        let mut request = Request {
-            revision: 1,
-            path: Some(raw.to_vec()),
-            mode: Mode::Source,
-        };
-        let loaded = load(root, &request).expect("load exact source");
-        assert_eq!(loaded.paths, [utf8.as_bytes().to_vec(), raw.to_vec()]);
-        assert_eq!(loaded.path.as_deref(), Some(raw.as_slice()));
-        assert!(
-            matches!(loaded.content, Content::Source(source) if source.lines == ["raw source"])
-        );
-        request.mode = Mode::History;
-        assert!(
-            matches!(load(root, &request).expect("load exact history").content,
-            Content::History(rows) if rows.len() == 1 && rows.first().is_some_and(|row| row.subject == "initial"))
-        );
-        request.mode = Mode::Blame;
-        assert!(
-            matches!(load(root, &request).expect("load exact blame").content,
-            Content::Blame(lines) if lines.first().is_some_and(|line| line.text == "raw source" && line.commit.is_some()))
-        );
-    }
-
-    #[test]
-    fn history_and_blame_preserve_worktree_edits() {
-        let dir = tempfile::tempdir().unwrap();
-        init_repo(dir.path());
-        std::fs::write(dir.path().join("a"), "old\n").unwrap();
-        stage_and_commit(dir.path(), "a", "initial");
-        let repo = discover(dir.path()).expect("discover fixture repository");
-        assert_eq!(file_history(&repo, b"a").unwrap().len(), 1);
-        assert!(blame(&repo, dir.path(), b"a").unwrap()[0].commit.is_some());
-        std::fs::write(dir.path().join("a"), "edited\n").unwrap();
-        let lines = blame(&repo, dir.path(), b"a").unwrap();
-        assert!(lines[0].commit.is_none());
-        assert_eq!(lines[0].text, "edited");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("a")).unwrap(),
-            "edited\n"
-        );
-    }
-
-    #[test]
-    fn unavailable_sources_are_not_read_as_text() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("binary"), b"a\0b").unwrap();
-        assert!(read_source(dir.path(), b"binary").is_err());
-        std::fs::File::create(dir.path().join("large"))
-            .unwrap()
-            .set_len(SOURCE_LIMIT + 1)
-            .unwrap();
-        assert!(read_source(dir.path(), b"large").is_err());
-        assert!(read_source(dir.path(), b"../outside").is_err());
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("binary", dir.path().join("link")).unwrap();
-            assert!(read_source(dir.path(), b"link").is_err());
-        }
-    }
 }
