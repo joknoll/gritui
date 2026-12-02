@@ -18,6 +18,7 @@ use grit_lib::{
 use rootcause::{Report, markers::Cloneable, prelude::ResultExt};
 
 use super::{
+    bulk_unstage::check_sparse_index_enabled,
     scan::{load_edit_index, status_untracked_mode},
     selected_path::{self, is_below},
 };
@@ -253,21 +254,10 @@ impl BulkStageTargets {
                     "cannot preserve sparse index without sparse checkout rules",
                 ));
             }
-            // Match the publisher's sparse flags so it cannot clear the existing sdir extension.
-            for key in ["core.sparseCheckout", "index.sparse"] {
-                if config
-                    .get(key)
-                    .context(RepositoryError::Operation(
-                        "reading sparse-index configuration",
-                    ))?
-                    .as_deref()
-                    != Some("true")
-                {
-                    return Err(fail(
-                        "bulk stage cannot preserve sparse directories with sparse index disabled",
-                    ));
-                }
-            }
+            check_sparse_index_enabled(
+                &config,
+                "bulk stage cannot preserve sparse directories with sparse index disabled",
+            )?;
         }
 
         // The roots constrain expansion, not staging. Do not discover new children at mutation time.

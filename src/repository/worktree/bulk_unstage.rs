@@ -144,7 +144,10 @@ impl FileEditTargets {
             ))?;
         let placeholders = sparse_directories(&index);
         if !placeholders.is_empty() {
-            check_sparse_index_enabled(&config)?;
+            check_sparse_index_enabled(
+                &config,
+                "bulk unstage cannot preserve sparse directories with sparse index disabled",
+            )?;
         }
         let protect = ProtectOptions::from_config(&config);
         let sparse = SparseCheckout::from_config(repo.git_dir(), &config)
@@ -219,7 +222,11 @@ impl FileEditTargets {
     }
 }
 
-fn check_sparse_index_enabled(config: &ConfigSet) -> RepositoryResult<()> {
+/// Refuses with `refusal` unless both sparse flags are on.
+pub(super) fn check_sparse_index_enabled(
+    config: &ConfigSet,
+    refusal: &'static str,
+) -> RepositoryResult<()> {
     // Match the publisher's sparse flags: otherwise it can clear the existing sdir extension.
     for key in ["core.sparseCheckout", "index.sparse"] {
         if config
@@ -230,9 +237,7 @@ fn check_sparse_index_enabled(config: &ConfigSet) -> RepositoryResult<()> {
             .as_deref()
             != Some("true")
         {
-            return Err(fail(
-                "bulk unstage cannot preserve sparse directories with sparse index disabled",
-            ));
+            return Err(fail(refusal));
         }
     }
     Ok(())
