@@ -171,15 +171,7 @@ impl App {
         );
         self.operations.revert_request = self.queue_repository(Command::Revert(command)).is_ok();
         if self.operations.revert_request && runs_operation {
-            self.operations.current = Some(OperationState {
-                kind: OperationKind::Commit,
-                started: self.context.now,
-                output: Vec::new(),
-                drawer_open: false,
-                scroll: 0,
-                active: true,
-                ansi_escape: false,
-            });
+            self.start_operation_state(OperationKind::Commit);
         }
         self.operations.busy = self.operations.revert_request || self.refresh.status_in_flight;
         if self.operations.revert_request {
@@ -211,15 +203,7 @@ impl App {
             return false;
         }
         self.operations.busy = true;
-        self.operations.current = Some(OperationState {
-            kind: OperationKind::Commit,
-            started: self.context.now,
-            output: Vec::new(),
-            drawer_open: false,
-            scroll: 0,
-            active: true,
-            ansi_escape: false,
-        });
+        self.start_operation_state(OperationKind::Commit);
         if self
             .queue_repository(Command::PrepareCommit { amend })
             .is_err()
