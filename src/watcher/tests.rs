@@ -4,8 +4,8 @@ use notify::RecursiveMode;
 
 use super::watches::{WatchSpec, add_worktree_watches, metadata_watches};
 use crate::app::RefreshScope;
+use crate::git_fixture::{git, init_repo};
 use crate::repository::discovery::discover;
-use crate::repository::tests::{git, init_repo};
 
 #[test]
 fn refresh_scope_only_upgrades() {

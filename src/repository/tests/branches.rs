@@ -1,4 +1,5 @@
-use super::{Fixture, git, git_command, mutate};
+use super::worker_fixture::{Fixture, mutate};
+use crate::git_fixture::{git, git_command};
 use crate::repository::Mutation;
 
 #[test]

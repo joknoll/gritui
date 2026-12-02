@@ -10,9 +10,6 @@ use std::time::Duration;
 use std::time::Instant;
 use thiserror::Error;
 
-mod completion;
-mod input;
-
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) enum Message {
@@ -286,7 +283,7 @@ impl App {
         self.flush_external_refresh();
     }
 
-    fn flush_external_refresh(&mut self) {
+    pub(super) fn flush_external_refresh(&mut self) {
         if self.refresh.status_in_flight || matches!(self.refresh.pending, RefreshScope::None) {
             return;
         }

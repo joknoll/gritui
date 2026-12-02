@@ -1,6 +1,4 @@
-use super::RefreshScope;
-use super::{EditTarget, Effect, ExternalReply, Highlighted, SyntaxTarget};
-use crate::app::ExternalError;
+use crate::app::update::EditTarget;
 use crate::app::{
     App, View, diff,
     history::PageLoad,
@@ -8,6 +6,7 @@ use crate::app::{
     review::Side,
     status::Focus,
 };
+use crate::app::{Effect, ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
 use crate::error_summary::error_summary;
 use crate::path_tree::Expansion;
 use crate::repository::DiffOrigin;

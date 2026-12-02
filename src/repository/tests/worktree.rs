@@ -1,4 +1,4 @@
-use super::{Fixture, changed_line, mutate};
+use super::worker_fixture::{Fixture, changed_line, mutate};
 use crate::repository::{DiffKey, DiscardApproval, Mutation, StatusItemType, status_diff_snapshot};
 use std::fs;
 

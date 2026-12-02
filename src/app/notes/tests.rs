@@ -18,8 +18,9 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use ratatui::text::Line;
 
+use crate::git_fixture::init_repo;
+use crate::repository::Hunk;
 use crate::repository::tracked_file::{Content, Mode};
-use crate::repository::{Hunk, tests::init_repo};
 
 fn editor(text: &str) -> NoteEditor {
     NoteEditor::new(None, Target::File { path: "a".into() }, None, text.into())

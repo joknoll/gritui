@@ -1,4 +1,5 @@
-use super::{Fixture, git, install_hook};
+use super::worker_fixture::{Fixture, install_hook};
+use crate::git_fixture::git;
 use crate::repository::RemoteOperation;
 use crate::repository::{
     Command, CommitKind, Completion, OperationKind, RepositoryWorker, RevertCommand, RevertEvent,

@@ -1,6 +1,8 @@
 mod app;
 mod config;
 mod error_summary;
+#[cfg(test)]
+mod git_fixture;
 mod highlight;
 mod path_label;
 mod path_tree;

@@ -5,14 +5,15 @@ use crate::app::operations::OperationState;
 use crate::app::status::Focus;
 use crate::app::view::viewport_start;
 use crate::config::DEFAULT_CLIPBOARD;
+use crate::git_fixture::stage_and_commit;
 use crate::repository::Command;
 use crate::repository::Completion;
 use crate::repository::DiffKey;
 use crate::repository::OperationKind;
 use crate::repository::StatusItemType;
-use crate::repository::{RevertCommand, RevertEvent, RevertStatus, tests::stage_and_commit};
+use crate::repository::{RevertCommand, RevertEvent, RevertStatus};
 use crate::{
-    repository::tests::{git, history_commit, init_repo},
+    git_fixture::{git, history_commit, init_repo},
     runtime::{Runtime, input_message},
 };
 use crossterm::event::Event;

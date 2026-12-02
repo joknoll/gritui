@@ -2,6 +2,7 @@ mod chrome;
 mod diff;
 mod files;
 mod history;
+mod key_routing;
 mod keymap;
 mod notes;
 mod operations;
@@ -12,6 +13,7 @@ mod status;
 mod tests;
 mod update;
 mod view;
+mod worker_replies;
 
 pub(crate) use chrome::View;
 pub(crate) use review::Draft;

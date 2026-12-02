@@ -6,7 +6,8 @@ use crate::{
         operations::{OperationState, update::OPERATION_OUTPUT_LIMIT},
         tests::TestApp,
     },
-    repository::{OperationKind, tests::init_repo},
+    git_fixture::init_repo,
+    repository::OperationKind,
 };
 
 #[test]

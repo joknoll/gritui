@@ -5,7 +5,7 @@ use crate::app::{
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
     tests::TestApp,
 };
-use crate::repository::tests::{git, init_repo, stage_and_commit};
+use crate::git_fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{CommitKind, Completion, DiffKey, FileDiff, OperationKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};

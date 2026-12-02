@@ -1,4 +1,4 @@
-use super::{git, history_commit, init_repo};
+use crate::git_fixture::{git, history_commit, init_repo};
 use crate::repository::{
     HistoryCursor,
     log::{HISTORY_PAGE_SIZE, HistoryTraversal},
@@ -17,12 +17,12 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
     let utf8 = OsStr::new("byte-�.txt");
     std::fs::write(root.join(raw), "raw payload\n").expect("write raw path");
     std::fs::write(root.join(utf8), "UTF-8 payload\n").expect("write UTF-8 path");
-    super::stage_and_commit(root, ".", "keep filenames distinct");
+    crate::git_fixture::stage_and_commit(root, ".", "keep filenames distinct");
     let head = git(root, &["rev-parse", "HEAD"]);
     let mut traversal = HistoryTraversal::new(root, 1, 1).expect("walk history");
     let page = traversal.page(1, None).expect("read history");
     let files = &page.entries.first().expect("commit").files;
-    let listed = super::git_command(root)
+    let listed = crate::git_fixture::git_command(root)
         .args(["ls-tree", "-r", "--name-only", "-z", "HEAD"])
         .output()
         .expect("list paths with Git");
@@ -39,8 +39,8 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
             .collect::<Vec<_>>()
     );
     for path in [raw, utf8] {
-        let git_diff = super::git_stdout(
-            super::git_command(root)
+        let git_diff = crate::git_fixture::git_stdout(
+            crate::git_fixture::git_command(root)
                 .args(["show", "--format=", "HEAD", "--"])
                 .arg(path),
         );

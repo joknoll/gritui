@@ -1,4 +1,4 @@
-use super::{git, init_repo, stage_and_commit};
+use crate::git_fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{
     discovery::discover,
     tracked_file::{
