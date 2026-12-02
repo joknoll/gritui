@@ -304,6 +304,7 @@ fn history_search_loads_pages_until_the_target_is_found() {
 #[test]
 fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
     let (temp, mut app) = history_app(0);
+    app.external_editor = Some("true".into());
     app.view = View::History;
     app.diff_key = Some(DiffKey {
         path: "commit:deleted.rs".into(),

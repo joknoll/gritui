@@ -303,7 +303,12 @@ impl App {
         } else {
             None
         };
+        let Some(command) = self.external_editor.clone() else {
+            self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+            return true;
+        };
         self.effects.push(Effect::EditWorktree {
+            command,
             path,
             relative,
             line,

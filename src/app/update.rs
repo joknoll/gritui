@@ -38,6 +38,7 @@ pub(crate) enum Effect {
         target: EditTarget,
     },
     EditWorktree {
+        command: String,
         path: PathBuf,
         relative: String,
         line: Option<u32>,

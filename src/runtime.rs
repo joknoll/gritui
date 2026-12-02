@@ -272,12 +272,15 @@ impl Runtime {
                     result: self.with_editor(|| terminal::edit_text(&command, &text))?,
                 },
                 Effect::EditWorktree {
+                    command,
                     path,
                     relative,
                     line,
                 } => {
                     let result = match worktree_target(path, relative, line) {
-                        Ok(target) => self.with_editor(|| terminal::edit_file("hx", &target))?,
+                        Ok(target) => {
+                            self.with_editor(|| terminal::edit_file(&command, &target))?
+                        }
                         Err(error) => Err(error),
                     };
                     ExternalReply::WorktreeEdited(result)

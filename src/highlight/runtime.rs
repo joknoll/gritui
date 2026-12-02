@@ -18,6 +18,13 @@ pub struct Runtime {
 impl Runtime {
     pub fn new() -> Self {
         let mut roots = Vec::new();
+        // `just runtime` installs GritUI's own copy; Helix installs remain fallbacks.
+        if let Some(data) = dirs::data_dir() {
+            let root = data.join("gritui/helix/runtime");
+            if root.is_dir() {
+                roots.push(root);
+            }
+        }
         if let Some(home) = home_dir() {
             let root = home.join(".config/helix/runtime");
             if root.is_dir() {

@@ -485,7 +485,7 @@ impl App {
                     self.message = Some(if missing {
                         error.format_current_context().to_string()
                     } else {
-                        format!("Helix failed: {error:#}")
+                        format!("editor failed: {error:#}")
                     });
                     if missing {
                         return;

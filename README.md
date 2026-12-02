@@ -12,14 +12,17 @@ Git operations use upstream [Grit](https://github.com/gitbutlerapp/grit). Develo
 
 ## Installation
 
-Building needs [rustup](https://rustup.rs), which installs the Rust version pinned in `rust-toolchain.toml`, and a native C toolchain. Syntax highlighting uses an installed Helix runtime, and review export uses `wl-copy` by default. With `just` installed:
+Building needs [rustup](https://rustup.rs), which installs the Rust version pinned in `rust-toolchain.toml`, and a native C toolchain. Review export uses `wl-copy` by default. With `just` and `curl` installed:
 
 ```sh
 just install
+just runtime      # once: syntax-highlighting runtime
 gritui /path/to/repository
 ```
 
 This builds a release binary and installs it to Cargo's bin directory (normally `~/.cargo/bin`; ensure it is on `PATH`). Run `just install` again after pulling changes to update it.
+
+`just runtime` downloads the grammars, queries, and `languages.toml` of the Helix release pinned in the `justfile` to `$XDG_DATA_HOME/gritui/helix` (normally `~/.local/share/gritui/helix`, about 190 MB). Helix itself is not needed. Without it, GritUI falls back to `~/.config/helix/runtime` or `HELIX_RUNTIME`, and otherwise shows plain text.
 
 Without `just`, use `cargo install --locked --path . --force`.
 
@@ -53,11 +56,11 @@ Use `e` to edit, `E` for the configured external editor, and `dd` to delete. Whe
 
 Configuration lives at `$XDG_CONFIG_HOME/gritui/config.toml` (normally `~/.config/gritui/config.toml`). Supported settings are `status_pane_percent` (20–45), `editor` (defaults to `$VISUAL`, then `$EDITOR`), and `clipboard` (defaults to `wl-copy`; receives `--type text/markdown`). The legacy `theme`, `syntax_palette`, and `worktrunk` fields are accepted for compatibility but do not customize the current interface. Key overrides are not implemented.
 
-The last available view and Status pane width are saved under `$XDG_STATE_HOME/gritui/ui.toml`. Review notes and operation output are not persisted. Missing optional editors, clipboard tools, or Helix highlighting runtimes are handled when those features are used.
+The last available view and Status pane width are saved under `$XDG_STATE_HOME/gritui/ui.toml`. Review notes and operation output are not persisted. Missing optional editors, clipboard tools, or highlighting runtimes are handled when those features are used.
 
 ## Opening files
 
-In Status and the History diff pane, `o` opens the selected working-tree file in Helix (`hx` on `PATH`) and returns to GritUI when the editor exits. Diff rows with a new-side line number open at that line. Staged and historical content is not opened as a separate snapshot; missing or deleted working-tree files report an error.
+In Status and the History diff pane, `o` opens the selected working-tree file in the configured editor (`editor`, then `$VISUAL`, then `$EDITOR`) and returns to GritUI when the editor exits. Diff rows with a new-side line number open at that line using the `file:line` argument that Helix and quill accept. Staged and historical content is not opened as a separate snapshot; missing or deleted working-tree files report an error.
 
 In the Status diff pane, `l` enters fullscreen review. Further `l` presses scroll horizontally, and Esc returns to the file tree. In the History diff pane, `l` enters fullscreen review and Esc closes fullscreen first.
 

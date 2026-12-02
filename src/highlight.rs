@@ -5,7 +5,7 @@ pub type Result<T> = std::result::Result<T, Report<HighlightError>>;
 
 #[derive(Debug, Error)]
 pub enum HighlightError {
-    #[error("no Helix runtime found")]
+    #[error("no syntax runtime found; run `just runtime`")]
     NoRuntime,
     #[error("no Helix base languages.toml found beside an installed runtime")]
     NoRegistry,

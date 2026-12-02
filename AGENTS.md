@@ -25,7 +25,7 @@ GritUI is a Linux-first terminal Git client built on [Grit](https://github.com/g
 - Feature directories under `app/` (`status`, `files`, `history`, `notes`, `review`, `operations`, `chrome`, `diff`) contain `state.rs`, `update.rs`, and `view.rs` as needed, with `mod.rs` declaring the interface.
 - `runtime.rs` owns terminal input, timers, geometry, worker queues, and external-editor handoffs. `terminal.rs` sets up and restores the terminal.
 - `repository.rs` is the repository interface. `repository/protocol.rs` defines commands and completions, and `repository/worker.rs` runs them. Operation modules: `discovery`, `model`, `status` (queries, exact staging, unstaging, discard), `history`, `commit_diff`, `branches`, `commit`, `revert`, `reword`, `remote` (Fetch, Push, credential helpers).
-- `path_tree.rs` is the byte-path tree shared by Status, Files, and commit detail. `files.rs` handles source, blame, and file history. `highlight/` provides Helix-runtime syntax highlighting. `watcher.rs` watches the repository and worktree for refreshes.
+- `path_tree.rs` is the byte-path tree shared by Status, Files, and commit detail. `files.rs` handles source, blame, and file history. `highlight/` provides syntax highlighting from a Helix runtime, by default the one `just runtime` installs under `~/.local/share/gritui/helix`. `watcher.rs` watches the repository and worktree for refreshes.
 - GritUI supplies selection and confirmation; Grit supplies Git storage, locks, hooks, and transport.
 
 ## Conventions
@@ -53,6 +53,7 @@ GritUI is a Linux-first terminal Git client built on [Grit](https://github.com/g
 just check          # fmt, strict all-target Clippy, tests, and build
 just walkthrough    # terminal walkthrough of 20 screens; needs hc, git, and python3
 just install        # install the release binary; not a check
+just runtime        # download the highlighting runtime pinned in the justfile
 ```
 
 The walkthrough runs against disposable repositories with isolated config. Compare the normalized screens of a baseline build and the changed build:
