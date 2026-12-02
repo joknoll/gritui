@@ -239,13 +239,13 @@ mod update {
     fn app() -> (tempfile::TempDir, TestApp) {
         let (dir, mut app) = crate::app::tests::history_app(0);
         app.status.focus = Focus::Diff;
-        app.diff_key = Some(DiffKey {
+        app.diff.key = Some(DiffKey {
             path: "notes.md".into(),
             staged: false,
         });
-        app.diff = Some(diff(&["first", "paragraph", "", "second", ""]));
-        app.diff_selected = 1;
-        app.busy = false;
+        app.diff.file = Some(diff(&["first", "paragraph", "", "second", ""]));
+        app.diff.selected = 1;
+        app.operations.busy = false;
         (dir, app)
     }
 
@@ -265,7 +265,7 @@ mod update {
             app.files.path = Some("notes.md".into());
             app.files.history_selected = 0;
             app.files.selected = usize::from(!source);
-            app.diff_selected = 1;
+            app.diff.selected = 1;
             app.files.request.mode = if source { Mode::Source } else { Mode::History };
             app.files.content = if source {
                 Content::Source(crate::repository::tracked_file::Source {
@@ -282,14 +282,14 @@ mod update {
                     subject: "Subject".into(),
                 }])
             };
-            app.files.history_diff = app.diff.clone();
+            app.files.history_diff = app.diff.file.clone();
             press(&mut app, "map");
             assert_eq!(
                 app.preview_selection(),
                 Some(if source { (0, 2) } else { (1, 3) })
             );
             press(&mut app, "n");
-            let editor = app.note_editor.take().expect("paragraph comment editor");
+            let editor = app.notes.editor.take().expect("paragraph comment editor");
             if source {
                 assert!(matches!(
                     editor.target,
@@ -318,7 +318,7 @@ mod update {
                     let id = app.review.draft.notes.last().unwrap().id;
                     assert!(app.matching_note_ids().contains(&id));
                     press(&mut app, "e");
-                    assert_eq!(app.note_editor.take().unwrap().text, "paragraph comment");
+                    assert_eq!(app.notes.editor.take().unwrap().text, "paragraph comment");
                     app.review.delete(id);
                 }
             }
@@ -384,11 +384,11 @@ mod update {
         let (_dir, mut app) = app();
         press(&mut app, "m");
         app.handle(key(KeyCode::Enter));
-        assert!(!app.busy);
+        assert!(!app.operations.busy);
         press(&mut app, "mp");
-        assert!(app.operation.is_none());
+        assert!(app.operations.current.is_none());
         press(&mut app, "mO");
-        assert!(app.preview_prefix.is_none());
+        assert!(app.notes.preview_prefix.is_none());
         app.review
             .add(
                 "draft".into(),
@@ -407,10 +407,10 @@ mod update {
         assert_eq!(app.review.draft.notes.len(), 0);
         press(&mut app, "ma");
         app.handle(key(KeyCode::Esc));
-        assert!(app.preview_prefix.is_none());
+        assert!(app.notes.preview_prefix.is_none());
         assert_eq!(app.status.focus, Focus::Diff);
         press(&mut app, "[a");
-        assert!(!app.busy);
+        assert!(!app.operations.busy);
         press(&mut app, "mip");
         assert_eq!(app.preview_selection(), Some((1, 2)));
         app.handle(key(KeyCode::Esc));
@@ -426,19 +426,25 @@ mod update {
         press(&mut app, "xx");
         assert_eq!(app.preview_selection(), Some((1, 2)));
         press(&mut app, ";]p");
-        assert_eq!(app.diff_selected, 4);
+        assert_eq!(app.diff.selected, 4);
         press(&mut app, "[p");
-        assert_eq!(app.diff_selected, 1);
+        assert_eq!(app.diff.selected, 1);
         press(&mut app, "ge");
-        assert_eq!(app.diff_selected, 5);
+        assert_eq!(app.diff.selected, 5);
         press(&mut app, "gg");
-        assert_eq!(app.diff_selected, 0);
-        app.visual_anchor = Some(0);
-        app.diff_selected = 2;
+        assert_eq!(app.diff.selected, 0);
+        app.diff.visual_anchor = Some(0);
+        app.diff.selected = 2;
         press(&mut app, "n");
-        assert!(app.note_editor.is_none());
-        assert_eq!(app.visual_anchor, Some(0));
-        assert!(app.message.as_ref().unwrap().contains("numbered lines"));
+        assert!(app.notes.editor.is_none());
+        assert_eq!(app.diff.visual_anchor, Some(0));
+        assert!(
+            app.chrome
+                .message
+                .as_ref()
+                .unwrap()
+                .contains("numbered lines")
+        );
         app.view = View::Files;
         app.files.source_focus = true;
         app.files.request.mode = Mode::Source;
@@ -451,10 +457,11 @@ mod update {
         app.files.selected = 0;
         app.files.visual = Some(99);
         press(&mut app, "n");
-        assert!(app.note_editor.is_none());
+        assert!(app.notes.editor.is_none());
         assert_eq!(app.files.visual, Some(99));
         assert!(
-            app.message
+            app.chrome
+                .message
                 .as_ref()
                 .unwrap()
                 .contains("no longer available")
@@ -474,27 +481,27 @@ mod update {
         let refresh = |app: &mut TestApp| {
             app.complete(Completion::Diff {
                 discard_snapshot: None,
-                generation: app.generation,
-                key: app.diff_key.clone().unwrap(),
-                diff: app.diff.clone().unwrap(),
+                generation: app.refresh.generation,
+                key: app.diff.key.clone().unwrap(),
+                diff: app.diff.file.clone().unwrap(),
                 stage_snapshot: None,
             });
-            assert_eq!(app.diff_selected, 0); // confirms the completion was accepted
+            assert_eq!(app.diff.selected, 0); // confirms the completion was accepted
         };
         press(&mut app, "ma");
         refresh(&mut app);
         press(&mut app, "p");
-        assert!(app.operation.is_none());
-        assert!(!app.busy);
-        assert!(app.preview_prefix.is_none());
+        assert!(app.operations.current.is_none());
+        assert!(!app.operations.busy);
+        assert!(app.notes.preview_prefix.is_none());
         press(&mut app, "[");
         refresh(&mut app);
         app.handle(key(KeyCode::Enter));
-        assert!(!app.busy);
-        assert!(app.pending_note_navigation.is_none());
+        assert!(!app.operations.busy);
+        assert!(app.notes.pending_navigation.is_none());
         press(&mut app, "ma");
         app.status.focus = Focus::Unstaged;
         press(&mut app, "p");
-        assert!(app.operation.is_none());
+        assert!(app.operations.current.is_none());
     }
 }

@@ -13,8 +13,8 @@ impl App {
                 (HistoryFocus::Diff, false) | (HistoryFocus::Files, true) => HistoryFocus::Commit,
                 _ => HistoryFocus::Files,
             };
-            self.diff_fullscreen = false;
-            self.pending_g = false;
+            self.diff.fullscreen = false;
+            self.chrome.pending_g = false;
             if self.history.focus == HistoryFocus::Diff {
                 self.request_history_diff();
             }
@@ -29,15 +29,15 @@ impl App {
             } else {
                 self.history.detail = false;
             }
-            self.pending_g = false;
+            self.chrome.pending_g = false;
             return true;
         }
         if key.code == KeyCode::Char('r') {
             return self.edit_history_message();
         }
-        let pending_g = std::mem::take(&mut self.pending_g);
+        let pending_g = std::mem::take(&mut self.chrome.pending_g);
         if self.history.focus == HistoryFocus::Commit {
-            let (height, max_scroll) = self.metrics.history_commit_viewport;
+            let (height, max_scroll) = self.context.metrics.history_commit_viewport;
             let old = self.history.commit_scroll;
             let page = height.saturating_sub(1).max(1);
             self.history.commit_scroll = match key.code {
@@ -49,7 +49,7 @@ impl App {
                 KeyCode::End | KeyCode::Char('G') => max_scroll,
                 KeyCode::Char('g') if pending_g => 0,
                 KeyCode::Char('g') => {
-                    self.pending_g = true;
+                    self.chrome.pending_g = true;
                     return true;
                 }
                 _ => return false,
@@ -61,16 +61,16 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.move_history_file(MoveSelection::Down),
             KeyCode::Up | KeyCode::Char('k') => self.move_history_file(MoveSelection::Up),
             KeyCode::PageDown => self.move_history_file(MoveSelection::PageDown(
-                self.metrics.history_tree_height.unwrap_or(0),
+                self.context.metrics.history_tree_height.unwrap_or(0),
             )),
             KeyCode::PageUp => self.move_history_file(MoveSelection::PageUp(
-                self.metrics.history_tree_height.unwrap_or(0),
+                self.context.metrics.history_tree_height.unwrap_or(0),
             )),
             KeyCode::Home => self.move_history_file(MoveSelection::Top),
             KeyCode::End | KeyCode::Char('G') => self.move_history_file(MoveSelection::End),
             KeyCode::Char('g') if pending_g => self.move_history_file(MoveSelection::Top),
             KeyCode::Char('g') => {
-                self.pending_g = true;
+                self.chrome.pending_g = true;
                 true
             }
             KeyCode::Left | KeyCode::Char('h') => self.move_history_file(MoveSelection::Left),
@@ -90,15 +90,15 @@ impl App {
     pub(in crate::app) fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Esc => {
-                if self.diff_fullscreen {
-                    self.diff_fullscreen = false;
+                if self.diff.fullscreen {
+                    self.diff.fullscreen = false;
                 } else {
                     self.history.focus = HistoryFocus::Files;
                 }
                 true
             }
             KeyCode::Char('l') => {
-                self.diff_fullscreen = true;
+                self.diff.fullscreen = true;
                 true
             }
             KeyCode::Char('o') => self.open_selected_file(),
@@ -111,7 +111,7 @@ impl App {
             KeyCode::Char('N') => self.open_note(true),
             KeyCode::Char('C') => self.open_file_note(),
             KeyCode::Char('v') => {
-                self.visual_anchor = self.visual_anchor.xor(Some(self.diff_selected));
+                self.diff.visual_anchor = self.diff.visual_anchor.xor(Some(self.diff.selected));
                 true
             }
             KeyCode::Char('e') => self.edit_selected_note(),
@@ -144,17 +144,19 @@ impl App {
             self.clear_history_diff();
             return false;
         };
-        if self.history.diff.as_ref() == Some(&(id.clone(), path.clone())) && self.diff.is_some() {
+        if self.history.diff.as_ref() == Some(&(id.clone(), path.clone()))
+            && self.diff.file.is_some()
+        {
             return true;
         }
-        let request = (self.generation, id.clone(), path.clone());
+        let request = (self.refresh.generation, id.clone(), path.clone());
         if self.history.diff_request.as_ref() == Some(&request) {
             return true;
         }
         self.clear_history_diff();
         if self
             .queue_repository(Command::HistoryDiff {
-                generation: self.generation,
+                generation: self.refresh.generation,
                 id,
                 path,
             })
@@ -163,7 +165,7 @@ impl App {
             self.history.diff_request = Some(request);
             true
         } else {
-            self.message = Some("repository operation queue is full".into());
+            self.chrome.message = Some("repository operation queue is full".into());
             false
         }
     }
@@ -220,15 +222,15 @@ impl App {
 
     fn clear_history_diff(&mut self) {
         if self.view == View::History || self.history.diff.is_some() {
-            self.diff = None;
-            self.diff_key = None;
-            self.syntax.clear();
-            self.emphasis.clear();
-            self.diff_selected = 0;
-            self.diff_horizontal = 0;
-            self.visual_anchor = None;
-            self.active_note = None;
-            self.pending_note_delete = false;
+            self.diff.file = None;
+            self.diff.key = None;
+            self.diff.syntax.clear();
+            self.diff.emphasis.clear();
+            self.diff.selected = 0;
+            self.diff.horizontal = 0;
+            self.diff.visual_anchor = None;
+            self.notes.active = None;
+            self.notes.pending_delete = false;
         }
         self.history.diff = None;
         self.history.diff_request = None;

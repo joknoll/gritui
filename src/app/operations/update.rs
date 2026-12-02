@@ -7,22 +7,23 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
         if self
-            .operation
+            .operations
+            .current
             .as_ref()
             .is_some_and(|operation| operation.active && operation.kind == OperationKind::Commit)
             && matches!(key.code, KeyCode::Esc | KeyCode::Char('1' | '2' | '3'))
         {
-            self.commit_editor_hidden = true;
+            self.operations.commit_editor_hidden = true;
             if key.code != KeyCode::Esc {
                 self.handle_key(key);
             }
             return true;
         }
-        if self.busy || self.operation.as_ref().is_some_and(|op| op.active) {
+        if self.operations.busy || self.operations.current.as_ref().is_some_and(|op| op.active) {
             return true;
         }
         if key.code == KeyCode::Esc {
-            self.editor = None;
+            self.operations.commit_editor = None;
             return true;
         }
         if key.code == KeyCode::Char('a') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -31,11 +32,11 @@ impl App {
         if matches!(key.code, KeyCode::Char('d' | 's'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
-            let Some(editor) = &self.editor else {
+            let Some(editor) = &self.operations.commit_editor else {
                 return false;
             };
             if editor.message.trim().is_empty() {
-                self.message = Some("commit message is empty".into());
+                self.chrome.message = Some("commit message is empty".into());
             } else {
                 self.send_mutation(Mutation::Commit {
                     kind: editor.kind,
@@ -44,7 +45,7 @@ impl App {
             }
             return true;
         }
-        let Some(editor) = &mut self.editor else {
+        let Some(editor) = &mut self.operations.commit_editor else {
             return false;
         };
         match key.code {
@@ -64,25 +65,26 @@ impl App {
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => {
                 if self
+                    .operations
                     .confirmation
                     .as_ref()
                     .is_some_and(|confirmation| confirmation.action.is_revert())
                     && self.revert_controls_blocked()
                 {
-                    self.message = Some(
+                    self.chrome.message = Some(
                         "Wait for the current operation before changing the repository".into(),
                     );
                     return true;
                 }
-                let Some(confirmation) = self.confirmation.take() else {
+                let Some(confirmation) = self.operations.confirmation.take() else {
                     return false;
                 };
                 match confirmation.action {
                     ConfirmAction::ApprovePush => {
                         if self.revert_controls_blocked() {
-                            self.message =
+                            self.chrome.message =
                                 Some("Wait for the current operation before pushing".into());
-                            self.confirmation = Some(confirmation);
+                            self.operations.confirmation = Some(confirmation);
                         } else {
                             self.queue_operation(
                                 OperationKind::Push,
@@ -95,11 +97,11 @@ impl App {
                         self.request_revert(crate::repository::RevertCommand::Approve(id));
                     }
                     ConfirmAction::Reword { preview } => {
-                        self.busy = self
+                        self.operations.busy = self
                             .queue_repository(Command::ApplyReword { preview })
                             .is_ok();
-                        self.message =
-                            (!self.busy).then(|| "repository operation queue is full".into());
+                        self.chrome.message = (!self.operations.busy)
+                            .then(|| "repository operation queue is full".into());
                     }
                     ConfirmAction::CreateBranch { name, target } => {
                         self.send_mutation(Mutation::CreateBranch {
@@ -113,7 +115,7 @@ impl App {
                 true
             }
             KeyCode::Char('n') | KeyCode::Esc => {
-                let Some(confirmation) = self.confirmation.take() else {
+                let Some(confirmation) = self.operations.confirmation.take() else {
                     return key.code == KeyCode::Esc;
                 };
                 match confirmation.action {
@@ -136,18 +138,18 @@ impl App {
     }
 
     fn revert_controls_blocked(&self) -> bool {
-        let busy = self.busy;
+        let busy = self.operations.busy;
         // Refresh is read-only and queued on the same worker. Do not lose a key press to it.
-        let busy = self.grit_revert_request || (busy && !self.status_refresh_in_flight);
-        busy || self.operation.as_ref().is_some_and(|op| op.active)
+        let busy = self.operations.revert_request || (busy && !self.refresh.status_in_flight);
+        busy || self.operations.current.as_ref().is_some_and(|op| op.active)
     }
 
     pub(in crate::app) fn request_revert(
         &mut self,
         command: crate::repository::RevertCommand,
     ) -> bool {
-        if self.grit_revert == crate::repository::RevertStatus::Unmanaged {
-            self.message = Some(crate::repository::UNMANAGED_REVERT.into());
+        if self.operations.revert == crate::repository::RevertStatus::Unmanaged {
+            self.chrome.message = Some(crate::repository::UNMANAGED_REVERT.into());
             return true;
         }
         if self.revert_controls_blocked() {
@@ -156,9 +158,9 @@ impl App {
         if matches!(
             command,
             crate::repository::RevertCommand::PreviewPrepare { .. }
-        ) && self.editor.is_some()
+        ) && self.operations.commit_editor.is_some()
         {
-            self.message =
+            self.chrome.message =
                 Some("Close the existing commit editor before preparing a revert".into());
             return true;
         }
@@ -167,11 +169,11 @@ impl App {
             crate::repository::RevertCommand::Approve(_)
                 | crate::repository::RevertCommand::Continue { .. }
         );
-        self.grit_revert_request = self.queue_repository(Command::Revert(command)).is_ok();
-        if self.grit_revert_request && runs_operation {
-            self.operation = Some(OperationState {
+        self.operations.revert_request = self.queue_repository(Command::Revert(command)).is_ok();
+        if self.operations.revert_request && runs_operation {
+            self.operations.current = Some(OperationState {
                 kind: OperationKind::Commit,
-                started: self.now,
+                started: self.context.now,
                 output: Vec::new(),
                 drawer_open: false,
                 scroll: 0,
@@ -179,41 +181,42 @@ impl App {
                 ansi_escape: false,
             });
         }
-        self.busy = self.grit_revert_request || self.status_refresh_in_flight;
-        self.message =
-            (!self.grit_revert_request).then(|| "repository operation queue is full".into());
-        self.grit_revert_request
+        self.operations.busy = self.operations.revert_request || self.refresh.status_in_flight;
+        self.chrome.message =
+            (!self.operations.revert_request).then(|| "repository operation queue is full".into());
+        self.operations.revert_request
     }
 
     pub(in crate::app) fn prepare_commit(&mut self, amend: bool) -> bool {
-        match self.grit_revert {
+        match self.operations.revert {
             crate::repository::RevertStatus::Owned(operation) => {
                 if amend {
-                    self.message = Some("Finish or abort the revert before amending".into());
+                    self.chrome.message = Some("Finish or abort the revert before amending".into());
                     return true;
                 }
                 return self
                     .request_revert(crate::repository::RevertCommand::Continue { operation });
             }
             crate::repository::RevertStatus::Unmanaged => {
-                self.message = Some(crate::repository::UNMANAGED_REVERT.into());
+                self.chrome.message = Some(crate::repository::UNMANAGED_REVERT.into());
                 return true;
             }
             crate::repository::RevertStatus::None => (),
         }
-        if self.busy
+        if self.operations.busy
             || self
-                .operation
+                .operations
+                .current
                 .as_ref()
                 .is_some_and(|operation| operation.active)
             || self.status.staged_tree.file_count() == 0 && !amend
         {
             return false;
         }
-        self.busy = true;
-        self.operation = Some(OperationState {
+        self.operations.busy = true;
+        self.operations.current = Some(OperationState {
             kind: OperationKind::Commit,
-            started: self.now,
+            started: self.context.now,
             output: Vec::new(),
             drawer_open: false,
             scroll: 0,
@@ -224,9 +227,9 @@ impl App {
             .queue_repository(Command::PrepareCommit { amend })
             .is_err()
         {
-            self.busy = false;
-            self.operation = None;
-            self.message = Some("repository operation queue is full".into());
+            self.operations.busy = false;
+            self.operations.current = None;
+            self.chrome.message = Some("repository operation queue is full".into());
             return false;
         }
         true
@@ -236,35 +239,36 @@ impl App {
         if match &mutation {
             Mutation::RevertFile {
                 opening_generation, ..
-            } => *opening_generation != self.generation,
+            } => *opening_generation != self.refresh.generation,
             Mutation::RevertHunk { approval, .. } | Mutation::RevertLine { approval, .. } => {
-                approval.generation != self.generation
+                approval.generation != self.refresh.generation
             }
             _ => false,
         } {
-            self.message = Some("Status changed; refresh and select the file again".into());
+            self.chrome.message = Some("Status changed; refresh and select the file again".into());
             return;
         }
         if self
-            .operation
+            .operations
+            .current
             .as_ref()
             .is_some_and(|operation| operation.active)
         {
-            self.message =
+            self.chrome.message =
                 Some("Wait for the current operation before changing the repository".into());
             return;
         }
-        self.busy = true;
-        self.message = None;
+        self.operations.busy = true;
+        self.chrome.message = None;
         if matches!(&mutation, Mutation::Commit { .. }) {
-            if let Some(operation) = &mut self.operation {
+            if let Some(operation) = &mut self.operations.current {
                 operation.kind = OperationKind::Commit;
-                operation.started = self.now;
+                operation.started = self.context.now;
                 operation.active = true;
             } else {
-                self.operation = Some(OperationState {
+                self.operations.current = Some(OperationState {
                     kind: OperationKind::Commit,
-                    started: self.now,
+                    started: self.context.now,
                     output: Vec::new(),
                     drawer_open: false,
                     scroll: 0,
@@ -275,32 +279,33 @@ impl App {
         }
         if self
             .queue_repository(Command::Mutate {
-                generation: self.generation,
+                generation: self.refresh.generation,
                 mutation,
             })
             .is_err()
         {
-            self.busy = false;
-            if let Some(operation) = &mut self.operation
+            self.operations.busy = false;
+            if let Some(operation) = &mut self.operations.current
                 && operation.kind == OperationKind::Commit
             {
                 operation.active = false;
             }
-            self.message = Some("repository operation queue is full".into());
+            self.chrome.message = Some("repository operation queue is full".into());
         }
     }
 
     pub(in crate::app) fn start_operation(&mut self, kind: OperationKind) -> bool {
-        if self.busy
+        if self.operations.busy
             || self
-                .operation
+                .operations
+                .current
                 .as_ref()
                 .is_some_and(|operation| operation.active)
         {
             return false;
         }
         if kind == OperationKind::Push {
-            self.confirmation = Some(crate::app::operations::Confirmation {
+            self.operations.confirmation = Some(crate::app::operations::Confirmation {
                 title: "Confirm push",
                 prompt: "Push using this repository's configured remote and refspecs?".into(),
                 action: ConfirmAction::ApprovePush,
@@ -312,14 +317,14 @@ impl App {
 
     fn queue_operation(&mut self, kind: OperationKind, command: Command) -> bool {
         if self.queue_repository(command).is_err() {
-            self.message = Some("repository operation queue is full".into());
+            self.chrome.message = Some("repository operation queue is full".into());
             return false;
         }
-        self.busy = true;
-        self.message = None;
-        self.operation = Some(OperationState {
+        self.operations.busy = true;
+        self.chrome.message = None;
+        self.operations.current = Some(OperationState {
             kind,
-            started: self.now,
+            started: self.context.now,
             output: Vec::new(),
             drawer_open: false,
             scroll: 0,
@@ -330,7 +335,7 @@ impl App {
     }
 
     pub(in crate::app) fn append_operation_output(&mut self, bytes: &[u8]) {
-        let Some(operation) = &mut self.operation else {
+        let Some(operation) = &mut self.operations.current else {
             return;
         };
         if operation.kind != OperationKind::Commit {

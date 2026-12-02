@@ -1,3 +1,4 @@
+use crate::repository::RevertStatus;
 pub(in crate::app) struct OperationState {
     pub(in crate::app) kind: OperationKind,
     pub(in crate::app) started: Instant,
@@ -34,3 +35,15 @@ impl ConfirmAction {
 }
 use crate::repository::{CommitKind, Mutation, OperationKind};
 use std::time::Instant;
+
+/// Repository mutations: the commit editor, confirmations, remote output and revert progress.
+#[derive(Default)]
+pub(in crate::app) struct OperationsState {
+    pub(in crate::app) busy: bool,
+    pub(in crate::app) revert: RevertStatus,
+    pub(in crate::app) revert_request: bool,
+    pub(in crate::app) commit_editor: Option<CommitEditor>,
+    pub(in crate::app) commit_editor_hidden: bool,
+    pub(in crate::app) confirmation: Option<Confirmation>,
+    pub(in crate::app) current: Option<OperationState>,
+}

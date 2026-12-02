@@ -80,17 +80,17 @@ impl App {
 
     pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let width = area.width as usize;
-        let help_available = !self.help_open
-            && (self.editor.is_none() || self.commit_editor_hidden)
-            && self.note_editor.is_none()
-            && self.confirmation.is_none()
-            && !self.discard_confirmation
-            && self.note_chooser.is_none()
+        let help_available = !self.chrome.help_open
+            && (self.operations.commit_editor.is_none() || self.operations.commit_editor_hidden)
+            && self.notes.editor.is_none()
+            && self.operations.confirmation.is_none()
+            && !self.diff.discard_confirmation
+            && self.notes.chooser.is_none()
             && self.history.input.is_none()
             && self.history.actions.is_none();
         let help_width = if help_available { 9 } else { 0 };
         let mut indicators = Vec::new();
-        if self.note_editor.is_some() {
+        if self.notes.editor.is_some() {
             indicators.push("COMMENT".to_owned());
         } else if let Some((start, end)) = self.preview_selection() {
             let count = end - start + 1;
@@ -99,26 +99,29 @@ impl App {
                 if count == 1 { "line" } else { "lines" }
             ));
         }
-        if let Some(operation) = &self.operation
+        if let Some(operation) = &self.operations.current
             && operation.active
         {
             let spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
             indicators.push(format!(
                 "{} {} {}s",
                 spinner[(self
+                    .context
                     .now
                     .saturating_duration_since(operation.started)
                     .as_millis()
                     / 100) as usize
                     % spinner.len()],
                 operation.kind.label(),
-                self.now
+                self.context
+                    .now
                     .saturating_duration_since(operation.started)
                     .as_secs()
             ));
         }
-        if self.grit_revert == crate::repository::RevertStatus::Unmanaged
+        if self.operations.revert == crate::repository::RevertStatus::Unmanaged
             && self
+                .chrome
                 .message
                 .as_deref()
                 .is_some_and(|text| text != crate::repository::UNMANAGED_REVERT)
@@ -137,9 +140,9 @@ impl App {
         let available = width.saturating_sub(status_width + if status.is_empty() { 0 } else { 2 });
         let mut spans = Vec::new();
         let mut used = 0;
-        let message = self.message.as_deref();
+        let message = self.chrome.message.as_deref();
         let message = message.or_else(|| {
-            (self.grit_revert == crate::repository::RevertStatus::Unmanaged)
+            (self.operations.revert == crate::repository::RevertStatus::Unmanaged)
                 .then_some(crate::repository::UNMANAGED_REVERT)
         });
         if let Some(message) = message {

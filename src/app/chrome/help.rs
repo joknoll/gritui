@@ -54,16 +54,17 @@ const NOTES: &[Shortcut] = &[
 
 impl App {
     pub(super) fn context_shortcuts(&self) -> Vec<Shortcut> {
-        if self.confirmation.is_some()
-            || self.discard_confirmation
+        if self.operations.confirmation.is_some()
+            || self.diff.discard_confirmation
             || self
-                .note_editor
+                .notes
+                .editor
                 .as_ref()
                 .is_some_and(|editor| editor.discard_confirmation)
         {
             return vec![shortcut("y/Enter", "Confirm"), shortcut("n/Esc", "Cancel")];
         }
-        if self.note_chooser.is_some() || self.history.actions.is_some() {
+        if self.notes.chooser.is_some() || self.history.actions.is_some() {
             return vec![
                 shortcut("Enter", "Choose"),
                 shortcut("j/k", "Select"),
@@ -73,22 +74,23 @@ impl App {
         if self.history.input.is_some() {
             return vec![shortcut("Enter", "Apply"), shortcut("Esc", "Cancel")];
         }
-        if self.help_open {
+        if self.chrome.help_open {
             return vec![
                 shortcut("j/k", "Scroll"),
                 shortcut("PgUp/PgDn", "Page"),
                 shortcut("Esc", "Close help"),
             ];
         }
-        if self.note_editor.is_some() {
+        if self.notes.editor.is_some() {
             return vec![
                 shortcut("←/→/↑/↓", "Move cursor"),
                 shortcut("Home/End", "Line boundaries"),
             ];
         }
-        if self.editor.is_some() && !self.commit_editor_hidden {
+        if self.operations.commit_editor.is_some() && !self.operations.commit_editor_hidden {
             if self
-                .operation
+                .operations
+                .current
                 .as_ref()
                 .is_some_and(|operation| operation.active)
             {
@@ -103,7 +105,7 @@ impl App {
                 shortcut("Esc", "Cancel"),
             ];
         }
-        if let Some(prefix) = self.preview_prefix {
+        if let Some(prefix) = self.notes.preview_prefix {
             return match prefix {
                 review::Prefix::Match => vec![
                     shortcut("a", "Around"),
@@ -121,7 +123,7 @@ impl App {
                 ],
             };
         }
-        if self.pending_note_navigation.is_some() && self.preview_focused() {
+        if self.notes.pending_navigation.is_some() && self.preview_focused() {
             return vec![
                 shortcut("p", "Paragraph"),
                 shortcut("n", "Comment"),
@@ -146,7 +148,7 @@ impl App {
                 shortcut("n", "Comment"),
                 shortcut(
                     "Enter",
-                    if self.diff_staged {
+                    if self.diff.staged {
                         "Unstage line/hunk"
                     } else {
                         "Stage line/hunk"
@@ -157,7 +159,7 @@ impl App {
                 shortcut("N", "Hunk note"),
                 shortcut(
                     "l",
-                    if self.diff_fullscreen {
+                    if self.diff.fullscreen {
                         "Scroll right"
                     } else {
                         "Fullscreen"
@@ -179,7 +181,10 @@ impl App {
                     ),
                     shortcut("l", "Open diff"),
                 ];
-                if matches!(self.grit_revert, crate::repository::RevertStatus::Owned(_)) {
+                if matches!(
+                    self.operations.revert,
+                    crate::repository::RevertStatus::Owned(_)
+                ) {
                     hints.extend([
                         shortcut("c", "Continue revert"),
                         shortcut("A", "Abort revert"),
@@ -331,7 +336,7 @@ impl App {
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);
         frame.render_widget(
-            Paragraph::new(rows).scroll((self.help_scroll.min(maximum), 0)),
+            Paragraph::new(rows).scroll((self.chrome.help_scroll.min(maximum), 0)),
             inner,
         );
     }

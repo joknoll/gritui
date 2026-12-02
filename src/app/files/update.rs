@@ -1,10 +1,10 @@
-use crate::app::error_message::error_message;
 use crate::app::{
     App,
     notes::NoteEditor,
     review::{Anchor, Side, Target, source_line},
 };
 use crate::app::{Effect, SyntaxJob, SyntaxTarget, diff};
+use crate::error_summary::error_summary;
 use crate::path_tree::MoveSelection;
 use crate::repository::{Command, FileDiff};
 use crate::{
@@ -59,7 +59,7 @@ impl App {
                         return true;
                     }
                     if let Content::Source(source) = &content {
-                        self.effects.push(Effect::Highlight(SyntaxJob {
+                        self.context.effects.push(Effect::Highlight(SyntaxJob {
                             target: SyntaxTarget::Source {
                                 request: request.clone(),
                                 path: file.to_vec(),
@@ -86,7 +86,7 @@ impl App {
                 true
             }
             FilesCompletion::Failed { request, error } if request == self.files.request => {
-                self.files.content = Content::Unavailable(error.to_string());
+                self.files.content = Content::Unavailable(error_summary(&error));
                 true
             }
             _ => false,
@@ -261,12 +261,13 @@ impl App {
                     id: id.to_owned(),
                     path: path.to_owned(),
                 };
-                self.effects
+                self.context
+                    .effects
                     .push(Effect::Highlight(diff::syntax_job(target, path, &diff)));
                 self.files.history_diff = Some(diff);
                 self.files.history_syntax.clear();
             }
-            Err(error) => self.files.history_error = Some(error_message(&error)),
+            Err(error) => self.files.history_error = Some(error_summary(&error)),
         }
         true
     }
@@ -384,7 +385,7 @@ impl App {
             let start = visual.min(selected);
             let end = visual.max(selected);
             let Some(excerpt) = source.lines.get(start..=end) else {
-                self.message =
+                self.chrome.message =
                     Some("Selection is no longer available; clear it and select again".into());
                 return true;
             };
@@ -406,7 +407,7 @@ impl App {
             (Some((anchor.start, anchor.end)), Some(anchor))
         };
         self.files.visual = None;
-        self.note_editor = Some(NoteEditor::new(
+        self.notes.editor = Some(NoteEditor::new(
             None,
             Target::Source { path, range },
             anchor,

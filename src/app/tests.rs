@@ -4,6 +4,7 @@ use crate::app::operations::ConfirmAction;
 use crate::app::operations::OperationState;
 use crate::app::status::Focus;
 use crate::app::view::viewport_start;
+use crate::config::DEFAULT_CLIPBOARD;
 use crate::repository::Command;
 use crate::repository::Completion;
 use crate::repository::DiffKey;
@@ -29,6 +30,16 @@ pub(super) struct TestApp {
     pub(in crate::app) runtime: Runtime,
 }
 
+/// Settings for a repository path that no worker opens.
+fn unopened_settings() -> Settings {
+    Settings {
+        root: PathBuf::from("not-opened"),
+        clipboard: DEFAULT_CLIPBOARD.to_owned(),
+        editor: None,
+        status_pane_percent: 30,
+    }
+}
+
 impl TestApp {
     pub(super) fn new(
         root: PathBuf,
@@ -37,8 +48,14 @@ impl TestApp {
         editor: Option<String>,
         clipboard: Option<String>,
     ) -> Self {
+        let settings = Settings {
+            root: root.clone(),
+            clipboard: clipboard.unwrap_or_else(|| DEFAULT_CLIPBOARD.to_owned()),
+            editor,
+            status_pane_percent: ratio,
+        };
         let mut app = Self {
-            state: App::new(root.clone(), view, ratio, editor, clipboard, Instant::now()),
+            state: App::new(settings, view, Instant::now()),
             runtime: Runtime::start(root),
         };
         app.dispatch(Message::Start);
@@ -94,7 +111,7 @@ impl TestApp {
     fn flush(&mut self) {
         let effects = self.state.take_effects();
         self.runtime.run_effects(&mut self.state, effects).unwrap();
-        self.state.repository_slots = self.runtime.available_repository_slots();
+        self.state.context.repository_slots = self.runtime.available_repository_slots();
     }
 }
 
@@ -115,20 +132,13 @@ impl DerefMut for TestApp {
 fn refresh_emits_effects_without_opening_the_repository() {
     let now = Instant::now();
     let metrics = RenderMetrics::default();
-    let mut state = App::new(
-        PathBuf::from("not-opened"),
-        View::Files,
-        30,
-        None,
-        None,
-        now,
-    );
+    let mut state = App::new(unopened_settings(), View::Files, now);
     let startup = state.update(Message::Start, now, 1, metrics);
     assert!(startup.changed);
     assert!(
         matches!(startup.effects.as_slice(), [Effect::Files(request), Effect::Repository(Command::Refresh { generation: 1 })] if request.revision == 1)
     );
-    assert!(state.status_refresh_in_flight);
+    assert!(state.refresh.status_in_flight);
     let idle = state.update(Message::Tick, now, 1, metrics);
     assert!(!idle.changed);
     assert!(idle.effects.is_empty());
@@ -138,14 +148,7 @@ fn refresh_emits_effects_without_opening_the_repository() {
 fn obsolete_status_failure_does_not_retire_the_current_refresh() {
     let now = Instant::now();
     let metrics = RenderMetrics::default();
-    let mut state = App::new(
-        PathBuf::from("not-opened"),
-        View::Status,
-        30,
-        None,
-        None,
-        now,
-    );
+    let mut state = App::new(unopened_settings(), View::Status, now);
     state.update(Message::Start, now, 1, metrics);
     let message = |generation| {
         Message::Repository(RepositoryMessage::Completed(Completion::RefreshFailed {
@@ -158,24 +161,17 @@ fn obsolete_status_failure_does_not_retire_the_current_refresh() {
     let obsolete = state.update(message(0), now, 1, metrics);
     assert!(!obsolete.changed);
     assert!(obsolete.effects.is_empty());
-    assert!(state.status_refresh_in_flight);
-    assert!(state.message.is_none());
+    assert!(state.refresh.status_in_flight);
+    assert!(state.chrome.message.is_none());
     let current = state.update(message(1), now, 1, metrics);
     assert!(current.changed);
-    assert!(!state.status_refresh_in_flight);
-    assert_eq!(state.message.as_deref(), Some("fixture error"));
+    assert!(!state.refresh.status_in_flight);
+    assert_eq!(state.chrome.message.as_deref(), Some("fixture error"));
 }
 
 #[test]
 fn empty_status_renders_without_workers() {
-    let app = App::new(
-        PathBuf::from("not-opened"),
-        View::Status,
-        30,
-        None,
-        None,
-        Instant::now(),
-    );
+    let app = App::new(unopened_settings(), View::Status, Instant::now());
     let mut rendered = RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
     terminal
@@ -192,7 +188,7 @@ fn empty_status_renders_without_workers() {
     assert!(text.contains("Unstaged · 0"));
     assert!(text.contains("Staged · 0"));
     assert!(rendered.metrics.staged_height.is_some());
-    assert!(app.metrics.staged_height.is_none());
+    assert!(app.context.metrics.staged_height.is_none());
 }
 
 pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
@@ -248,7 +244,10 @@ fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
     let cursor = app.history.cursor;
     assert!(cursor.is_some());
     app.request_history();
-    for (generation, cursor) in [(app.generation - 1, cursor), (app.generation, None)] {
+    for (generation, cursor) in [
+        (app.refresh.generation - 1, cursor),
+        (app.refresh.generation, None),
+    ] {
         app.complete(Completion::History {
             generation,
             cursor,
@@ -280,7 +279,7 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
     complete_history_page(&mut app);
     app.history.selected = 200;
     let selected = app.history.entries[200].id.clone();
-    let generation = app.generation;
+    let generation = app.refresh.generation;
     assert!(app.request_status_refresh());
     app.request_history();
     app.complete(Completion::History {
@@ -305,7 +304,7 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
 fn history_search_loads_pages_until_the_target_is_found() {
     let (_temp, mut app) = history_app(201);
     complete_history_page(&mut app);
-    let target = git(&app.root, &["rev-list", "--max-parents=0", "HEAD"])
+    let target = git(&app.settings.root, &["rev-list", "--max-parents=0", "HEAD"])
         .trim()
         .to_owned();
     app.history.query = "commit 0".into();
@@ -321,18 +320,18 @@ fn history_search_loads_pages_until_the_target_is_found() {
 #[test]
 fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
     let (temp, mut app) = history_app(0);
-    app.external_editor = Some("true".into());
+    app.settings.editor = Some("true".into());
     app.view = View::History;
-    app.diff_key = Some(DiffKey {
+    app.diff.key = Some(DiffKey {
         path: "commit:deleted.rs".into(),
         staged: false,
     });
     app.history.diff = Some(("commit".into(), "deleted.rs".into()));
     assert!(app.handle_history_diff_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
-    assert!(!app.diff_fullscreen);
+    assert!(!app.diff.fullscreen);
     assert!(!temp.path().join("deleted.rs").exists());
     assert_eq!(
-        app.message.as_deref(),
+        app.chrome.message.as_deref(),
         Some("working-tree file is unavailable: deleted.rs")
     );
 }
@@ -345,9 +344,9 @@ fn status_diff_l_opens_fullscreen_and_escape_returns_to_tree() {
         KeyCode::Char('l'),
         KeyModifiers::NONE
     ))));
-    assert!(app.diff_fullscreen);
+    assert!(app.diff.fullscreen);
     assert!(app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))));
-    assert!(!app.diff_fullscreen);
+    assert!(!app.diff.fullscreen);
     assert_eq!(app.status.focus, Focus::Unstaged);
 }
 
@@ -372,7 +371,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     let temp = tempfile::tempdir().expect("temporary repository");
     init_repo(temp.path());
     let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
-    app.generation = 5;
+    app.refresh.generation = 5;
     app.complete(Completion::Status {
         generation: 5,
         unstaged: vec![status("alpha"), status("beta")],
@@ -419,7 +418,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
 
 fn finish_revert_status_refresh(app: &mut TestApp) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while app.status_refresh_in_flight {
+    while app.refresh.status_in_flight {
         let completion = app
             .runtime
             .repository
@@ -474,7 +473,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     app.complete(Completion::Revert(RevertEvent::Preview(Ok(
         result.expect("preview revert")
     ))));
-    assert!(app.confirmation.is_some());
+    assert!(app.operations.confirmation.is_some());
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
     let RevertEvent::Finished(result) = receive_revert_event(&mut app) else {
         panic!("expected revert result");
@@ -483,8 +482,8 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     assert!(matches!(status, RevertStatus::Owned(_)));
     app.complete(Completion::Revert(RevertEvent::Finished(Ok(status))));
     finish_revert_status_refresh(&mut app);
-    assert!(app.editor.is_none());
-    assert!(!app.busy);
+    assert!(app.operations.commit_editor.is_none());
+    assert!(!app.operations.busy);
     (temp, app, head)
 }
 
@@ -496,13 +495,17 @@ fn preview_revert_abort(app: &mut TestApp) {
     app.complete(Completion::Revert(RevertEvent::Preview(Ok(
         result.expect("preview abort")
     ))));
-    let confirmation = app.confirmation.as_ref().expect("abort confirmation");
+    let confirmation = app
+        .operations
+        .confirmation
+        .as_ref()
+        .expect("abort confirmation");
     assert!(matches!(
         confirmation.action,
         ConfirmAction::ApproveRevert(_)
     ));
     assert_eq!(confirmation.title, "Abort revert");
-    assert!(!app.busy);
+    assert!(!app.operations.busy);
 }
 
 #[test]
@@ -515,8 +518,8 @@ fn revert_abort_cancellation_preserves_conflict_and_edits() {
         std::fs::write(path.join("file.txt"), "additional edit\n").expect("edit revert path");
         preview_revert_abort(&mut app);
         assert!(app.handle_key(KeyEvent::new(cancel, KeyModifiers::NONE)));
-        assert!(app.confirmation.is_none());
-        assert!(!app.grit_revert_request);
+        assert!(app.operations.confirmation.is_none());
+        assert!(!app.operations.revert_request);
         assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), head);
         assert_eq!(git(path, &["ls-files", "--unmerged"]), before);
         assert_eq!(
@@ -538,8 +541,8 @@ fn revert_confirmed_abort_restores_head_and_clears_state() {
     result.expect("abort revert");
     app.complete(Completion::Revert(RevertEvent::Aborted(Ok(()))));
     finish_revert_status_refresh(&mut app);
-    assert!(!app.busy);
-    assert!(app.grit_revert == RevertStatus::None);
+    assert!(!app.operations.busy);
+    assert!(app.operations.revert == RevertStatus::None);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), head);
     assert_eq!(git(path, &["status", "--porcelain"]), "");
     assert_eq!(std::fs::read(path.join("file.txt")).unwrap(), b"conflict\n");
@@ -550,11 +553,11 @@ fn revert_confirmed_abort_restores_head_and_clears_state() {
 fn revert_cannot_abort_while_mutation_or_operation_is_active() {
     let (_temp, mut app, _) = conflicted_revert_app();
     let abort = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE);
-    app.busy = true;
+    app.operations.busy = true;
     assert!(!app.handle_key(abort));
-    assert!(!app.grit_revert_request);
-    app.busy = false;
-    app.operation = Some(OperationState {
+    assert!(!app.operations.revert_request);
+    app.operations.busy = false;
+    app.operations.current = Some(OperationState {
         kind: OperationKind::Commit,
         started: Instant::now(),
         output: Vec::new(),
@@ -564,13 +567,13 @@ fn revert_cannot_abort_while_mutation_or_operation_is_active() {
         ansi_escape: false,
     });
     assert!(!app.handle_key(abort));
-    assert!(app.confirmation.is_none());
-    app.operation = None;
+    assert!(app.operations.confirmation.is_none());
+    app.operations.current = None;
     preview_revert_abort(&mut app);
-    app.busy = true;
+    app.operations.busy = true;
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
-    assert!(app.confirmation.is_some());
-    assert!(!app.grit_revert_request);
+    assert!(app.operations.confirmation.is_some());
+    assert!(!app.operations.revert_request);
 }
 
 fn status(path: &str) -> crate::repository::StatusItem {

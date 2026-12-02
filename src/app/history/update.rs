@@ -24,8 +24,8 @@ impl App {
         {
             self.history.detail = true;
             self.history.focus = HistoryFocus::Files;
-            self.diff_fullscreen = false;
-            self.pending_g = false;
+            self.diff.fullscreen = false;
+            self.chrome.pending_g = false;
             self.request_history_diff();
             return true;
         }
@@ -87,22 +87,22 @@ impl App {
             KeyCode::Char('G') => {
                 self.history.selected = self.history.entries.len().saturating_sub(1);
             }
-            KeyCode::Char('g') if self.pending_g => {
+            KeyCode::Char('g') if self.chrome.pending_g => {
                 self.history.selected = 0;
-                self.pending_g = false;
+                self.chrome.pending_g = false;
             }
             KeyCode::Char('g') => {
-                self.pending_g = true;
+                self.chrome.pending_g = true;
                 return true;
             }
             KeyCode::Char('r') => return self.edit_history_message(),
             _ => {
-                self.pending_g = false;
+                self.chrome.pending_g = false;
                 return false;
             }
         }
         if key.code != KeyCode::Char('g') {
-            self.pending_g = false;
+            self.chrome.pending_g = false;
         }
         let changed = old != self.history.selected;
         if changed {
@@ -141,7 +141,7 @@ impl App {
                     self.select_branch_query(&value);
                 }
                 HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
-                    self.confirmation = Some(Confirmation {
+                    self.operations.confirmation = Some(Confirmation {
                         title: "Create branch",
                         prompt: format!("Create {value} at {} and check it out?", &target[..8]),
                         action: ConfirmAction::CreateBranch {
@@ -265,7 +265,7 @@ impl App {
     }
 
     pub(in crate::app) fn request_history(&mut self) {
-        if self.history.generation != Some(self.generation) {
+        if self.history.generation != Some(self.refresh.generation) {
             self.history.page = PageLoad::Idle;
             self.history.cursor = None;
 
@@ -276,21 +276,21 @@ impl App {
                     .get(self.history.selected)
                     .map(|entry| entry.id.clone());
             }
-            self.history.generation = Some(self.generation);
+            self.history.generation = Some(self.refresh.generation);
         }
         if self.history.page != PageLoad::Idle {
             return;
         }
         if self
             .queue_repository(Command::History {
-                generation: self.generation,
+                generation: self.refresh.generation,
                 cursor: self.history.cursor,
             })
             .is_ok()
         {
             self.history.page = PageLoad::Loading;
         } else {
-            self.message = Some("repository operation queue is full".into());
+            self.chrome.message = Some("repository operation queue is full".into());
         }
     }
 
@@ -301,12 +301,12 @@ impl App {
             self.history.match_index = 0;
         } else if self
             .queue_repository(Command::HistorySearch {
-                generation: self.generation,
+                generation: self.refresh.generation,
                 query,
             })
             .is_err()
         {
-            self.message = Some("repository operation queue is full".into());
+            self.chrome.message = Some("repository operation queue is full".into());
         }
     }
 
@@ -372,7 +372,7 @@ impl App {
         };
         let Some(target) = target else {
             self.request_branches();
-            self.message =
+            self.chrome.message =
                 Some("current branch parent is unavailable; refresh and try again".into());
             return true;
         };
@@ -380,7 +380,7 @@ impl App {
         let Some(head) = head.filter(|branch| branch.is_local) else {
             self.request_branches();
             let mode = if soft { "soft reset" } else { "mixed reset" };
-            self.message = Some(format!("{mode} requires an attached local branch"));
+            self.chrome.message = Some(format!("{mode} requires an attached local branch"));
             return true;
         };
         let label = if soft {
@@ -413,7 +413,7 @@ impl App {
                 observed_tip: head.id.clone(),
             }
         };
-        self.confirmation = Some(Confirmation {
+        self.operations.confirmation = Some(Confirmation {
             title: "Reset branch",
             prompt,
             action: ConfirmAction::Mutation(mutation),
@@ -426,14 +426,15 @@ impl App {
             return false;
         };
         if entry.parents.len() > 1 {
-            self.message = Some("git history cannot reword merge commits".into());
+            self.chrome.message = Some("git history cannot reword merge commits".into());
             return true;
         }
-        let Some(command) = self.external_editor.clone() else {
-            self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        let Some(command) = self.settings.editor.clone() else {
+            self.chrome.message =
+                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
             return true;
         };
-        self.effects.push(Effect::EditText {
+        self.context.effects.push(Effect::EditText {
             command,
             text: entry.message.clone(),
             target: EditTarget::Commit {

@@ -27,7 +27,7 @@ fn history_details_focus_scroll_and_file_selection_survive_reentry() {
     terminal
         .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
         .unwrap();
-    app.metrics = rendered.metrics;
+    app.context.metrics = rendered.metrics;
     assert!(app.handle_history_key(key(KeyCode::PageDown)));
     let scroll = app.history.commit_scroll;
     assert!(scroll > 0);
@@ -47,9 +47,9 @@ fn history_details_focus_scroll_and_file_selection_survive_reentry() {
     }
     assert!(app.handle_history_key(key(KeyCode::BackTab)));
     assert_eq!(app.history.focus, HistoryFocus::Diff);
-    app.diff_fullscreen = true;
+    app.diff.fullscreen = true;
     assert!(app.handle_history_key(key(KeyCode::Esc)));
-    assert!(!app.diff_fullscreen);
+    assert!(!app.diff.fullscreen);
     assert_eq!(app.history.focus, HistoryFocus::Diff);
 }
 
@@ -66,24 +66,24 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         result: Ok(FileDiff::default()),
     });
     assert!(app.history.diff.is_some());
-    app.diff_selected = 17;
-    app.diff_horizontal = 9;
+    app.diff.selected = 17;
+    app.diff.horizontal = 9;
     assert!(app.request_history_diff());
-    assert_eq!(app.diff_selected, 17);
-    assert_eq!(app.diff_horizontal, 9);
+    assert_eq!(app.diff.selected, 17);
+    assert_eq!(app.diff.horizontal, 9);
     assert!(app.history.diff_request.is_none());
     app.history.tree.select_file(b"file-01.rs");
     assert!(app.request_history_diff());
     assert!(app.history.diff.is_none());
-    assert!(app.diff.is_none());
-    assert_eq!(app.diff_selected, 0);
+    assert!(app.diff.file.is_none());
+    assert_eq!(app.diff.selected, 0);
     app.complete(Completion::HistoryDiff {
         generation: request.0,
         id: request.1,
         path: request.2,
         result: Ok(FileDiff::default()),
     });
-    assert!(app.diff.is_none());
+    assert!(app.diff.file.is_none());
     assert_eq!(app.history.diff_request.as_ref().unwrap().2, "file-01.rs");
     assert!(render(&app, 120, 32).contains("Loading commit diff"));
 }
@@ -121,7 +121,7 @@ fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
         .unwrap()
         .rows
         .as_ptr();
-    app.metrics = rendered.metrics;
+    app.context.metrics = rendered.metrics;
     app.handle_history_key(key(KeyCode::PageDown));
     terminal
         .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))

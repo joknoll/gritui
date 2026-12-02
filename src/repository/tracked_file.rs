@@ -1,4 +1,5 @@
 //! Reads for the Files view. The index defines membership; content comes from the worktree.
+use crate::error_summary::error_summary;
 use grit_lib::{
     index::worktree_path_from_index_rel, objects::ObjectId, repo::Repository,
     repo_relpath::storage_string,
@@ -230,7 +231,7 @@ fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
         Mode::Blame => blame(&repo, root, selected).map(Content::Blame),
     }
     .attach_with(|| stored_path_label(&storage_string(selected)).into_owned())
-    .unwrap_or_else(|error| Content::Unavailable(error.to_string()));
+    .unwrap_or_else(|error| Content::Unavailable(error_summary(&error)));
     Ok(LoadedFiles {
         paths,
         path,

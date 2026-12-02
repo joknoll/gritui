@@ -25,7 +25,7 @@ impl App {
             return;
         }
         if self.history.detail {
-            if self.diff_fullscreen {
+            if self.diff.fullscreen {
                 self.draw_history_diff(frame, area);
             } else if area.width < 100 {
                 match self.history.focus {

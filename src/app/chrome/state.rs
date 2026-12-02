@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum View {
+pub(crate) enum View {
     #[default]
     #[serde(alias = "worktrees")]
     Status,
@@ -28,4 +28,13 @@ impl View {
             Self::Files => '3',
         }
     }
+}
+
+/// Window-level state shared by every view: the status line, the help overlay and key chords.
+#[derive(Default)]
+pub(in crate::app) struct ChromeState {
+    pub(in crate::app) message: Option<String>,
+    pub(in crate::app) help_open: bool,
+    pub(in crate::app) help_scroll: u16,
+    pub(in crate::app) pending_g: bool,
 }

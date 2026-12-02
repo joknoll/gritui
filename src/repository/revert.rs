@@ -23,8 +23,9 @@ pub enum RevertCommand {
     Continue { operation: u64 },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum RevertStatus {
+    #[default]
     None,
     Owned(u64),
     Unmanaged,

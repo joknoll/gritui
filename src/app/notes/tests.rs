@@ -29,11 +29,11 @@ fn app() -> (tempfile::TempDir, TestApp) {
     init_repo(dir.path());
     let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
     app.status.focus = Focus::Diff;
-    app.diff_key = Some(DiffKey {
+    app.diff.key = Some(DiffKey {
         path: "a".into(),
         staged: false,
     });
-    app.diff = Some(FileDiff {
+    app.diff.file = Some(FileDiff {
         hunks: vec![Hunk {
             header_hash: 42,
             lines: vec![
@@ -63,7 +63,7 @@ fn app() -> (tempfile::TempDir, TestApp) {
         lines: 3,
         ..Default::default()
     });
-    app.diff_selected = 2;
+    app.diff.selected = 2;
     (dir, app)
 }
 
@@ -95,15 +95,15 @@ fn note_paste_and_shift_enter_do_not_save_and_invalid_save_keeps_editor() {
     let (_dir, mut app) = app();
     app.open_note(false);
     app.handle_note_editor_key(key(KeyCode::Enter));
-    assert!(app.note_editor.as_ref().unwrap().error.is_some());
+    assert!(app.notes.editor.as_ref().unwrap().error.is_some());
     assert_eq!(app.review.draft.notes.len(), 0);
     assert!(app.handle(Event::Paste("first\r\nsecond\u{1b}".into())));
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
     app.handle_note_editor_key(key(KeyCode::Char('x')));
-    assert_eq!(app.note_editor.as_ref().unwrap().text, "first\nsecond\nx");
+    assert_eq!(app.notes.editor.as_ref().unwrap().text, "first\nsecond\nx");
     assert_eq!(app.review.draft.notes.len(), 0);
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
-    assert!(app.note_editor.is_none());
+    assert!(app.notes.editor.is_none());
     assert_eq!(app.review.draft.notes[0].text, "first\nsecond\nx");
 }
 
@@ -113,12 +113,12 @@ fn cancelling_changed_comment_requires_confirmation() {
     app.open_note(false);
     app.paste_note("keep me");
     app.handle_note_editor_key(key(KeyCode::Esc));
-    assert!(app.note_editor.as_ref().unwrap().discard_confirmation);
+    assert!(app.notes.editor.as_ref().unwrap().discard_confirmation);
     app.handle_note_editor_key(key(KeyCode::Char('n')));
-    assert_eq!(app.note_editor.as_ref().unwrap().text, "keep me");
+    assert_eq!(app.notes.editor.as_ref().unwrap().text, "keep me");
     app.handle_note_editor_key(key(KeyCode::Esc));
     app.handle_note_editor_key(key(KeyCode::Char('y')));
-    assert!(app.note_editor.is_none());
+    assert!(app.notes.editor.is_none());
 }
 
 #[test]
@@ -153,9 +153,9 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
         .unwrap();
     assert_eq!(app.matching_note_ids(), vec![1, 2]);
     app.edit_selected_note();
-    assert_eq!(app.note_chooser.as_ref().unwrap().ids, vec![1, 2]);
+    assert_eq!(app.notes.chooser.as_ref().unwrap().ids, vec![1, 2]);
     app.handle_note_chooser_key(key(KeyCode::Enter));
-    assert_eq!(app.note_editor.as_ref().unwrap().text, "new note");
+    assert_eq!(app.notes.editor.as_ref().unwrap().text, "new note");
 }
 
 #[test]
@@ -174,11 +174,11 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
             None,
         )
         .unwrap();
-    app.diff_selected = 0;
+    app.diff.selected = 0;
     for id in [0, 1] {
         app.handle_key(key(KeyCode::Char(']')));
         app.handle_key(key(KeyCode::Char('n')));
-        assert_eq!(app.active_note, Some(id));
+        assert_eq!(app.notes.active, Some(id));
     }
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.draft.notes.len(), 2);
@@ -207,14 +207,14 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.draft.notes.len(), 0);
     app.files.request.mode = Mode::History;
-    app.files.history_diff = app.diff.clone();
+    app.files.history_diff = app.diff.file.clone();
     app.files.content = Content::History(vec![crate::repository::tracked_file::FileCommit {
         id: "a".repeat(40),
         author: "A".into(),
         subject: "s".into(),
     }]);
     assert!(app.open_note(true));
-    let target = app.note_editor.take().unwrap().target;
+    let target = app.notes.editor.take().unwrap().target;
     app.review.add("history".into(), target, None).unwrap();
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
@@ -227,7 +227,7 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
     app.open_note(false);
     app.paste_note(&"long line words\n".repeat(20_000));
     for (width, height) in [(32, 8), (100, 20), (12, 4)] {
-        let editor = app.note_editor.as_ref().unwrap();
+        let editor = app.notes.editor.as_ref().unwrap();
         let (rows, cursor) = note_editor_projection(editor, width, height);
         assert!(rows.len() <= height.max(4));
         assert!(cursor < rows.len());
@@ -276,7 +276,7 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
 #[test]
 fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     let (_dir, mut app) = app();
-    app.diff = Some(FileDiff {
+    app.diff.file = Some(FileDiff {
         hunks: vec![Hunk {
             header_hash: 42,
             lines: (1..=100)
@@ -293,8 +293,8 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
         lines: 100,
         ..Default::default()
     });
-    app.diff_selected = 2;
-    app.visual_anchor = Some(80);
+    app.diff.selected = 2;
+    app.diff.visual_anchor = Some(80);
     assert!(app.open_note(false));
     app.paste_note("range comment");
     let render = |app: &App| {
@@ -314,8 +314,8 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     let text = render(&app);
     assert!(text.contains("range comment▏"));
     assert!(text.contains("Comment on lines 3–81"));
-    app.note_editor = None;
-    app.diff = None;
+    app.notes.editor = None;
+    app.diff.file = None;
     app.open_file_note();
     app.paste_note("file comment");
     assert!(render(&app).contains("file comment▏"));
@@ -346,9 +346,9 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
     app.handle_key(key(KeyCode::Char(']')));
     app.handle_key(key(KeyCode::Char('n')));
     assert_eq!(app.files.selected, 0);
-    assert_eq!(app.active_note, Some(0));
+    assert_eq!(app.notes.active, Some(0));
     app.handle_key(key(KeyCode::Char('e')));
-    assert_eq!(app.note_editor.as_ref().unwrap().text, "stale comment");
+    assert_eq!(app.notes.editor.as_ref().unwrap().text, "stale comment");
 }
 
 mod card {

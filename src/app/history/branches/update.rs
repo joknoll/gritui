@@ -49,7 +49,7 @@ impl App {
                         .split_once('/')
                         .map_or(branch.name.as_str(), |(_, name)| name)
                         .to_owned();
-                    self.confirmation = Some(Confirmation {
+                    self.operations.confirmation = Some(Confirmation {
                         title: "Track remote branch",
                         prompt: format!("Create and check out local branch {name}?"),
                         action: ConfirmAction::Mutation(Mutation::CreateBranch {
@@ -102,7 +102,7 @@ impl App {
                 else {
                     return false;
                 };
-                self.confirmation = Some(Confirmation {
+                self.operations.confirmation = Some(Confirmation {
                     title: "Delete branch",
                     prompt: format!(
                         "Delete {} at {}? Recover with: git branch {} {}",
@@ -125,11 +125,11 @@ impl App {
     pub(in crate::app) fn request_branches(&mut self) {
         if self
             .queue_repository(Command::Branches {
-                generation: self.generation,
+                generation: self.refresh.generation,
             })
             .is_err()
         {
-            self.message = Some("repository operation queue is full".into());
+            self.chrome.message = Some("repository operation queue is full".into());
         }
     }
 

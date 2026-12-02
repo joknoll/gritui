@@ -6,6 +6,8 @@ use thiserror::Error;
 /// The Status file panes take this share of the screen width; the diff takes the rest.
 pub(crate) const STATUS_PANE_PERCENT: RangeInclusive<u16> = 20..=45;
 pub(crate) const DEFAULT_STATUS_PANE_PERCENT: u16 = 30;
+/// The command that receives exported review text when the config names none.
+pub(crate) const DEFAULT_CLIPBOARD: &str = "wl-copy";
 
 #[derive(Debug, Error)]
 pub(crate) enum SettingsError {

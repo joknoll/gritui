@@ -1,6 +1,5 @@
 use super::RefreshScope;
 use super::{EditTarget, Effect, ExternalReply, Highlighted, SyntaxTarget};
-use crate::app::error_message::error_message;
 use crate::app::{
     App, View, diff,
     history::PageLoad,
@@ -8,6 +7,7 @@ use crate::app::{
     review::Side,
     status::Focus,
 };
+use crate::error_summary::error_summary;
 use crate::path_tree::Expansion;
 use crate::{
     path_label::stored_path_label,
@@ -27,7 +27,7 @@ impl App {
                 staged,
                 renames,
                 revert,
-            } if generation == self.generation => {
+            } if generation == self.refresh.generation => {
                 self.review.reconcile_renames(&renames);
                 let entries = |items: Vec<crate::repository::StatusItem>| {
                     items
@@ -41,15 +41,16 @@ impl App {
                     .staged_tree
                     .replace(entries(staged), Expansion::Expanded);
                 {
-                    self.busy = self.grit_revert_request;
-                    self.grit_revert = revert;
+                    self.operations.busy = self.operations.revert_request;
+                    self.operations.revert = revert;
                     if revert != crate::repository::RevertStatus::Unmanaged
-                        && self.message.as_deref() == Some(crate::repository::UNMANAGED_REVERT)
+                        && self.chrome.message.as_deref()
+                            == Some(crate::repository::UNMANAGED_REVERT)
                     {
-                        self.message = None;
+                        self.chrome.message = None;
                     }
                 }
-                self.status_refresh_in_flight = false;
+                self.refresh.status_in_flight = false;
                 match self.view {
                     View::Status => self.request_selected_diff(),
                     View::History if self.history.detail => {
@@ -58,7 +59,9 @@ impl App {
                     _ => {}
                 }
                 self.flush_external_refresh();
-                if self.view == View::History && self.history.generation != Some(self.generation) {
+                if self.view == View::History
+                    && self.history.generation != Some(self.refresh.generation)
+                {
                     self.request_history();
                 }
             }
@@ -66,7 +69,7 @@ impl App {
                 generation,
                 cursor,
                 page,
-            } if generation == self.generation
+            } if generation == self.refresh.generation
                 && self.history.generation == Some(generation)
                 && self.history.page == PageLoad::Loading
                 && cursor == self.history.cursor =>
@@ -74,25 +77,27 @@ impl App {
                 self.history.page = PageLoad::Idle;
                 match page {
                     Ok(page) => self.append_history_page(cursor, page),
-                    Err(error) => self.message = Some(error_message(&error)),
+                    Err(error) => self.chrome.message = Some(error_summary(&error)),
                 }
             }
             Completion::HistorySearch {
                 generation,
                 query,
                 ids,
-            } if generation == self.generation && query == self.history.query => match ids {
-                Ok(ids) => {
-                    self.history.matches = ids;
-                    self.history.match_index = 0;
-                    self.select_history_match();
+            } if generation == self.refresh.generation && query == self.history.query => {
+                match ids {
+                    Ok(ids) => {
+                        self.history.matches = ids;
+                        self.history.match_index = 0;
+                        self.select_history_match();
+                    }
+                    Err(error) => self.chrome.message = Some(error_summary(&error)),
                 }
-                Err(error) => self.message = Some(error_message(&error)),
-            },
+            }
             Completion::Branches {
                 generation,
                 entries,
-            } if generation == self.generation => match entries {
+            } if generation == self.refresh.generation => match entries {
                 Ok(entries) => {
                     let selected = self
                         .history
@@ -110,7 +115,7 @@ impl App {
                         .unwrap_or(0)
                         .min(self.history.branches.len().saturating_sub(1));
                 }
-                Err(error) => self.message = Some(error_message(&error)),
+                Err(error) => self.chrome.message = Some(error_summary(&error)),
             },
             Completion::Revert(event) => self.complete_revert(event),
             Completion::FileHistoryDiff {
@@ -139,7 +144,7 @@ impl App {
                 }
                 if !(requested
                     && self.view == View::History
-                    && generation == self.generation
+                    && generation == self.refresh.generation
                     && self
                         .history
                         .entries
@@ -155,26 +160,28 @@ impl App {
                 }
                 match result {
                     Ok(diff) => {
-                        self.emphasis = diff::prepare_emphasis(&diff);
-                        self.diff_max_width = diff
+                        self.diff.emphasis = diff::prepare_emphasis(&diff);
+                        self.diff.max_width = diff
                             .hunks
                             .iter()
                             .flat_map(|hunk| &hunk.lines)
                             .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
                             .max()
                             .unwrap_or(0);
-                        self.effects.push(Effect::Highlight(diff::syntax_job(
-                            SyntaxTarget::History {
-                                generation,
-                                id: id.clone(),
-                                path: path.clone(),
-                            },
-                            &path,
-                            &diff,
-                        )));
-                        self.diff = Some(diff);
-                        self.syntax.clear();
-                        self.diff_key = Some(DiffKey {
+                        self.context
+                            .effects
+                            .push(Effect::Highlight(diff::syntax_job(
+                                SyntaxTarget::History {
+                                    generation,
+                                    id: id.clone(),
+                                    path: path.clone(),
+                                },
+                                &path,
+                                &diff,
+                            )));
+                        self.diff.file = Some(diff);
+                        self.diff.syntax.clear();
+                        self.diff.key = Some(DiffKey {
                             path: format!("{id}:{path}"),
                             staged: false,
                         });
@@ -182,9 +189,9 @@ impl App {
                     }
                     Err(error) => {
                         self.history.diff = None;
-                        self.diff = None;
-                        self.diff_key = None;
-                        self.message = Some(error_message(&error));
+                        self.diff.file = None;
+                        self.diff.key = None;
+                        self.chrome.message = Some(error_summary(&error));
                     }
                 }
             }
@@ -196,44 +203,47 @@ impl App {
                 discard_snapshot,
             } => {
                 if self.view != View::Status
-                    || generation != self.generation
+                    || generation != self.refresh.generation
                     || self.selected_key().as_ref() != Some(&key)
                 {
                     return false;
                 }
                 self.history.diff = None;
-                self.diff_key = Some(key.clone());
+                self.diff.key = Some(key.clone());
                 {
-                    self.discard_approval =
+                    self.diff.discard_approval =
                         discard_snapshot.map(|snapshot| crate::repository::DiscardApproval {
                             generation,
                             snapshot,
                         });
                 }
-                self.emphasis = diff::prepare_emphasis(&diff);
-                self.diff_max_width = diff
+                self.diff.emphasis = diff::prepare_emphasis(&diff);
+                self.diff.max_width = diff
                     .hunks
                     .iter()
                     .flat_map(|hunk| &hunk.lines)
                     .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
                     .max()
                     .unwrap_or(0);
-                self.effects.push(Effect::Highlight(diff::syntax_job(
-                    SyntaxTarget::Status {
-                        generation,
-                        key: key.clone(),
-                    },
-                    &stored_path_label(&key.path),
-                    &diff,
-                )));
-                self.diff = Some(diff);
-                self.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
-                self.syntax.clear();
-                self.diff_selected = 0;
-                self.diff_horizontal = 0;
-                self.visual_anchor = None;
+                self.context
+                    .effects
+                    .push(Effect::Highlight(diff::syntax_job(
+                        SyntaxTarget::Status {
+                            generation,
+                            key: key.clone(),
+                        },
+                        &stored_path_label(&key.path),
+                        &diff,
+                    )));
+                self.diff.file = Some(diff);
+                self.diff.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
+                self.diff.syntax.clear();
+                self.diff.selected = 0;
+                self.diff.horizontal = 0;
+                self.diff.visual_anchor = None;
                 let anchors = self
                     .diff
+                    .file
                     .as_ref()
                     .into_iter()
                     .flat_map(|diff| diff.hunks.iter())
@@ -259,47 +269,47 @@ impl App {
                 error,
             } => {
                 if self.view != View::Status
-                    || generation != self.generation
+                    || generation != self.refresh.generation
                     || self.selected_key().as_ref() != Some(&key)
                 {
                     return false;
                 }
                 self.review.mark_content_unavailable(&key.path);
-                self.diff = None;
+                self.diff.file = None;
                 {
-                    self.discard_approval = None;
+                    self.diff.discard_approval = None;
                 }
-                self.syntax.clear();
-                self.message = Some(error_message(&error));
+                self.diff.syntax.clear();
+                self.chrome.message = Some(error_summary(&error));
             }
             Completion::PreparedCommit { kind, message } => {
-                self.busy = false;
-                if let Some(operation) = &mut self.operation
+                self.operations.busy = false;
+                if let Some(operation) = &mut self.operations.current
                     && operation.kind == OperationKind::Commit
                 {
                     operation.active = false;
                 }
-                self.message = None;
-                self.commit_editor_hidden = false;
-                self.editor = Some(CommitEditor { kind, message });
+                self.chrome.message = None;
+                self.operations.commit_editor_hidden = false;
+                self.operations.commit_editor = Some(CommitEditor { kind, message });
             }
             Completion::PrepareCommitFailed(error) => {
-                let message = error_message(&error);
-                self.busy = false;
-                self.commit_editor_hidden = false;
-                if let Some(operation) = &mut self.operation
+                let message = error_summary(&error);
+                self.operations.busy = false;
+                self.operations.commit_editor_hidden = false;
+                if let Some(operation) = &mut self.operations.current
                     && operation.kind == OperationKind::Commit
                 {
                     operation.active = false;
                 }
                 self.append_operation_output(format!("{message}\n").as_bytes());
-                self.message = Some(message);
+                self.chrome.message = Some(message);
             }
             Completion::RewordPrepared(result) => {
-                self.busy = false;
+                self.operations.busy = false;
                 match result {
                     Ok(preview) => {
-                        self.confirmation = Some(Confirmation {
+                        self.operations.confirmation = Some(Confirmation {
                             title: "Rewrite history",
                             prompt: preview.prompt,
                             action: ConfirmAction::Reword {
@@ -307,11 +317,11 @@ impl App {
                             },
                         });
                     }
-                    Err(error) => self.message = Some(error_message(&error)),
+                    Err(error) => self.chrome.message = Some(error_summary(&error)),
                 }
             }
             Completion::Mutation { result, reworded } => {
-                self.busy = false;
+                self.operations.busy = false;
                 if result.is_ok()
                     && let Some(id) = reworded
                 {
@@ -319,11 +329,11 @@ impl App {
                     self.history.restore = None;
                     self.history.reword_index = Some(self.history.selected);
                 }
-                self.message = result
+                self.chrome.message = result
                     .err()
                     .as_ref()
-                    .map(crate::app::error_message::error_message);
-                self.refresh();
+                    .map(crate::error_summary::error_summary);
+                self.reload();
                 if self.view == View::History {
                     self.request_history();
                     self.request_branches();
@@ -332,11 +342,11 @@ impl App {
             Completion::OperationOutput(output) => self.append_operation_output(&output),
             Completion::OperationFinished { kind, result } => {
                 if kind == OperationKind::Commit {
-                    self.commit_editor_hidden = false;
+                    self.operations.commit_editor_hidden = false;
                 }
                 let refresh_history = kind == OperationKind::Commit && result.is_ok();
-                self.busy = false;
-                if let Some(operation) = &mut self.operation
+                self.operations.busy = false;
+                if let Some(operation) = &mut self.operations.current
                     && operation.kind == kind
                 {
                     operation.active = false;
@@ -344,28 +354,30 @@ impl App {
                         if kind != OperationKind::Commit {
                             operation.drawer_open = true;
                         }
-                        self.message = Some(error_message(error));
+                        self.chrome.message = Some(error_summary(error));
                     }
                     if kind == OperationKind::Commit && result.is_ok() {
-                        self.editor = None;
+                        self.operations.commit_editor = None;
                     }
                 }
                 let summary = match result {
                     Ok(()) => format!("{} finished\n", kind.label()),
-                    Err(error) => format!("{} failed: {}\n", kind.label(), error_message(&error)),
+                    Err(error) => format!("{} failed: {}\n", kind.label(), error_summary(&error)),
                 };
                 self.append_operation_output(summary.as_bytes());
-                self.refresh();
+                self.reload();
                 if refresh_history {
                     self.request_history();
                 }
             }
-            Completion::RefreshFailed { generation, error } if generation == self.generation => {
+            Completion::RefreshFailed { generation, error }
+                if generation == self.refresh.generation =>
+            {
                 {
-                    self.busy = self.grit_revert_request;
+                    self.operations.busy = self.operations.revert_request;
                 }
-                self.status_refresh_in_flight = false;
-                self.message = Some(error_message(&error));
+                self.refresh.status_in_flight = false;
+                self.chrome.message = Some(error_summary(&error));
                 self.flush_external_refresh();
             }
             Completion::Status { .. }
@@ -384,24 +396,24 @@ impl App {
         match target {
             SyntaxTarget::Status { generation, key }
                 if self.view == View::Status
-                    && generation == self.generation
-                    && self.diff_key.as_ref() == Some(&key) =>
+                    && generation == self.refresh.generation
+                    && self.diff.key.as_ref() == Some(&key) =>
             {
-                self.syntax = syntax;
+                self.diff.syntax = syntax;
             }
             SyntaxTarget::History {
                 generation,
                 id,
                 path,
             } if self.view == View::History
-                && generation == self.generation
+                && generation == self.refresh.generation
                 && self
                     .history
                     .diff
                     .as_ref()
                     .is_some_and(|current| current.0 == id && current.1 == path) =>
             {
-                self.syntax = syntax;
+                self.diff.syntax = syntax;
             }
             SyntaxTarget::FileHistory {
                 generation,
@@ -436,16 +448,16 @@ impl App {
 
     fn complete_revert(&mut self, event: crate::repository::RevertEvent) {
         use crate::repository::{RevertEvent, RevertStatus};
-        self.grit_revert_request = false;
-        self.busy = self.status_refresh_in_flight;
-        if let Some(operation) = &mut self.operation
+        self.operations.revert_request = false;
+        self.operations.busy = self.refresh.status_in_flight;
+        if let Some(operation) = &mut self.operations.current
             && operation.kind == OperationKind::Commit
         {
             operation.active = false;
         }
         let message = match event {
             RevertEvent::Preview(Ok(preview)) => {
-                self.confirmation = Some(Confirmation {
+                self.operations.confirmation = Some(Confirmation {
                     title: preview.title,
                     prompt: preview.prompt,
                     action: ConfirmAction::ApproveRevert(preview.id),
@@ -453,11 +465,11 @@ impl App {
                 return;
             }
             RevertEvent::Finished(Ok(status)) => {
-                self.grit_revert = status;
+                self.operations.revert = status;
                 if matches!(status, RevertStatus::Owned(_)) {
                     self.view = View::Status;
                     self.status.focus = Focus::Unstaged;
-                    self.diff_fullscreen = false;
+                    self.diff.fullscreen = false;
                     "Revert has conflicts. Resolve and stage each file · c continue · A abort"
                         .into()
                 } else {
@@ -466,16 +478,16 @@ impl App {
                 }
             }
             RevertEvent::Aborted(Ok(())) => {
-                self.grit_revert = RevertStatus::None;
+                self.operations.revert = RevertStatus::None;
                 "Revert aborted".into()
             }
             RevertEvent::Preview(Err(error))
             | RevertEvent::Finished(Err(error))
-            | RevertEvent::Aborted(Err(error)) => error_message(&error),
+            | RevertEvent::Aborted(Err(error)) => error_summary(&error),
         };
         self.append_operation_output(format!("{message}\n").as_bytes());
-        self.refresh();
-        self.message = Some(message);
+        self.reload();
+        self.chrome.message = Some(message);
     }
 
     pub(super) fn complete_external(&mut self, reply: ExternalReply) {
@@ -484,7 +496,7 @@ impl App {
                 target: EditTarget::Note,
                 result,
             } => {
-                if let Some(editor) = &mut self.note_editor {
+                if let Some(editor) = &mut self.notes.editor {
                     match result {
                         Ok(text) => {
                             editor.cursor = text.len();
@@ -492,7 +504,8 @@ impl App {
                             editor.error = None;
                         }
                         Err(error) => {
-                            editor.error = Some(format!("External editor failed: {error:#}"));
+                            editor.error =
+                                Some(format!("External editor failed: {}", error_summary(&error)));
                         }
                     }
                 }
@@ -506,20 +519,23 @@ impl App {
                 result,
             } => match result {
                 Ok(message) if message.trim().is_empty() => {
-                    self.message = Some("commit message is empty".into());
+                    self.chrome.message = Some("commit message is empty".into());
                 }
                 Ok(message) if message.trim_end() != previous_message.trim_end() => {
-                    self.busy = true;
+                    self.operations.busy = true;
                     if self
                         .queue_repository(Command::PrepareReword { id, message })
                         .is_err()
                     {
-                        self.busy = false;
-                        self.message = Some("repository operation queue is full".into());
+                        self.operations.busy = false;
+                        self.chrome.message = Some("repository operation queue is full".into());
                     }
                 }
                 Ok(_) => {}
-                Err(error) => self.message = Some(format!("external editor failed: {error:#}")),
+                Err(error) => {
+                    self.chrome.message =
+                        Some(format!("external editor failed: {}", error_summary(&error)));
+                }
             },
             ExternalReply::WorktreeEdited(result) => {
                 if let Err(error) = result {
@@ -527,10 +543,10 @@ impl App {
                         error.current_context(),
                         crate::runtime::RuntimeError::WorktreeUnavailable(_)
                     );
-                    self.message = Some(if missing {
+                    self.chrome.message = Some(if missing {
                         error.format_current_context().to_string()
                     } else {
-                        format!("editor failed: {error:#}")
+                        format!("editor failed: {}", error_summary(&error))
                     });
                     if missing {
                         return;
@@ -541,9 +557,9 @@ impl App {
             ExternalReply::ReviewCopied { draft, result } => match result {
                 Ok(()) => {
                     self.review.mark_exported(draft);
-                    self.message = Some("Review copied".into());
+                    self.chrome.message = Some("Review copied".into());
                 }
-                Err(error) => self.message = Some(error.to_string()),
+                Err(error) => self.chrome.message = Some(error_summary(&error)),
             },
         }
     }

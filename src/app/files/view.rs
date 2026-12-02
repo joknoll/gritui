@@ -104,7 +104,7 @@ impl App {
 
     pub(in crate::app) fn draw_source_view(&self, frame: &mut Frame, area: Rect) {
         let [tree_area, source_area] = Layout::horizontal([
-            Constraint::Percentage(self.status_pane_percent),
+            Constraint::Percentage(self.settings.status_pane_percent),
             Constraint::Min(1),
         ])
         .areas(area);
@@ -158,16 +158,17 @@ impl App {
         let height = inner.height as usize;
         let start = self.files.selected.saturating_sub(height);
         let mut rows = notes::RowProjection::new(height);
-        let editing = self.note_editor.is_some();
+        let editing = self.notes.editor.is_some();
         if self.files.request.mode == Mode::Source {
             for note in &self.review.draft.notes {
                 if matches!(&note.target, Target::Source { path, range: None } if Some(path) == self.files.path.as_ref())
                 {
-                    if self.active_note == Some(note.id) && !editing {
+                    if self.notes.active == Some(note.id) && !editing {
                         rows.focus_here(0);
                     }
                     if self
-                        .note_editor
+                        .notes
+                        .editor
                         .as_ref()
                         .is_none_or(|editor| editor.id != Some(note.id))
                     {
@@ -176,7 +177,7 @@ impl App {
                 }
             }
         }
-        if let Some(editor) = &self.note_editor
+        if let Some(editor) = &self.notes.editor
             && matches!(editor.target, Target::Source { range: None, .. })
         {
             rows.focus_here(note_editor_cursor_row(editor, inner.width as usize, height));
@@ -188,7 +189,7 @@ impl App {
                     message.as_str(),
                     Style::default().fg(Color::DarkGray),
                 ));
-                if let Some(editor) = &self.note_editor
+                if let Some(editor) = &self.notes.editor
                     && matches!(editor.target, Target::Source { range: Some(_), .. })
                 {
                     rows.focus_here(note_editor_cursor_row(editor, inner.width as usize, height));
@@ -197,7 +198,7 @@ impl App {
             }
             Content::Source(source) => {
                 if source.lines.is_empty()
-                    && let Some(editor) = &self.note_editor
+                    && let Some(editor) = &self.notes.editor
                     && matches!(editor.target, Target::Source { range: Some(_), .. })
                 {
                     rows.focus_here(note_editor_cursor_row(editor, inner.width as usize, height));
@@ -205,10 +206,10 @@ impl App {
                 }
                 let end = self.files.selected.saturating_add(height).saturating_add(1);
                 for (index, text) in source.lines.iter().enumerate().take(end).skip(start) {
-                    if index == self.files.selected && !editing && self.active_note.is_none() {
+                    if index == self.files.selected && !editing && self.notes.active.is_none() {
                         rows.focus_here(0);
                     }
-                    let editor_targeted = self.note_editor.as_ref().is_some_and(|editor| matches!(&editor.target,
+                    let editor_targeted = self.notes.editor.as_ref().is_some_and(|editor| matches!(&editor.target,
                         Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && index >= (*start as usize).saturating_sub(1) && index < *end as usize));
                     let selected = editor_targeted
                         || !editing
@@ -250,13 +251,14 @@ impl App {
                     ));
                     rows.push(Line::from(spans));
                     for note in &self.review.draft.notes {
-                        if matches!(&note.target, Target::Source { path, range: Some((_, end)) } if Some(path) == self.files.path.as_ref() && (*end as usize == index + 1 || self.active_note == Some(note.id) && index == self.files.selected))
+                        if matches!(&note.target, Target::Source { path, range: Some((_, end)) } if Some(path) == self.files.path.as_ref() && (*end as usize == index + 1 || self.notes.active == Some(note.id) && index == self.files.selected))
                         {
-                            if self.active_note == Some(note.id) && !editing {
+                            if self.notes.active == Some(note.id) && !editing {
                                 rows.focus_here(0);
                             }
                             if self
-                                .note_editor
+                                .notes
+                                .editor
                                 .as_ref()
                                 .is_none_or(|editor| editor.id != Some(note.id))
                             {
@@ -264,7 +266,7 @@ impl App {
                             }
                         }
                     }
-                    if let Some(editor) = &self.note_editor
+                    if let Some(editor) = &self.notes.editor
                         && matches!(editor.target, Target::Source { range: Some(_), .. })
                         && index == self.files.selected
                     {

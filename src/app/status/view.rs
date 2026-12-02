@@ -17,15 +17,15 @@ impl App {
         area: Rect,
         render: &mut RenderState,
     ) {
-        if self.diff_fullscreen {
+        if self.diff.fullscreen {
             self.draw_diff(frame, area);
             return;
         }
         let [files, diff] = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Percentage(self.status_pane_percent),
-                Constraint::Percentage(100 - self.status_pane_percent),
+                Constraint::Percentage(self.settings.status_pane_percent),
+                Constraint::Percentage(100 - self.settings.status_pane_percent),
             ])
             .areas(area);
         let (unstaged_height, staged_height) = match self.status.focus {

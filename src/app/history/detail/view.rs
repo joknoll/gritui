@@ -33,7 +33,7 @@ impl App {
             current.is_some_and(|(entry, (file, _))| {
                 entry.id == *id && file == storage_bytes(path).as_ref()
             })
-        }) && self.diff.is_some()
+        }) && self.diff.file.is_some()
         {
             self.draw_diff(frame, area);
         } else {

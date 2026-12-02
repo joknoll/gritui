@@ -221,7 +221,7 @@ pub(in crate::app) fn diff_note(
 impl App {
     pub(in crate::app) fn review_diff_path(&self) -> Option<String> {
         if self.view != View::Files {
-            return self.diff_key.as_ref().map(|key| key.path.clone());
+            return self.diff.key.as_ref().map(|key| key.path.clone());
         }
         if self.files.request.mode != Mode::History {
             return None;
@@ -240,7 +240,7 @@ impl App {
         if self.view == View::Files {
             self.files.history_diff.as_ref()
         } else {
-            self.diff.as_ref()
+            self.diff.file.as_ref()
         }
     }
 
@@ -290,14 +290,14 @@ impl App {
                 .as_ref()
                 .map_or_default(diff_preview_lines);
         }
-        self.diff.as_ref().map_or_default(diff_preview_lines)
+        self.diff.file.as_ref().map_or_default(diff_preview_lines)
     }
 
     fn preview_cursor(&self) -> usize {
         if self.view == View::Files {
             self.files.selected
         } else {
-            self.diff_selected
+            self.diff.selected
         }
     }
 
@@ -308,7 +308,7 @@ impl App {
         let anchor = if self.view == View::Files {
             self.files.visual
         } else {
-            self.visual_anchor
+            self.diff.visual_anchor
         }?;
         Some((
             anchor.min(self.preview_cursor()),
@@ -321,17 +321,17 @@ impl App {
             self.files.selected = cursor;
             self.files.visual = anchor;
         } else {
-            self.diff_selected = cursor;
-            self.visual_anchor = anchor;
+            self.diff.selected = cursor;
+            self.diff.visual_anchor = anchor;
         }
-        self.active_note = None;
+        self.notes.active = None;
     }
 
     fn move_preview(&mut self, cursor: usize) -> bool {
         let anchor = if self.view == View::Files {
             self.files.visual
         } else {
-            self.visual_anchor
+            self.diff.visual_anchor
         };
         self.set_preview_selection(cursor, anchor);
         true
@@ -341,25 +341,25 @@ impl App {
         if !self.preview_focused() {
             // A focus/content update must never reinterpret a pending suffix
             // as a normal command (notably p = push).
-            if self.preview_prefix.take().is_some() {
+            if self.notes.preview_prefix.take().is_some() {
                 return Some(true);
             }
             return None;
         }
-        if let Some(prefix) = self.preview_prefix.take() {
-            self.pending_g = false;
+        if let Some(prefix) = self.notes.preview_prefix.take() {
+            self.chrome.pending_g = false;
             self.files.pending_g = false;
-            self.pending_note_delete = false;
-            self.pending_note_navigation = None;
+            self.notes.pending_delete = false;
+            self.notes.pending_navigation = None;
             if key.code == KeyCode::Esc {
                 return Some(true);
             }
             match (prefix, key.code) {
                 (Prefix::Match, KeyCode::Char('a')) if key.modifiers.is_empty() => {
-                    self.preview_prefix = Some(Prefix::Around);
+                    self.notes.preview_prefix = Some(Prefix::Around);
                 }
                 (Prefix::Match, KeyCode::Char('i')) if key.modifiers.is_empty() => {
-                    self.preview_prefix = Some(Prefix::Inside);
+                    self.notes.preview_prefix = Some(Prefix::Inside);
                 }
                 (Prefix::Around | Prefix::Inside, KeyCode::Char('p'))
                     if key.modifiers.is_empty() =>
@@ -372,7 +372,8 @@ impl App {
                     if let Some((start, end)) = range {
                         self.set_preview_selection(end, Some(start));
                     } else {
-                        self.message = Some("Select a code line to choose a paragraph".into());
+                        self.chrome.message =
+                            Some("Select a code line to choose a paragraph".into());
                     }
                 }
                 (Prefix::Goto, KeyCode::Char('g')) if key.modifiers.is_empty() => {
@@ -382,7 +383,7 @@ impl App {
                     self.move_preview(self.preview_lines().len().saturating_sub(1));
                 }
                 _ => {
-                    self.message = Some(
+                    self.chrome.message = Some(
                         "Unknown selection key · map around paragraph · mip inside paragraph"
                             .into(),
                     );
@@ -392,13 +393,13 @@ impl App {
         }
         // Let an existing bracket sequence consume its next key before starting
         // a different prefix (and never let an incomplete sequence stage/push).
-        if self.pending_note_navigation.is_some() {
+        if self.notes.pending_navigation.is_some() {
             return None;
         }
         if key.modifiers.is_empty() {
             match key.code {
-                KeyCode::Char('m') => self.preview_prefix = Some(Prefix::Match),
-                KeyCode::Char('g') => self.preview_prefix = Some(Prefix::Goto),
+                KeyCode::Char('m') => self.notes.preview_prefix = Some(Prefix::Match),
+                KeyCode::Char('g') => self.notes.preview_prefix = Some(Prefix::Goto),
                 KeyCode::Char(';') => self.set_preview_selection(self.preview_cursor(), None),
                 KeyCode::Esc if self.preview_selection().is_some() => {
                     self.set_preview_selection(self.preview_cursor(), None);
@@ -422,7 +423,7 @@ impl App {
                 }
                 _ => return None,
             }
-            self.pending_note_delete = false;
+            self.notes.pending_delete = false;
             return Some(true);
         }
         if key.modifiers == KeyModifiers::CONTROL {
@@ -437,7 +438,7 @@ impl App {
                 .preview_cursor()
                 .saturating_add_signed(amount)
                 .min(self.preview_lines().len().saturating_sub(1));
-            self.pending_note_delete = false;
+            self.notes.pending_delete = false;
             return Some(self.move_preview(cursor));
         }
         None

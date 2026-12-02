@@ -14,7 +14,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 impl App {
     pub(in crate::app) fn draw_note_overlays(&self, frame: &mut Frame) {
-        if let Some(chooser) = &self.note_chooser {
+        if let Some(chooser) = &self.notes.chooser {
             let area = centered_size(
                 frame.area(),
                 72,
@@ -63,7 +63,8 @@ impl App {
             frame.render_widget(Paragraph::new(rows).block(block), area);
         }
         if self
-            .note_editor
+            .notes
+            .editor
             .as_ref()
             .is_some_and(|editor| editor.discard_confirmation)
         {
@@ -172,15 +173,16 @@ impl App {
         let start = selected.saturating_sub(height);
         let end = selected.saturating_add(height).saturating_add(1);
         let mut rows = RowProjection::new(height);
-        let editing = self.note_editor.is_some();
+        let editing = self.notes.editor.is_some();
         let mut editor_projected = false;
         for note in &self.review.draft.notes {
             if matches!(&note.target, Target::File { path: target } if target == path) {
-                if self.active_note == Some(note.id) && !editing {
+                if self.notes.active == Some(note.id) && !editing {
                     rows.focus_here(0);
                 }
                 if self
-                    .note_editor
+                    .notes
+                    .editor
                     .as_ref()
                     .is_none_or(|editor| editor.id != Some(note.id))
                 {
@@ -188,7 +190,7 @@ impl App {
                 }
             }
         }
-        if let Some(editor) = &self.note_editor
+        if let Some(editor) = &self.notes.editor
             && matches!(&editor.target, Target::File { path: target } if target == path)
         {
             rows.focus_here(note_editor_cursor_row(editor, width, height));
@@ -199,7 +201,7 @@ impl App {
         for hunk in &diff.hunks {
             for line in &hunk.lines {
                 if index >= start && index < end {
-                    if index == selected && !editing && self.active_note.is_none() {
+                    if index == selected && !editing && self.notes.active.is_none() {
                         rows.focus_here(0);
                     }
                     let side = if line.line_type == DiffLineType::Delete {
@@ -213,7 +215,8 @@ impl App {
                         line.position.new_lineno
                     };
                     let editor_targeted =
-                        self.note_editor
+                        self.notes
+                            .editor
                             .as_ref()
                             .is_some_and(|editor| match &editor.target {
                                 Target::Lines {
@@ -291,15 +294,16 @@ impl App {
                             _ => false,
                         };
                         if here
-                            || self.active_note == Some(note.id)
+                            || self.notes.active == Some(note.id)
                                 && index == selected
                                 && matches!(&note.target, Target::Hunk { path: target, .. } | Target::Lines { path: target, .. } if target == path)
                         {
-                            if self.active_note == Some(note.id) && !editing {
+                            if self.notes.active == Some(note.id) && !editing {
                                 rows.focus_here(0);
                             }
                             if self
-                                .note_editor
+                                .notes
+                                .editor
                                 .as_ref()
                                 .is_none_or(|editor| editor.id != Some(note.id))
                             {
@@ -307,7 +311,7 @@ impl App {
                             }
                         }
                     }
-                    if let Some(editor) = &self.note_editor {
+                    if let Some(editor) = &self.notes.editor {
                         let here = match &editor.target {
                             Target::Hunk { path: target, .. }
                             | Target::Lines { path: target, .. } => {
@@ -332,7 +336,7 @@ impl App {
             }
         }
         if !editor_projected
-            && let Some(editor) = &self.note_editor
+            && let Some(editor) = &self.notes.editor
             && matches!(&editor.target, Target::File { path: target } | Target::Hunk { path: target, .. } | Target::Lines { path: target, .. } if target == path)
         {
             rows.focus_here(note_editor_cursor_row(editor, width, height));

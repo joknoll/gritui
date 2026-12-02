@@ -4,4 +4,6 @@ mod tests;
 mod update;
 mod view;
 
-pub(super) use state::{CommitEditor, ConfirmAction, Confirmation, OperationState};
+pub(super) use state::{
+    CommitEditor, ConfirmAction, Confirmation, OperationState, OperationsState,
+};

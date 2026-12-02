@@ -1,4 +1,5 @@
 use crate::app::review::{Anchor, Target};
+use crate::app::{diff::HunkDirection, review::Prefix};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -144,4 +145,15 @@ impl NoteEditor {
         self.error = None;
         true
     }
+}
+
+/// Review notes being written, chosen or navigated; the notes themselves live in `Review`.
+#[derive(Default)]
+pub(in crate::app) struct NotesState {
+    pub(in crate::app) editor: Option<NoteEditor>,
+    pub(in crate::app) chooser: Option<NoteChooser>,
+    pub(in crate::app) pending_delete: bool,
+    pub(in crate::app) pending_navigation: Option<HunkDirection>,
+    pub(in crate::app) preview_prefix: Option<Prefix>,
+    pub(in crate::app) active: Option<u64>,
 }

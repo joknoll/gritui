@@ -1,6 +1,5 @@
 mod chrome;
 mod diff;
-mod error_message;
 mod files;
 mod history;
 mod notes;
@@ -15,7 +14,7 @@ mod view;
 
 pub(crate) use chrome::View;
 pub(crate) use review::Draft;
-pub(crate) use state::{App, RenderMetrics, RenderState};
+pub(crate) use state::{App, RenderMetrics, RenderState, Settings};
 pub(crate) use update::{
     Effect, ExternalReply, Highlighted, Input, Message, RefreshScope, RepositoryMessage, SyntaxJob,
     SyntaxTarget,

@@ -27,16 +27,16 @@ impl App {
         }
         self.draw_footer(frame, footer);
         self.draw_operation_drawer(frame);
-        if self.help_open {
+        if self.chrome.help_open {
             self.draw_help(frame, render);
         }
-        if let Some(editor) = &self.editor
-            && !self.commit_editor_hidden
-            && self.note_editor.is_none()
-            && self.note_chooser.is_none()
+        if let Some(editor) = &self.operations.commit_editor
+            && !self.operations.commit_editor_hidden
+            && self.notes.editor.is_none()
+            && self.notes.chooser.is_none()
             && self.history.input.is_none()
             && self.history.actions.is_none()
-            && !self.help_open
+            && !self.chrome.help_open
         {
             self.draw_editor(frame, editor);
         }
@@ -89,9 +89,9 @@ impl App {
                 area,
             );
         }
-        if let Some(confirmation) = &self.confirmation {
+        if let Some(confirmation) = &self.operations.confirmation {
             Self::draw_confirmation(frame, confirmation);
-        } else if self.discard_confirmation {
+        } else if self.diff.discard_confirmation {
             Self::draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
         }
         self.draw_note_overlays(frame);
@@ -106,7 +106,8 @@ impl App {
                 .as_ref()
                 .map(|(_, path)| crate::path_label::stored_path_label(path))
         } else {
-            self.diff_key
+            self.diff
+                .key
                 .as_ref()
                 .map(|key| crate::path_label::stored_path_label(&key.path))
         };
@@ -119,15 +120,15 @@ impl App {
             .border_style(chrome::panel_border(focused));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let rows = if let (Some(diff), Some(key)) = (&self.diff, &self.diff_key) {
+        let rows = if let (Some(diff), Some(key)) = (&self.diff.file, &self.diff.key) {
             self.annotated_diff_rows(DiffProjection {
                 diff,
                 path: &key.path,
-                syntax: &self.syntax,
-                emphasis: &self.emphasis,
-                selected: self.diff_selected,
-                horizontal: self.diff_horizontal as usize,
-                visual: self.visual_anchor,
+                syntax: &self.diff.syntax,
+                emphasis: &self.diff.emphasis,
+                selected: self.diff.selected,
+                horizontal: self.diff.horizontal as usize,
+                visual: self.diff.visual_anchor,
                 focused,
                 width: inner.width as usize,
                 height: inner.height as usize,
@@ -135,11 +136,12 @@ impl App {
         } else {
             let mut rows = notes::RowProjection::new(inner.height as usize);
             rows.focus_here(0);
-            if let Some(key) = &self.diff_key {
+            if let Some(key) = &self.diff.key {
                 for note in &self.review.draft.notes {
                     if matches!(&note.target, Target::File { path } if path == &key.path)
                         && self
-                            .note_editor
+                            .notes
+                            .editor
                             .as_ref()
                             .is_none_or(|editor| editor.id != Some(note.id))
                     {
@@ -150,7 +152,7 @@ impl App {
                         ));
                     }
                 }
-                if let Some(editor) = &self.note_editor
+                if let Some(editor) = &self.notes.editor
                     && matches!(&editor.target, Target::File { path } | Target::Hunk { path, .. } | Target::Lines { path, .. } if path == &key.path)
                 {
                     rows.focus_here(note_editor_cursor_row(

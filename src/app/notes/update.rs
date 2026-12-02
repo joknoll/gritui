@@ -8,13 +8,14 @@ use crate::app::{
     review::{Side, Target, source_line},
     status::Focus,
 };
+use crate::error_summary::error_summary;
 use crate::repository::DiffLineType;
 use crate::repository::tracked_file::{Content, Mode};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 impl App {
     pub(in crate::app) fn paste_note(&mut self, text: &str) -> bool {
-        let Some(editor) = &mut self.note_editor else {
+        let Some(editor) = &mut self.notes.editor else {
             return false;
         };
         if editor.discard_confirmation {
@@ -42,13 +43,13 @@ impl App {
                     || self.files.request.mode == Mode::History && self.files.source_focus
             }
         };
-        let delete = std::mem::take(&mut self.pending_note_delete);
-        if delete && self.message.as_deref() == Some("d again to delete comment") {
-            self.message = None;
+        let delete = std::mem::take(&mut self.notes.pending_delete);
+        if delete && self.chrome.message.as_deref() == Some("d again to delete comment") {
+            self.chrome.message = None;
         }
-        let direction = self.pending_note_navigation.take();
+        let direction = self.notes.pending_navigation.take();
         if !note_context {
-            self.active_note = None;
+            self.notes.active = None;
             if direction.is_some() {
                 return Some(true);
             }
@@ -72,15 +73,15 @@ impl App {
             if delete {
                 return Some(self.choose_note(NoteAction::Delete));
             }
-            self.pending_note_delete = true;
-            self.message = Some("d again to delete comment".into());
+            self.notes.pending_delete = true;
+            self.chrome.message = Some("d again to delete comment".into());
             return Some(true);
         }
         let content_focus = self.view == View::Status && self.status.focus == Focus::Diff
             || self.view == View::History
             || self.view == View::Files && self.files.source_focus;
         if content_focus && matches!(key.code, KeyCode::Char('[' | ']')) {
-            self.pending_note_navigation = Some(if key.code == KeyCode::Char('[') {
+            self.notes.pending_navigation = Some(if key.code == KeyCode::Char('[') {
                 HunkDirection::Previous
             } else {
                 HunkDirection::Next
@@ -88,7 +89,7 @@ impl App {
             return Some(true);
         }
         if !matches!(key.code, KeyCode::Char('e' | 'E')) {
-            self.active_note = None;
+            self.notes.active = None;
         }
         None
     }
@@ -151,7 +152,7 @@ impl App {
             .filter(|note| self.note_matches_location(note))
             .map(|note| note.id)
             .collect::<Vec<_>>();
-        if let Some(active) = self.active_note
+        if let Some(active) = self.notes.active
             && !ids.contains(&active)
             && self.note_positions().iter().any(|(_, id)| *id == active)
         {
@@ -166,13 +167,14 @@ impl App {
             return false;
         }
         if let Some(id) = self
-            .active_note
+            .notes
+            .active
             .filter(|id| ids.contains(id))
             .or_else(|| (ids.len() == 1).then(|| ids[0]))
         {
             return self.apply_note_action(id, action);
         }
-        self.note_chooser = Some(NoteChooser {
+        self.notes.chooser = Some(NoteChooser {
             ids,
             selected: 0,
             action,
@@ -183,14 +185,14 @@ impl App {
     fn apply_note_action(&mut self, id: u64, action: NoteAction) -> bool {
         if matches!(action, NoteAction::Delete) {
             self.review.delete(id);
-            self.active_note = None;
-            self.message = Some("Comment deleted · u undo".into());
+            self.notes.active = None;
+            self.chrome.message = Some("Comment deleted · u undo".into());
             return true;
         }
         let Some(note) = self.review.draft.notes.iter().find(|note| note.id == id) else {
             return false;
         };
-        self.note_editor = Some(NoteEditor::new(
+        self.notes.editor = Some(NoteEditor::new(
             Some(id),
             note.target.clone(),
             note.anchor.clone(),
@@ -204,7 +206,7 @@ impl App {
             if self.view == View::Files {
                 self.files.selected = index;
             } else {
-                self.diff_selected = index;
+                self.diff.selected = index;
             }
         }
         if matches!(action, NoteAction::External) {
@@ -214,14 +216,15 @@ impl App {
     }
 
     pub(in crate::app) fn run_note_external_editor(&mut self) {
-        let Some(command) = self.external_editor.clone() else {
-            self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        let Some(command) = self.settings.editor.clone() else {
+            self.chrome.message =
+                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
             return;
         };
-        let Some(editor) = &self.note_editor else {
+        let Some(editor) = &self.notes.editor else {
             return;
         };
-        self.effects.push(crate::app::Effect::EditText {
+        self.context.effects.push(crate::app::Effect::EditText {
             command,
             text: editor.text.clone(),
             target: crate::app::update::EditTarget::Note,
@@ -229,11 +232,11 @@ impl App {
     }
 
     pub(in crate::app) fn handle_note_chooser_key(&mut self, key: KeyEvent) -> bool {
-        let Some(chooser) = self.note_chooser.as_mut() else {
+        let Some(chooser) = self.notes.chooser.as_mut() else {
             return false;
         };
         match key.code {
-            KeyCode::Esc => self.note_chooser = None,
+            KeyCode::Esc => self.notes.chooser = None,
             KeyCode::Up | KeyCode::Char('k') => {
                 chooser.selected = chooser.selected.saturating_sub(1);
             }
@@ -245,7 +248,7 @@ impl App {
                     return false;
                 };
                 let action = chooser.action;
-                self.note_chooser = None;
+                self.notes.chooser = None;
                 return self.apply_note_action(id, action);
             }
             _ => return false,
@@ -288,10 +291,10 @@ impl App {
                 self.files.history_diff.as_ref(),
             )
         } else {
-            let Some(key) = &self.diff_key else {
+            let Some(key) = &self.diff.key else {
                 return Vec::new();
             };
-            (key.path.clone(), self.diff.as_ref())
+            (key.path.clone(), self.diff.file.as_ref())
         };
         let Some(diff) = diff else {
             return self
@@ -372,10 +375,11 @@ impl App {
         let selected = if self.view == View::Files {
             self.files.selected
         } else {
-            self.diff_selected
+            self.diff.selected
         };
         let target = if let Some(active) = self
-            .active_note
+            .notes
+            .active
             .and_then(|id| positions.iter().position(|(_, note)| *note == id))
         {
             match direction {
@@ -393,16 +397,16 @@ impl App {
             }
         };
         let Some(&(index, id)) = target else {
-            self.message = Some("No more comments in this file".into());
+            self.chrome.message = Some("No more comments in this file".into());
             return true;
         };
         if self.view == View::Files {
             self.files.selected = index;
         } else {
-            self.diff_selected = index;
+            self.diff.selected = index;
         }
-        self.active_note = Some(id);
-        self.message = Some("Comment selected · e edit · E editor · dd delete".into());
+        self.notes.active = Some(id);
+        self.chrome.message = Some("Comment selected · e edit · E editor · dd delete".into());
         true
     }
 
@@ -445,12 +449,12 @@ impl App {
 
 impl App {
     pub(in crate::app) fn handle_note_editor_key(&mut self, key: KeyEvent) -> bool {
-        let Some(editor) = self.note_editor.as_mut() else {
+        let Some(editor) = self.notes.editor.as_mut() else {
             return false;
         };
         if editor.discard_confirmation {
             match key.code {
-                KeyCode::Char('y') | KeyCode::Enter => self.note_editor = None,
+                KeyCode::Char('y') | KeyCode::Enter => self.notes.editor = None,
                 KeyCode::Char('n') | KeyCode::Esc => editor.discard_confirmation = false,
                 _ => return false,
             }
@@ -460,7 +464,7 @@ impl App {
             if editor.dirty() {
                 editor.discard_confirmation = true;
             } else {
-                self.note_editor = None;
+                self.notes.editor = None;
             }
             return true;
         }
@@ -473,21 +477,21 @@ impl App {
     }
 
     pub(in crate::app) fn save_note_editor(&mut self) -> bool {
-        let Some(mut editor) = self.note_editor.take() else {
+        let Some(mut editor) = self.notes.editor.take() else {
             return false;
         };
         if editor.text.trim().is_empty() {
             editor.error = Some("Comment cannot be blank".into());
-            self.note_editor = Some(editor);
+            self.notes.editor = Some(editor);
             return true;
         }
         let result = match editor.id {
             Some(id) => self.review.edit(id, editor.text),
             None => self.review.add(editor.text, editor.target, editor.anchor),
         };
-        self.message = Some(result.err().map_or_else(
+        self.chrome.message = Some(result.err().map_or_else(
             || "Comment saved · y copy review".into(),
-            |error| error.to_string(),
+            |error| error_summary(&error),
         ));
         true
     }
@@ -496,7 +500,7 @@ impl App {
         let Some(path) = self.review_diff_path() else {
             return false;
         };
-        self.note_editor = Some(NoteEditor::new(
+        self.notes.editor = Some(NoteEditor::new(
             None,
             Target::File { path },
             None,
@@ -520,15 +524,15 @@ impl App {
         let (selected, visual) = if self.view == View::Files {
             (self.files.selected, self.files.visual)
         } else {
-            (self.diff_selected, self.visual_anchor)
+            (self.diff.selected, self.diff.visual_anchor)
         };
-        match review::diff_note(diff, path, selected, visual, self.generation, hunk) {
+        match review::diff_note(diff, path, selected, visual, self.refresh.generation, hunk) {
             Ok((target, anchor)) => {
-                self.visual_anchor = None;
+                self.diff.visual_anchor = None;
                 self.files.visual = None;
-                self.note_editor = Some(NoteEditor::new(None, target, anchor, String::new()));
+                self.notes.editor = Some(NoteEditor::new(None, target, anchor, String::new()));
             }
-            Err(message) => self.message = Some(message),
+            Err(message) => self.chrome.message = Some(message),
         }
         true
     }
@@ -538,8 +542,9 @@ impl App {
     }
 
     pub(in crate::app) fn edit_note_externally(&mut self) -> bool {
-        if self.external_editor.is_none() {
-            self.message = Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        if self.settings.editor.is_none() {
+            self.chrome.message =
+                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
             return true;
         }
         if self.choose_note(NoteAction::External) {

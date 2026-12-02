@@ -13,31 +13,31 @@ impl App {
     pub(in crate::app) fn request_selected_diff(&mut self) {
         let Some(key) = self.selected_key() else {
             self.history.diff = None;
-            self.diff = None;
-            self.diff_key = None;
+            self.diff.file = None;
+            self.diff.key = None;
             return;
         };
         // Refresh the same file in place; never label an old file's content as a new selection.
-        if self.history.diff.take().is_some() || self.diff_key.as_ref() != Some(&key) {
-            self.diff = None;
-            self.diff_key = Some(key.clone());
-            self.syntax.clear();
-            self.emphasis.clear();
-            self.diff_selected = 0;
-            self.diff_horizontal = 0;
-            self.visual_anchor = None;
-            self.active_note = None;
+        if self.history.diff.take().is_some() || self.diff.key.as_ref() != Some(&key) {
+            self.diff.file = None;
+            self.diff.key = Some(key.clone());
+            self.diff.syntax.clear();
+            self.diff.emphasis.clear();
+            self.diff.selected = 0;
+            self.diff.horizontal = 0;
+            self.diff.visual_anchor = None;
+            self.notes.active = None;
         }
         if self
             .queue_repository(Command::Diff {
-                generation: self.generation,
+                generation: self.refresh.generation,
                 key,
             })
             .is_err()
         {
-            self.diff = None;
-            self.diff_key = None;
-            self.message = Some("repository operation queue is full".into());
+            self.diff.file = None;
+            self.diff.key = None;
+            self.chrome.message = Some("repository operation queue is full".into());
         }
     }
 
@@ -45,7 +45,7 @@ impl App {
         let staged = match self.status.focus {
             Focus::Unstaged => false,
             Focus::Staged => true,
-            Focus::Diff => self.diff_staged,
+            Focus::Diff => self.diff.staged,
         };
         let tree = if staged {
             &self.status.staged_tree
@@ -62,9 +62,9 @@ impl App {
         if self.selected_status(staged).is_none() {
             return false;
         }
-        self.diff_staged = staged;
+        self.diff.staged = staged;
         self.status.focus = Focus::Diff;
-        if self.selected_key().as_ref() != self.diff_key.as_ref() {
+        if self.selected_key().as_ref() != self.diff.key.as_ref() {
             self.request_selected_diff();
         }
         true
@@ -104,8 +104,8 @@ impl App {
 
     pub(in crate::app) fn move_selection(&mut self, amount: isize) -> bool {
         let height = match self.status.focus {
-            Focus::Unstaged => self.metrics.unstaged_height,
-            Focus::Staged => self.metrics.staged_height,
+            Focus::Unstaged => self.context.metrics.unstaged_height,
+            Focus::Staged => self.context.metrics.staged_height,
             Focus::Diff => None,
         }
         .unwrap_or_default();
@@ -120,12 +120,13 @@ impl App {
             Focus::Unstaged => self.status.unstaged_tree.move_selection(direction),
             Focus::Staged => self.status.staged_tree.move_selection(direction),
             Focus::Diff => {
-                let old = self.diff_selected;
-                self.diff_selected = self
-                    .diff_selected
+                let old = self.diff.selected;
+                self.diff.selected = self
+                    .diff
+                    .selected
                     .saturating_add_signed(amount)
                     .min(self.diff_len().saturating_sub(1));
-                old != self.diff_selected
+                old != self.diff.selected
             }
         };
         if changed && self.status.focus != Focus::Diff {
@@ -142,7 +143,7 @@ impl App {
             Focus::Staged => {
                 self.status.staged_tree.move_selection(MoveSelection::Top);
             }
-            Focus::Diff => self.diff_selected = 0,
+            Focus::Diff => self.diff.selected = 0,
         }
         if self.status.focus != Focus::Diff {
             self.request_selected_diff();
@@ -157,7 +158,7 @@ impl App {
             Focus::Staged => {
                 self.status.staged_tree.move_selection(MoveSelection::End);
             }
-            Focus::Diff => self.diff_selected = self.diff_len().saturating_sub(1),
+            Focus::Diff => self.diff.selected = self.diff_len().saturating_sub(1),
         }
         if self.status.focus != Focus::Diff {
             self.request_selected_diff();
@@ -166,7 +167,7 @@ impl App {
     }
 
     pub(in crate::app) fn stage_selected(&mut self) -> bool {
-        if self.busy {
+        if self.operations.busy {
             return false;
         }
         let mutation = match self.status.focus {
@@ -209,7 +210,7 @@ impl App {
     }
 
     pub(in crate::app) fn stage_all(&mut self) -> bool {
-        if self.busy {
+        if self.operations.busy {
             return false;
         }
         let mutation = match self.status.focus {
@@ -230,7 +231,7 @@ impl App {
     }
 
     pub(in crate::app) fn confirm_revert(&mut self) -> bool {
-        if self.busy {
+        if self.operations.busy {
             return false;
         }
         let mutation = match self.status.focus {
@@ -238,14 +239,15 @@ impl App {
                 .selected_status(false)
                 .map(|(path, _)| Mutation::RevertFile {
                     path: storage_string(path),
-                    opening_generation: self.generation,
+                    opening_generation: self.refresh.generation,
                 }),
             Focus::Staged => None,
             Focus::Diff => {
                 let mutation = self.diff_mutation(true);
                 if mutation.is_none()
                     && self
-                        .diff_key
+                        .diff
+                        .key
                         .as_ref()
                         .is_some_and(|key| !key.staged && self.selected_key().as_ref() == Some(key))
                     && matches!(
@@ -256,7 +258,7 @@ impl App {
                         )
                     )
                 {
-                    self.message = Some("Cannot safely discard part of this diff".into());
+                    self.chrome.message = Some("Cannot safely discard part of this diff".into());
                     return true;
                 }
                 mutation
@@ -265,7 +267,7 @@ impl App {
         let Some(mutation) = mutation else {
             return false;
         };
-        self.confirmation = Some(Confirmation {
+        self.operations.confirmation = Some(Confirmation {
             title: "Discard change",
             prompt: "Discard the selected working-tree change?".into(),
             action: ConfirmAction::Mutation(mutation),
@@ -274,19 +276,21 @@ impl App {
     }
 
     fn diff_mutation(&self, revert: bool) -> Option<Mutation> {
-        let key = self.diff_key.clone()?;
+        let key = self.diff.key.clone()?;
         if (revert && key.staged) || self.selected_key().as_ref() != Some(&key) {
             return None;
         }
-        let snapshot = crate::repository::status_diff_snapshot(self.diff.as_ref()?);
+        let snapshot = crate::repository::status_diff_snapshot(self.diff.file.as_ref()?);
         let stage_snapshot = self
+            .diff
             .stage_snapshot
-            .filter(|(generation, _)| *generation == self.generation)
+            .filter(|(generation, _)| *generation == self.refresh.generation)
             .map(|(_, snapshot)| snapshot);
         let approval = || {
-            self.discard_approval
+            self.diff
+                .discard_approval
                 .as_ref()
-                .filter(|approval| approval.generation == self.generation)
+                .filter(|approval| approval.generation == self.refresh.generation)
                 .cloned()
         };
         match self.selected_diff_row()? {
@@ -333,11 +337,11 @@ impl App {
     }
 
     pub(in crate::app) fn selected_diff_row(&self) -> Option<DiffRow> {
-        let diff = self.diff.as_ref()?;
+        let diff = self.diff.file.as_ref()?;
         let mut index = 0;
         for hunk in &diff.hunks {
             for line in &hunk.lines {
-                if index == self.diff_selected {
+                if index == self.diff.selected {
                     return Some(if line.line_type == DiffLineType::Header {
                         DiffRow::Header(hunk.header_hash)
                     } else {

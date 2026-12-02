@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 impl App {
     pub(in crate::app) fn draw_operation_drawer(&self, frame: &mut Frame) {
-        let Some(operation) = &self.operation else {
+        let Some(operation) = &self.operations.current else {
             return;
         };
         if !operation.drawer_open {
@@ -82,7 +82,7 @@ impl App {
     }
 
     fn draw_commit_output(&self, frame: &mut Frame, editor_area: Rect) {
-        let Some(operation) = &self.operation else {
+        let Some(operation) = &self.operations.current else {
             return;
         };
         if operation.kind != OperationKind::Commit || operation.output.is_empty() {
@@ -108,6 +108,7 @@ impl App {
         let indicator = if operation.active {
             const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
             SPINNER[(self
+                .context
                 .now
                 .saturating_duration_since(operation.started)
                 .as_millis()

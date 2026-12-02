@@ -1,5 +1,5 @@
-use crate::app::error_message::error_message;
 use crate::app::{App, RenderMetrics, View, history::PageLoad, review};
+use crate::error_summary::error_summary;
 use crate::highlight::StyledSpan;
 use crate::repository::Command;
 use crate::repository::{Completion, DiffKey, tracked_file::Request};
@@ -143,12 +143,12 @@ impl App {
         repository_slots: usize,
         metrics: RenderMetrics,
     ) -> Update {
-        self.now = now;
-        self.metrics = metrics;
-        self.repository_slots = repository_slots;
+        self.context.now = now;
+        self.context.metrics = metrics;
+        self.context.repository_slots = repository_slots;
         let changed = match message {
             Message::Start => {
-                self.refresh();
+                self.reload();
                 if self.view == View::History {
                     self.request_history();
                     self.request_branches();
@@ -157,7 +157,7 @@ impl App {
             }
             Message::Input(input) => match input {
                 Input::Key(key) => {
-                    let dismissed = self.message.take().is_some();
+                    let dismissed = self.chrome.message.take().is_some();
                     self.handle_key(key) || dismissed
                 }
                 Input::Paste(text) => self.handle_paste(&text),
@@ -169,7 +169,7 @@ impl App {
                 true
             }
             Message::Repository(RepositoryMessage::WatchFailed(error)) => {
-                self.message = Some(error_message(&error));
+                self.chrome.message = Some(error_summary(&error));
                 true
             }
             Message::Files(reply) => self.complete_files(reply),
@@ -187,45 +187,45 @@ impl App {
     }
 
     pub(super) fn take_effects(&mut self) -> Vec<Effect> {
-        std::mem::take(&mut self.effects)
+        std::mem::take(&mut self.context.effects)
     }
 
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), ()> {
-        if self.repository_slots == 0 {
+        if self.context.repository_slots == 0 {
             return Err(());
         }
-        self.repository_slots -= 1;
-        self.effects.push(Effect::Repository(command));
+        self.context.repository_slots -= 1;
+        self.context.effects.push(Effect::Repository(command));
         Ok(())
     }
 
     pub(super) fn reload_files(&mut self) {
-        self.effects.push(Effect::Files(self.files.reload()));
+        self.context
+            .effects
+            .push(Effect::Files(self.files.reload()));
     }
 
     pub(super) fn copy_review(&mut self) -> bool {
         let text = match review::markdown(&self.review.draft) {
             Ok(text) => text,
             Err(error) => {
-                self.message = Some(error.to_string());
+                self.chrome.message = Some(error_summary(&error));
                 return true;
             }
         };
-        self.effects.push(Effect::CopyReview {
-            command: self.clipboard.clone(),
+        self.context.effects.push(Effect::CopyReview {
+            command: self.settings.clipboard.clone(),
             text,
             draft: self.review.draft.clone(),
         });
         true
     }
 
-    pub(super) fn refresh(&mut self) {
-        self.last_fallback_refresh = self.now;
-        self.diff = None;
-        self.diff_key = None;
-        {
-            self.discard_approval = None;
-        }
+    pub(super) fn reload(&mut self) {
+        self.refresh.last_fallback = self.context.now;
+        self.diff.file = None;
+        self.diff.key = None;
+        self.diff.discard_approval = None;
         self.request_status_refresh();
     }
 
@@ -233,35 +233,35 @@ impl App {
         if self.view == View::Files {
             self.reload_files();
         }
-        self.generation = self.generation.wrapping_add(1);
+        self.refresh.generation = self.refresh.generation.wrapping_add(1);
         if self.history.page == PageLoad::Loading {
             self.history.page = PageLoad::Idle;
         }
         if self
             .queue_repository(Command::Refresh {
-                generation: self.generation,
+                generation: self.refresh.generation,
             })
             .is_ok()
         {
-            self.busy = true;
-            self.status_refresh_in_flight = true;
+            self.operations.busy = true;
+            self.refresh.status_in_flight = true;
             true
         } else {
-            self.message = Some("repository operation queue is full".into());
+            self.chrome.message = Some("repository operation queue is full".into());
             false
         }
     }
 
     pub(super) fn schedule_external_refresh(&mut self, refresh: RefreshScope) {
-        self.pending_refresh.merge(refresh);
+        self.refresh.pending.merge(refresh);
         self.flush_external_refresh();
     }
 
     fn flush_external_refresh(&mut self) {
-        if self.status_refresh_in_flight || matches!(self.pending_refresh, RefreshScope::None) {
+        if self.refresh.status_in_flight || matches!(self.refresh.pending, RefreshScope::None) {
             return;
         }
-        let refresh = std::mem::take(&mut self.pending_refresh);
+        let refresh = std::mem::take(&mut self.refresh.pending);
         let refresh_history = matches!(refresh, RefreshScope::History)
             && (self.view == View::History || !self.history.entries.is_empty());
         if self.request_status_refresh() {
@@ -273,20 +273,21 @@ impl App {
             if self.history.branches_open {
                 self.request_branches();
             }
-        } else if !self.status_refresh_in_flight {
-            self.pending_refresh.merge(refresh);
+        } else if !self.refresh.status_in_flight {
+            self.refresh.pending.merge(refresh);
         }
     }
 
     pub fn tick(&mut self) -> bool {
         let operation_active = self
-            .operation
+            .operations
+            .current
             .as_ref()
             .is_some_and(|operation| operation.active);
-        let fallback_due =
-            self.now.duration_since(self.last_fallback_refresh) >= FALLBACK_REFRESH_INTERVAL;
+        let fallback_due = self.context.now.duration_since(self.refresh.last_fallback)
+            >= FALLBACK_REFRESH_INTERVAL;
         if fallback_due {
-            self.last_fallback_refresh = self.now;
+            self.refresh.last_fallback = self.context.now;
             self.schedule_external_refresh(RefreshScope::History);
         }
         operation_active || fallback_due

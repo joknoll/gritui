@@ -95,17 +95,17 @@ fn hunk_notes_work_from_body_lines_in_every_diff_view() {
         lines: 2,
         ..Default::default()
     };
-    app.diff = Some(diff.clone());
-    app.diff_key = Some(DiffKey {
+    app.diff.file = Some(diff.clone());
+    app.diff.key = Some(DiffKey {
         path: "a".into(),
         staged: false,
     });
-    app.diff_selected = 1;
+    app.diff.selected = 1;
     for view in [View::Status, View::History] {
         app.view = view;
         assert!(app.open_note(true));
         assert!(matches!(
-            app.note_editor.take().unwrap().target,
+            app.notes.editor.take().unwrap().target,
             Target::Hunk { header: 42, .. }
         ));
     }
@@ -121,7 +121,7 @@ fn hunk_notes_work_from_body_lines_in_every_diff_view() {
     }]);
     app.files.history_diff = Some(diff);
     app.handle_files_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::NONE));
-    let editor = app.note_editor.as_mut().unwrap();
+    let editor = app.notes.editor.as_mut().unwrap();
     assert!(
         matches!(&editor.target, Target::Hunk { path, header: 42 } if path == &format!("{}:a", "a".repeat(40)))
     );
@@ -173,10 +173,10 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
     app.review
         .add("more".into(), Target::File { path: "b".into() }, None)
         .unwrap();
-    app.clipboard = "/bin/false".into();
+    app.settings.clipboard = "/bin/false".into();
     app.copy_review();
     assert!(app.review.dirty());
-    assert!(app.message.as_deref().unwrap().contains("clipboard"));
+    assert!(app.chrome.message.as_deref().unwrap().contains("clipboard"));
 }
 
 #[test]

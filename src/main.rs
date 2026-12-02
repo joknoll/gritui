@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod error_summary;
 mod highlight;
 mod path_label;
 mod path_tree;
@@ -9,9 +10,9 @@ mod terminal;
 mod ui_state;
 mod watcher;
 
-use app::App;
+use app::{App, Settings};
 use clap::Parser;
-use config::Config;
+use config::{Config, DEFAULT_CLIPBOARD};
 use rootcause::{Report, prelude::ResultExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -60,18 +61,19 @@ fn run() -> Result<(), Report<FatalError>> {
     let root = discover_worktree(&args.repository)?;
     let config = Config::load().context(FatalError::Config)?;
     let state = UiState::load(config.status_pane_percent).context(FatalError::LoadState)?;
-    let mut app = App::new(
-        root.clone(),
-        state.view,
-        state.status_pane_percent,
-        config.editor,
-        config.clipboard,
-        std::time::Instant::now(),
-    );
+    let settings = Settings {
+        root: root.clone(),
+        clipboard: config
+            .clipboard
+            .unwrap_or_else(|| DEFAULT_CLIPBOARD.to_owned()),
+        editor: config.editor,
+        status_pane_percent: state.status_pane_percent,
+    };
+    let mut app = App::new(settings, state.view, std::time::Instant::now());
 
     let result = runtime::run(&mut app, root).context(FatalError::Run);
     let saved = UiState {
-        status_pane_percent: app.status_pane_percent,
+        status_pane_percent: app.settings.status_pane_percent,
         view: app.view,
     }
     .save()
