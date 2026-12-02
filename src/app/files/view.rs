@@ -4,7 +4,7 @@ use crate::{
     app::{
         App, chrome,
         diff::syntax_style,
-        notes::{DiffProjection, note_editor_cursor_row, note_editor_lines, note_lines},
+        notes::{DiffProjection, note_editor_cursor_row, note_editor_lines},
         review::{Target, source_line},
         view::viewport_start,
     },
@@ -163,17 +163,7 @@ impl App {
             for note in &self.review.draft.notes {
                 if matches!(&note.target, Target::Source { path, range: None } if Some(path) == self.files.path.as_ref())
                 {
-                    if self.notes.active == Some(note.id) && !editing {
-                        rows.focus_here(0);
-                    }
-                    if self
-                        .notes
-                        .editor
-                        .as_ref()
-                        .is_none_or(|editor| editor.id != Some(note.id))
-                    {
-                        rows.extend(note_lines(note, inner.width as usize, height));
-                    }
+                    self.project_note(&mut rows, note, inner.width as usize, height);
                 }
             }
         }
@@ -253,17 +243,7 @@ impl App {
                     for note in &self.review.draft.notes {
                         if matches!(&note.target, Target::Source { path, range: Some((_, end)) } if Some(path) == self.files.path.as_ref() && (*end as usize == index + 1 || self.notes.active == Some(note.id) && index == self.files.selected))
                         {
-                            if self.notes.active == Some(note.id) && !editing {
-                                rows.focus_here(0);
-                            }
-                            if self
-                                .notes
-                                .editor
-                                .as_ref()
-                                .is_none_or(|editor| editor.id != Some(note.id))
-                            {
-                                rows.extend(note_lines(note, inner.width as usize, height));
-                            }
+                            self.project_note(&mut rows, note, inner.width as usize, height);
                         }
                     }
                     if let Some(editor) = &self.notes.editor

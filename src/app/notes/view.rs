@@ -1,4 +1,5 @@
 use super::card::{note_editor_cursor_row, note_editor_lines, note_lines, note_scope};
+use crate::app::review::Note;
 use crate::app::review::line_anchor;
 use crate::app::{
     App, chrome,
@@ -178,17 +179,7 @@ impl App {
         let mut editor_projected = false;
         for note in &self.review.draft.notes {
             if matches!(&note.target, Target::File { path: target } if target == path) {
-                if self.notes.active == Some(note.id) && !editing {
-                    rows.focus_here(0);
-                }
-                if self
-                    .notes
-                    .editor
-                    .as_ref()
-                    .is_none_or(|editor| editor.id != Some(note.id))
-                {
-                    rows.extend(note_lines(note, width, height));
-                }
+                self.project_note(&mut rows, note, width, height);
             }
         }
         if let Some(editor) = &self.notes.editor
@@ -290,17 +281,7 @@ impl App {
                                 && index == selected
                                 && matches!(&note.target, Target::Hunk { path: target, .. } | Target::Lines { path: target, .. } if target == path)
                         {
-                            if self.notes.active == Some(note.id) && !editing {
-                                rows.focus_here(0);
-                            }
-                            if self
-                                .notes
-                                .editor
-                                .as_ref()
-                                .is_none_or(|editor| editor.id != Some(note.id))
-                            {
-                                rows.extend(note_lines(note, width, height));
-                            }
+                            self.project_note(&mut rows, note, width, height);
                         }
                     }
                     if let Some(editor) = &self.notes.editor {
@@ -341,5 +322,24 @@ impl App {
             ));
         }
         rows.finish()
+    }
+}
+
+impl App {
+    /// Adds a note's card, focused when it is the active note; a note being edited shows as the editor instead.
+    pub(in crate::app) fn project_note(
+        &self,
+        rows: &mut RowProjection<'_>,
+        note: &Note,
+        width: usize,
+        height: usize,
+    ) {
+        let editing = self.notes.editor.as_ref();
+        if self.notes.active == Some(note.id) && editing.is_none() {
+            rows.focus_here(0);
+        }
+        if editing.is_none_or(|editor| editor.id != Some(note.id)) {
+            rows.extend(note_lines(note, width, height));
+        }
     }
 }
