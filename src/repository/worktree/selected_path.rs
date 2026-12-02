@@ -1,3 +1,4 @@
+use crate::repository::error::fail;
 use std::{fs, path::Path};
 
 use grit_lib::{
@@ -47,10 +48,10 @@ pub(super) fn present(root: &Path, path: &[u8], config: &ConfigSet) -> Repositor
 
 /// Let Grit stage and apply its filters, then take only the explicitly selected entries.
 pub(super) fn stage(repo: &Repository, index: &mut Index, paths: &[&[u8]]) -> RepositoryResult<()> {
+    const OPERATION: &str = "staging selected worktree paths";
     if paths.is_empty() {
         return Ok(());
     }
-    let operation = || RepositoryError::Operation("staging selected worktree paths");
     let mut candidate = index.clone();
     let mut options = StageOptions::default();
     options.pathspecs = paths.iter().map(|path| literal(path)).collect();
@@ -61,12 +62,12 @@ pub(super) fn stage(repo: &Repository, index: &mut Index, paths: &[&[u8]]) -> Re
             &mut NullProgress,
             &CancelToken::never(),
         )
-        .context(operation())?;
+        .context(RepositoryError::Operation(OPERATION))?;
     let replacements = paths
         .iter()
         .map(|path| {
             candidate.get(path, 0).cloned().ok_or_else(|| {
-                Report::<RepositoryError>::new(operation()).attach(format!(
+                fail(OPERATION).attach(format!(
                     "Grit did not stage {}",
                     String::from_utf8_lossy(path)
                 ))

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{HighlightError, HighlightResult};
-use rootcause::{Report, handlers::Debug as DebugContext, prelude::ResultExt};
+use rootcause::{Report, prelude::ResultExt};
 use tree_house::tree_sitter::Grammar;
 
 #[cfg(target_os = "macos")]
@@ -79,7 +79,6 @@ impl HelixRuntime {
         })?;
         // SAFETY: The selected Helix runtime supplies trusted native grammar libraries with the tree-sitter constructor ABI.
         unsafe { Grammar::new(name, &path) }
-            .map_err(Report::<_>::new_custom::<DebugContext>)
             .context_with(|| HighlightError::GrammarLoad(name.into()))
             .attach_with(|| path.display().to_string())
     }

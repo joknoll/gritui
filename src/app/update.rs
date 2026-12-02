@@ -8,6 +8,7 @@ use rootcause::{Report, markers::Dynamic};
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
+use thiserror::Error;
 
 mod completion;
 mod input;
@@ -121,14 +122,30 @@ pub(crate) enum EditTarget {
 pub(crate) enum ExternalReply {
     Edited {
         target: EditTarget,
-        result: crate::runtime::RuntimeResult<String>,
+        result: ExternalResult<String>,
     },
-    WorktreeEdited(crate::runtime::RuntimeResult<()>),
+    WorktreeEdited(ExternalResult<()>),
     ReviewCopied {
         draft: review::Draft,
-        result: crate::runtime::RuntimeResult<()>,
+        result: ExternalResult<()>,
     },
 }
+
+/// Failures of external commands, shown in the UI; the command's own report is the cause.
+#[derive(Debug, Error)]
+pub(crate) enum ExternalError {
+    #[error("working-tree file is unavailable: {0}")]
+    WorktreeUnavailable(String),
+    #[error("editor failed")]
+    Editor,
+    #[error("clipboard export failed")]
+    Clipboard,
+}
+
+pub(crate) type ExternalResult<T> = Result<T, Report<ExternalError>>;
+
+/// Every repository queue slot is taken; the command was not sent.
+pub(in crate::app) struct QueueFull;
 
 pub(crate) struct Update {
     pub(crate) changed: bool,
@@ -190,9 +207,10 @@ impl App {
         std::mem::take(&mut self.context.effects)
     }
 
-    pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), ()> {
+    /// Queues a command into a slot the runtime reported free; callers report a full queue.
+    pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
         if self.context.repository_slots == 0 {
-            return Err(());
+            return Err(QueueFull);
         }
         self.context.repository_slots -= 1;
         self.context.effects.push(Effect::Repository(command));

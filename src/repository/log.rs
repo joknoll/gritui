@@ -11,7 +11,7 @@ use grit_lib::{
     repo::Repository,
     revwalk::RevWalkListOptions,
 };
-use rootcause::prelude::ResultExt;
+use rootcause::{Report, prelude::ResultExt};
 
 use super::{commit_diff, discovery::discover};
 use crate::repository::{
@@ -207,18 +207,21 @@ pub(in crate::repository) fn search_history(
 }
 
 fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
-    let operation = || RepositoryError::Operation("searching history");
-    let repo = discover(root).context(operation())?;
+    const OPERATION: &str = "searching history";
+    let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
     // The legacy search starts from named refs only, in ref iteration order. In particular,
     // an otherwise unreachable detached HEAD may be displayed but is not searched.
     let (tips, decorations) = history_refs(&repo)?;
-    let walk = walk(&repo, &tips).context(operation())?;
+    let walk = walk(&repo, &tips).context(RepositoryError::Operation(OPERATION))?;
     let needle = query.to_lowercase();
     // Every row needs its commit object, even when the walk itself used a commit-graph.
     repo.odb().with_pack_read_context(|| {
         let mut ids = Vec::new();
         for id in walk {
-            let commit = repo.objects().read_commit(&id).context(operation())?;
+            let commit = repo
+                .objects()
+                .read_commit(&id)
+                .context(RepositoryError::Operation(OPERATION))?;
             let name = id.to_string();
             let (author, email) = author_contact(&commit.author_raw);
             let haystack = format!(
@@ -240,18 +243,23 @@ fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
     })
 }
 
-fn walk(repo: &Repository, tips: &[ObjectId]) -> grit_lib::error::Result<Vec<ObjectId>> {
+fn walk(
+    repo: &Repository,
+    tips: &[ObjectId],
+) -> Result<Vec<ObjectId>, Report<grit_lib::error::Error>> {
     if tips.is_empty() {
         return Ok(Vec::new());
     }
     let ids = tips.iter().map(ToString::to_string).collect::<Vec<_>>();
     let tokens = ids.iter().map(String::as_str).collect::<Vec<_>>();
-    repo.revwalk().commits(
-        &tokens,
-        &RevWalkListOptions::default(),
-        &mut NullProgress,
-        &CancelToken::never(),
-    )
+    repo.revwalk()
+        .commits(
+            &tokens,
+            &RevWalkListOptions::default(),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .map_err(Report::new)
 }
 
 fn history_refs(repo: &Repository) -> RepositoryResult<(Vec<ObjectId>, Decorations)> {

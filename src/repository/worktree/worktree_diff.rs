@@ -200,19 +200,19 @@ fn load_from_index_map<T>(
     let entries = if let Some(deletion) = deletion {
         vec![deletion]
     } else {
-        let operation = || RepositoryError::Operation("looking up worktree diff path");
+        const OPERATION: &str = "looking up worktree diff path";
         let pathspec = repo
             .pathspec(
                 &[super::selected_path::literal(&path)],
                 &PathspecOptions::default(),
             )
-            .context(operation())?;
+            .context(RepositoryError::Operation(OPERATION))?;
         work.entries(
             &DiffTarget::WorktreeVsIndex,
             &pathspec,
             &diff_options().with_renames(RenameDetection::Off),
         )
-        .context(operation())?
+        .context(RepositoryError::Operation(OPERATION))?
         .entries
         .into_iter()
         .filter(|entry| storage_bytes(entry.path()) == path)
@@ -303,6 +303,7 @@ fn single_untracked_child(
     path: &[u8],
     abs: PathBuf,
 ) -> RepositoryResult<Option<(PathBuf, Metadata)>> {
+    const OPERATION: &str = "listing collapsed untracked directory";
     // A collapsed untracked row has no index paths below it. Do not preview paths
     // inside a tracked directory or registered/embedded repository on a stale selection.
     let has_tracked_child = index.entries().iter().any(|entry| {
@@ -323,7 +324,6 @@ fn single_untracked_child(
     let Ok(rel) = std::str::from_utf8(path) else {
         return Ok(None);
     };
-    let operation = || RepositoryError::Operation("listing collapsed untracked directory");
     let mut pending = vec![(rel.to_owned(), abs)];
     let mut child = None;
     while let Some((rel, abs)) = pending.pop() {
@@ -331,13 +331,13 @@ fn single_untracked_child(
             continue;
         }
         if metadata_if_present(&abs.join(".git"))
-            .context_with(operation)?
+            .context(RepositoryError::Operation(OPERATION))?
             .is_some()
         {
             return Ok(None);
         }
-        for entry in fs::read_dir(&abs).context_with(operation)? {
-            let entry = entry.context_with(operation)?;
+        for entry in fs::read_dir(&abs).context(RepositoryError::Operation(OPERATION))? {
+            let entry = entry.context(RepositoryError::Operation(OPERATION))?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 return Ok(None);
@@ -352,7 +352,9 @@ fn single_untracked_child(
             {
                 return Ok(None);
             }
-            let kind = entry.file_type().context_with(operation)?;
+            let kind = entry
+                .file_type()
+                .context(RepositoryError::Operation(OPERATION))?;
             let rel = format!("{rel}/{name}");
             if kind.is_dir() {
                 pending.push((rel, entry.path()));

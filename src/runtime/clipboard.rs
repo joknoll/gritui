@@ -6,8 +6,19 @@ use std::{
     thread,
 };
 
-use super::event_loop::{RuntimeError, RuntimeResult};
-use crate::app::{Draft, ExternalReply};
+use thiserror::Error;
+
+use crate::app::{Draft, ExternalError, ExternalReply};
+
+#[derive(Debug, Error)]
+enum ClipboardError {
+    #[error("{0}")]
+    Operation(&'static str),
+    #[error("clipboard command exited with {0}")]
+    Exit(std::process::ExitStatus),
+    #[error("clipboard is busy with another export")]
+    Busy,
+}
 
 /// Copies a review through the configured clipboard command on its own thread. One
 /// copy runs at a time; the event loop holds input until its reply arrives.
@@ -28,7 +39,7 @@ impl ClipboardWorker {
         let (sender, replies) = unbounded();
         thread::spawn(move || {
             while let Ok(job) = queued.recv() {
-                let result = copy_review(&job.command, &job.text);
+                let result = copy_review(&job.command, &job.text).context(ExternalError::Clipboard);
                 let reply = ExternalReply::ReviewCopied {
                     draft: job.draft,
                     result,
@@ -58,34 +69,33 @@ impl ClipboardWorker {
             Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
                 Some(ExternalReply::ReviewCopied {
                     draft: job.draft,
-                    result: Err(Report::new(RuntimeError::ClipboardUnavailable)),
+                    result: Err(Report::new(ClipboardError::Busy))
+                        .context(ExternalError::Clipboard),
                 })
             }
         }
     }
 }
 
-fn copy_review(command: &str, text: &str) -> RuntimeResult<()> {
+fn copy_review(command: &str, text: &str) -> Result<(), Report<ClipboardError>> {
     let mut child = Command::new(command)
         .args(["--type", "text/markdown"])
         .stdin(Stdio::piped())
         .spawn()
-        .context(RuntimeError::ClipboardFailed)
-        .attach_with(|| format!("starting {command}"))?;
+        .context(ClipboardError::Operation("starting clipboard command"))
+        .attach_with(|| command.to_owned())?;
     let written = child
         .stdin
         .take()
         .expect("child stdin was configured as piped")
         .write_all(text.as_bytes());
     let status = child.wait();
-    written
-        .context(RuntimeError::ClipboardFailed)
-        .attach("writing markdown")?;
-    let status = status
-        .context(RuntimeError::ClipboardFailed)
-        .attach("waiting for clipboard command")?;
+    written.context(ClipboardError::Operation(
+        "writing review to clipboard command",
+    ))?;
+    let status = status.context(ClipboardError::Operation("waiting for clipboard command"))?;
     if !status.success() {
-        return Err(Report::new(RuntimeError::ClipboardExit(status)));
+        return Err(Report::new(ClipboardError::Exit(status)));
     }
     Ok(())
 }

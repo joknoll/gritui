@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use grit_lib::{
     config::{
@@ -106,29 +106,31 @@ pub(in crate::repository) fn checkout(
         .attach_with(|| format!("{} ({}) at {tip}", selection.name, selection.reference))
 }
 
-fn checkout_exact(
-    repo: &Repository,
-    reference: &str,
-    tip: ObjectId,
-) -> grit_lib::error::Result<()> {
-    let branch = reference
-        .strip_prefix("refs/heads/")
-        .ok_or_else(|| io::Error::other("checkout requires a local branch"))?;
-    let name = RefName::new(reference)?;
-    if repo.ref_store().read_raw(&name)? != Some(RawRef::Direct(tip)) {
-        return Err(io::Error::other(
+fn checkout_exact(repo: &Repository, reference: &str, tip: ObjectId) -> RepositoryResult<()> {
+    const OPERATION: &str = "switching branch";
+    let Some(branch) = reference.strip_prefix("refs/heads/") else {
+        return Err(fail("checkout requires a local branch"));
+    };
+    let name = RefName::new(reference).context(RepositoryError::Operation(OPERATION))?;
+    let current = repo
+        .ref_store()
+        .read_raw(&name)
+        .context(RepositoryError::Operation(OPERATION))?;
+    if current != Some(RawRef::Direct(tip)) {
+        return Err(fail(
             "branch no longer points at the selected commit; select it again",
-        )
-        .into());
+        ));
     }
-    repo.checkout().switch(
-        &SwitchOptions::new(SwitchMode::Existing {
-            branch: branch.to_owned(),
-            oid: tip,
-        }),
-        &mut NullProgress,
-        &CancelToken::never(),
-    )?;
+    repo.checkout()
+        .switch(
+            &SwitchOptions::new(SwitchMode::Existing {
+                branch: branch.to_owned(),
+                oid: tip,
+            }),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .context(RepositoryError::Operation(OPERATION))?;
     Ok(())
 }
 
@@ -157,8 +159,8 @@ fn reset(
     target: &str,
     mode: ResetMode,
 ) -> RepositoryResult<()> {
-    let operation = || RepositoryError::Operation("resetting current branch");
-    let repo = discover(root).context(operation())?;
+    const OPERATION: &str = "resetting current branch";
+    let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
     let observed_tip = observed_tip
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading observed branch tip"))
@@ -167,31 +169,39 @@ fn reset(
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading reset target"))
         .attach_with(|| target.to_owned())?;
-    let config = repo.config().snapshot().context(operation())?;
+    let config = repo
+        .config()
+        .snapshot()
+        .context(RepositoryError::Operation(OPERATION))?;
     let identity =
         resolve_loose_committer_identity_with(repo.environment(), &config, repo.identity_now());
     let identity = parse_signature(&identity)
-        .ok_or_else(|| io::Error::other("invalid reflog identity"))
-        .context(operation())?;
-    let head = repo.references().head().context(operation())?;
+        .ok_or_else(|| fail("invalid reflog identity"))
+        .context(RepositoryError::Operation(OPERATION))?;
+    let head = repo
+        .references()
+        .head()
+        .context(RepositoryError::Operation(OPERATION))?;
     if !matches!(head, HeadState::Branch { refname, oid, .. } if refname == branch && oid == Some(observed_tip))
     {
-        return Err(Report::<RepositoryError>::new(operation())
-            .attach("current branch or tip changed; select the target again"));
+        return Err(
+            fail(OPERATION).attach("current branch or tip changed; select the target again")
+        );
     }
     if target == observed_tip
         || !repo
             .revwalk()
             .is_ancestor(target, observed_tip)
-            .context(operation())?
+            .context(RepositoryError::Operation(OPERATION))?
     {
-        return Err(Report::<RepositoryError>::new(operation())
-            .attach("reset target must be an earlier commit on the current branch"));
+        return Err(
+            fail(OPERATION).attach("reset target must be an earlier commit on the current branch")
+        );
     }
     let options = ResetOptions::new(target, mode, identity, format!("reset: moving to {target}"));
     repo.checkout()
         .reset(&options, &mut NullProgress, &CancelToken::never())
-        .context(operation())
+        .context(RepositoryError::Operation(OPERATION))
         .attach_with(|| format!("{branch} from {observed_tip} to {target}"))?;
     Ok(())
 }

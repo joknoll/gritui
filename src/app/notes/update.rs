@@ -537,7 +537,7 @@ impl App {
                 self.files.visual = None;
                 self.notes.editor = Some(NoteEditor::new(None, target, anchor, String::new()));
             }
-            Err(message) => self.chrome.message = Some(message),
+            Err(rejection) => self.chrome.message = Some(rejection.message().into()),
         }
         true
     }

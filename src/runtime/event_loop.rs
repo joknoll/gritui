@@ -1,4 +1,4 @@
-use crossbeam_channel::RecvTimeoutError;
+use crossbeam_channel::{RecvTimeoutError, TrySendError};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
     num::NonZeroUsize,
@@ -14,9 +14,12 @@ use super::{
     syntax::SyntaxWorker,
 };
 use crate::{
-    app::{App, Effect, ExternalReply, Message, RenderState, RepositoryMessage},
+    app::{
+        App, Effect, ExternalError, ExternalReply, ExternalResult, Message, RenderState,
+        RepositoryMessage,
+    },
     repository::{RepositoryWorker, TrackedFileWorker},
-    terminal::{self, Tui},
+    terminal::{self, AlternateScreen, TerminalError, TerminalResult},
     watcher::{RepositoryWatcher, WatchEvent},
 };
 
@@ -24,28 +27,20 @@ const INPUT_BATCH: usize = 32;
 const COMPLETION_BATCH: usize = 32;
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Failures that end the session; recoverable ones reach the app as replies instead.
 #[derive(Debug, Error)]
 pub(crate) enum RuntimeError {
     #[error("{0}")]
     Terminal(&'static str),
     #[error("terminal input pump stopped unexpectedly")]
-    Disconnected,
+    InputDisconnected,
     #[error("terminal input lock is poisoned")]
     InputLock,
-    #[error("external editor exited with {0}")]
-    EditorExit(std::process::ExitStatus),
-    #[error("restoring {0} after external editor")]
-    RestoreTerminal(&'static str),
-    #[error("working-tree file is unavailable: {0}")]
-    WorktreeUnavailable(String),
     #[error("repository worker disconnected")]
     RepositoryDisconnected,
-    #[error("clipboard command exited with {0}")]
-    ClipboardExit(std::process::ExitStatus),
-    #[error("clipboard export failed")]
-    ClipboardFailed,
-    #[error("clipboard queue is unavailable")]
-    ClipboardUnavailable,
+    /// CONTRACT: the app only queues commands into slots `available_repository_slots` reported.
+    #[error("repository queue overflowed its reserved slots")]
+    RepositoryQueueFull,
     #[error("clipboard worker stopped during export")]
     ClipboardDisconnected,
 }
@@ -56,8 +51,9 @@ pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     let mut runtime = Runtime::start(root);
     runtime.dispatch(app, Message::Start)?;
     let pump = InputPump::start(Arc::clone(&runtime.input));
-    let mut tui = Tui::enter().context(RuntimeError::Terminal("initializing terminal"))?;
-    runtime.draw(&mut tui, app)?;
+    let mut screen =
+        AlternateScreen::enter().context(RuntimeError::Terminal("initializing terminal"))?;
+    runtime.draw(&mut screen, app)?;
 
     while !app.quit {
         let mut dirty = runtime.receive_input(app, &pump)?;
@@ -66,14 +62,14 @@ pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
             dirty |= runtime.dispatch(app, Message::Tick)?;
         }
         if std::mem::take(&mut runtime.editor_returned) {
-            tui.terminal.clear().context(RuntimeError::Terminal(
+            screen.terminal.clear().context(RuntimeError::Terminal(
                 "clearing terminal after external editor",
             ))?;
             runtime.input.paused.store(false, Ordering::Release);
             dirty = true;
         }
         if dirty && !app.quit {
-            runtime.draw(&mut tui, app)?;
+            runtime.draw(&mut screen, app)?;
         }
     }
     Ok(())
@@ -137,7 +133,7 @@ impl Runtime {
                     Ok(first) => first,
                     Err(RecvTimeoutError::Timeout) => return Ok(false),
                     Err(RecvTimeoutError::Disconnected) => {
-                        return Err(Report::new(RuntimeError::Disconnected));
+                        return Err(Report::new(RuntimeError::InputDisconnected));
                     }
                 };
                 changed = self.handle_pump_event(app, first)?;
@@ -188,12 +184,13 @@ impl Runtime {
         }
     }
 
-    fn draw(&mut self, tui: &mut Tui, app: &App) -> RuntimeResult<()> {
+    fn draw(&mut self, screen: &mut AlternateScreen, app: &App) -> RuntimeResult<()> {
         self.render.unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .map_or_default(|time| time.as_secs());
-        tui.terminal
+        screen
+            .terminal
             .draw(|frame| app.draw(frame, &mut self.render))
             .context(RuntimeError::Terminal("drawing terminal UI"))?;
         Ok(())
@@ -227,10 +224,13 @@ impl Runtime {
         for effect in effects {
             let reply = match effect {
                 Effect::Repository(command) => {
-                    self.repository
-                        .commands
-                        .try_send(command)
-                        .map_err(|_| Report::new(RuntimeError::RepositoryDisconnected))?;
+                    if let Err(error) = self.repository.commands.try_send(command) {
+                        let context = match error {
+                            TrySendError::Full(_) => RuntimeError::RepositoryQueueFull,
+                            TrySendError::Disconnected(_) => RuntimeError::RepositoryDisconnected,
+                        };
+                        return Err(Report::new(context));
+                    }
                     continue;
                 }
                 Effect::Files(request) => {
@@ -280,10 +280,11 @@ impl Runtime {
         Ok(changed)
     }
 
+    /// Hands the terminal to an editor. Only a terminal that cannot be restored is fatal.
     fn with_editor<T>(
         &mut self,
-        edit: impl FnOnce() -> RuntimeResult<T>,
-    ) -> RuntimeResult<RuntimeResult<T>> {
+        edit: impl FnOnce() -> TerminalResult<T>,
+    ) -> RuntimeResult<ExternalResult<T>> {
         self.input.paused.store(true, Ordering::Release);
         let _reading = self
             .input
@@ -292,10 +293,10 @@ impl Runtime {
             .map_err(|_| Report::new(RuntimeError::InputLock))?;
         self.editor_returned = true;
         match edit() {
-            Err(error) if matches!(error.current_context(), RuntimeError::RestoreTerminal(_)) => {
-                Err(error)
+            Err(error) if matches!(error.current_context(), TerminalError::Restore(_)) => {
+                Err(error.context(RuntimeError::Terminal("external editor")))
             }
-            result => Ok(result),
+            result => Ok(result.context(ExternalError::Editor)),
         }
     }
 
@@ -332,9 +333,9 @@ impl Runtime {
     }
 }
 
-fn worktree_target(path: PathBuf, relative: String, line: Option<u32>) -> RuntimeResult<PathBuf> {
+fn worktree_target(path: PathBuf, relative: String, line: Option<u32>) -> ExternalResult<PathBuf> {
     if !path.is_file() {
-        return Err(Report::new(RuntimeError::WorktreeUnavailable(relative)));
+        return Err(Report::new(ExternalError::WorktreeUnavailable(relative)));
     }
     let mut target = path.into_os_string();
     if let Some(line) = line {

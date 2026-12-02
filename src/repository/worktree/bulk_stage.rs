@@ -15,7 +15,7 @@ use grit_lib::{
     repo_relpath::{directory_marker_stored, display, storage_bytes, storage_string},
     worktree::ignore::IgnoreMatcher,
 };
-use rootcause::prelude::ResultExt;
+use rootcause::{Report, markers::Cloneable, prelude::ResultExt};
 
 use super::{
     scan::{load_edit_index, status_untracked_mode},
@@ -32,7 +32,8 @@ pub(in crate::repository) struct BulkStageTargets {
     untracked_mode: UntrackedMode,
     paths: BTreeMap<Vec<u8>, Target>,
     // These are the only directories whose children were enumerated at capture time.
-    collapsed: BTreeMap<Vec<u8>, Result<(), String>>,
+    /// Collapsed untracked directories; a failed expansion is reported when it is staged.
+    collapsed: BTreeMap<Vec<u8>, Result<(), Report<RepositoryError, Cloneable>>>,
 }
 
 enum Target {
@@ -157,7 +158,7 @@ impl BulkStageTargets {
                             );
                         }
                     });
-                    collapsed.insert(dir.to_vec(), result.map_err(|err| err.to_string()));
+                    collapsed.insert(dir.to_vec(), result.map_err(Report::into_cloneable));
                 } else {
                     capture_untracked(
                         repo,
@@ -207,10 +208,12 @@ impl BulkStageTargets {
             .filter(|(path, _)| dir.as_deref() == Some(path.as_slice()) || in_scope(path))
             .collect();
         for (path, result) in &roots {
-            if let Err(detail) = result {
-                return Err(fail("cannot expand selected untracked directory")
-                    .attach(detail.clone())
-                    .attach(shown(path)));
+            if let Err(cause) = result {
+                return Err(cause.clone())
+                    .context(RepositoryError::Operation(
+                        "cannot expand selected untracked directory",
+                    ))
+                    .attach(shown(path));
             }
         }
         let selected: BTreeMap<_, _> = self

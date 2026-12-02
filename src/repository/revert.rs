@@ -1,3 +1,4 @@
+use crate::repository::error::fail;
 use std::path::Path;
 
 use grit_lib::{
@@ -12,7 +13,7 @@ use grit_lib::{
     repo::Repository,
     state::HeadState,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{RepositoryError, RepositoryResult, discovery::discover, reword::signing_repository};
 
@@ -110,30 +111,36 @@ impl RevertWorker {
                 Some((saved, Approval::Abort(operation))) if saved == id => {
                     RevertEvent::Aborted(self.abort(root, operation))
                 }
-                _ => RevertEvent::Finished(Err(error("revert approval expired; select it again"))),
+                _ => RevertEvent::Finished(Err(fail("revert approval expired; select it again"))),
             },
         }
     }
 
     fn preview_start(&mut self, root: &Path, source: &str) -> RepositoryResult<RevertPreview> {
+        const OPERATION: &str = "reading revert target";
         self.approval = None;
-        let operation = || RepositoryError::Operation("reading revert target");
-        let repo = discover(root).context(operation())?;
+        let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
         if self.active() {
-            return Err(error("finish or abort the active revert first"));
+            return Err(fail("finish or abort the active revert first"));
         }
         if repo.git_dir().join("REVERT_HEAD").exists() {
-            return Err(error(UNMANAGED_REVERT));
+            return Err(fail(UNMANAGED_REVERT));
         }
-        let oid = ObjectId::from_hex(source).context(operation())?;
-        let commit = repo.objects().read_commit(&oid).context(operation())?;
+        let oid = ObjectId::from_hex(source).context(RepositoryError::Operation(OPERATION))?;
+        let commit = repo
+            .objects()
+            .read_commit(&oid)
+            .context(RepositoryError::Operation(OPERATION))?;
         if commit.parents.len() > 1 {
-            return Err(error("reverting merge commits requires mainline selection"));
+            return Err(fail("reverting merge commits requires mainline selection"));
         }
-        let head = repo.references().head().context(operation())?;
+        let head = repo
+            .references()
+            .head()
+            .context(RepositoryError::Operation(OPERATION))?;
         let tip = head
             .oid()
-            .ok_or_else(|| error("revert requires an existing HEAD"))?
+            .ok_or_else(|| fail("revert requires an existing HEAD"))?
             .to_hex();
         let branch = head.branch_name().unwrap_or("detached HEAD");
         let prompt = format!(
@@ -155,18 +162,23 @@ impl RevertWorker {
         head: &HeadState,
         source: ObjectId,
     ) -> RepositoryResult<RevertStatus> {
-        let operation = || RepositoryError::Operation("reverting selected commit");
-        let repo = discover(root).context(operation())?;
+        const OPERATION: &str = "reverting selected commit";
+        let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
         let (committer, signing) = replay_identity(&repo)?;
         let repo = signing.as_ref().unwrap_or(&repo);
-        if repo.references().head().context(operation())? != *head {
-            return Err(error("HEAD changed; select the revert again"));
+        if repo
+            .references()
+            .head()
+            .context(RepositoryError::Operation(OPERATION))?
+            != *head
+        {
+            return Err(fail("HEAD changed; select the revert again"));
         }
         let request = ReplaySequenceRequest::new(vec![source], ReplayDirection::Revert, committer);
         let outcome = repo
             .merge()
             .start_sequence(&request, &mut NullProgress, &CancelToken::never())
-            .context(operation())?;
+            .context(RepositoryError::Operation(OPERATION))?;
         if matches!(
             outcome,
             SequenceOutcome::Conflicts { .. } | SequenceOutcome::Empty { .. }
@@ -177,15 +189,15 @@ impl RevertWorker {
     }
 
     fn continue_revert(&mut self, root: &Path, id: u64) -> RepositoryResult<RevertStatus> {
-        let operation = || RepositoryError::Operation("continuing revert");
-        let repo = discover(root).context(operation())?;
+        const OPERATION: &str = "continuing revert";
+        let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
         let (committer, signing) = replay_identity(&repo)?;
         let repo = signing.as_ref().unwrap_or(&repo);
         self.active_revert(repo, id)?;
         let outcome = repo
             .merge()
             .continue_sequence(&committer, &mut NullProgress, &CancelToken::never())
-            .context(operation())?;
+            .context(RepositoryError::Operation(OPERATION))?;
         self.finished(id, &outcome)
     }
 
@@ -201,10 +213,12 @@ impl RevertWorker {
     }
 
     fn abort(&mut self, root: &Path, id: u64) -> RepositoryResult<()> {
-        let operation = || RepositoryError::Operation("aborting revert");
-        let repo = discover(root).context(operation())?;
+        const OPERATION: &str = "aborting revert";
+        let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
         self.active_revert(&repo, id)?;
-        repo.merge().abort_sequence().context(operation())?;
+        repo.merge()
+            .abort_sequence()
+            .context(RepositoryError::Operation(OPERATION))?;
         self.active = None;
         Ok(())
     }
@@ -212,7 +226,7 @@ impl RevertWorker {
     fn active_revert(&self, repo: &Repository, id: u64) -> RepositoryResult<()> {
         self.active.as_ref().filter(|active| active.id == id && has_source(repo, active.source))
             .map(|_| ())
-            .ok_or_else(|| error("revert operation expired; only this session's active revert can be continued or aborted"))
+            .ok_or_else(|| fail("revert operation expired; only this session's active revert can be continued or aborted"))
     }
 
     fn finished(&mut self, id: u64, outcome: &SequenceOutcome) -> RepositoryResult<RevertStatus> {
@@ -223,9 +237,9 @@ impl RevertWorker {
             }
             SequenceOutcome::Conflicts { .. } => Ok(RevertStatus::Owned(id)),
             SequenceOutcome::Empty { .. } => {
-                Err(error("Revert is empty. Abort it or finish it with git."))
+                Err(fail("Revert is empty. Abort it or finish it with git."))
             }
-            _ => Err(error("Grit returned an unexpected revert result")),
+            _ => Err(fail("Grit returned an unexpected revert result")),
         }
     }
 
@@ -246,23 +260,22 @@ impl RevertWorker {
 }
 
 fn replay_identity(repo: &Repository) -> RepositoryResult<(Signature, Option<Repository>)> {
-    let operation = || RepositoryError::Operation("reading revert identity");
-    let config = repo.config().snapshot().context(operation())?;
+    const OPERATION: &str = "reading revert identity";
+    let config = repo
+        .config()
+        .snapshot()
+        .context(RepositoryError::Operation(OPERATION))?;
     let committer = resolve_signature_with(
         repo.environment(),
         &config,
         IdentRole::Committer,
         repo.identity_now(),
     )
-    .context(operation())?;
+    .context(RepositoryError::Operation(OPERATION))?;
     Ok((committer, signing_repository(repo, &config)?))
 }
 
 fn has_source(repo: &Repository, source: ObjectId) -> bool {
     std::fs::read_to_string(repo.git_dir().join("REVERT_HEAD"))
         .is_ok_and(|value| value.trim() == source.to_hex())
-}
-
-fn error(text: &'static str) -> Report<RepositoryError> {
-    Report::new(RepositoryError::Operation(text))
 }

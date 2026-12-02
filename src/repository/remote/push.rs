@@ -19,18 +19,22 @@ pub(in crate::repository) fn run(
     root: &Path,
     completions: &Sender<Completion>,
 ) -> RepositoryResult<()> {
-    let operation = || RepositoryError::Operation("pushing to the configured remote");
-    let repo = discover(root).context(operation())?;
-    let config = repo.config().snapshot().context(operation())?;
+    const OPERATION: &str = "pushing to the configured remote";
+    let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
+    let config = repo
+        .config()
+        .snapshot()
+        .context(RepositoryError::Operation(OPERATION))?;
     let http = ReadOnlyHttp(repo.environment());
     let remotes = repo.remotes();
     let context = remotes
         .push_plan_context(None, Some(&http))
-        .context(operation())?;
+        .context(RepositoryError::Operation(OPERATION))?;
     let plan = remotes
         .resolve_push(&PushRequest::default(), &context)
-        .context(operation())?;
-    let remote = open_push_destination(&config, &plan.remote).context(operation())?;
+        .context(RepositoryError::Operation(OPERATION))?;
+    let remote = open_push_destination(&config, &plan.remote)
+        .context(RepositoryError::Operation(OPERATION))?;
     let mut options = PushOptions::default();
     options.push_options = config
         .get_all_raw("push.pushOption")
@@ -46,7 +50,7 @@ pub(in crate::repository) fn run(
             &CancelToken::never(),
             Some(&http),
         )
-        .context(operation())?;
+        .context(RepositoryError::Operation(OPERATION))?;
     let mut rejection = None;
     for result in &outcome.results {
         let status = match result.status {
@@ -73,7 +77,7 @@ pub(in crate::repository) fn run(
     }
     if config
         .get_bool("push.autoSetupRemote")
-        .context(operation())?
+        .context(RepositoryError::Operation(OPERATION))?
         .unwrap_or(false)
     {
         remotes

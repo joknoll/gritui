@@ -8,7 +8,7 @@ use grit_lib::{
     repo_relpath::storage_bytes,
     worktree::{crlf::convert_to_worktree_eager, worktree_rules::WorktreeRules},
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{
     scan::PartialSelection,
@@ -19,6 +19,8 @@ use crate::repository::{
     error::{fail, selection_changed},
     status_diff_snapshot,
 };
+
+const UNMAPPED_ROWS: &str = "partial discard cannot map the displayed rows to exact worktree bytes";
 
 #[derive(Clone, Debug)]
 pub(crate) struct DiscardApproval {
@@ -83,6 +85,7 @@ pub(super) fn reverse(
     selection: PartialSelection,
     approved: &DiscardDiffSnapshot,
 ) -> RepositoryResult<()> {
+    const OPERATION: &str = "writing selected worktree lines";
     let raw_path = storage_bytes(stored_path);
     let (shown, patch) = worktree_diff::load_from_index(repo, stored_path, index.clone())?;
     let patch = patch.ok_or_else(selection_changed)?;
@@ -94,14 +97,16 @@ pub(super) fn reverse(
     let hunk = patch.hunks.get(hunk).ok_or_else(selection_changed)?;
     let bytes = reverse_bytes(&text, &patch, hunk, selection)?;
 
-    let operation = || RepositoryError::Operation("writing selected worktree lines");
     let parent = text.path.parent().ok_or_else(selection_changed)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent).context(operation())?;
-    file.write_all(&bytes).context(operation())?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(parent).context(RepositoryError::Operation(OPERATION))?;
+    file.write_all(&bytes)
+        .context(RepositoryError::Operation(OPERATION))?;
     file.as_file()
         .set_permissions(text.permissions)
-        .context(operation())?;
-    file.persist(&text.path).context(operation())?;
+        .context(RepositoryError::Operation(OPERATION))?;
+    file.persist(&text.path)
+        .context(RepositoryError::Operation(OPERATION))?;
     Ok(())
 }
 
@@ -118,16 +123,17 @@ fn read_sides(
     raw_path: &[u8],
     patch: &WorktreePatch,
 ) -> RepositoryResult<SelectedText> {
-    let operation = || RepositoryError::Operation("reading selected worktree lines");
+    const OPERATION: &str = "reading selected worktree lines";
     let root = repo.work_tree().ok_or_else(selection_changed)?;
     let meta = worktree_metadata(root, raw_path)
-        .context(operation())?
+        .context(RepositoryError::Operation(OPERATION))?
         .filter(fs::Metadata::is_file)
         .ok_or_else(selection_changed)?;
     let abs = worktree_path_from_index_rel(root, raw_path);
-    let raw = fs::read(&abs).context(operation())?;
+    let raw = fs::read(&abs).context(RepositoryError::Operation(OPERATION))?;
     let rel = String::from_utf8_lossy(raw_path);
-    let rules = WorktreeRules::from_repository(repo, index).context(operation())?;
+    let rules = WorktreeRules::from_repository(repo, index)
+        .context(RepositoryError::Operation(OPERATION))?;
     let checkout = convert_to_worktree_eager(
         &patch.change.old_bytes.data,
         &rel,
@@ -137,7 +143,7 @@ fn read_sides(
         None,
         Some(rules.filter_process()),
     )
-    .context(operation())?;
+    .context(RepositoryError::Operation(OPERATION))?;
     Ok(SelectedText {
         path: abs,
         permissions: meta.permissions(),
@@ -156,19 +162,19 @@ fn paired_rows<'a>((raw, clean): (&'a [u8], &'a [u8])) -> RepositoryResult<Vec<R
     let rows = clean
         .split_inclusive(|&byte| byte == b'\n')
         .map(|clean| {
-            let raw = raw.next().ok_or_else(unsafe_rows)?;
+            let raw = raw.next().ok_or_else(|| fail(UNMAPPED_ROWS))?;
             let only_crlf = raw
                 .strip_suffix(b"\r\n")
                 .zip(clean.strip_suffix(b"\n"))
                 .is_some_and(|(a, b)| a == b);
             if raw != clean && !only_crlf {
-                return Err(unsafe_rows());
+                return Err(fail(UNMAPPED_ROWS));
             }
             Ok(Row { raw, clean })
         })
         .collect::<RepositoryResult<Vec<_>>>()?;
     if raw.next().is_some() {
-        return Err(unsafe_rows());
+        return Err(fail(UNMAPPED_ROWS));
     }
     Ok(rows)
 }
@@ -203,7 +209,7 @@ fn reverse_bytes(
                 let a = next_row(&old, &mut old_pos, line.old)?;
                 let b = next_row(&new, &mut new_pos, line.new)?;
                 if a.clean != b.clean {
-                    return Err(unsafe_rows());
+                    return Err(fail(UNMAPPED_ROWS));
                 }
                 // The clean context matches, but the live bytes may have different EOL.
                 out.push(b);
@@ -241,8 +247,4 @@ fn reverse_bytes(
         .into_iter()
         .flat_map(|row| row.raw.iter().copied())
         .collect())
-}
-
-fn unsafe_rows() -> Report<RepositoryError> {
-    fail("partial discard cannot map the displayed rows to exact worktree bytes")
 }

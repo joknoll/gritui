@@ -124,6 +124,29 @@ pub(super) fn diff_preview_lines(diff: &FileDiff) -> Vec<PreviewLine<'_>> {
         .collect()
 }
 
+/// Why the selected diff rows cannot carry a note; each variant is shown to the user.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum NoteRejection {
+    NoLine,
+    NotCodeLine,
+    SelectionGone,
+    Unnumbered,
+    NotContiguous,
+}
+
+impl NoteRejection {
+    pub(in crate::app) fn message(self) -> &'static str {
+        match self {
+            Self::NoLine => "Select a code line to comment",
+            Self::NotCodeLine => "Select a code line, or use N to comment on the whole hunk",
+            Self::SelectionGone => "Selection is no longer available; select it again",
+            Self::Unnumbered => "Range must contain numbered lines",
+            Self::NotContiguous => "Range must be contiguous lines on one side in one hunk",
+        }
+    }
+}
+
+/// The note target for the selected diff rows.
 pub(in crate::app) fn diff_note(
     diff: &FileDiff,
     path: String,
@@ -131,14 +154,14 @@ pub(in crate::app) fn diff_note(
     visual: Option<usize>,
     snapshot: u64,
     whole_hunk: bool,
-) -> Result<(Target, Option<Anchor>), String> {
+) -> Result<(Target, Option<Anchor>), NoteRejection> {
     let lines = diff
         .hunks
         .iter()
         .enumerate()
         .flat_map(|(index, hunk)| hunk.lines.iter().map(move |line| (line, index)))
         .collect::<Vec<_>>();
-    let (line, hunk) = *lines.get(selected).ok_or("Select a code line to comment")?;
+    let (line, hunk) = *lines.get(selected).ok_or(NoteRejection::NoLine)?;
     if whole_hunk {
         return Ok((
             Target::Hunk {
@@ -158,16 +181,14 @@ pub(in crate::app) fn diff_note(
     } else {
         line.position.new_lineno
     }
-    .ok_or("Select a code line, or use N to comment on the whole hunk")?;
+    .ok_or(NoteRejection::NotCodeLine)?;
     let first = visual.unwrap_or(selected).min(selected);
     let last = visual.unwrap_or(selected).max(selected);
     let mut expected = None;
     let mut start = number;
     let mut end = number;
     for index in first..=last {
-        let (candidate, candidate_hunk) = *lines
-            .get(index)
-            .ok_or("Selection is no longer available; select it again")?;
+        let (candidate, candidate_hunk) = *lines.get(index).ok_or(NoteRejection::SelectionGone)?;
         let candidate_side = if candidate.line_type == DiffLineType::Delete {
             Side::Old
         } else {
@@ -178,12 +199,12 @@ pub(in crate::app) fn diff_note(
         } else {
             candidate.position.new_lineno
         }
-        .ok_or("Range must contain numbered lines")?;
+        .ok_or(NoteRejection::Unnumbered)?;
         if candidate_hunk != hunk
             || candidate_side != side
             || expected.is_some_and(|wanted| wanted != candidate_number)
         {
-            return Err("Range must be contiguous lines on one side in one hunk".into());
+            return Err(NoteRejection::NotContiguous);
         }
         if index == first {
             start = candidate_number;

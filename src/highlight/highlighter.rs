@@ -1,4 +1,4 @@
-use rootcause::{Report, handlers::Debug as DebugContext, prelude::ResultExt};
+use rootcause::{Report, handlers, prelude::ResultExt};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StyledSpan {
@@ -10,7 +10,7 @@ pub(crate) struct StyledSpan {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "Independent modifiers are also the JSON protocol fields"
+    reason = "Theme modifiers are independent flags that combine freely"
 )]
 pub(crate) struct SyntaxStyle {
     pub(crate) foreground: Option<(u8, u8, u8)>,
@@ -31,7 +31,7 @@ use super::{
     HighlightError, HighlightResult, helix_runtime::HelixRuntime, languages::Loader, theme::Theme,
 };
 
-// TRADEOFF: Bound parser time even when a grammar is unusually slow on a file.
+/// Bounds parser time when a grammar is unusually slow on a file; the pane then stays plain.
 const PARSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) struct SyntaxHighlighter {
@@ -63,7 +63,8 @@ impl SyntaxHighlighter {
         let Some(lang) = lang else { return Ok(None) };
         let rope = RopeSlice::from(source);
         let syntax = Syntax::new(rope, lang, PARSE_TIMEOUT, &self.loader)
-            .map_err(Report::<_>::new_custom::<DebugContext>)
+            // tree-house's parse error implements only `Display`.
+            .map_err(Report::<_>::new_custom::<handlers::Display>)
             .context(HighlightError::Parse)
             .attach_with(|| path.display().to_string())?;
         let mut highlighter = Highlighter::new(&syntax, rope, &self.loader, ..);

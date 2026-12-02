@@ -17,6 +17,6 @@ pub(crate) use chrome::View;
 pub(crate) use review::Draft;
 pub(crate) use state::{App, RenderMetrics, RenderState, Settings};
 pub(crate) use update::{
-    Effect, ExternalReply, Highlighted, Input, Message, RefreshScope, RepositoryMessage, SyntaxJob,
-    SyntaxTarget,
+    Effect, ExternalError, ExternalReply, ExternalResult, Highlighted, Input, Message,
+    RefreshScope, RepositoryMessage, SyntaxJob, SyntaxTarget,
 };

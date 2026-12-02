@@ -1,5 +1,6 @@
 use super::RefreshScope;
 use super::{EditTarget, Effect, ExternalReply, Highlighted, SyntaxTarget};
+use crate::app::ExternalError;
 use crate::app::{
     App, View, diff,
     history::PageLoad,
@@ -541,13 +542,9 @@ impl App {
                 if let Err(error) = result {
                     let missing = matches!(
                         error.current_context(),
-                        crate::runtime::RuntimeError::WorktreeUnavailable(_)
+                        ExternalError::WorktreeUnavailable(_)
                     );
-                    self.chrome.message = Some(if missing {
-                        error.format_current_context().to_string()
-                    } else {
-                        format!("editor failed: {}", error_summary(&error))
-                    });
+                    self.chrome.message = Some(error_summary(&error));
                     if missing {
                         return;
                     }

@@ -1,3 +1,5 @@
+use grit_lib::error::Error as GritError;
+use rootcause::Report;
 use std::path::Path;
 
 use grit_lib::{config::environment::RepositoryOptions, repo::Repository};
@@ -18,14 +20,17 @@ pub(crate) fn target_override() -> Option<&'static str> {
     .find(|name| std::env::var_os(name).is_some())
 }
 
-pub(crate) fn discover(path: &Path) -> grit_lib::error::Result<Repository> {
+/// Discovery fails with Grit's own error; callers add what they were opening it for.
+pub(crate) type DiscoveryResult<T> = Result<T, Report<GritError>>;
+
+pub(crate) fn discover(path: &Path) -> DiscoveryResult<Repository> {
     discover_with_options(path, &RepositoryOptions::from_process())
 }
 
 pub(super) fn discover_with_options(
     path: &Path,
     options: &RepositoryOptions,
-) -> grit_lib::error::Result<Repository> {
+) -> DiscoveryResult<Repository> {
     #[cfg(unix)]
     {
         let start = if path.is_absolute() {
@@ -38,7 +43,7 @@ pub(super) fn discover_with_options(
     }
 
     // Grit still needs the original start to apply the configured ceiling rules.
-    let repo = Repository::discover(Some(path), options)?;
+    let repo = Repository::discover(Some(path), options).map_err(Report::new)?;
 
     #[cfg(unix)]
     for resolved in [
@@ -55,17 +60,17 @@ pub(super) fn discover_with_options(
 }
 
 #[cfg(unix)]
-fn require_utf8_repository_path(path: &Path) -> grit_lib::error::Result<()> {
+fn require_utf8_repository_path(path: &Path) -> DiscoveryResult<()> {
     if path.to_str().is_none()
         || path
             .canonicalize()
             .is_ok_and(|canonical| canonical.to_str().is_none())
     {
-        return Err(std::io::Error::new(
+        let error = std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "cannot safely open a repository through a non-UTF-8 path",
-        )
-        .into());
+        );
+        return Err(Report::new(GritError::from(error)));
     }
     Ok(())
 }
