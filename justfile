@@ -10,11 +10,11 @@ check:
     for mode in default all; do
         features=()
         if [[ $mode == all ]]; then features+=(--all-features); fi
-        cargo +1.100.1 clippy --locked --workspace --all-targets "${features[@]}" -- -D warnings
-        cargo +1.97.1 test --locked --workspace "${features[@]}"
-        cargo +1.97.1 build --locked --workspace "${features[@]}"
+        cargo +1.100.1 clippy --locked --all-targets "${features[@]}" -- -D warnings
+        cargo +1.97.1 test --locked "${features[@]}"
+        cargo +1.97.1 build --locked "${features[@]}"
     done
 
 # Install or update gritui in Cargo's bin directory.
 install:
-    cargo install --locked --path apps/gritui --bin gritui --force
+    cargo install --locked --path . --force

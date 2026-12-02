@@ -2,8 +2,8 @@
 
 ## Workspace
 
-- `apps/gritui`: Git status, history, file browsing, and session-only review notes.
-- `apps/gritui/src/highlight`: Helix runtime discovery and syntax highlighting.
+- `src/`: Git status, history, file browsing, and session-only review notes.
+- `src/highlight`: Helix runtime discovery and syntax highlighting.
 
 The applications share a workspace and dependencies, not runtime state. GritUI
 uses one exact, unmodified `grit-lib` Git revision from its manifest.
@@ -37,7 +37,7 @@ watch roots and filters repository and worktree changes.
 
 ## Repository map
 
-Under `apps/gritui/src/`, `repository.rs` exposes the repository interface.
+Under `src/`, `repository.rs` exposes the repository interface.
 `repository/protocol.rs` defines commands and completions, and `worker.rs` runs
 and dispatches them. Operation-specific code lives alongside the worker:
 
