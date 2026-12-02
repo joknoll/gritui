@@ -1,4 +1,4 @@
-use crossbeam_channel::{RecvTimeoutError, TrySendError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, TryRecvError, TrySendError};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
     num::NonZeroUsize,
@@ -36,18 +36,17 @@ pub(crate) enum RuntimeError {
     InputDisconnected,
     #[error("terminal input lock is poisoned")]
     InputLock,
-    #[error("repository worker disconnected")]
-    RepositoryDisconnected,
+    /// A worker hung up while the session still holds its queue, so it panicked.
+    #[error("{0} worker stopped unexpectedly")]
+    WorkerStopped(&'static str),
     /// CONTRACT: the app only queues commands into slots `available_repository_slots` reported.
     #[error("repository queue overflowed its reserved slots")]
     RepositoryQueueFull,
-    #[error("clipboard worker stopped during export")]
-    ClipboardDisconnected,
 }
 
 pub(crate) type RuntimeResult<T> = Result<T, Report<RuntimeError>>;
 
-pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
+pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     let mut runtime = Runtime::start(root);
     runtime.dispatch(app, Message::Start)?;
     let pump = InputPump::start(Arc::clone(&runtime.input));
@@ -170,7 +169,7 @@ impl Runtime {
             }
             Err(RecvTimeoutError::Timeout) => Ok(false),
             Err(RecvTimeoutError::Disconnected) => {
-                Err(Report::new(RuntimeError::ClipboardDisconnected))
+                Err(Report::new(RuntimeError::WorkerStopped("clipboard")))
             }
         }
     }
@@ -227,7 +226,9 @@ impl Runtime {
                     if let Err(error) = self.repository.commands.try_send(command) {
                         let context = match error {
                             TrySendError::Full(_) => RuntimeError::RepositoryQueueFull,
-                            TrySendError::Disconnected(_) => RuntimeError::RepositoryDisconnected,
+                            TrySendError::Disconnected(_) => {
+                                RuntimeError::WorkerStopped("repository")
+                            }
                         };
                         return Err(Report::new(context));
                     }
@@ -303,7 +304,7 @@ impl Runtime {
     fn drain_background(&mut self, app: &mut App) -> RuntimeResult<bool> {
         let mut changed = false;
         for _ in 0..COMPLETION_BATCH {
-            let Ok(reply) = self.repository.completions.try_recv() else {
+            let Some(reply) = received(&self.repository.completions, "repository")? else {
                 break;
             };
             changed |= self.dispatch(
@@ -311,6 +312,7 @@ impl Runtime {
                 Message::Repository(RepositoryMessage::Completed(reply)),
             )?;
         }
+        // The watcher stops on its own after reporting a failure; refresh then falls back to polling.
         for _ in 0..COMPLETION_BATCH {
             let Ok(event) = self.watcher.events.try_recv() else {
                 break;
@@ -318,18 +320,27 @@ impl Runtime {
             changed |= self.dispatch(app, Message::Repository(watch_message(event)))?;
         }
         for _ in 0..COMPLETION_BATCH {
-            let Ok(reply) = self.files.completions.try_recv() else {
+            let Some(reply) = received(&self.files.completions, "files")? else {
                 break;
             };
             changed |= self.dispatch(app, Message::Files(reply))?;
         }
         for _ in 0..COMPLETION_BATCH {
-            let Ok(reply) = self.syntax.replies.try_recv() else {
+            let Some(reply) = received(&self.syntax.replies, "syntax")? else {
                 break;
             };
             changed |= self.dispatch(app, Message::Highlighted(reply))?;
         }
         Ok(changed)
+    }
+}
+
+/// The next queued reply, if any; a worker that hung up is fatal.
+fn received<T>(replies: &Receiver<T>, worker: &'static str) -> RuntimeResult<Option<T>> {
+    match replies.try_recv() {
+        Ok(reply) => Ok(Some(reply)),
+        Err(TryRecvError::Empty) => Ok(None),
+        Err(TryRecvError::Disconnected) => Err(Report::new(RuntimeError::WorkerStopped(worker))),
     }
 }
 

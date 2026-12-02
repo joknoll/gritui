@@ -50,8 +50,8 @@ pub(in crate::repository) fn load_diff(repo: &Path, key: &DiffKey) -> Repository
 }
 
 pub(in crate::repository) struct StatusTargets {
-    pub index: FileEditTargets,
-    pub stage: bulk_stage::BulkStageTargets,
+    pub(crate) index: FileEditTargets,
+    pub(crate) stage: bulk_stage::BulkStageTargets,
 }
 
 // Index edits load after locking and must preserve sparse directory entries.
@@ -287,7 +287,7 @@ fn status_rows(
 }
 
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
-pub enum StatusItemType {
+pub(crate) enum StatusItemType {
     New,
     Modified,
     Deleted,
@@ -296,8 +296,8 @@ pub enum StatusItemType {
     Conflicted,
 }
 
-pub struct StatusItem {
+pub(crate) struct StatusItem {
     /// Repository-relative storage key, not the display label or an OS path.
-    pub path: String,
-    pub status: StatusItemType,
+    pub(crate) path: String,
+    pub(crate) status: StatusItemType,
 }

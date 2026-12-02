@@ -16,13 +16,13 @@ pub(crate) enum ReviewError {
 type ReviewResult<T> = Result<T, Report<ReviewError>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
+pub(in crate::app) enum Side {
     Old,
     New,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
+pub(in crate::app) enum Target {
     File {
         path: String,
     },
@@ -44,36 +44,36 @@ pub enum Target {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Anchor {
-    pub path: String,
-    pub side: Side,
-    pub start: u32,
-    pub end: u32,
-    pub excerpt: String,
-    pub excerpt_offset: u32,
-    pub context_before: Option<String>,
-    pub context_after: Option<String>,
-    pub snapshot: u64,
-    pub stale: bool,
+pub(in crate::app) struct Anchor {
+    pub(in crate::app) path: String,
+    pub(in crate::app) side: Side,
+    pub(in crate::app) start: u32,
+    pub(in crate::app) end: u32,
+    pub(in crate::app) excerpt: String,
+    pub(in crate::app) excerpt_offset: u32,
+    pub(in crate::app) context_before: Option<String>,
+    pub(in crate::app) context_after: Option<String>,
+    pub(in crate::app) snapshot: u64,
+    pub(in crate::app) stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Note {
-    pub id: u64,
-    pub text: String,
-    pub target: Target,
-    pub anchor: Option<Anchor>,
-    pub stale: bool,
+pub(in crate::app) struct Note {
+    pub(in crate::app) id: u64,
+    pub(in crate::app) text: String,
+    pub(in crate::app) target: Target,
+    pub(in crate::app) anchor: Option<Anchor>,
+    pub(in crate::app) stale: bool,
 }
 
 #[derive(Clone, Default, PartialEq)]
-pub struct Draft {
-    pub notes: Vec<Note>,
+pub(crate) struct Draft {
+    pub(in crate::app) notes: Vec<Note>,
 }
 
 #[derive(Default)]
-pub struct Review {
-    pub draft: Draft,
+pub(in crate::app) struct Review {
+    pub(in crate::app) draft: Draft,
     exported: Draft,
     undo: Vec<Draft>,
     redo: Vec<Draft>,
@@ -81,7 +81,7 @@ pub struct Review {
 }
 
 impl Review {
-    pub fn dirty(&self) -> bool {
+    pub(in crate::app) fn dirty(&self) -> bool {
         self.draft != self.exported
     }
 
@@ -97,7 +97,7 @@ impl Review {
         }
     }
 
-    pub fn add(
+    pub(in crate::app) fn add(
         &mut self,
         text: String,
         target: Target,
@@ -120,7 +120,7 @@ impl Review {
         Ok(())
     }
 
-    pub fn edit(&mut self, id: u64, text: String) -> ReviewResult<()> {
+    pub(in crate::app) fn edit(&mut self, id: u64, text: String) -> ReviewResult<()> {
         if text.trim().is_empty() {
             return Err(Report::new(ReviewError::BlankNote));
         }
@@ -132,26 +132,26 @@ impl Review {
         Ok(())
     }
 
-    pub fn delete(&mut self, id: u64) {
+    pub(in crate::app) fn delete(&mut self, id: u64) {
         self.mutate(|draft| draft.notes.retain(|note| note.id != id));
     }
-    pub fn undo(&mut self) {
+    pub(in crate::app) fn undo(&mut self) {
         if let Some(draft) = self.undo.pop() {
             self.redo.push(self.draft.clone());
             self.draft = draft;
         }
     }
-    pub fn redo(&mut self) {
+    pub(in crate::app) fn redo(&mut self) {
         if let Some(draft) = self.redo.pop() {
             self.undo.push(self.draft.clone());
             self.draft = draft;
         }
     }
-    pub fn mark_exported(&mut self, draft: Draft) {
+    pub(in crate::app) fn mark_exported(&mut self, draft: Draft) {
         self.exported = draft;
     }
 
-    pub fn mark_commit_stale(&mut self, commit: &str) {
+    pub(in crate::app) fn mark_commit_stale(&mut self, commit: &str) {
         let prefix = format!("{commit}:");
         self.mutate(|draft| {
             for note in &mut draft.notes {
@@ -171,7 +171,7 @@ impl Review {
         });
     }
 
-    pub fn reconcile_renames(&mut self, renames: &[(String, String)]) {
+    pub(in crate::app) fn reconcile_renames(&mut self, renames: &[(String, String)]) {
         for note in &mut self.draft.notes {
             let path = match &mut note.target {
                 Target::Source { path, .. }
@@ -198,7 +198,7 @@ impl Review {
         }
     }
 
-    pub fn mark_content_unavailable(&mut self, path: &str) {
+    pub(in crate::app) fn mark_content_unavailable(&mut self, path: &str) {
         for note in &mut self.draft.notes {
             let note_path = match &note.target {
                 Target::Source { .. } | Target::File { .. } => continue,
@@ -213,7 +213,11 @@ impl Review {
         }
     }
 
-    pub fn reconcile_source(&mut self, path: &str, source: Option<(&[String], u64)>) {
+    pub(in crate::app) fn reconcile_source(
+        &mut self,
+        path: &str,
+        source: Option<(&[String], u64)>,
+    ) {
         for note in &mut self.draft.notes {
             let Target::Source {
                 path: target_path,
@@ -264,7 +268,12 @@ impl Review {
         }
     }
 
-    pub fn reconcile(&mut self, path: &str, snapshot: u64, lines: &[(Side, u32, String)]) {
+    pub(in crate::app) fn reconcile(
+        &mut self,
+        path: &str,
+        snapshot: u64,
+        lines: &[(Side, u32, String)],
+    ) {
         for note in &mut self.draft.notes {
             if matches!(note.target, Target::Source { .. }) {
                 continue;
@@ -327,7 +336,7 @@ pub(crate) fn display_path(path: &str) -> String {
     }
 }
 
-pub fn markdown(draft: &Draft) -> ReviewResult<String> {
+pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
     if draft.notes.is_empty() {
         return Err(Report::new(ReviewError::EmptyReview));
     }

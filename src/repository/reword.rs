@@ -23,9 +23,9 @@ use super::{
     discovery::{discover, discover_with_options},
 };
 
-pub struct RewordPreview {
-    pub id: u64,
-    pub prompt: String,
+pub(crate) struct RewordPreview {
+    pub(crate) id: u64,
+    pub(crate) prompt: String,
 }
 
 pub(in crate::repository) struct PendingReword {

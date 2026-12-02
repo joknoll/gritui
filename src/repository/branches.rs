@@ -29,14 +29,14 @@ use super::{
     log::commit_subject_pretty,
 };
 
-pub struct BranchEntry {
-    pub name: String,
-    pub reference: String,
-    pub id: String,
-    pub subject: String,
-    pub is_local: bool,
-    pub is_head: bool,
-    pub upstream: Option<String>,
+pub(crate) struct BranchEntry {
+    pub(crate) name: String,
+    pub(crate) reference: String,
+    pub(crate) id: String,
+    pub(crate) subject: String,
+    pub(crate) is_local: bool,
+    pub(crate) is_head: bool,
+    pub(crate) upstream: Option<String>,
 }
 
 fn open(root: &Path) -> RepositoryResult<Repository> {

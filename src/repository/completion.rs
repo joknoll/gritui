@@ -8,7 +8,7 @@ use super::{
 };
 use rootcause::Report;
 
-pub enum Completion {
+pub(crate) enum Completion {
     Status {
         generation: u64,
         unstaged: Vec<StatusItem>,

@@ -307,7 +307,7 @@ impl App {
         }
     }
 
-    pub fn tick(&mut self) -> bool {
+    pub(in crate::app) fn tick(&mut self) -> bool {
         let operation_active = self.operations.running();
         let fallback_due = self.context.now.duration_since(self.refresh.last_fallback)
             >= FALLBACK_REFRESH_INTERVAL;

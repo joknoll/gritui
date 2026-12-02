@@ -20,34 +20,34 @@ use crate::repository::{
 };
 
 #[derive(Clone, Debug)]
-pub struct HistoryFile {
-    pub path: Vec<u8>,
-    pub status: char,
+pub(crate) struct HistoryFile {
+    pub(crate) path: Vec<u8>,
+    pub(crate) status: char,
 }
 
 #[derive(Clone, Debug)]
-pub struct HistoryEntry {
-    pub id: String,
-    pub parents: Vec<String>,
-    pub subject: String,
-    pub message: String,
-    pub author: String,
-    pub email: String,
-    pub time: i64,
-    pub time_offset_minutes: i32,
-    pub decorations: Vec<String>,
-    pub files: Vec<HistoryFile>,
+pub(crate) struct HistoryEntry {
+    pub(crate) id: String,
+    pub(crate) parents: Vec<String>,
+    pub(crate) subject: String,
+    pub(crate) message: String,
+    pub(crate) author: String,
+    pub(crate) email: String,
+    pub(crate) time: i64,
+    pub(crate) time_offset_minutes: i32,
+    pub(crate) decorations: Vec<String>,
+    pub(crate) files: Vec<HistoryFile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HistoryCursor {
+pub(crate) struct HistoryCursor {
     pub(super) session: u64,
     pub(super) offset: usize,
 }
 
-pub struct HistoryPage {
-    pub entries: Vec<HistoryEntry>,
-    pub next: Option<HistoryCursor>,
+pub(crate) struct HistoryPage {
+    pub(crate) entries: Vec<HistoryEntry>,
+    pub(crate) next: Option<HistoryCursor>,
 }
 
 pub(super) const HISTORY_PAGE_SIZE: usize = 200;

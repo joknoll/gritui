@@ -141,16 +141,16 @@ impl<'a> RowProjection<'a> {
 
 #[derive(Clone, Copy)]
 pub(in crate::app) struct DiffProjection<'a, 'p> {
-    pub diff: &'a FileDiff,
-    pub path: &'p str,
-    pub syntax: &'a [Vec<StyledSpan>],
-    pub emphasis: &'a [Vec<(usize, usize)>],
-    pub selected: usize,
-    pub horizontal: usize,
-    pub visual: Option<usize>,
-    pub focused: bool,
-    pub width: usize,
-    pub height: usize,
+    pub(in crate::app) diff: &'a FileDiff,
+    pub(in crate::app) path: &'p str,
+    pub(in crate::app) syntax: &'a [Vec<StyledSpan>],
+    pub(in crate::app) emphasis: &'a [Vec<(usize, usize)>],
+    pub(in crate::app) selected: usize,
+    pub(in crate::app) horizontal: usize,
+    pub(in crate::app) visual: Option<usize>,
+    pub(in crate::app) focused: bool,
+    pub(in crate::app) width: usize,
+    pub(in crate::app) height: usize,
 }
 
 impl App {

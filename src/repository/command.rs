@@ -5,13 +5,13 @@ use super::{
 };
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct DiffKey {
-    pub path: String,
-    pub staged: bool,
+pub(crate) struct DiffKey {
+    pub(crate) path: String,
+    pub(crate) staged: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum OperationKind {
+pub(crate) enum OperationKind {
     Commit,
     Fetch,
     Push,
@@ -19,7 +19,7 @@ pub enum OperationKind {
 
 /// A long-running remote operation; commits arrive as `Command::Commit`.
 #[derive(Clone, Copy)]
-pub enum RemoteOperation {
+pub(crate) enum RemoteOperation {
     Fetch,
     Push,
 }
@@ -34,7 +34,7 @@ impl From<RemoteOperation> for OperationKind {
 }
 
 impl OperationKind {
-    pub const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Commit => "commit",
             Self::Fetch => "fetch",
@@ -44,14 +44,14 @@ impl OperationKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum CommitKind {
+pub(crate) enum CommitKind {
     Normal,
     Amend(AmendCommitId),
 }
 
 /// With Grit, bulk unstage selects captured staged Status paths, not a pathspec.
 #[derive(Clone, Debug)]
-pub enum UnstageScope {
+pub(crate) enum UnstageScope {
     AllStaged,
     /// The stored repo-relative directory name; only strict descendants are selected.
     Directory {
@@ -70,7 +70,7 @@ impl UnstageScope {
 
 /// Bulk Grit edits use the current Status snapshot, not pathspecs.
 #[derive(Clone, Debug)]
-pub enum BulkScope {
+pub(crate) enum BulkScope {
     All,
     /// A stored repo-relative directory; only strict file descendants are in scope.
     Directory(String),
@@ -85,7 +85,7 @@ impl BulkScope {
     }
 }
 
-pub enum Mutation {
+pub(crate) enum Mutation {
     StageFile {
         path: String,
         status: StatusItemType,
@@ -158,10 +158,10 @@ pub enum Mutation {
     },
 }
 
-pub struct CheckoutSelection {
-    pub name: String,
-    pub reference: String,
-    pub observed_tip: String,
+pub(crate) struct CheckoutSelection {
+    pub(crate) name: String,
+    pub(crate) reference: String,
+    pub(crate) observed_tip: String,
 }
 
 /// Which view asked for a commit's file diff; the reply goes back to it.
@@ -171,7 +171,7 @@ pub(crate) enum DiffOrigin {
     FileHistory,
 }
 
-pub enum Command {
+pub(crate) enum Command {
     Refresh {
         generation: u64,
     },

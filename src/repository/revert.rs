@@ -17,7 +17,7 @@ use rootcause::prelude::ResultExt;
 
 use super::{RepositoryError, RepositoryResult, discovery::discover, reword::signing_repository};
 
-pub enum RevertCommand {
+pub(crate) enum RevertCommand {
     PreviewPrepare { source: String },
     PreviewAbort { operation: u64 },
     Approve(u64),
@@ -25,26 +25,26 @@ pub enum RevertCommand {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub enum RevertStatus {
+pub(crate) enum RevertStatus {
     #[default]
     None,
     Owned(u64),
     Unmanaged,
 }
 
-pub const UNMANAGED_REVERT: &str =
+pub(crate) const UNMANAGED_REVERT: &str =
     "Revert started outside this session. Use git revert --continue or --abort.";
 
-pub enum RevertEvent {
+pub(crate) enum RevertEvent {
     Preview(RepositoryResult<RevertPreview>),
     Finished(RepositoryResult<RevertStatus>),
     Aborted(RepositoryResult<()>),
 }
 
-pub struct RevertPreview {
-    pub id: u64,
-    pub title: &'static str,
-    pub prompt: String,
+pub(crate) struct RevertPreview {
+    pub(crate) id: u64,
+    pub(crate) title: &'static str,
+    pub(crate) prompt: String,
 }
 
 #[derive(Default)]

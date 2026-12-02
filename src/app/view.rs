@@ -12,7 +12,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 impl App {
-    pub fn draw(&self, frame: &mut Frame, render: &mut RenderState) {
+    pub(crate) fn draw(&self, frame: &mut Frame, render: &mut RenderState) {
         let [tabs, body, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(1),

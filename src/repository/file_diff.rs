@@ -1,6 +1,6 @@
 /// The order and discriminants are part of the diff snapshot hash.
 #[derive(Copy, Clone, Default, PartialEq, Hash, Debug)]
-pub enum DiffLineType {
+pub(crate) enum DiffLineType {
     #[default]
     None,
     Header,
@@ -9,31 +9,31 @@ pub enum DiffLineType {
 }
 
 #[derive(Default, Clone, Hash, Debug)]
-pub struct DiffLine {
-    pub content: Box<str>,
-    pub line_type: DiffLineType,
-    pub position: DiffLinePosition,
+pub(crate) struct DiffLine {
+    pub(crate) content: Box<str>,
+    pub(crate) line_type: DiffLineType,
+    pub(crate) position: DiffLinePosition,
 }
 
 #[derive(Clone, Copy, Default, Hash, Debug, PartialEq)]
-pub struct DiffLinePosition {
-    pub old_lineno: Option<u32>,
-    pub new_lineno: Option<u32>,
+pub(crate) struct DiffLinePosition {
+    pub(crate) old_lineno: Option<u32>,
+    pub(crate) new_lineno: Option<u32>,
 }
 
 #[derive(Clone, Hash, Debug)]
-pub struct Hunk {
+pub(crate) struct Hunk {
     /// Header identity used by both partial edits and review anchors.
-    pub header_hash: u64,
-    pub lines: Vec<DiffLine>,
+    pub(crate) header_hash: u64,
+    pub(crate) lines: Vec<DiffLine>,
 }
 
 /// Keep field order and types aligned with the existing display snapshot hash.
 #[derive(Default, Clone, Hash)]
-pub struct FileDiff {
-    pub hunks: Vec<Hunk>,
-    pub lines: usize,
-    pub untracked: bool,
-    pub sizes: (u64, u64),
-    pub size_delta: i64,
+pub(crate) struct FileDiff {
+    pub(crate) hunks: Vec<Hunk>,
+    pub(crate) lines: usize,
+    pub(crate) untracked: bool,
+    pub(crate) sizes: (u64, u64),
+    pub(crate) size_delta: i64,
 }
