@@ -47,4 +47,4 @@ Neither building nor running through Cargo changes installed binaries.
 
 ## Development
 
-See [architecture and verification](docs/ARCHITECTURE.md) and [conventions](docs/CONVENTIONS.md). The GitUI-derived file tree retains its attribution in the [GritUI README](apps/gritui/README.md#provenance) and its notice in [`LICENSE-GITUI`](apps/gritui/src/file_tree/LICENSE-GITUI).
+See [architecture and verification](docs/ARCHITECTURE.md) and [conventions](docs/CONVENTIONS.md).

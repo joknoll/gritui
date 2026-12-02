@@ -57,6 +57,4 @@ In the Status diff pane, `l` enters fullscreen review. Further `l` presses scrol
 
 ## Provenance
 
-The file-tree code is adapted from [GitUI](https://github.com/gitui-org/gitui) 0.28.1 at commit `2fa693cb6ed431b21ebc300dd02e83c2476699ce`. Its MIT license and copyright notice are preserved in [`LICENSE-GITUI`](src/file_tree/LICENSE-GITUI).
-
 The history graph is visually inspired by [git-igitt](https://github.com/mlange-42/git-igitt) at commit `508d51379944f3ce612ae8b1a20d7b62cdc3a25a`. No git-igitt source is included. Wide graphs display an explicit overflow marker; octopus-merge rendering remains deferred.

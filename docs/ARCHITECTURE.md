@@ -8,8 +8,7 @@
   Rust library and a standalone JSON-lines service.
 
 The applications share a workspace and dependencies, not runtime state. GritUI
-uses one exact, unmodified `grit-lib` Git revision from its manifest. The file tree
-is adapted from GitUI; its notice lives next to the code in `src/file_tree/`.
+uses one exact, unmodified `grit-lib` Git revision from its manifest.
 
 ## State and work
 
@@ -25,7 +24,10 @@ collects effects, with input and completion handling in its submodules.
 `app/chrome/` owns tabs, footer, and help; `app/diff/` and `app/notes/` supply
 shared preview rendering. `app/history/` separates the commit list from the
 commit detail and branch views. Status and Files keep their own feature state,
-updates, and views.
+updates, and views. Status, Files, and commit detail share `path_tree.rs`.
+It orders repository-relative byte paths, folds directory chains, and keeps
+each row's payload with its node. Views format labels and supply viewport
+measurements for navigation.
 
 GritUI keeps Git config and object access off the reducer. The repository worker
 serializes repository commands and replies, with separate workers for files and
