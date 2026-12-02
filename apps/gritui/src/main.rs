@@ -1,9 +1,9 @@
 mod app;
 mod config;
 mod errors;
-mod file_tree;
 mod files;
 mod history_graph;
+mod path_tree;
 mod repository;
 mod runtime;
 mod state;

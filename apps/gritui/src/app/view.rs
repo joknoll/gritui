@@ -15,7 +15,7 @@ impl App {
         match self.view {
             View::Status => self.draw_status(frame, body, render),
             View::History => self.draw_history(frame, body, render),
-            View::Files => self.draw_source_view(frame, body, render),
+            View::Files => self.draw_source_view(frame, body),
         }
         self.draw_footer(frame, footer);
         self.draw_operation_drawer(frame);
@@ -96,7 +96,7 @@ impl App {
             self.history
                 .diff
                 .as_ref()
-                .map(|(_, path)| std::borrow::Cow::Borrowed(path.as_str()))
+                .map(|(_, path)| crate::repository::status_path_label(path))
         } else {
             self.diff_key
                 .as_ref()

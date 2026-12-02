@@ -4,6 +4,67 @@ use crate::repository::{
     history::{HISTORY_PAGE_SIZE, HistoryTraversal},
 };
 
+#[cfg(unix)]
+#[test]
+fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
+    use grit_lib::repo_relpath::storage_string;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let temp = tempfile::tempdir().expect("repository directory");
+    let root = temp.path();
+    init_repo(root);
+    let raw = OsStr::from_bytes(b"byte-\xff.txt");
+    let utf8 = OsStr::new("byte-�.txt");
+    std::fs::write(root.join(raw), "raw payload\n").expect("write raw path");
+    std::fs::write(root.join(utf8), "UTF-8 payload\n").expect("write UTF-8 path");
+    super::stage_and_commit(root, ".", "keep filenames distinct");
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let mut traversal = HistoryTraversal::new(root, 1, 1).expect("walk history");
+    let page = traversal.page(1, None).expect("read history");
+    let files = &page.entries.first().expect("commit").files;
+    let listed = super::git_command(root)
+        .args(["ls-tree", "-r", "--name-only", "-z", "HEAD"])
+        .output()
+        .expect("list paths with Git");
+    assert!(listed.status.success());
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| file.path.as_slice())
+            .collect::<Vec<_>>(),
+        listed
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|path| !path.is_empty())
+            .collect::<Vec<_>>()
+    );
+    for path in [raw, utf8] {
+        let git_diff = super::git_stdout(
+            super::git_command(root)
+                .args(["show", "--format=", "HEAD", "--"])
+                .arg(path),
+        );
+        let expected = git_diff
+            .lines()
+            .find(|line| line.starts_with('+') && !line.starts_with("+++"))
+            .expect("Git diff body");
+        let diff = crate::repository::commit_diff::load(
+            root,
+            head.trim(),
+            &storage_string(path.as_bytes()),
+        )
+        .expect("exact commit diff");
+        let additions = diff
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.line_type == crate::repository::DiffLineType::Add)
+            .map(|line| line.content.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(additions, [expected.strip_prefix('+').expect("addition")]);
+    }
+}
+
 #[test]
 fn history_pages_are_bounded_duplicate_free_and_topological_across_refs() {
     let temp = tempfile::tempdir().expect("repository directory");

@@ -1,4 +1,6 @@
-use crate::app::{App, Command, HistoryFocus, KeyCode, KeyEvent, MoveSelection, Path, View};
+use crate::app::{App, Command, HistoryFocus, KeyCode, KeyEvent, MoveSelection, View};
+use crate::path_tree::Expansion;
+use grit_lib::repo_relpath::storage_string;
 
 impl App {
     pub(in crate::app::history) fn handle_history_detail_key(&mut self, key: KeyEvent) -> bool {
@@ -55,8 +57,12 @@ impl App {
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => self.move_history_file(MoveSelection::Down),
             KeyCode::Up | KeyCode::Char('k') => self.move_history_file(MoveSelection::Up),
-            KeyCode::PageDown => self.move_history_file(MoveSelection::PageDown),
-            KeyCode::PageUp => self.move_history_file(MoveSelection::PageUp),
+            KeyCode::PageDown => self.move_history_file(MoveSelection::PageDown(
+                self.metrics.history_tree_height.unwrap_or(0),
+            )),
+            KeyCode::PageUp => self.move_history_file(MoveSelection::PageUp(
+                self.metrics.history_tree_height.unwrap_or(0),
+            )),
             KeyCode::Home => self.move_history_file(MoveSelection::Top),
             KeyCode::End | KeyCode::Char('G') => self.move_history_file(MoveSelection::End),
             KeyCode::Char('g') if pending_g => self.move_history_file(MoveSelection::Top),
@@ -130,7 +136,7 @@ impl App {
             .history
             .tree
             .selected_file()
-            .map(|file| file.full_path_str().to_owned())
+            .map(|(path, _)| storage_string(path))
         else {
             self.clear_history_diff();
             return false;
@@ -179,11 +185,8 @@ impl App {
             .get(self.history.selected)
             .into_iter()
             .flat_map(|entry| &entry.files)
-            .map(|file| Path::new(&file.path))
-            .collect::<Vec<_>>();
-        if let Err(error) = self.history.tree.update(&paths) {
-            self.message = Some(format!("failed to build commit file tree: {error}"));
-        }
+            .map(|file| (file.path.clone(), file.status));
+        self.history.tree.replace(paths, Expansion::Expanded);
         if changed {
             self.ensure_history_file_selected();
         }
@@ -207,9 +210,8 @@ impl App {
                 .entries
                 .get(self.history.selected)
                 .and_then(|entry| entry.files.first())
-                .map(|file| file.path.clone())
         {
-            self.history.tree.select_file(Path::new(&path));
+            self.history.tree.select_file(&path.path);
         }
     }
 

@@ -1,9 +1,13 @@
 use crate::app::{
     App, Block, Borders, Color, Constraint, DiffProjection, Frame, Layout, Line, Paragraph, Rect,
     Span, Style, StyledSpan, Target, UnicodeWidthChar, chrome, note_editor_cursor_row,
-    note_editor_lines, note_lines, notes, source_line, syntax_style, viewport_start,
+    note_editor_lines, note_lines, notes, path_label, source_line, syntax_style, viewport_start,
 };
-use crate::files::{Content, Mode};
+use crate::{
+    files::{Content, Mode},
+    path_tree::RowKind,
+    repository::status_path_label,
+};
 
 impl App {
     fn draw_file_history(&self, frame: &mut Frame, list_area: Rect, diff_area: Rect) {
@@ -50,7 +54,13 @@ impl App {
         let id = entries
             .get(self.files.history_selected)
             .map_or("", |entry| &entry.id[..8]);
-        let title = format!("Diff  {id}  {}", self.files.path.as_deref().unwrap_or(""));
+        let path = self
+            .files
+            .path
+            .as_deref()
+            .map(status_path_label)
+            .unwrap_or_default();
+        let title = format!("Diff  {id}  {path}");
         let block = Block::default()
             .title(title)
             .borders(Borders::ALL)
@@ -83,12 +93,7 @@ impl App {
         frame.render_widget(Paragraph::new(rows), inner);
     }
 
-    pub(in crate::app) fn draw_source_view(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        render: &mut crate::app::RenderState,
-    ) {
+    pub(in crate::app) fn draw_source_view(&self, frame: &mut Frame, area: Rect) {
         let [tree_area, source_area] = Layout::horizontal([
             Constraint::Percentage(self.status_pane_percent),
             Constraint::Min(1),
@@ -99,34 +104,25 @@ impl App {
             return;
         }
         let height = tree_area.height.saturating_sub(2) as usize;
-        render.metrics.files_tree_height = Some(height);
-        let visual = self
-            .files
-            .tree
-            .visual_selection()
-            .copied()
-            .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
+        let (index, count) = self.files.tree.selection();
+        let width = usize::from(tree_area.width.saturating_sub(2));
         let rows = self
             .files
             .tree
-            .iterate(viewport_start(visual.index, visual.count, height), height)
-            .map(|(entry, selected)| {
-                let info = entry.info();
-                let marker = if entry.kind().is_path_collapsed() {
-                    "▸ "
-                } else if entry.kind().is_path() {
-                    "▾ "
-                } else {
-                    "  "
+            .rows(viewport_start(index, count, height), height)
+            .map(|row| {
+                let marker = match row.kind {
+                    RowKind::Directory { collapsed: true } => "▸ ",
+                    RowKind::Directory { collapsed: false } => "▾ ",
+                    RowKind::File(()) => "  ",
                 };
                 Line::styled(
                     format!(
-                        "{}{}{}",
-                        "  ".repeat(info.indent() as usize),
-                        marker,
-                        info.path_str()
+                        "{}{marker}{}",
+                        "  ".repeat(row.depth.min(width / 2)),
+                        path_label(row.label)
                     ),
-                    chrome::selection_style(selected && !self.files.source_focus),
+                    chrome::selection_style(row.selected && !self.files.source_focus),
                 )
             })
             .collect::<Vec<_>>();
@@ -142,7 +138,11 @@ impl App {
         let title = format!(
             "{:?}  {}",
             self.files.request.mode,
-            self.files.path.as_deref().unwrap_or("")
+            self.files
+                .path
+                .as_deref()
+                .map(status_path_label)
+                .unwrap_or_default()
         );
         let block = Block::default()
             .title(title)
@@ -355,7 +355,7 @@ mod tests {
     use super::*;
     use crate::app::tests::TestApp;
     use crate::app::{
-        DiffKey, DiffLineType, FileDiff, KeyCode, KeyEvent, KeyModifiers, Path, View, review,
+        DiffKey, DiffLineType, FileDiff, KeyCode, KeyEvent, KeyModifiers, View, review,
     };
     use crate::files::{Completion as FilesCompletion, Request, Source};
     use crate::repository::{DiffLine, Hunk, tests::init_repo};
@@ -375,25 +375,42 @@ mod tests {
         assert!(
             app.files
                 .tree
-                .iterate(0, 100)
-                .all(|(entry, _)| entry.kind().is_path_collapsed())
+                .rows(0, 100)
+                .all(|row| matches!(row.kind, RowKind::Directory { collapsed: true }))
         );
-        assert_eq!(app.files.tree.iterate(0, 100).count(), 2);
+        assert_eq!(app.files.tree.rows(0, 100).count(), 2);
         let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
         app.handle_files_key(key('G'));
-        assert_eq!(app.files.tree.visual_selection().unwrap().index, 1);
+        assert_eq!(app.files.tree.selection().0, 1);
         app.handle_files_key(key('g'));
-        assert_eq!(app.files.tree.visual_selection().unwrap().index, 1);
+        assert_eq!(app.files.tree.selection().0, 1);
         app.handle_files_key(key('g'));
-        assert_eq!(app.files.tree.visual_selection().unwrap().index, 0);
+        assert_eq!(app.files.tree.selection().0, 0);
         app.handle_files_key(key('l'));
-        assert!(
-            app.files
-                .tree
-                .iterate(0, 100)
-                .any(|(entry, _)| entry.info().full_path_str() == "a/nested"
-                    && entry.kind().is_path_collapsed())
+        assert!(app.files.tree.rows(0, 100).any(|row| row.label == b"nested"
+            && matches!(row.kind, RowKind::Directory { collapsed: true })));
+    }
+
+    #[test]
+    fn refresh_loads_the_leaf_at_the_previous_visual_position() {
+        let dir = tempfile::tempdir().expect("fixture directory");
+        init_repo(dir.path());
+        let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
+        app.files.tree.replace(
+            [b"a", b"b", b"c", b"d"].map(|path| (path.to_vec(), ())),
+            crate::path_tree::Expansion::Collapsed,
         );
+        app.files.tree.select_file(b"c");
+        let request = app.files.reload();
+        assert!(app.complete_files(FilesCompletion::Loaded {
+            request,
+            paths: vec![b"a".to_vec(), b"b".to_vec(), b"d".to_vec()],
+            path: Some(b"a".to_vec()),
+            content: Content::Unavailable("fallback file".into()),
+        }));
+        assert_eq!(app.files.tree.selection(), (2, 3));
+        assert_eq!(app.files.request.path.as_deref(), Some(b"d".as_slice()));
+        assert!(app.files.path.is_none());
     }
 
     #[test]
@@ -457,7 +474,7 @@ mod tests {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
         terminal
             .draw(|frame| {
-                app.draw_source_view(frame, frame.area(), &mut crate::app::RenderState::default());
+                app.draw_source_view(frame, frame.area());
             })
             .unwrap();
         let text = terminal
@@ -530,7 +547,7 @@ mod tests {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
         terminal
             .draw(|frame| {
-                app.draw_source_view(frame, frame.area(), &mut crate::app::RenderState::default());
+                app.draw_source_view(frame, frame.area());
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -587,8 +604,11 @@ mod tests {
         let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
         app.files.request.mode = Mode::History;
         app.files.path = Some("a".into());
-        app.files.tree.update(&[Path::new("a")]).unwrap();
-        app.files.tree.select_file(Path::new("a"));
+        app.files.tree.replace(
+            [(b"a".to_vec(), ())],
+            crate::path_tree::Expansion::Collapsed,
+        );
+        app.files.tree.select_file(b"a");
         app.files.content = Content::History(vec![
             crate::files::FileCommit {
                 id: "a".repeat(40),
@@ -663,7 +683,7 @@ mod tests {
         assert_eq!(app.files.request.mode, Mode::History);
         app.handle_files_key(key(KeyCode::Esc));
         assert_eq!(app.files.request.mode, Mode::Source);
-        assert_eq!(app.files.tree.selected_file().unwrap().full_path_str(), "a");
+        assert_eq!(app.files.tree.selected_file().unwrap().0, b"a");
     }
 
     #[test]

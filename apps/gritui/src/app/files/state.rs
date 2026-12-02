@@ -1,12 +1,15 @@
 use crate::{
     files::{Content, Mode, Request},
+    path_tree::Tree,
     repository::FileDiff,
 };
+use grit_lib::repo_relpath::storage_bytes;
 use gritui_highlight::StyledSpan;
 
 pub(in crate::app) struct State {
-    pub(in crate::app) tree: crate::file_tree::FileTree,
+    pub(in crate::app) tree: Tree<()>,
     pub(in crate::app) request: Request,
+    // Storage key for loaded content and persisted review targets, not the tree path.
     pub(in crate::app) path: Option<String>,
     pub(in crate::app) content: Content,
     pub(in crate::app) syntax: Vec<Vec<StyledSpan>>,
@@ -30,7 +33,7 @@ impl State {
             history_syntax: Vec::new(),
             history_diff_revision: 0,
             history_error: None,
-            tree: crate::file_tree::FileTree::default(),
+            tree: Tree::default(),
             request: Request {
                 revision: 0,
                 path: None,
@@ -52,8 +55,12 @@ impl State {
         self.request.path = self
             .tree
             .selected_file()
-            .map(|file| file.full_path_str().to_owned())
-            .or_else(|| self.path.clone());
+            .map(|(path, ())| path.to_vec())
+            .or_else(|| {
+                self.path
+                    .as_deref()
+                    .map(|path| storage_bytes(path).into_owned())
+            });
         self.history_diff_revision = self.history_diff_revision.wrapping_add(1);
         self.history_diff = None;
         self.history_syntax.clear();

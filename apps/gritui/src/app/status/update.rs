@@ -1,8 +1,9 @@
 use crate::app::{
     App, Command, ConfirmAction, Confirmation, DiffKey, DiffLineType, DiffRow, Focus,
-    MoveSelection, Mutation, StatusItem,
+    MoveSelection, Mutation, StatusItemType,
 };
 use crate::repository::{BulkScope, UnstageScope};
+use grit_lib::repo_relpath::storage_string;
 
 impl App {
     pub(in crate::app) fn request_selected_diff(&mut self) {
@@ -48,7 +49,7 @@ impl App {
             &self.status.unstaged_tree
         };
         Some(DiffKey {
-            path: tree.selected_file()?.full_path_str().to_owned(),
+            path: storage_string(tree.selected_file()?.0),
             staged,
         })
     }
@@ -88,28 +89,28 @@ impl App {
         tree.move_selection(MoveSelection::Right)
     }
 
-    fn selected_status(&self, staged: bool) -> Option<&StatusItem> {
+    fn selected_status(&self, staged: bool) -> Option<(&[u8], StatusItemType)> {
         let tree = if staged {
             &self.status.staged_tree
         } else {
             &self.status.unstaged_tree
         };
-        let path = tree.selected_file()?.full_path_str();
-        let items = if staged {
-            &self.status.staged
-        } else {
-            &self.status.unstaged
-        };
-        items.iter().find(|item| item.path == path)
+        tree.selected_file().map(|(path, &status)| (path, status))
     }
 
     pub(in crate::app) fn move_selection(&mut self, amount: isize) -> bool {
+        let height = match self.status.focus {
+            Focus::Unstaged => self.metrics.unstaged_height,
+            Focus::Staged => self.metrics.staged_height,
+            Focus::Diff => None,
+        }
+        .unwrap_or_default();
         let direction = match amount {
-            ..=-2 => MoveSelection::PageUp,
+            ..=-2 => MoveSelection::PageUp(height),
             -1 => MoveSelection::Up,
             0 => return false,
             1 => MoveSelection::Down,
-            2.. => MoveSelection::PageDown,
+            2.. => MoveSelection::PageDown(height),
         };
         let changed = match self.status.focus {
             Focus::Unstaged => self.status.unstaged_tree.move_selection(direction),
@@ -169,36 +170,27 @@ impl App {
                 || {
                     self.status
                         .unstaged_tree
-                        .selected_item()
-                        .filter(|item| item.kind().is_path())
-                        .map(|item| {
-                            Mutation::StageBulk(BulkScope::Directory(
-                                item.info().full_path_str().to_owned(),
-                            ))
-                        })
+                        .selected_directory()
+                        .map(|path| Mutation::StageBulk(BulkScope::Directory(storage_string(path))))
                 },
-                |item| {
+                |(path, status)| {
                     Some(Mutation::StageFile {
-                        path: item.path.clone(),
-                        status: item.status,
+                        path: storage_string(path),
+                        status,
                     })
                 },
             ),
             Focus::Staged => self.selected_status(true).map_or_else(
                 || {
-                    self.status
-                        .staged_tree
-                        .selected_item()
-                        .filter(|item| item.kind().is_path())
-                        .map(|item| {
-                            Mutation::UnstageBulk(UnstageScope::Directory {
-                                stored_prefix: item.info().full_path_str().to_owned(),
-                            })
+                    self.status.staged_tree.selected_directory().map(|path| {
+                        Mutation::UnstageBulk(UnstageScope::Directory {
+                            stored_prefix: storage_string(path),
                         })
+                    })
                 },
-                |item| {
+                |(path, _)| {
                     Some(Mutation::UnstageFile {
-                        path: item.path.clone(),
+                        path: storage_string(path),
                     })
                 },
             ),
@@ -217,10 +209,10 @@ impl App {
             return false;
         }
         let mutation = match self.status.focus {
-            Focus::Unstaged if !self.status.unstaged.is_empty() => {
+            Focus::Unstaged if self.status.unstaged_tree.file_count() != 0 => {
                 Some(Mutation::StageBulk(BulkScope::All))
             }
-            Focus::Staged if !self.status.staged.is_empty() => {
+            Focus::Staged if self.status.staged_tree.file_count() != 0 => {
                 Some(Mutation::UnstageBulk(UnstageScope::AllStaged))
             }
             _ => None,
@@ -240,8 +232,8 @@ impl App {
         let mutation = match self.status.focus {
             Focus::Unstaged => self
                 .selected_status(false)
-                .map(|item| Mutation::RevertFile {
-                    path: item.path.clone(),
+                .map(|(path, _)| Mutation::RevertFile {
+                    path: storage_string(path),
                     opening_generation: self.generation,
                 }),
             Focus::Staged => None,

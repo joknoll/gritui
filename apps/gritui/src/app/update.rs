@@ -84,10 +84,6 @@ impl App {
     ) -> Update {
         self.now = now;
         self.metrics = metrics;
-        self.history.tree.window_height = metrics.history_tree_height;
-        self.files.tree.window_height = metrics.files_tree_height;
-        self.status.unstaged_tree.window_height = metrics.unstaged_height;
-        self.status.staged_tree.window_height = metrics.staged_height;
         self.repository_slots = repository_slots;
         let changed = match message {
             Message::Start => {

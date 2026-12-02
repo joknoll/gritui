@@ -316,7 +316,7 @@ pub(super) mod tests {
             ],
             files: (0..30)
                 .map(|index| crate::repository::HistoryFile {
-                    path: format!("file-{index:02}.rs"),
+                    path: format!("file-{index:02}.rs").into_bytes(),
                     status: 'M',
                 })
                 .collect(),

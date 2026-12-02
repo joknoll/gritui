@@ -2,9 +2,10 @@ use super::{EditTarget, ExternalReply};
 use crate::app::{
     App, CommitEditor, ConfirmAction, Confirmation, Focus, PageLoad, Side, View, diff,
 };
+use crate::path_tree::Expansion;
 use crate::repository::{Command, Completion, DiffKey, DiffLineType, OperationKind, SyntaxTarget};
 use crate::watcher::RefreshScope;
-use std::path::Path;
+use grit_lib::repo_relpath::storage_bytes;
 use unicode_width::UnicodeWidthStr;
 
 impl App {
@@ -18,21 +19,17 @@ impl App {
                 revert,
             } if generation == self.generation => {
                 self.review.reconcile_renames(&renames);
-                let unstaged_paths = unstaged
-                    .iter()
-                    .map(|item| Path::new(&item.path))
-                    .collect::<Vec<_>>();
-                let staged_paths = staged
-                    .iter()
-                    .map(|item| Path::new(&item.path))
-                    .collect::<Vec<_>>();
-                let tree_result = self
-                    .status
+                let entries = |items: Vec<crate::repository::StatusItem>| {
+                    items
+                        .into_iter()
+                        .map(|item| (storage_bytes(&item.path).into_owned(), item.status))
+                };
+                self.status
                     .unstaged_tree
-                    .update(&unstaged_paths)
-                    .and_then(|()| self.status.staged_tree.update(&staged_paths));
-                self.status.unstaged = unstaged;
-                self.status.staged = staged;
+                    .replace(entries(unstaged), Expansion::Expanded);
+                self.status
+                    .staged_tree
+                    .replace(entries(staged), Expansion::Expanded);
                 {
                     self.busy = self.grit_revert_request;
                     self.grit_revert = revert;
@@ -43,9 +40,6 @@ impl App {
                     }
                 }
                 self.status_refresh_in_flight = false;
-                if let Err(error) = tree_result {
-                    self.message = Some(format!("failed to build status tree: {error}"));
-                }
                 match self.view {
                     View::Status => self.request_selected_diff(),
                     View::History if self.history.detail => {
@@ -145,7 +139,7 @@ impl App {
                         .history
                         .tree
                         .selected_file()
-                        .is_some_and(|file| file.full_path_str() == path))
+                        .is_some_and(|(file, _)| file == storage_bytes(&path).as_ref()))
                 {
                     return false;
                 }

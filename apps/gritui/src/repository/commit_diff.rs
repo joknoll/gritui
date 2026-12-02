@@ -146,7 +146,7 @@ pub(in crate::repository) fn changed_files(
         .context(RepositoryError::Operation("listing changed history files"))?;
     let mut files = Vec::with_capacity(diff.entries.len());
     for entry in diff.entries {
-        let path = String::from_utf8_lossy(&storage_bytes(entry.path())).into_owned();
+        let path = storage_bytes(entry.path()).into_owned();
         if entry.status == DiffStatus::TypeChanged {
             // The existing unpaired history list represents type changes as delete/add.
             files.push(HistoryFile {
@@ -173,11 +173,9 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
     let id = id
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading commit id"))?;
-    // Grit pathspecs and diff entries use storage form, including for literal names
-    // that would otherwise be decoded as a non-UTF-8 path.
-    let stored_path = storage_string(path.as_bytes());
+    // Callers pass Grit's lossless storage form at this API boundary.
     let pathspec = Pathspec::scoped(
-        [format!(":(top,literal){stored_path}")],
+        [format!(":(top,literal){path}")],
         PathspecGlobalFlags::default(),
     );
     let options = diff_options();
@@ -203,7 +201,7 @@ pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> Reposito
     }
 
     let mut out = FileDiff::default();
-    for file in files.into_iter().filter(|file| file.path == stored_path) {
+    for file in files.into_iter().filter(|file| file.path == path) {
         append_file(&mut out, file.old_size, file.new_size, &file.hunks)?;
     }
     Ok(out)

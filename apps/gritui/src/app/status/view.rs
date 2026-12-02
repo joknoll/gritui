@@ -1,8 +1,9 @@
 use crate::app::{
-    App, Block, Borders, Color, Constraint, Direction, FileTree, Focus, Frame, Layout, Line,
-    Paragraph, Rect, RenderState, StatusItem, StatusItemType, Style, UnicodeWidthStr, chrome,
-    status_color, status_marker, viewport_start,
+    App, Block, Borders, Color, Constraint, Direction, Focus, Frame, Layout, Line, Paragraph, Rect,
+    RenderState, StatusItemType, Style, UnicodeWidthStr, chrome, path_label, status_color,
+    status_marker, viewport_start,
 };
+use crate::path_tree::{RowKind, Tree};
 impl App {
     pub(in crate::app) fn draw_status(
         &self,
@@ -37,7 +38,6 @@ impl App {
             frame,
             unstaged,
             "Unstaged",
-            &self.status.unstaged,
             &self.status.unstaged_tree,
             Focus::Unstaged,
         );
@@ -45,7 +45,6 @@ impl App {
             frame,
             staged,
             "Staged",
-            &self.status.staged,
             &self.status.staged_tree,
             Focus::Staged,
         );
@@ -57,51 +56,30 @@ impl App {
         frame: &mut Frame,
         area: Rect,
         title: &str,
-        items: &[StatusItem],
-        tree: &FileTree,
+        tree: &Tree<StatusItemType>,
         focus: Focus,
     ) {
         let height = area.height.saturating_sub(2) as usize;
         let width = area.width.saturating_sub(2) as usize;
-        let visual = tree
-            .visual_selection()
-            .copied()
-            .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
-        let start = viewport_start(visual.index, visual.count, height);
+        let (index, count) = tree.selection();
+        let start = viewport_start(index, count, height);
         let lines = tree
-            .iterate(start, height)
-            .map(|(entry, selected)| {
-                let info = entry.info();
-                let indent = "  ".repeat(info.indent() as usize);
-                let active = self.status.focus == focus && selected;
-                let label = if info.full_path_str() == info.path_str() {
-                    crate::repository::status_path_label(info.path_str())
-                } else {
-                    std::borrow::Cow::Borrowed(info.path_str())
+            .rows(start, height)
+            .map(|row| {
+                let indent = "  ".repeat(row.depth.min(width / 2));
+                let active = self.status.focus == focus && row.selected;
+                let label = path_label(row.label);
+                let (status, marker) = match row.kind {
+                    RowKind::File(&status) => (Some(status), ' '),
+                    RowKind::Directory { collapsed } => (None, if collapsed { '▸' } else { '▾' }),
                 };
-                let status = (!entry.kind().is_path()).then(|| {
-                    items
-                        .iter()
-                        .find(|item| item.path == info.full_path_str())
-                        .map_or(StatusItemType::Modified, |item| item.status)
-                });
                 let style = if active {
                     chrome::selection_style(true)
                 } else {
                     Style::default().fg(status.map_or(Color::White, status_color))
                 };
                 let mut text = status.map_or_else(
-                    || {
-                        format!(
-                            "  {indent}{}{}",
-                            if entry.kind().is_path_collapsed() {
-                                '▸'
-                            } else {
-                                '▾'
-                            },
-                            label
-                        )
-                    },
+                    || format!("  {indent}{marker}{label}"),
                     |status| format!("{} {indent}{label}", status_marker(status)),
                 );
                 text = chrome::fit(&text, width);
@@ -113,8 +91,8 @@ impl App {
                 Line::styled(text, style)
             })
             .collect::<Vec<_>>();
-        let title = format!(" {title} · {} ", items.len());
-        let lines = if items.is_empty() {
+        let title = format!(" {title} · {} ", tree.file_count());
+        let lines = if tree.file_count() == 0 {
             vec![Line::styled(
                 if focus == Focus::Staged {
                     "No staged changes"

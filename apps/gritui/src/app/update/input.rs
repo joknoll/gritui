@@ -296,11 +296,7 @@ impl App {
         } else {
             &key.path
         };
-        let (path, relative) = if self.view == View::Status {
-            crate::repository::status_worktree_path(&self.root, worktree_path)
-        } else {
-            (self.root.join(worktree_path), worktree_path.to_owned())
-        };
+        let (path, relative) = crate::repository::status_worktree_path(&self.root, worktree_path);
         let line = if self.view == View::History || self.status.focus == Focus::Diff {
             self.selected_line_with_hunk()
                 .and_then(|(line, _)| line.position.new_lineno)

@@ -1,6 +1,6 @@
 use crate::app::{
-    BranchEntry, FileTree, HistoryAction, HistoryCursor, HistoryEntry, HistoryFocus,
-    HistoryGraphRow, HistoryInput, history_graph,
+    BranchEntry, HistoryAction, HistoryCursor, HistoryEntry, HistoryFocus, HistoryGraphRow,
+    HistoryInput, history_graph,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) cursor: Option<HistoryCursor>,
     pub(in crate::app) restore: Option<String>,
     pub(in crate::app) lanes: history_graph::Graph,
-    pub(in crate::app) tree: FileTree,
+    pub(in crate::app) tree: crate::path_tree::Tree<char>,
     pub(in crate::app) detail: bool,
     pub(in crate::app) focus: HistoryFocus,
     pub(in crate::app) diff: Option<(String, String)>,

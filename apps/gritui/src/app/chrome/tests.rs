@@ -1,7 +1,7 @@
 use super::fit;
 use crate::app::{
     CommitEditor, CommitKind, Completion, ConfirmAction, Confirmation, DiffKey, Duration, FileDiff,
-    HistoryAction, Instant, OperationKind, OperationState, Path, View, tests::TestApp,
+    HistoryAction, Instant, OperationKind, OperationState, View, tests::TestApp,
 };
 use crate::repository::tests::{git, init_repo, stage_and_commit};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -257,11 +257,16 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
 #[test]
 fn status_file_switch_clears_old_diff_before_completion() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.status
-        .unstaged_tree
-        .update(&[Path::new("old"), Path::new("new")])
-        .unwrap();
-    app.status.unstaged_tree.select_file(Path::new("new"));
+    app.status.unstaged_tree.replace(
+        ["old", "new"].map(|path| {
+            (
+                path.as_bytes().to_vec(),
+                crate::repository::StatusItemType::Modified,
+            )
+        }),
+        crate::path_tree::Expansion::Expanded,
+    );
+    app.status.unstaged_tree.select_file(b"new");
     app.diff_key = Some(DiffKey {
         path: "old".into(),
         staged: false,

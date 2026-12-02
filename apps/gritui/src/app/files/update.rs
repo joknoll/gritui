@@ -1,8 +1,12 @@
 use crate::app::{
-    Anchor, App, Command, FileDiff, KeyCode, KeyEvent, MoveSelection, NoteEditor, Path, PathBuf,
-    Side, Target, source_line,
+    Anchor, App, Command, FileDiff, KeyCode, KeyEvent, MoveSelection, NoteEditor, Side, Target,
+    source_line,
 };
-use crate::files::{Completion as FilesCompletion, Content, Mode};
+use crate::{
+    files::{Completion as FilesCompletion, Content, Mode},
+    path_tree::Expansion,
+};
+use grit_lib::repo_relpath::{storage_bytes, storage_string};
 
 impl App {
     pub(in crate::app) fn complete_files(&mut self, completion: FilesCompletion) -> bool {
@@ -14,40 +18,22 @@ impl App {
                 content,
             } if request == self.files.request => {
                 self.files.visual = None;
-                let refs = paths.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-                let initial = self.files.tree.is_empty();
-                let result = if initial {
-                    let folders = paths
-                        .iter()
-                        .flat_map(|path| path.ancestors().skip(1))
-                        .filter(|path| !path.as_os_str().is_empty())
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect::<std::collections::BTreeSet<_>>();
-                    crate::file_tree::FileTree::new(&refs, &folders.iter().collect())
-                        .map(|tree| self.files.tree = tree)
-                } else {
-                    self.files.tree.update(&refs)
-                };
-                if let Err(error) = result {
-                    self.message = Some(error.to_string());
-                }
-                if let Some(path) = &path {
-                    if request.path.is_some() {
-                        self.files.tree.select_file(Path::new(path));
-                    }
-                    if request.mode == Mode::Source {
-                        let source = match &content {
-                            Content::Source(source) => {
-                                Some((source.lines.as_slice(), source.snapshot))
-                            }
-                            _ => None,
-                        };
-                        self.review.reconcile_source(path, source);
-                    }
+                self.files.tree.replace(
+                    paths.into_iter().map(|path| (path, ())),
+                    Expansion::Collapsed,
+                );
+                if let Some(path) = &path
+                    && request.mode == Mode::Source
+                {
+                    let source = match &content {
+                        Content::Source(source) => Some((source.lines.as_slice(), source.snapshot)),
+                        _ => None,
+                    };
+                    self.review.reconcile_source(&storage_string(path), source);
                 }
                 for note in &mut self.review.draft.notes {
                     if let Target::Source { path, .. } = &note.target
-                        && paths.binary_search(&PathBuf::from(path)).is_err()
+                        && !self.files.tree.contains_file(&storage_bytes(path))
                     {
                         note.stale = true;
                         if let Some(anchor) = &mut note.anchor {
@@ -55,13 +41,14 @@ impl App {
                         }
                     }
                 }
-                if self
-                    .files
-                    .tree
-                    .selected_file()
-                    .is_some_and(|file| Some(file.full_path_str()) == path.as_deref())
-                {
-                    self.files.path = path;
+                if let Some((file, ())) = self.files.tree.selected_file() {
+                    if Some(file) != path.as_deref() {
+                        // The tracked set changed under the requested path. Reload the
+                        // file at the restored visual position, not the worker's fallback.
+                        self.reload_files();
+                        return true;
+                    }
+                    self.files.path = path.as_deref().map(storage_string);
                     self.files.content = content;
                 } else {
                     self.files.path = None;
@@ -83,7 +70,11 @@ impl App {
                 snapshot,
                 syntax,
             } if request == self.files.request
-                && self.files.path.as_ref() == Some(&path)
+                && self
+                    .files
+                    .path
+                    .as_deref()
+                    .is_some_and(|current| storage_bytes(current).as_ref() == path)
                 && matches!(&self.files.content, Content::Source(source) if source.snapshot == snapshot) =>
             {
                 self.files.syntax = syntax;
@@ -156,14 +147,10 @@ impl App {
                     .files
                     .tree
                     .selected_file()
-                    .map(|file| file.full_path_str().to_owned());
+                    .map(|(path, ())| path.to_vec());
                 let moved = self.files.tree.move_selection(movement);
-                let selected = self
-                    .files
-                    .tree
-                    .selected_file()
-                    .map(|file| file.full_path_str().to_owned());
-                if selected != previous {
+                let selected = self.files.tree.selected_file().map(|(path, ())| path);
+                if selected != previous.as_deref() {
                     self.files.selected = 0;
                     self.files.horizontal = 0;
                     if selected.is_some() {

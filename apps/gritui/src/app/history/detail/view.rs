@@ -2,8 +2,10 @@ use crate::app::chrome::{panel_border, selection_style};
 use crate::app::history::view::{fit_text, history_block};
 use crate::app::{
     App, Block, Borders, Color, Frame, HistoryEntry, HistoryFocus, Line, Paragraph, Rect, Style,
-    UnicodeWidthChar, Wrap, format_commit_date, viewport_start,
+    UnicodeWidthChar, Wrap, format_commit_date, path_label, viewport_start,
 };
+use crate::path_tree::RowKind;
+use grit_lib::repo_relpath::storage_bytes;
 
 pub(in crate::app) struct CommitLayout {
     id: String,
@@ -21,19 +23,16 @@ impl App {
             .get(self.history.selected)
             .zip(self.history.tree.selected_file());
         if self.history.diff.as_ref().is_some_and(|(id, path)| {
-            current.is_some_and(|(entry, file)| entry.id == *id && file.full_path_str() == path)
+            current.is_some_and(|(entry, (file, _))| {
+                entry.id == *id && file == storage_bytes(path).as_ref()
+            })
         }) && self.diff.is_some()
         {
             self.draw_diff(frame, area);
         } else {
             let text = if self.history.diff_request.is_some() {
                 "Loading commit diff…"
-            } else if self
-                .history
-                .entries
-                .get(self.history.selected)
-                .is_none_or(|entry| entry.files.is_empty())
-            {
+            } else if self.history.tree.file_count() == 0 {
                 "This commit has no changed files"
             } else {
                 "Select a file to view its diff"
@@ -105,55 +104,35 @@ impl App {
         let height = area.height.saturating_sub(2) as usize;
         let width = area.width.saturating_sub(2) as usize;
         render.metrics.history_tree_height = Some(height);
-        let visual = self
-            .history
-            .tree
-            .visual_selection()
-            .copied()
-            .unwrap_or(crate::file_tree::VisualSelection { count: 0, index: 0 });
-        let start = viewport_start(visual.index, visual.count, height);
-        let entry = self.history.entries.get(self.history.selected);
+        let (index, count) = self.history.tree.selection();
+        let start = viewport_start(index, count, height);
         let lines = self
             .history
             .tree
-            .iterate(start, height)
-            .map(|(item, selected)| {
-                let status = entry
-                    .and_then(|entry| {
-                        entry
-                            .files
-                            .iter()
-                            .find(|file| file.path == item.info().full_path_str())
-                    })
-                    .map(|file| file.status);
-                let indent = "  ".repeat(item.info().indent() as usize);
-                let text = match status {
-                    Some(status) => format!("{status} {indent}{}", item.info().path_str()),
-                    None => format!(
-                        "  {indent}{}{}",
-                        if item.kind().is_path_collapsed() {
-                            '▸'
-                        } else {
-                            '▾'
-                        },
-                        item.info().path_str()
-                    ),
+            .rows(start, height)
+            .map(|row| {
+                let indent = "  ".repeat(row.depth.min(width / 2));
+                let label = path_label(row.label);
+                let text = match row.kind {
+                    RowKind::File(status) => format!("{status} {indent}{label}"),
+                    RowKind::Directory { collapsed } => {
+                        let marker = if collapsed { '▸' } else { '▾' };
+                        format!("  {indent}{marker}{label}")
+                    }
                 };
-                let style =
-                    if selected && self.history.detail && self.history.focus == HistoryFocus::Files
-                    {
-                        selection_style(true)
-                    } else {
-                        Style::default().fg(if status.is_some() {
-                            Color::Yellow
-                        } else {
-                            Color::Gray
-                        })
-                    };
+                let is_file = matches!(row.kind, RowKind::File(_));
+                let style = if row.selected
+                    && self.history.detail
+                    && self.history.focus == HistoryFocus::Files
+                {
+                    selection_style(true)
+                } else {
+                    Style::default().fg(if is_file { Color::Yellow } else { Color::Gray })
+                };
                 Line::styled(fit_text(&text, width, false), style)
             })
             .collect::<Vec<_>>();
-        let title = format!("Files · {}", entry.map_or(0, |entry| entry.files.len()));
+        let title = format!("Files · {}", self.history.tree.file_count());
         frame.render_widget(
             Paragraph::new(lines).block(history_block(
                 title,
@@ -241,12 +220,12 @@ mod tests {
         relative_age,
         tests::{app, entry, key, render},
     };
-    use crate::app::{Completion, FileDiff, KeyCode, Path};
+    use crate::app::{Completion, FileDiff, KeyCode};
 
     #[test]
     fn history_details_focus_scroll_and_file_selection_survive_reentry() {
         let (_temp, mut app) = app();
-        app.history.tree.select_file(Path::new("file-20.rs"));
+        app.history.tree.select_file(b"file-20.rs");
         assert!(app.handle_history_key(key(KeyCode::Enter)));
         assert_eq!(app.history.focus, HistoryFocus::Files);
         let rendered = render(&app, 80, 24);
@@ -271,20 +250,14 @@ mod tests {
         assert!(app.handle_history_key(key(KeyCode::Esc)));
         assert!(!app.history.detail);
         assert!(app.handle_history_key(key(KeyCode::Char('l'))));
-        assert_eq!(
-            app.history.tree.selected_file().unwrap().full_path_str(),
-            "file-20.rs"
-        );
+        assert_eq!(app.history.tree.selected_file().unwrap().0, b"file-20.rs");
         assert_eq!(app.history.commit_scroll, scroll);
         assert!(app.handle_history_key(key(KeyCode::BackTab)));
         assert_eq!(app.history.focus, HistoryFocus::Commit);
         for width in [80, 120, 160, 80] {
             render(&app, width, 24);
             assert_eq!(app.history.commit_scroll, scroll);
-            assert_eq!(
-                app.history.tree.selected_file().unwrap().full_path_str(),
-                "file-20.rs"
-            );
+            assert_eq!(app.history.tree.selected_file().unwrap().0, b"file-20.rs");
         }
         assert!(app.handle_history_key(key(KeyCode::BackTab)));
         assert_eq!(app.history.focus, HistoryFocus::Diff);
@@ -313,7 +286,7 @@ mod tests {
         assert_eq!(app.diff_selected, 17);
         assert_eq!(app.diff_horizontal, 9);
         assert!(app.history.diff_request.is_none());
-        app.history.tree.select_file(Path::new("file-01.rs"));
+        app.history.tree.select_file(b"file-01.rs");
         assert!(app.request_history_diff());
         assert!(app.history.diff.is_none());
         assert!(app.diff.is_none());

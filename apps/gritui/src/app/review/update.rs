@@ -466,7 +466,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{Completion, DiffKey, DiffLinePosition, Event, Path, tests::TestApp};
+    use crate::app::{Completion, DiffKey, DiffLinePosition, Event, tests::TestApp};
     use crate::repository::Hunk;
 
     fn key(code: KeyCode) -> Event {
@@ -731,10 +731,13 @@ mod tests {
     #[test]
     fn asynchronous_refresh_cannot_turn_pending_selection_keys_into_repository_actions() {
         let (_dir, mut app) = app();
-        app.status
-            .unstaged_tree
-            .update(&[Path::new("notes.md")])
-            .unwrap();
+        app.status.unstaged_tree.replace(
+            [(
+                b"notes.md".to_vec(),
+                crate::repository::StatusItemType::Modified,
+            )],
+            crate::path_tree::Expansion::Expanded,
+        );
         let refresh = |app: &mut TestApp| {
             app.complete(Completion::Diff {
                 discard_snapshot: None,

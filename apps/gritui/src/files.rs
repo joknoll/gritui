@@ -1,5 +1,8 @@
 //! Read-only Files adapter. The index defines membership; content comes from the worktree.
-use grit_lib::{objects::ObjectId, repo::Repository};
+use grit_lib::{
+    index::worktree_path_from_index_rel, objects::ObjectId, repo::Repository,
+    repo_relpath::storage_string,
+};
 use rootcause::{Report, prelude::ResultExt};
 use thiserror::Error;
 
@@ -33,7 +36,7 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub revision: u64,
-    pub path: Option<String>,
+    pub path: Option<Vec<u8>>,
     pub mode: Mode,
 }
 
@@ -62,16 +65,22 @@ pub enum Content {
     Unavailable(String),
 }
 
+struct LoadedFiles {
+    paths: Vec<Vec<u8>>,
+    path: Option<Vec<u8>>,
+    content: Content,
+}
+
 pub enum Completion {
     Loaded {
         request: Request,
-        paths: Vec<PathBuf>,
-        path: Option<String>,
+        paths: Vec<Vec<u8>>,
+        path: Option<Vec<u8>>,
         content: Content,
     },
     Highlighted {
         request: Request,
-        path: String,
+        path: Vec<u8>,
         snapshot: u64,
         syntax: Vec<Vec<StyledSpan>>,
     },
@@ -94,11 +103,15 @@ impl Worker {
         let (output, completions) = unbounded();
         thread::spawn(move || {
             let highlighter = SyntaxHighlighter::discover().ok();
-            let mut cache: Option<(String, u64, Vec<Vec<StyledSpan>>)> = None;
+            let mut cache: Option<(Vec<u8>, u64, Vec<Vec<StyledSpan>>)> = None;
             while let Ok(request) = requests.recv() {
                 let result = load(&root, &request);
                 match result {
-                    Ok((paths, path, content)) => {
+                    Ok(LoadedFiles {
+                        paths,
+                        path,
+                        content,
+                    }) => {
                         let highlight = match (&path, &content) {
                             (Some(path), Content::Source(source)) => {
                                 Some((path.clone(), source.snapshot, source.text.clone()))
@@ -131,7 +144,9 @@ impl Worker {
                                 highlighter
                                     .as_ref()
                                     .and_then(|h| {
-                                        h.highlight_file(Path::new(&path), &text).ok().flatten()
+                                        let file =
+                                            worktree_path_from_index_rel(Path::new(""), &path);
+                                        h.highlight_file(&file, &text).ok().flatten()
                                     })
                                     .unwrap_or_default()
                             };
@@ -171,26 +186,25 @@ impl Worker {
     }
 }
 
-fn tracked_paths(repo: &Repository) -> FilesResult<Vec<PathBuf>> {
-    let index = repo
+fn tracked_paths(repo: &Repository) -> FilesResult<Vec<Vec<u8>>> {
+    let mut index = repo
         .index()
         .load(&grit_lib::index::IndexLoadOptions::default())
         .context(FilesError("reading tracked paths"))?;
-    let paths = index.entries().iter().map(|entry| &entry.path);
-    let mut paths = paths
-        .map(|bytes| {
-            let path = std::str::from_utf8(bytes.as_ref())
-                .context(FilesError("tracked path is not UTF-8"))?;
-            Ok(PathBuf::from(path))
-        })
-        .collect::<FilesResult<Vec<_>>>()?;
-    paths.sort();
+    let mut paths: Vec<_> = index
+        .entries_mut()
+        .drain(..)
+        .map(|entry| entry.path)
+        .collect();
+    paths.sort_unstable();
     paths.dedup();
     Ok(paths)
 }
 
-fn read_source(root: &Path, path: &str) -> FilesResult<Source> {
-    let relative = Path::new(path);
+fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
+    #[cfg(not(unix))]
+    std::str::from_utf8(path).context(FilesError("tracked path is not UTF-8"))?;
+    let relative = worktree_path_from_index_rel(Path::new(""), path);
     if relative
         .components()
         .any(|part| !matches!(part, Component::Normal(_)))
@@ -247,7 +261,7 @@ fn read_source(root: &Path, path: &str) -> FilesResult<Source> {
     })
 }
 
-fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<String>, Content)> {
+fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
     let repo = discover(root)
         .context(FilesError("discovering Git repository"))
         .attach_with(|| root.display().to_string())?;
@@ -255,30 +269,35 @@ fn load(root: &Path, request: &Request) -> FilesResult<(Vec<PathBuf>, Option<Str
     let path = request
         .path
         .as_ref()
-        .filter(|path| paths.binary_search(&PathBuf::from(path)).is_ok())
-        .cloned()
-        .or_else(|| paths.first().map(|p| p.to_string_lossy().into_owned()));
+        .filter(|path| paths.binary_search(path).is_ok())
+        .or_else(|| paths.first())
+        .cloned();
     let Some(selected) = &path else {
-        return Ok((paths, None, Content::Unavailable("No tracked files".into())));
+        return Ok(LoadedFiles {
+            paths,
+            path: None,
+            content: Content::Unavailable("No tracked files".into()),
+        });
     };
     let content = match request.mode {
         Mode::Source => read_source(root, selected).map(Content::Source),
         Mode::History => file_history(&repo, selected).map(Content::History),
         Mode::Blame => blame(&repo, root, selected).map(Content::Blame),
     }
-    .attach_with(|| selected.clone())
+    .attach_with(|| crate::repository::status_path_label(&storage_string(selected)).into_owned())
     .unwrap_or_else(|error| Content::Unavailable(error.to_string()));
-    Ok((paths, path, content))
+    Ok(LoadedFiles {
+        paths,
+        path,
+        content,
+    })
 }
 
-fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
+fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<FileCommit>> {
     use grit_lib::{
         ident::parse_signature,
         progress::{CancelToken, NullProgress},
-        revwalk::{
-            ResolveOptions,
-            rev_list::{OrderingMode, RevListOptions},
-        },
+        revwalk::rev_list::{OrderingMode, RevListOptions},
     };
 
     let walk = repo.revwalk();
@@ -293,8 +312,11 @@ fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     // Git path-limited log simplifies merges differently. Keep the same exact path
     // comparison against each visited commit's first parent, ignoring mode-only changes.
     let path_at = |tree: ObjectId| {
-        walk.resolve(&format!("{tree}:{path}"), &ResolveOptions::default())
+        repo.odb()
+            .tree_entry_at_path(&tree, path)
             .ok()
+            .flatten()
+            .map(|entry| entry.oid)
     };
     let mut rows = Vec::new();
     for id in history.commits {
@@ -327,7 +349,7 @@ fn file_history(repo: &Repository, path: &str) -> FilesResult<Vec<FileCommit>> {
     Ok(rows)
 }
 
-fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLine>> {
+fn blame(repo: &Repository, root: &Path, path: &[u8]) -> FilesResult<Vec<BlameLine>> {
     use grit_lib::{
         blame::{BlameDiffAlgorithm, BlameOptions, build_line_map},
         ident::parse_signature,
@@ -340,9 +362,16 @@ fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLin
     let start = walk
         .resolve("HEAD", &ResolveOptions::default())
         .context(FilesError("finding blame HEAD"))?;
-    let blob = walk
-        .resolve(&format!("{start}:{path}"), &ResolveOptions::default())
+    let tree = repo
+        .objects()
+        .commit_tree(&start)
         .context(FilesError("finding committed blame source"))?;
+    let blob = repo
+        .odb()
+        .tree_entry_at_path(&tree, path)
+        .context(FilesError("finding committed blame source"))?
+        .ok_or_else(|| Report::new(FilesError("finding committed blame source")))?
+        .oid;
     let committed = repo
         .objects()
         .read(&blob)
@@ -350,7 +379,7 @@ fn blame(repo: &Repository, root: &Path, path: &str) -> FilesResult<Vec<BlameLin
     let base = repo
         .diff()
         .blame(
-            path,
+            &storage_string(path),
             &BlameOptions::default().with_start(Some(start)),
             &mut NullProgress,
             &CancelToken::never(),
@@ -403,7 +432,7 @@ mod tests {
         git(dir.path(), &["add", "--", "tracked"]);
         std::fs::write(dir.path().join("tracked"), "edited\n").unwrap();
         std::fs::write(dir.path().join("untracked"), "ignore").unwrap();
-        let (paths, _, content) = load(
+        let LoadedFiles { paths, content, .. } = load(
             dir.path(),
             &Request {
                 revision: 1,
@@ -412,10 +441,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(paths, vec![PathBuf::from("tracked")]);
+        assert_eq!(paths, vec![b"tracked".to_vec()]);
         assert!(matches!(content, Content::Source(source) if source.lines == ["edited"]));
         std::fs::remove_file(dir.path().join("tracked")).unwrap();
-        let (paths, _, content) = load(
+        let LoadedFiles { paths, content, .. } = load(
             dir.path(),
             &Request {
                 revision: 2,
@@ -428,6 +457,44 @@ mod tests {
         assert!(matches!(content, Content::Unavailable(_)));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn files_source_history_and_blame_use_the_exact_index_path() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let dir = tempfile::tempdir().expect("fixture directory");
+        let root = dir.path();
+        init_repo(root);
+        let raw = b"path-\xff";
+        let utf8 = "path-�";
+        std::fs::write(root.join(OsStr::from_bytes(raw)), "raw source\n").expect("write raw path");
+        std::fs::write(root.join(utf8), "other source\n").expect("write UTF-8 path");
+        stage_and_commit(root, ".", "initial");
+        std::fs::write(root.join(utf8), "other edit\n").expect("edit UTF-8 path");
+        stage_and_commit(root, utf8, "only the UTF-8 path changes");
+        let mut request = Request {
+            revision: 1,
+            path: Some(raw.to_vec()),
+            mode: Mode::Source,
+        };
+        let loaded = load(root, &request).expect("load exact source");
+        assert_eq!(loaded.paths, [utf8.as_bytes().to_vec(), raw.to_vec()]);
+        assert_eq!(loaded.path.as_deref(), Some(raw.as_slice()));
+        assert!(
+            matches!(loaded.content, Content::Source(source) if source.lines == ["raw source"])
+        );
+        request.mode = Mode::History;
+        assert!(
+            matches!(load(root, &request).expect("load exact history").content,
+            Content::History(rows) if rows.len() == 1 && rows.first().is_some_and(|row| row.subject == "initial"))
+        );
+        request.mode = Mode::Blame;
+        assert!(
+            matches!(load(root, &request).expect("load exact blame").content,
+            Content::Blame(lines) if lines.first().is_some_and(|line| line.text == "raw source" && line.commit.is_some()))
+        );
+    }
+
     #[test]
     fn history_and_blame_preserve_worktree_edits() {
         let dir = tempfile::tempdir().unwrap();
@@ -435,10 +502,10 @@ mod tests {
         std::fs::write(dir.path().join("a"), "old\n").unwrap();
         stage_and_commit(dir.path(), "a", "initial");
         let repo = discover(dir.path()).expect("discover fixture repository");
-        assert_eq!(file_history(&repo, "a").unwrap().len(), 1);
-        assert!(blame(&repo, dir.path(), "a").unwrap()[0].commit.is_some());
+        assert_eq!(file_history(&repo, b"a").unwrap().len(), 1);
+        assert!(blame(&repo, dir.path(), b"a").unwrap()[0].commit.is_some());
         std::fs::write(dir.path().join("a"), "edited\n").unwrap();
-        let lines = blame(&repo, dir.path(), "a").unwrap();
+        let lines = blame(&repo, dir.path(), b"a").unwrap();
         assert!(lines[0].commit.is_none());
         assert_eq!(lines[0].text, "edited");
         assert_eq!(
@@ -451,17 +518,17 @@ mod tests {
     fn unavailable_sources_are_not_read_as_text() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("binary"), b"a\0b").unwrap();
-        assert!(read_source(dir.path(), "binary").is_err());
+        assert!(read_source(dir.path(), b"binary").is_err());
         std::fs::File::create(dir.path().join("large"))
             .unwrap()
             .set_len(SOURCE_LIMIT + 1)
             .unwrap();
-        assert!(read_source(dir.path(), "large").is_err());
-        assert!(read_source(dir.path(), "../outside").is_err());
+        assert!(read_source(dir.path(), b"large").is_err());
+        assert!(read_source(dir.path(), b"../outside").is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("binary", dir.path().join("link")).unwrap();
-            assert!(read_source(dir.path(), "link").is_err());
+            assert!(read_source(dir.path(), b"link").is_err());
         }
     }
 }

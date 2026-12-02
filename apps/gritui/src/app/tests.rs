@@ -175,7 +175,7 @@ fn empty_status_renders_without_workers() {
     assert!(text.contains("Unstaged · 0"));
     assert!(text.contains("Staged · 0"));
     assert!(rendered.metrics.staged_height.is_some());
-    assert!(app.status.staged_tree.window_height.is_none());
+    assert!(app.metrics.staged_height.is_none());
 }
 
 pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
@@ -362,20 +362,14 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     init_repo(temp.path());
     let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
     app.generation = 5;
-    app.status.unstaged = vec![status("alpha"), status("beta")];
-    let paths = app
-        .state
-        .status
-        .unstaged
-        .iter()
-        .map(|item| Path::new(&item.path))
-        .collect::<Vec<_>>();
-    app.state
-        .status
-        .unstaged_tree
-        .update(&paths)
-        .expect("build initial tree");
-    app.status.unstaged_tree.select_file(Path::new("beta"));
+    app.complete(Completion::Status {
+        generation: 5,
+        unstaged: vec![status("alpha"), status("beta")],
+        staged: Vec::new(),
+        renames: Vec::new(),
+        revert: crate::repository::RevertStatus::None,
+    });
+    app.status.unstaged_tree.select_file(b"beta");
 
     app.complete(Completion::Status {
         generation: 4,
@@ -390,8 +384,8 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
             .unstaged_tree
             .selected_file()
             .expect("selected file")
-            .full_path_str(),
-        "beta"
+            .0,
+        b"beta"
     );
 
     app.complete(Completion::Status {
@@ -407,8 +401,8 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
             .unstaged_tree
             .selected_file()
             .expect("selected file")
-            .full_path_str(),
-        "beta"
+            .0,
+        b"beta"
     );
 }
 
@@ -596,8 +590,8 @@ fn revert_cannot_abort_while_mutation_or_operation_is_active() {
     assert!(!app.grit_revert_request);
 }
 
-fn status(path: &str) -> StatusItem {
-    StatusItem {
+fn status(path: &str) -> crate::repository::StatusItem {
+    crate::repository::StatusItem {
         path: path.into(),
         status: StatusItemType::Modified,
     }

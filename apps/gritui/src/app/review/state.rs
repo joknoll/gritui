@@ -315,13 +315,15 @@ impl Review {
 }
 
 pub(crate) fn display_path(path: &str) -> String {
-    let Some((commit, file)) = path.split_once(':') else {
-        return path.to_owned();
-    };
-    if commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        format!("{}:{file}", &commit[..8])
+    use crate::repository::status_path_label;
+    if let Some((commit, file)) = path.split_once(':')
+        && commit.len() == 40
+        && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && let Some(prefix) = commit.get(..8)
+    {
+        format!("{prefix}:{}", status_path_label(file))
     } else {
-        path.to_owned()
+        status_path_label(path).into_owned()
     }
 }
 

@@ -6,6 +6,7 @@ use std::{
 };
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
+use grit_lib::repo_relpath::worktree_abs;
 use gritui_highlight::{StyledSpan, SyntaxHighlighter};
 
 use crate::repository::{Completion, FileDiff, SyntaxTarget};
@@ -73,10 +74,8 @@ fn highlight_diff(
     }
     let syntax = highlighter
         .and_then(|highlighter| {
-            highlighter
-                .highlight_file(Path::new(path), &source)
-                .ok()
-                .flatten()
+            let file = worktree_abs(Path::new(""), path);
+            highlighter.highlight_file(&file, &source).ok().flatten()
         })
         .unwrap_or_else(|| vec![Vec::new(); source.lines().count().max(1)]);
     if cache.len() >= 64 {

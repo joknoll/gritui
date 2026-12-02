@@ -204,7 +204,7 @@ impl App {
                 .operation
                 .as_ref()
                 .is_some_and(|operation| operation.active)
-            || self.status.staged.is_empty() && !amend
+            || self.status.staged_tree.file_count() == 0 && !amend
         {
             return false;
         }

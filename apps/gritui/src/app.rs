@@ -1,4 +1,4 @@
-use crate::file_tree::{FileTree, MoveSelection};
+use crate::path_tree::MoveSelection;
 
 #[cfg(test)]
 use crossterm::event::Event;
@@ -12,7 +12,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -23,7 +23,7 @@ use crate::{
     history_graph::{self, Row as HistoryGraphRow},
     repository::{
         BranchEntry, Command, CommitKind, DiffKey, DiffLine, DiffLineType, FileDiff, HistoryCursor,
-        HistoryEntry, HistoryPage, Mutation, OperationKind, StatusItem, StatusItemType,
+        HistoryEntry, HistoryPage, Mutation, OperationKind, StatusItemType,
     },
     watcher::RefreshScope,
 };
@@ -106,7 +106,6 @@ pub(crate) struct RenderMetrics {
     help_max_scroll: u16,
     help_page_height: u16,
     history_tree_height: Option<usize>,
-    files_tree_height: Option<usize>,
     unstaged_height: Option<usize>,
     staged_height: Option<usize>,
 }
@@ -118,7 +117,6 @@ impl Default for RenderMetrics {
             help_max_scroll: 0,
             help_page_height: 1,
             history_tree_height: None,
-            files_tree_height: None,
             unstaged_height: None,
             staged_height: None,
         }
@@ -247,6 +245,14 @@ impl App {
             pending_g: false,
         }
     }
+}
+
+fn path_label(path: &[u8]) -> std::borrow::Cow<'_, str> {
+    use grit_lib::repo_relpath::{display, storage_string};
+    std::str::from_utf8(path).map_or_else(
+        |_| std::borrow::Cow::Owned(display(&storage_string(path), true)),
+        std::borrow::Cow::Borrowed,
+    )
 }
 
 fn viewport_start(selected: usize, len: usize, height: usize) -> usize {

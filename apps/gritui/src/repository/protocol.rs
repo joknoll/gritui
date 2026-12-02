@@ -173,7 +173,7 @@ pub struct BranchEntry {
 
 #[derive(Clone, Debug)]
 pub struct HistoryFile {
-    pub path: String,
+    pub path: Vec<u8>,
     pub status: char,
 }
 
