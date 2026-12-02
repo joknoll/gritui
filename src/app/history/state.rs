@@ -70,3 +70,15 @@ pub(in crate::app) enum HistoryAction {
     SoftReset,
     MixedReset,
 }
+
+impl HistoryAction {
+    /// The History action menu, in display order.
+    pub(in crate::app) const ALL: [Self; 6] = [
+        Self::Reword,
+        Self::Revert,
+        Self::Undo,
+        Self::Uncommit,
+        Self::SoftReset,
+        Self::MixedReset,
+    ];
+}

@@ -1,3 +1,6 @@
+use crate::app::keymap;
+use crate::app::keymap::PreviewKey;
+use crate::app::keymap::PreviewSuffix;
 use crate::app::{
     App, View,
     diff::HunkDirection,
@@ -7,7 +10,7 @@ use crate::app::{
 };
 use crate::repository::tracked_file::{Content, Mode};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
 
 #[derive(Clone, Copy)]
 pub(in crate::app) enum Prefix {
@@ -351,19 +354,10 @@ impl App {
             self.files.pending_g = false;
             self.notes.pending_delete = false;
             self.notes.pending_navigation = None;
-            if key.code == KeyCode::Esc {
-                return Some(true);
-            }
-            match (prefix, key.code) {
-                (Prefix::Match, KeyCode::Char('a')) if key.modifiers.is_empty() => {
-                    self.notes.preview_prefix = Some(Prefix::Around);
-                }
-                (Prefix::Match, KeyCode::Char('i')) if key.modifiers.is_empty() => {
-                    self.notes.preview_prefix = Some(Prefix::Inside);
-                }
-                (Prefix::Around | Prefix::Inside, KeyCode::Char('p'))
-                    if key.modifiers.is_empty() =>
-                {
+            match keymap::preview_suffix(prefix, key) {
+                Some(PreviewSuffix::Cancel) => {}
+                Some(PreviewSuffix::Prefix(next)) => self.notes.preview_prefix = Some(next),
+                Some(PreviewSuffix::Paragraph) => {
                     let range = paragraph(
                         &self.preview_lines(),
                         self.preview_cursor(),
@@ -376,13 +370,13 @@ impl App {
                             Some("Select a code line to choose a paragraph".into());
                     }
                 }
-                (Prefix::Goto, KeyCode::Char('g')) if key.modifiers.is_empty() => {
+                Some(PreviewSuffix::Top) => {
                     self.move_preview(0);
                 }
-                (Prefix::Goto, KeyCode::Char('e')) if key.modifiers.is_empty() => {
+                Some(PreviewSuffix::Bottom) => {
                     self.move_preview(self.preview_lines().len().saturating_sub(1));
                 }
-                _ => {
+                None => {
                     self.chrome.message = Some(
                         "Unknown selection key · map around paragraph · mip inside paragraph"
                             .into(),
@@ -396,52 +390,41 @@ impl App {
         if self.notes.pending_navigation.is_some() {
             return None;
         }
-        if key.modifiers.is_empty() {
-            match key.code {
-                KeyCode::Char('m') => self.notes.preview_prefix = Some(Prefix::Match),
-                KeyCode::Char('g') => self.notes.preview_prefix = Some(Prefix::Goto),
-                KeyCode::Char(';') => self.set_preview_selection(self.preview_cursor(), None),
-                KeyCode::Esc if self.preview_selection().is_some() => {
-                    self.set_preview_selection(self.preview_cursor(), None);
-                }
-                KeyCode::Char('x') => {
-                    let cursor = self.preview_cursor();
-                    let lines = self.preview_lines();
-                    if lines.get(cursor).is_none_or(|line| line.location.is_none()) {
-                        return Some(false);
-                    }
-                    let (start, end) = self.preview_selection().unwrap_or((cursor, cursor));
-                    let end = if self.preview_selection().is_some()
-                        && end + 1 < lines.len()
-                        && contiguous(&lines[end], &lines[end + 1])
-                    {
-                        end + 1
-                    } else {
-                        end
-                    };
-                    self.set_preview_selection(end, Some(start));
-                }
-                _ => return None,
+        match keymap::preview(key)? {
+            PreviewKey::Prefix(prefix) => self.notes.preview_prefix = Some(prefix),
+            PreviewKey::Collapse => self.set_preview_selection(self.preview_cursor(), None),
+            PreviewKey::ClearSelection => {
+                self.preview_selection()?;
+                self.set_preview_selection(self.preview_cursor(), None);
             }
-            self.notes.pending_delete = false;
-            return Some(true);
+            PreviewKey::ExtendLine => {
+                let cursor = self.preview_cursor();
+                let lines = self.preview_lines();
+                if lines.get(cursor).is_none_or(|line| line.location.is_none()) {
+                    return Some(false);
+                }
+                let (start, end) = self.preview_selection().unwrap_or((cursor, cursor));
+                let end = if self.preview_selection().is_some()
+                    && end + 1 < lines.len()
+                    && contiguous(&lines[end], &lines[end + 1])
+                {
+                    end + 1
+                } else {
+                    end
+                };
+                self.set_preview_selection(end, Some(start));
+            }
+            PreviewKey::Scroll(amount) => {
+                let cursor = self
+                    .preview_cursor()
+                    .saturating_add_signed(amount)
+                    .min(self.preview_lines().len().saturating_sub(1));
+                self.notes.pending_delete = false;
+                return Some(self.move_preview(cursor));
+            }
         }
-        if key.modifiers == KeyModifiers::CONTROL {
-            let amount = match key.code {
-                KeyCode::Char('d') => 10,
-                KeyCode::Char('u') => -10,
-                KeyCode::Char('f') => 20,
-                KeyCode::Char('b') => -20,
-                _ => return None,
-            };
-            let cursor = self
-                .preview_cursor()
-                .saturating_add_signed(amount)
-                .min(self.preview_lines().len().saturating_sub(1));
-            self.notes.pending_delete = false;
-            return Some(self.move_preview(cursor));
-        }
-        None
+        self.notes.pending_delete = false;
+        Some(true)
     }
 
     pub(in crate::app) fn navigate_paragraph(&mut self, direction: HunkDirection) -> bool {

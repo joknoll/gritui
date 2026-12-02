@@ -1,14 +1,24 @@
+use crate::app::keymap;
+use crate::app::keymap::DetailKey;
+use crate::app::keymap::HistoryDiffKey;
+use crate::app::keymap::Nav;
 use crate::app::{App, View, history::HistoryFocus};
 use crate::path_tree::Expansion;
 use crate::path_tree::MoveSelection;
 use crate::repository::Command;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
+
 use grit_lib::repo_relpath::storage_string;
+
+/// Diff rows moved by PageUp/PageDown in the History diff.
+const PAGE_ROWS: isize = 10;
 
 impl App {
     pub(in crate::app::history) fn handle_history_detail_key(&mut self, key: KeyEvent) -> bool {
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            self.history.focus = match (self.history.focus, key.code == KeyCode::BackTab) {
+        let action = keymap::history_detail(key);
+        if let Some(DetailKey::NextPane | DetailKey::PreviousPane) = action {
+            let backwards = matches!(action, Some(DetailKey::PreviousPane));
+            self.history.focus = match (self.history.focus, backwards) {
                 (HistoryFocus::Files, false) | (HistoryFocus::Commit, true) => HistoryFocus::Diff,
                 (HistoryFocus::Diff, false) | (HistoryFocus::Files, true) => HistoryFocus::Commit,
                 _ => HistoryFocus::Files,
@@ -23,73 +33,78 @@ impl App {
         if self.history.focus == HistoryFocus::Diff {
             return self.handle_history_diff_key(key);
         }
-        if key.code == KeyCode::Esc {
-            if self.history.focus == HistoryFocus::Commit {
-                self.history.focus = HistoryFocus::Files;
-            } else {
-                self.history.detail = false;
+        match action {
+            Some(DetailKey::Back) => {
+                if self.history.focus == HistoryFocus::Commit {
+                    self.history.focus = HistoryFocus::Files;
+                } else {
+                    self.history.detail = false;
+                }
+                self.chrome.pending_g = false;
+                return true;
             }
-            self.chrome.pending_g = false;
-            return true;
-        }
-        if key.code == KeyCode::Char('r') {
-            return self.edit_history_message();
+            Some(DetailKey::Reword) => return self.edit_history_message(),
+            _ => {}
         }
         let pending_g = std::mem::take(&mut self.chrome.pending_g);
         if self.history.focus == HistoryFocus::Commit {
-            let (height, max_scroll) = self.context.metrics.history_commit_viewport;
-            let old = self.history.commit_scroll;
-            let page = height.saturating_sub(1).max(1);
-            self.history.commit_scroll = match key.code {
-                KeyCode::Down | KeyCode::Char('j') => old.saturating_add(1),
-                KeyCode::Up | KeyCode::Char('k') => old.saturating_sub(1),
-                KeyCode::PageDown => old.saturating_add(page),
-                KeyCode::PageUp => old.saturating_sub(page),
-                KeyCode::Home => 0,
-                KeyCode::End | KeyCode::Char('G') => max_scroll,
-                KeyCode::Char('g') if pending_g => 0,
-                KeyCode::Char('g') => {
-                    self.chrome.pending_g = true;
-                    return true;
-                }
-                _ => return false,
-            }
-            .min(max_scroll);
-            return self.history.commit_scroll != old;
+            return self.scroll_commit_message(action, pending_g);
         }
-        match key.code {
-            KeyCode::Down | KeyCode::Char('j') => self.move_history_file(MoveSelection::Down),
-            KeyCode::Up | KeyCode::Char('k') => self.move_history_file(MoveSelection::Up),
-            KeyCode::PageDown => self.move_history_file(MoveSelection::PageDown(
-                self.context.metrics.history_tree_height.unwrap_or(0),
-            )),
-            KeyCode::PageUp => self.move_history_file(MoveSelection::PageUp(
-                self.context.metrics.history_tree_height.unwrap_or(0),
-            )),
-            KeyCode::Home => self.move_history_file(MoveSelection::Top),
-            KeyCode::End | KeyCode::Char('G') => self.move_history_file(MoveSelection::End),
-            KeyCode::Char('g') if pending_g => self.move_history_file(MoveSelection::Top),
-            KeyCode::Char('g') => {
+        let tree_height = self.context.metrics.history_tree_height.unwrap_or(0);
+        let movement = match action {
+            Some(DetailKey::Move(Nav::Down)) => MoveSelection::Down,
+            Some(DetailKey::Move(Nav::Up)) => MoveSelection::Up,
+            Some(DetailKey::Move(Nav::PageDown)) => MoveSelection::PageDown(tree_height),
+            Some(DetailKey::Move(Nav::PageUp)) => MoveSelection::PageUp(tree_height),
+            Some(DetailKey::Move(Nav::Top)) => MoveSelection::Top,
+            Some(DetailKey::Move(Nav::Bottom)) => MoveSelection::End,
+            Some(DetailKey::Move(Nav::GPrefix)) if pending_g => MoveSelection::Top,
+            Some(DetailKey::Move(Nav::GPrefix)) => {
                 self.chrome.pending_g = true;
-                true
+                return true;
             }
-            KeyCode::Left | KeyCode::Char('h') => self.move_history_file(MoveSelection::Left),
-            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
-                if self.history.tree.selected_file().is_some() {
-                    self.request_history_diff();
-                    self.history.focus = HistoryFocus::Diff;
-                    true
-                } else {
-                    self.move_history_file(MoveSelection::Right)
-                }
+            Some(DetailKey::Move(Nav::Left)) => MoveSelection::Left,
+            Some(DetailKey::Move(Nav::Right) | DetailKey::Open)
+                if self.history.tree.selected_file().is_some() =>
+            {
+                self.request_history_diff();
+                self.history.focus = HistoryFocus::Diff;
+                return true;
             }
-            _ => false,
+            Some(DetailKey::Move(Nav::Right) | DetailKey::Open) => MoveSelection::Right,
+            Some(
+                DetailKey::NextPane | DetailKey::PreviousPane | DetailKey::Back | DetailKey::Reword,
+            )
+            | None => return false,
+        };
+        self.move_history_file(movement)
+    }
+
+    fn scroll_commit_message(&mut self, action: Option<DetailKey>, pending_g: bool) -> bool {
+        let (height, max_scroll) = self.context.metrics.history_commit_viewport;
+        let old = self.history.commit_scroll;
+        let page = height.saturating_sub(1).max(1);
+        self.history.commit_scroll = match action {
+            Some(DetailKey::Move(Nav::Down)) => old.saturating_add(1),
+            Some(DetailKey::Move(Nav::Up)) => old.saturating_sub(1),
+            Some(DetailKey::Move(Nav::PageDown)) => old.saturating_add(page),
+            Some(DetailKey::Move(Nav::PageUp)) => old.saturating_sub(page),
+            Some(DetailKey::Move(Nav::Top)) => 0,
+            Some(DetailKey::Move(Nav::Bottom)) => max_scroll,
+            Some(DetailKey::Move(Nav::GPrefix)) if pending_g => 0,
+            Some(DetailKey::Move(Nav::GPrefix)) => {
+                self.chrome.pending_g = true;
+                return true;
+            }
+            _ => return false,
         }
+        .min(max_scroll);
+        self.history.commit_scroll != old
     }
 
     pub(in crate::app) fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Esc => {
+        match keymap::history_diff(key) {
+            Some(HistoryDiffKey::Back) => {
                 if self.diff.fullscreen {
                     self.diff.fullscreen = false;
                 } else {
@@ -97,31 +112,18 @@ impl App {
                 }
                 true
             }
-            KeyCode::Char('l') => {
+            Some(HistoryDiffKey::Fullscreen) => {
                 self.diff.fullscreen = true;
                 true
             }
-            KeyCode::Char('o') => self.open_selected_file(),
-            KeyCode::Char('r') => self.edit_history_message(),
-            KeyCode::Down | KeyCode::Char('j') => self.move_diff_selection(1),
-            KeyCode::Up | KeyCode::Char('k') => self.move_diff_selection(-1),
-            KeyCode::PageDown => self.move_diff_selection(10),
-            KeyCode::PageUp => self.move_diff_selection(-10),
-            KeyCode::Char('n') => self.open_note(false),
-            KeyCode::Char('N') => self.open_note(true),
-            KeyCode::Char('C') => self.open_file_note(),
-            KeyCode::Char('v') => {
-                self.diff.visual_anchor = self.diff.visual_anchor.xor(Some(self.diff.selected));
-                true
-            }
-            KeyCode::Char('e') => self.edit_selected_note(),
-            KeyCode::Char('E') => self.edit_note_externally(),
-            KeyCode::Char('u') => {
-                self.review.undo();
-                true
-            }
-            KeyCode::Char('y') => self.copy_review(),
-            _ => false,
+            Some(HistoryDiffKey::OpenFile) => self.open_selected_file(),
+            Some(HistoryDiffKey::Reword) => self.edit_history_message(),
+            Some(HistoryDiffKey::Move(Nav::Down)) => self.move_diff_selection(1),
+            Some(HistoryDiffKey::Move(Nav::Up)) => self.move_diff_selection(-1),
+            Some(HistoryDiffKey::Move(Nav::PageDown)) => self.move_diff_selection(PAGE_ROWS),
+            Some(HistoryDiffKey::Move(Nav::PageUp)) => self.move_diff_selection(-PAGE_ROWS),
+            Some(HistoryDiffKey::Review(review)) => self.apply_review_key(review),
+            Some(HistoryDiffKey::Move(_)) | None => false,
         }
     }
 

@@ -2,6 +2,7 @@ use super::card::note_editor_projection;
 use super::state::NoteEditor;
 use super::view::RowProjection;
 use crate::app::history::HistoryFocus;
+use crate::app::keymap::TextEdit;
 use crate::app::review::Side;
 use crate::app::review::Target;
 use crate::app::status::Focus;
@@ -74,19 +75,19 @@ fn key(code: KeyCode) -> KeyEvent {
 #[test]
 fn note_cursor_edits_unicode_and_moves_across_lines() {
     let mut editor = editor("a界b\néx");
-    editor.input(key(KeyCode::Home));
-    editor.input(key(KeyCode::Right));
-    editor.input(key(KeyCode::Char('!')));
+    editor.edit(TextEdit::Home);
+    editor.edit(TextEdit::Right);
+    editor.edit(TextEdit::Insert('!'));
     assert_eq!(editor.text, "a界b\né!x");
-    editor.input(key(KeyCode::Backspace));
-    editor.input(key(KeyCode::Delete));
+    editor.edit(TextEdit::Backspace);
+    editor.edit(TextEdit::Delete);
     assert_eq!(editor.text, "a界b\né");
-    editor.input(key(KeyCode::Up));
+    editor.edit(TextEdit::Up);
     assert_eq!(editor.cursor, 1);
-    editor.input(key(KeyCode::Delete));
+    editor.edit(TextEdit::Delete);
     assert_eq!(editor.text, "ab\né");
-    editor.input(key(KeyCode::End));
-    editor.input(key(KeyCode::Down));
+    editor.edit(TextEdit::End);
+    editor.edit(TextEdit::Down);
     assert_eq!(editor.cursor, editor.text.len());
 }
 

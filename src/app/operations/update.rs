@@ -1,20 +1,20 @@
 use crate::app::{
     App,
+    keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
     operations::{ConfirmAction, OperationState},
 };
 use crate::repository::{Command, Mutation, OperationKind};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
-        if self
-            .operations
-            .current
-            .as_ref()
-            .is_some_and(|operation| operation.active && operation.kind == OperationKind::Commit)
-            && matches!(key.code, KeyCode::Esc | KeyCode::Char('1' | '2' | '3'))
-        {
+        let committing =
+            self.operations.current.as_ref().is_some_and(|operation| {
+                operation.active && operation.kind == OperationKind::Commit
+            });
+        let action = keymap::commit_editor(key, committing);
+        if let Some(CommitEditorKey::Hide | CommitEditorKey::HideAndForward) = action {
             self.operations.commit_editor_hidden = true;
-            if key.code != KeyCode::Esc {
+            if matches!(action, Some(CommitEditorKey::HideAndForward)) {
                 self.handle_key(key);
             }
             return true;
@@ -22,48 +22,50 @@ impl App {
         if self.operations.busy || self.operations.current.as_ref().is_some_and(|op| op.active) {
             return true;
         }
-        if key.code == KeyCode::Esc {
-            self.operations.commit_editor = None;
-            return true;
-        }
-        if key.code == KeyCode::Char('a') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return self.prepare_commit(true);
-        }
-        if matches!(key.code, KeyCode::Char('d' | 's'))
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-        {
-            let Some(editor) = &self.operations.commit_editor else {
-                return false;
-            };
-            if editor.message.trim().is_empty() {
-                self.chrome.message = Some("commit message is empty".into());
-            } else {
-                self.send_mutation(Mutation::Commit {
-                    kind: editor.kind,
-                    message: editor.message.clone(),
-                });
+        match action {
+            Some(CommitEditorKey::Close) => {
+                self.operations.commit_editor = None;
+                true
             }
-            return true;
-        }
-        let Some(editor) = &mut self.operations.commit_editor else {
-            return false;
-        };
-        match key.code {
-            KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                editor.message.push(character);
+            Some(CommitEditorKey::Amend) => self.prepare_commit(true),
+            Some(CommitEditorKey::Commit) => {
+                let Some(editor) = &self.operations.commit_editor else {
+                    return false;
+                };
+                if editor.message.trim().is_empty() {
+                    self.chrome.message = Some("commit message is empty".into());
+                } else {
+                    self.send_mutation(Mutation::Commit {
+                        kind: editor.kind,
+                        message: editor.message.clone(),
+                    });
+                }
+                true
             }
-            KeyCode::Enter => editor.message.push('\n'),
-            KeyCode::Backspace => {
-                editor.message.pop();
+            Some(CommitEditorKey::Edit(edit)) => {
+                let Some(editor) = &mut self.operations.commit_editor else {
+                    return false;
+                };
+                match edit {
+                    TextEdit::Insert(character) => editor.message.push(character),
+                    TextEdit::Newline => editor.message.push('\n'),
+                    TextEdit::Backspace => {
+                        editor.message.pop();
+                    }
+                    _ => return false,
+                }
+                true
             }
-            _ => return false,
+            Some(CommitEditorKey::Hide | CommitEditorKey::HideAndForward) | None => false,
         }
-        true
     }
 
     pub(in crate::app) fn handle_confirmation_key(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Char('y') | KeyCode::Enter => {
+        let Some(action) = keymap::confirm(key) else {
+            return false;
+        };
+        match action {
+            ConfirmKey::Accept => {
                 if self
                     .operations
                     .confirmation
@@ -114,13 +116,13 @@ impl App {
                 }
                 true
             }
-            KeyCode::Char('n') | KeyCode::Esc => {
+            ConfirmKey::Decline | ConfirmKey::Dismiss => {
                 let Some(confirmation) = self.operations.confirmation.take() else {
-                    return key.code == KeyCode::Esc;
+                    return matches!(action, ConfirmKey::Dismiss);
                 };
                 match confirmation.action {
                     ConfirmAction::CreateBranch { name, target }
-                        if key.code == KeyCode::Char('n') =>
+                        if matches!(action, ConfirmKey::Decline) =>
                     {
                         self.send_mutation(Mutation::CreateBranch {
                             name,
@@ -133,7 +135,6 @@ impl App {
                 }
                 true
             }
-            _ => false,
         }
     }
 

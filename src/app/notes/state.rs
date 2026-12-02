@@ -1,7 +1,10 @@
+use crate::app::keymap::TextEdit;
 use crate::app::review::{Anchor, Target};
 use crate::app::{diff::HunkDirection, review::Prefix};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// Tab in a note inserts spaces, so the exported Markdown keeps its layout.
+const INDENT: &str = "    ";
 
 #[derive(Clone, Copy)]
 pub(in crate::app) enum NoteAction {
@@ -100,50 +103,42 @@ impl NoteEditor {
         }
     }
 
-    pub(in crate::app) fn input(&mut self, key: KeyEvent) -> bool {
+    pub(in crate::app) fn edit(&mut self, edit: TextEdit) {
         self.cursor = self.cursor.min(self.text.len());
-        match key.code {
-            KeyCode::Char(ch)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                self.insert(&ch.to_string());
-            }
-            KeyCode::Enter => self.insert("\n"),
-            KeyCode::Tab => self.insert("    "),
-            KeyCode::Left => {
+        match edit {
+            TextEdit::Insert(ch) => self.insert(&ch.to_string()),
+            TextEdit::Newline => self.insert("\n"),
+            TextEdit::Indent => self.insert(INDENT),
+            TextEdit::Left => {
                 self.cursor = self.text[..self.cursor]
                     .char_indices()
                     .next_back()
                     .map_or(0, |(index, _)| index);
             }
-            KeyCode::Right => {
+            TextEdit::Right => {
                 self.cursor += self.text[self.cursor..]
                     .chars()
                     .next()
                     .map_or(0, char::len_utf8);
             }
-            KeyCode::Home => self.cursor = self.line_start(),
-            KeyCode::End => self.cursor = self.line_end(),
-            KeyCode::Up => self.move_vertical(false),
-            KeyCode::Down => self.move_vertical(true),
-            KeyCode::Backspace => {
+            TextEdit::Home => self.cursor = self.line_start(),
+            TextEdit::End => self.cursor = self.line_end(),
+            TextEdit::Up => self.move_vertical(false),
+            TextEdit::Down => self.move_vertical(true),
+            TextEdit::Backspace => {
                 if let Some((start, _)) = self.text[..self.cursor].char_indices().next_back() {
                     self.text.replace_range(start..self.cursor, "");
                     self.cursor = start;
                 }
             }
-            KeyCode::Delete => {
+            TextEdit::Delete => {
                 if let Some(ch) = self.text[self.cursor..].chars().next() {
                     self.text
                         .replace_range(self.cursor..self.cursor + ch.len_utf8(), "");
                 }
             }
-            _ => return false,
         }
         self.error = None;
-        true
     }
 }
 

@@ -1,3 +1,7 @@
+use crate::app::keymap;
+use crate::app::keymap::FilesKey;
+use crate::app::keymap::Nav;
+use crate::app::keymap::ReviewKey;
 use crate::app::{
     App,
     notes::NoteEditor,
@@ -11,12 +15,18 @@ use crate::{
     path_tree::Expansion,
     repository::tracked_file::{Content, FileLoad as FilesCompletion, Mode},
 };
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
+
 use grit_lib::{
     index::worktree_path_from_index_rel,
     repo_relpath::{storage_bytes, storage_string},
 };
 use std::path::Path;
+
+/// Lines moved by PageUp/PageDown in Files panes.
+const PAGE_ROWS: usize = 10;
+/// Columns a Files pane scrolls sideways per `h`/`l`.
+const HORIZONTAL_COLUMNS: usize = 4;
 
 impl App {
     pub(in crate::app) fn complete_files(&mut self, completion: FilesCompletion) -> bool {
@@ -98,108 +108,114 @@ impl App {
             return self.handle_file_history_key(key);
         }
         let g = std::mem::take(&mut self.files.pending_g);
-        match key.code {
-            KeyCode::Tab | KeyCode::BackTab => self.files.source_focus = !self.files.source_focus,
-            KeyCode::Esc => {
+        let Some(action) = keymap::files(key) else {
+            return false;
+        };
+        let source = self.files.request.mode == Mode::Source;
+        match action {
+            FilesKey::SwitchPane => self.files.source_focus = !self.files.source_focus,
+            FilesKey::Back => {
                 self.files.source_focus = false;
                 self.files.visual = None;
             }
-            KeyCode::Char('R') => self.reload_files(),
-            KeyCode::Char('H' | 'b' | 's') => {
-                if key.code == KeyCode::Char('H') {
-                    if self.files.tree.selected_file().is_none() {
-                        return false;
-                    }
-                    self.files.source_focus = false;
-                    self.files.history_selected = 0;
+            FilesKey::Reload => self.reload_files(),
+            FilesKey::ShowHistory => {
+                if self.files.tree.selected_file().is_none() {
+                    return false;
                 }
-                self.files.request.mode = match key.code {
-                    KeyCode::Char('H') => Mode::History,
-                    KeyCode::Char('b') => Mode::Blame,
-                    _ => Mode::Source,
-                };
-                self.files.selected = 0;
-                self.reload_files();
+                self.files.source_focus = false;
+                self.files.history_selected = 0;
+                self.show_files_mode(Mode::History);
             }
-            KeyCode::Char('C') => return self.open_source_note(true),
-            KeyCode::Char('n') => return self.open_source_note(false),
-            KeyCode::Char('v')
-                if self.files.source_focus && self.files.request.mode == Mode::Source =>
-            {
+            FilesKey::ShowBlame => self.show_files_mode(Mode::Blame),
+            FilesKey::ShowSource => self.show_files_mode(Mode::Source),
+            FilesKey::Review(ReviewKey::NoteFile) => return self.open_source_note(true),
+            FilesKey::Review(ReviewKey::NoteLines) => return self.open_source_note(false),
+            FilesKey::Review(ReviewKey::ToggleVisual) if self.files.source_focus && source => {
                 self.files.visual = self.files.visual.xor(Some(self.files.selected));
             }
-            KeyCode::Char('e') => return self.edit_selected_note(),
-            KeyCode::Char('E') if self.files.request.mode == Mode::Source => {
+            FilesKey::Review(ReviewKey::EditNote) => return self.edit_selected_note(),
+            FilesKey::Review(ReviewKey::EditNoteExternally) if source => {
                 return self.edit_note_externally();
             }
-            KeyCode::Char('u') => self.review.undo(),
-            KeyCode::Char('y') => return self.copy_review(),
-            _ if !self.files.source_focus => {
-                let movement = match key.code {
-                    KeyCode::Char('G') => MoveSelection::End,
-                    KeyCode::Char('g') if g => MoveSelection::Top,
-                    KeyCode::Char('g') => {
-                        self.files.pending_g = true;
-                        return true;
+            FilesKey::Review(ReviewKey::Undo) => self.review.undo(),
+            FilesKey::Review(ReviewKey::CopyReview) => return self.copy_review(),
+            FilesKey::Move(_) | FilesKey::Open if !self.files.source_focus => {
+                return self.move_files_tree(action, g);
+            }
+            FilesKey::Move(nav) => {
+                let selected = self.files.selected;
+                match nav {
+                    Nav::Down => self.files.selected = selected.saturating_add(1),
+                    Nav::Up => self.files.selected = selected.saturating_sub(1),
+                    Nav::PageDown => self.files.selected = selected.saturating_add(PAGE_ROWS),
+                    Nav::PageUp => self.files.selected = selected.saturating_sub(PAGE_ROWS),
+                    Nav::Bottom => self.files.selected = self.files.len().saturating_sub(1),
+                    Nav::GPrefix if g => self.files.selected = 0,
+                    Nav::GPrefix => self.files.pending_g = true,
+                    Nav::Left => {
+                        self.files.horizontal =
+                            self.files.horizontal.saturating_sub(HORIZONTAL_COLUMNS);
                     }
-                    KeyCode::Down | KeyCode::Char('j') => MoveSelection::Down,
-                    KeyCode::Up | KeyCode::Char('k') => MoveSelection::Up,
-                    KeyCode::Left | KeyCode::Char('h') => MoveSelection::Left,
-                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => MoveSelection::Right,
-                    _ => return false,
-                };
-                let previous = self
-                    .files
-                    .tree
-                    .selected_file()
-                    .map(|(path, ())| path.to_vec());
-                let moved = self.files.tree.move_selection(movement);
-                let selected = self.files.tree.selected_file().map(|(path, ())| path);
-                if selected != previous.as_deref() {
-                    self.files.selected = 0;
-                    self.files.horizontal = 0;
-                    if selected.is_some() {
-                        self.reload_files();
-                    } else {
-                        self.files.request.revision = self.files.request.revision.wrapping_add(1);
-                        self.files.path = None;
-                        self.files.content = Content::Unavailable("Select a tracked file".into());
-                        self.files.syntax.clear();
+                    Nav::Right => {
+                        self.files.horizontal =
+                            self.files.horizontal.saturating_add(HORIZONTAL_COLUMNS);
                     }
-                } else if !moved
-                    && matches!(
-                        key.code,
-                        KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter
-                    )
-                {
-                    self.files.source_focus = true;
+                    Nav::Top => return false,
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.files.selected = self.files.selected.saturating_add(1);
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.files.selected = self.files.selected.saturating_sub(1);
-            }
-            KeyCode::PageDown => self.files.selected = self.files.selected.saturating_add(10),
-            KeyCode::PageUp => self.files.selected = self.files.selected.saturating_sub(10),
-            KeyCode::Char('G') => self.files.selected = self.files.len().saturating_sub(1),
-            KeyCode::Char('g') => {
-                if g {
-                    self.files.selected = 0;
-                } else {
-                    self.files.pending_g = true;
-                }
-            }
-            KeyCode::Left | KeyCode::Char('h') => {
-                self.files.horizontal = self.files.horizontal.saturating_sub(4);
-            }
-            KeyCode::Right | KeyCode::Char('l') => {
-                self.files.horizontal = self.files.horizontal.saturating_add(4);
-            }
-            _ => return false,
+            FilesKey::Review(_) | FilesKey::Open => return false,
         }
+        self.clamp_files_selection();
+        true
+    }
+
+    fn show_files_mode(&mut self, mode: Mode) {
+        self.files.request.mode = mode;
+        self.files.selected = 0;
+        self.reload_files();
+    }
+
+    fn clamp_files_selection(&mut self) {
         self.files.selected = self.files.selected.min(self.files.len().saturating_sub(1));
+    }
+
+    fn move_files_tree(&mut self, action: FilesKey, g: bool) -> bool {
+        let movement = match action {
+            FilesKey::Move(Nav::Bottom) => MoveSelection::End,
+            FilesKey::Move(Nav::GPrefix) if g => MoveSelection::Top,
+            FilesKey::Move(Nav::GPrefix) => {
+                self.files.pending_g = true;
+                return true;
+            }
+            FilesKey::Move(Nav::Down) => MoveSelection::Down,
+            FilesKey::Move(Nav::Up) => MoveSelection::Up,
+            FilesKey::Move(Nav::Left) => MoveSelection::Left,
+            FilesKey::Move(Nav::Right) | FilesKey::Open => MoveSelection::Right,
+            _ => return false,
+        };
+        let previous = self
+            .files
+            .tree
+            .selected_file()
+            .map(|(path, ())| path.to_vec());
+        let moved = self.files.tree.move_selection(movement);
+        let selected = self.files.tree.selected_file().map(|(path, ())| path);
+        if selected != previous.as_deref() {
+            self.files.selected = 0;
+            self.files.horizontal = 0;
+            if selected.is_some() {
+                self.reload_files();
+            } else {
+                self.files.request.revision = self.files.request.revision.wrapping_add(1);
+                self.files.path = None;
+                self.files.content = Content::Unavailable("Select a tracked file".into());
+                self.files.syntax.clear();
+            }
+        } else if !moved && matches!(movement, MoveSelection::Right) {
+            self.files.source_focus = true;
+        }
+        self.clamp_files_selection();
         true
     }
 
@@ -274,88 +290,88 @@ impl App {
 
     fn handle_file_history_key(&mut self, key: KeyEvent) -> bool {
         let g = std::mem::take(&mut self.files.pending_g);
-        match key.code {
-            KeyCode::Char('y') => return self.copy_review(),
-            KeyCode::Char('N') if self.files.source_focus => {
-                return self.open_note(true);
-            }
-            KeyCode::Char('n') if self.files.source_focus => return self.open_note(false),
-            KeyCode::Char('C') if self.files.source_focus => return self.open_file_note(),
-            KeyCode::Char('v') if self.files.source_focus => {
-                self.files.visual = self.files.visual.xor(Some(self.files.selected));
-                return true;
-            }
-            KeyCode::Char('e') if self.files.source_focus => return self.edit_selected_note(),
-            KeyCode::Char('E') if self.files.source_focus => return self.edit_note_externally(),
-            KeyCode::Char('u') => {
+        let action = keymap::files(key);
+        let source_focus = self.files.source_focus;
+        match action {
+            Some(FilesKey::Review(ReviewKey::CopyReview)) => return self.copy_review(),
+            Some(FilesKey::Review(ReviewKey::Undo)) => {
                 self.review.undo();
                 return true;
             }
-            KeyCode::Esc if self.files.source_focus => {
+            Some(FilesKey::Review(ReviewKey::ToggleVisual)) if source_focus => {
+                self.files.visual = self.files.visual.xor(Some(self.files.selected));
+                return true;
+            }
+            Some(FilesKey::Review(review)) if source_focus => return self.apply_review_key(review),
+            Some(FilesKey::Back) if source_focus => {
                 self.files.source_focus = false;
                 return true;
             }
-            KeyCode::Esc | KeyCode::Char('H' | 's' | 'b') => {
-                self.files.request.mode = if key.code == KeyCode::Char('b') {
+            Some(
+                mode @ (FilesKey::Back
+                | FilesKey::ShowHistory
+                | FilesKey::ShowSource
+                | FilesKey::ShowBlame),
+            ) => {
+                self.files.source_focus = false;
+                let mode = if matches!(mode, FilesKey::ShowBlame) {
                     Mode::Blame
                 } else {
                     Mode::Source
                 };
-                self.files.source_focus = false;
-                self.files.selected = 0;
-                self.reload_files();
+                self.show_files_mode(mode);
                 return true;
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.files.source_focus = !self.files.source_focus;
+            Some(FilesKey::SwitchPane) => {
+                self.files.source_focus = !source_focus;
                 return true;
             }
-            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right if !self.files.source_focus => {
+            Some(FilesKey::Open | FilesKey::Move(Nav::Right)) if !source_focus => {
                 self.files.source_focus = true;
                 return true;
             }
-            KeyCode::Char('R') => {
+            Some(FilesKey::Reload) => {
                 self.reload_files();
                 return true;
             }
-            KeyCode::Char('h') | KeyCode::Left if self.files.source_focus => {
-                self.files.horizontal = self.files.horizontal.saturating_sub(4);
+            Some(FilesKey::Move(Nav::Left)) if source_focus => {
+                self.files.horizontal = self.files.horizontal.saturating_sub(HORIZONTAL_COLUMNS);
                 return true;
             }
-            KeyCode::Char('l') | KeyCode::Right if self.files.source_focus => {
-                self.files.horizontal = self.files.horizontal.saturating_add(4);
+            Some(FilesKey::Move(Nav::Right)) if source_focus => {
+                self.files.horizontal = self.files.horizontal.saturating_add(HORIZONTAL_COLUMNS);
                 return true;
             }
             _ => {}
         }
-        let len = if self.files.source_focus {
+        let len = if source_focus {
             self.files.history_diff.as_ref().map_or(0, |diff| {
                 diff.hunks.iter().map(|hunk| hunk.lines.len()).sum()
             })
         } else {
             self.files.len()
         };
-        let selection = if self.files.source_focus {
+        let selection = if source_focus {
             &mut self.files.selected
         } else {
             &mut self.files.history_selected
         };
         let previous = *selection;
-        match key.code {
-            KeyCode::Down | KeyCode::Char('j') => *selection = selection.saturating_add(1),
-            KeyCode::Up | KeyCode::Char('k') => *selection = selection.saturating_sub(1),
-            KeyCode::PageDown => *selection = selection.saturating_add(10),
-            KeyCode::PageUp => *selection = selection.saturating_sub(10),
-            KeyCode::Char('G') => *selection = len.saturating_sub(1),
-            KeyCode::Char('g') if g => *selection = 0,
-            KeyCode::Char('g') => {
+        match action {
+            Some(FilesKey::Move(Nav::Down)) => *selection = selection.saturating_add(1),
+            Some(FilesKey::Move(Nav::Up)) => *selection = selection.saturating_sub(1),
+            Some(FilesKey::Move(Nav::PageDown)) => *selection = selection.saturating_add(PAGE_ROWS),
+            Some(FilesKey::Move(Nav::PageUp)) => *selection = selection.saturating_sub(PAGE_ROWS),
+            Some(FilesKey::Move(Nav::Bottom)) => *selection = len.saturating_sub(1),
+            Some(FilesKey::Move(Nav::GPrefix)) if g => *selection = 0,
+            Some(FilesKey::Move(Nav::GPrefix)) => {
                 self.files.pending_g = true;
                 return true;
             }
             _ => return false,
         }
         *selection = (*selection).min(len.saturating_sub(1));
-        if previous != *selection && !self.files.source_focus {
+        if previous != *selection && !source_focus {
             self.request_file_history_diff();
         }
         true

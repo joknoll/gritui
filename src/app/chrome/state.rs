@@ -11,7 +11,7 @@ pub(crate) enum View {
 }
 
 impl View {
-    pub(super) const ALL: [Self; 3] = [Self::Status, Self::History, Self::Files];
+    pub(in crate::app) const ALL: [Self; 3] = [Self::Status, Self::History, Self::Files];
 
     pub(super) fn title(self) -> &'static str {
         match self {
@@ -21,7 +21,7 @@ impl View {
         }
     }
 
-    pub(super) fn number(self) -> char {
+    pub(in crate::app) fn number(self) -> char {
         match self {
             Self::Status => '1',
             Self::History => '2',

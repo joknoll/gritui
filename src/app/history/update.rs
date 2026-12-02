@@ -1,4 +1,10 @@
 use super::PageLoad;
+use crate::app::keymap;
+use crate::app::keymap::HistoryKey;
+use crate::app::keymap::LineKey;
+use crate::app::keymap::MenuKey;
+use crate::app::keymap::Nav;
+use crate::app::keymap::TextEdit;
 use crate::app::{
     App, Effect,
     history::{
@@ -9,7 +15,10 @@ use crate::app::{
     update::EditTarget,
 };
 use crate::repository::{Command, HistoryCursor, HistoryPage, Mutation};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
+
+/// Commits moved by PageUp/PageDown in the History list.
+const PAGE_ROWS: usize = 10;
 
 impl App {
     pub(in crate::app) fn handle_history_key(&mut self, key: KeyEvent) -> bool {
@@ -19,9 +28,8 @@ impl App {
         if self.history.detail {
             return self.handle_history_detail_key(key);
         }
-        if matches!(key.code, KeyCode::Enter | KeyCode::Char('l'))
-            && !self.history.entries.is_empty()
-        {
+        let action = keymap::history(key);
+        if matches!(action, Some(HistoryKey::Open)) && !self.history.entries.is_empty() {
             self.history.detail = true;
             self.history.focus = HistoryFocus::Files;
             self.diff.fullscreen = false;
@@ -30,13 +38,14 @@ impl App {
             return true;
         }
         let old = self.history.selected;
-        match key.code {
-            KeyCode::Char('b') => {
+        let last = self.history.entries.len().saturating_sub(1);
+        match action {
+            Some(HistoryKey::Branches) => {
                 self.history.branches_open = true;
                 self.request_branches();
                 return true;
             }
-            KeyCode::Char('/') => {
+            Some(HistoryKey::Search) => {
                 self.history.input = Some(HistoryInput {
                     title: "Search history",
                     value: self.history.query.clone(),
@@ -44,66 +53,51 @@ impl App {
                 });
                 return true;
             }
-            KeyCode::Char('n') => return self.move_history_match(1),
-            KeyCode::Char('N') => return self.move_history_match(-1),
-            KeyCode::Esc if !self.history.query.is_empty() => {
+            Some(HistoryKey::NextMatch) => return self.move_history_match(1),
+            Some(HistoryKey::PreviousMatch) => return self.move_history_match(-1),
+            Some(HistoryKey::ClearSearch) if !self.history.query.is_empty() => {
                 self.history.query.clear();
                 self.history.matches.clear();
                 self.history.match_index = 0;
                 return true;
             }
-            KeyCode::Char('a') => {
-                self.history.actions = Some((
-                    vec![
-                        HistoryAction::Reword,
-                        HistoryAction::Revert,
-                        HistoryAction::Undo,
-                        HistoryAction::Uncommit,
-                        HistoryAction::SoftReset,
-                        HistoryAction::MixedReset,
-                    ],
-                    0,
-                ));
+            Some(HistoryKey::Actions) => {
+                self.history.actions = Some((HistoryAction::ALL.to_vec(), 0));
                 return true;
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.history.selected = self
-                    .history
-                    .selected
-                    .saturating_add(1)
-                    .min(self.history.entries.len().saturating_sub(1));
+            Some(HistoryKey::Move(Nav::Down)) => {
+                self.history.selected = self.history.selected.saturating_add(1).min(last);
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            Some(HistoryKey::Move(Nav::Up)) => {
                 self.history.selected = self.history.selected.saturating_sub(1);
             }
-            KeyCode::PageDown => {
-                self.history.selected = self
-                    .history
-                    .selected
-                    .saturating_add(10)
-                    .min(self.history.entries.len().saturating_sub(1));
+            Some(HistoryKey::Move(Nav::PageDown)) => {
+                self.history.selected = self.history.selected.saturating_add(PAGE_ROWS).min(last);
             }
-            KeyCode::PageUp => self.history.selected = self.history.selected.saturating_sub(10),
-            KeyCode::Char('G') => {
-                self.history.selected = self.history.entries.len().saturating_sub(1);
+            Some(HistoryKey::Move(Nav::PageUp)) => {
+                self.history.selected = self.history.selected.saturating_sub(PAGE_ROWS);
             }
-            KeyCode::Char('g') if self.chrome.pending_g => {
+            Some(HistoryKey::Move(Nav::Bottom)) => self.history.selected = last,
+            Some(HistoryKey::Move(Nav::GPrefix)) if self.chrome.pending_g => {
                 self.history.selected = 0;
                 self.chrome.pending_g = false;
             }
-            KeyCode::Char('g') => {
+            Some(HistoryKey::Move(Nav::GPrefix)) => {
                 self.chrome.pending_g = true;
                 return true;
             }
-            KeyCode::Char('r') => return self.edit_history_message(),
-            _ => {
+            Some(HistoryKey::Reword) => return self.edit_history_message(),
+            Some(
+                HistoryKey::Open
+                | HistoryKey::ClearSearch
+                | HistoryKey::Move(Nav::Top | Nav::Left | Nav::Right),
+            )
+            | None => {
                 self.chrome.pending_g = false;
                 return false;
             }
         }
-        if key.code != KeyCode::Char('g') {
-            self.chrome.pending_g = false;
-        }
+        self.chrome.pending_g = false;
         let changed = old != self.history.selected;
         if changed {
             self.sync_history_tree();
@@ -125,11 +119,12 @@ impl App {
     }
 
     pub(in crate::app) fn handle_history_input_key(&mut self, key: KeyEvent) -> bool {
-        if key.code == KeyCode::Esc {
+        let action = keymap::line_input(key);
+        if let Some(LineKey::Cancel) = action {
             self.history.input = None;
             return true;
         }
-        if key.code == KeyCode::Enter {
+        if let Some(LineKey::Submit) = action {
             let Some(input) = self.history.input.take() else {
                 return false;
             };
@@ -162,11 +157,9 @@ impl App {
         let Some(input) = &mut self.history.input else {
             return false;
         };
-        match key.code {
-            KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                input.value.push(character);
-            }
-            KeyCode::Backspace => {
+        match action {
+            Some(LineKey::Edit(TextEdit::Insert(character))) => input.value.push(character),
+            Some(LineKey::Edit(TextEdit::Backspace)) => {
                 input.value.pop();
             }
             _ => return false,
@@ -190,23 +183,23 @@ impl App {
         let Some((actions, selected)) = &mut self.history.actions else {
             return false;
         };
-        match key.code {
-            KeyCode::Esc => {
+        match keymap::menu(key) {
+            Some(MenuKey::Close) => {
                 self.history.actions = None;
                 return true;
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            Some(MenuKey::Down) => {
                 *selected = selected
                     .saturating_add(1)
                     .min(actions.len().saturating_sub(1));
             }
-            KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-            KeyCode::Enter => {
+            Some(MenuKey::Up) => *selected = selected.saturating_sub(1),
+            Some(MenuKey::Choose) => {
                 let action = actions[*selected];
                 self.history.actions = None;
                 return self.run_history_action(action);
             }
-            _ => return false,
+            None => return false,
         }
         true
     }

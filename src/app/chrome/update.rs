@@ -1,5 +1,9 @@
-use crate::app::{App, history::HistoryInputKind};
-use crossterm::event::{KeyCode, KeyEvent};
+use crate::app::{
+    App,
+    history::HistoryInputKind,
+    keymap::{self, HelpKey, Nav},
+};
+use crossterm::event::KeyEvent;
 
 impl App {
     pub(in crate::app) fn handle_paste(&mut self, text: &str) -> bool {
@@ -57,36 +61,23 @@ impl App {
             .chrome
             .help_scroll
             .min(self.context.metrics.help_max_scroll);
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('?' | 'q') => self.chrome.help_open = false,
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.chrome.help_scroll = self
-                    .chrome
-                    .help_scroll
-                    .saturating_add(1)
-                    .min(self.context.metrics.help_max_scroll);
+        let max_scroll = self.context.metrics.help_max_scroll;
+        let page = self.context.metrics.help_page_height;
+        let scroll = self.chrome.help_scroll;
+        match keymap::help(key) {
+            Some(HelpKey::Close) => self.chrome.help_open = false,
+            Some(HelpKey::Move(nav)) => {
+                self.chrome.help_scroll = match nav {
+                    Nav::Down => scroll.saturating_add(1).min(max_scroll),
+                    Nav::Up => scroll.saturating_sub(1),
+                    Nav::PageDown => scroll.saturating_add(page).min(max_scroll),
+                    Nav::PageUp => scroll.saturating_sub(page),
+                    Nav::Top => 0,
+                    Nav::Bottom => max_scroll,
+                    Nav::GPrefix | Nav::Left | Nav::Right => return false,
+                };
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.chrome.help_scroll = self.chrome.help_scroll.saturating_sub(1);
-            }
-            KeyCode::PageDown => {
-                self.chrome.help_scroll = self
-                    .chrome
-                    .help_scroll
-                    .saturating_add(self.context.metrics.help_page_height)
-                    .min(self.context.metrics.help_max_scroll);
-            }
-            KeyCode::PageUp => {
-                self.chrome.help_scroll = self
-                    .chrome
-                    .help_scroll
-                    .saturating_sub(self.context.metrics.help_page_height);
-            }
-            KeyCode::Home | KeyCode::Char('g') => self.chrome.help_scroll = 0,
-            KeyCode::End | KeyCode::Char('G') => {
-                self.chrome.help_scroll = self.context.metrics.help_max_scroll;
-            }
-            _ => return false,
+            None => return false,
         }
         true
     }

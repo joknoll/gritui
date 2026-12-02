@@ -2,6 +2,7 @@ mod chrome;
 mod diff;
 mod files;
 mod history;
+mod keymap;
 mod notes;
 mod operations;
 mod review;

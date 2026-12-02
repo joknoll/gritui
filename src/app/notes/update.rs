@@ -1,4 +1,10 @@
 use super::state::{NoteAction, NoteChooser};
+use crate::app::keymap;
+use crate::app::keymap::ConfirmKey;
+use crate::app::keymap::MenuKey;
+use crate::app::keymap::NoteEditorKey;
+use crate::app::keymap::NoteJump;
+use crate::app::keymap::NoteKey;
 use crate::app::review;
 use crate::app::{
     App, View,
@@ -11,7 +17,7 @@ use crate::app::{
 use crate::error_summary::error_summary;
 use crate::repository::DiffLineType;
 use crate::repository::tracked_file::{Content, Mode};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
 
 impl App {
     pub(in crate::app) fn paste_note(&mut self, text: &str) -> bool {
@@ -56,20 +62,17 @@ impl App {
             return None;
         }
         if let Some(direction) = direction {
-            if key.code == KeyCode::Char('n') && key.modifiers.is_empty() {
-                return Some(self.navigate_note(direction));
-            }
-            if key.code == KeyCode::Char('c') && key.modifiers.is_empty() {
-                return Some(self.navigate_note_hunk(direction));
-            }
-            if key.code == KeyCode::Char('p') && key.modifiers.is_empty() {
-                return Some(self.navigate_paragraph(direction));
-            }
             // Unknown suffixes are cancelled, never interpreted as commands
             // such as Enter (stage) or p (push).
-            return Some(true);
+            return Some(match keymap::note_jump(key) {
+                Some(NoteJump::Note) => self.navigate_note(direction),
+                Some(NoteJump::Hunk) => self.navigate_note_hunk(direction),
+                Some(NoteJump::Paragraph) => self.navigate_paragraph(direction),
+                None => true,
+            });
         }
-        if key.code == KeyCode::Char('d') && key.modifiers.is_empty() {
+        let action = keymap::note(key);
+        if let Some(NoteKey::Delete) = action {
             if delete {
                 return Some(self.choose_note(NoteAction::Delete));
             }
@@ -80,15 +83,13 @@ impl App {
         let content_focus = self.view == View::Status && self.status.focus == Focus::Diff
             || self.view == View::History
             || self.view == View::Files && self.files.source_focus;
-        if content_focus && matches!(key.code, KeyCode::Char('[' | ']')) {
-            self.notes.pending_navigation = Some(if key.code == KeyCode::Char('[') {
-                HunkDirection::Previous
-            } else {
-                HunkDirection::Next
-            });
+        if let Some(NoteKey::Navigate(direction)) = action
+            && content_focus
+        {
+            self.notes.pending_navigation = Some(direction);
             return Some(true);
         }
-        if !matches!(key.code, KeyCode::Char('e' | 'E')) {
+        if !matches!(action, Some(NoteKey::Edit)) {
             self.notes.active = None;
         }
         None
@@ -235,15 +236,15 @@ impl App {
         let Some(chooser) = self.notes.chooser.as_mut() else {
             return false;
         };
-        match key.code {
-            KeyCode::Esc => self.notes.chooser = None,
-            KeyCode::Up | KeyCode::Char('k') => {
+        match keymap::menu(key) {
+            Some(MenuKey::Close) => self.notes.chooser = None,
+            Some(MenuKey::Up) => {
                 chooser.selected = chooser.selected.saturating_sub(1);
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            Some(MenuKey::Down) => {
                 chooser.selected = (chooser.selected + 1).min(chooser.ids.len().saturating_sub(1));
             }
-            KeyCode::Enter => {
+            Some(MenuKey::Choose) => {
                 let Some(id) = chooser.ids.get(chooser.selected).copied() else {
                     return false;
                 };
@@ -251,7 +252,7 @@ impl App {
                 self.notes.chooser = None;
                 return self.apply_note_action(id, action);
             }
-            _ => return false,
+            None => return false,
         }
         true
     }
@@ -453,27 +454,31 @@ impl App {
             return false;
         };
         if editor.discard_confirmation {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Enter => self.notes.editor = None,
-                KeyCode::Char('n') | KeyCode::Esc => editor.discard_confirmation = false,
-                _ => return false,
+            match keymap::confirm(key) {
+                Some(ConfirmKey::Accept) => self.notes.editor = None,
+                Some(ConfirmKey::Decline | ConfirmKey::Dismiss) => {
+                    editor.discard_confirmation = false;
+                }
+                None => return false,
             }
             return true;
         }
-        if key.code == KeyCode::Esc {
-            if editor.dirty() {
-                editor.discard_confirmation = true;
-            } else {
-                self.notes.editor = None;
+        match keymap::note_editor(key) {
+            Some(NoteEditorKey::Close) => {
+                if editor.dirty() {
+                    editor.discard_confirmation = true;
+                } else {
+                    self.notes.editor = None;
+                }
+                true
             }
-            return true;
+            Some(NoteEditorKey::Save) => self.save_note_editor(),
+            Some(NoteEditorKey::Edit(edit)) => {
+                editor.edit(edit);
+                true
+            }
+            None => false,
         }
-        if (key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL))
-            || (key.code == KeyCode::Enter && key.modifiers.is_empty())
-        {
-            return self.save_note_editor();
-        }
-        editor.input(key)
     }
 
     pub(in crate::app) fn save_note_editor(&mut self) -> bool {
