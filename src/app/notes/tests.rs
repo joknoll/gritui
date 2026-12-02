@@ -224,6 +224,44 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
 }
 
 #[test]
+fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
+    let (_dir, mut app) = app();
+    let lines = |side, line| Target::Lines {
+        path: "a".into(),
+        side,
+        start: line,
+        end: line,
+    };
+    let hunk = |header| Target::Hunk {
+        path: "a".into(),
+        header,
+    };
+    for target in [
+        lines(Side::New, 1),
+        lines(Side::Old, 1),
+        hunk(42),
+        hunk(7),
+        lines(Side::New, 9),
+        Target::File { path: "b".into() },
+        Target::Source {
+            path: "a".into(),
+            range: None,
+        },
+    ] {
+        app.review.add("note".into(), target, None).unwrap();
+    }
+    assert_eq!(
+        app.note_positions(),
+        [(2, 0), (1, 1), (0, 2), (0, 3), (0, 4)]
+    );
+    app.diff.file = None;
+    assert_eq!(
+        app.note_positions(),
+        [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)]
+    );
+}
+
+#[test]
 fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
     let (_dir, mut app) = app();
     app.open_note(false);
