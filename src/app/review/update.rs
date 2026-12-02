@@ -98,19 +98,15 @@ pub(super) fn paragraph(
 }
 
 pub(super) fn diff_preview_lines(diff: &FileDiff) -> Vec<PreviewLine<'_>> {
-    diff.hunks
-        .iter()
-        .enumerate()
-        .flat_map(|(hunk, entry)| {
-            entry.lines.iter().map(move |line| {
-                let (side, number) = line_anchor(line);
-                PreviewLine {
-                    text: &line.content,
-                    location: number
-                        .filter(|_| line.line_type != DiffLineType::Header)
-                        .map(|number| (hunk, side, number)),
-                }
-            })
+    diff.lines_with_hunk()
+        .map(|(line, hunk)| {
+            let (side, number) = line_anchor(line);
+            PreviewLine {
+                text: &line.content,
+                location: number
+                    .filter(|_| line.line_type != DiffLineType::Header)
+                    .map(|number| (hunk, side, number)),
+            }
         })
         .collect()
 }
@@ -145,12 +141,7 @@ pub(in crate::app) fn diff_note(
     snapshot: u64,
     whole_hunk: bool,
 ) -> Result<(Target, Option<Anchor>), NoteRejection> {
-    let lines = diff
-        .hunks
-        .iter()
-        .enumerate()
-        .flat_map(|(index, hunk)| hunk.lines.iter().map(move |line| (line, index)))
-        .collect::<Vec<_>>();
+    let lines = diff.lines_with_hunk().collect::<Vec<_>>();
     let (line, hunk) = *lines.get(selected).ok_or(NoteRejection::NoLine)?;
     if whole_hunk {
         return Ok((
@@ -242,10 +233,7 @@ impl App {
 
     pub(in crate::app) fn selected_review_line(&self) -> Option<(&DiffLine, usize)> {
         self.review_diff()?
-            .hunks
-            .iter()
-            .enumerate()
-            .flat_map(|(index, hunk)| hunk.lines.iter().map(move |line| (line, index)))
+            .lines_with_hunk()
             .nth(self.preview_cursor())
     }
 

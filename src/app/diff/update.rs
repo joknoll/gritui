@@ -2,6 +2,7 @@ use crate::app::{App, SyntaxJob, SyntaxTarget};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use grit_lib::repo_relpath::worktree_abs;
 use std::path::Path;
+use unicode_width::UnicodeWidthStr;
 
 impl App {
     pub(in crate::app) fn move_diff_selection(&mut self, amount: isize) -> bool {
@@ -19,9 +20,7 @@ impl App {
             return false;
         };
         let mut headers = diff
-            .hunks
-            .iter()
-            .flat_map(|hunk| &hunk.lines)
+            .diff_lines()
             .enumerate()
             .filter_map(|(index, line)| (line.line_type == DiffLineType::Header).then_some(index));
         let target = match direction {
@@ -57,12 +56,18 @@ impl App {
     }
 }
 
+/// The widest line in terminal columns, the limit for scrolling the diff sideways.
+pub(in crate::app) fn max_line_width(diff: &FileDiff) -> usize {
+    diff.diff_lines()
+        .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
+        .max()
+        .unwrap_or(0)
+}
+
 /// Highlights the diff's lines as one text, in display order.
 pub(in crate::app) fn syntax_job(target: SyntaxTarget, path: &str, diff: &FileDiff) -> SyntaxJob {
     let lines: Vec<&str> = diff
-        .hunks
-        .iter()
-        .flat_map(|hunk| &hunk.lines)
+        .diff_lines()
         .map(|line| line.content.as_ref())
         .collect();
     SyntaxJob {

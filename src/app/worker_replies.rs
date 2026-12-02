@@ -10,12 +10,12 @@ use crate::app::{Effect, ExternalError, ExternalReply, Highlighted, RefreshScope
 use crate::error_summary::error_summary;
 use crate::path_tree::Expansion;
 use crate::repository::DiffOrigin;
+use crate::repository::FileDiff;
 use crate::{
     path_label::stored_path_label,
     repository::{Command, Completion, DiffKey, OperationKind, tracked_file::Content},
 };
 use grit_lib::repo_relpath::storage_bytes;
-use unicode_width::UnicodeWidthStr;
 
 impl App {
     pub(super) fn complete(&mut self, completion: Completion) -> bool {
@@ -162,13 +162,7 @@ impl App {
                 match result {
                     Ok(diff) => {
                         self.diff.emphasis = diff::prepare_emphasis(&diff);
-                        self.diff.max_width = diff
-                            .hunks
-                            .iter()
-                            .flat_map(|hunk| &hunk.lines)
-                            .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
-                            .max()
-                            .unwrap_or(0);
+                        self.diff.max_width = diff::max_line_width(&diff);
                         self.context
                             .effects
                             .push(Effect::Highlight(diff::syntax_job(
@@ -219,13 +213,7 @@ impl App {
                         });
                 }
                 self.diff.emphasis = diff::prepare_emphasis(&diff);
-                self.diff.max_width = diff
-                    .hunks
-                    .iter()
-                    .flat_map(|hunk| &hunk.lines)
-                    .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
-                    .max()
-                    .unwrap_or(0);
+                self.diff.max_width = diff::max_line_width(&diff);
                 self.context
                     .effects
                     .push(Effect::Highlight(diff::syntax_job(
@@ -247,8 +235,7 @@ impl App {
                     .file
                     .as_ref()
                     .into_iter()
-                    .flat_map(|diff| diff.hunks.iter())
-                    .flat_map(|hunk| hunk.lines.iter())
+                    .flat_map(FileDiff::diff_lines)
                     .filter_map(|line| {
                         let (side, number) = line_anchor(line);
                         number.map(|number| (side, number, line.content.to_string()))

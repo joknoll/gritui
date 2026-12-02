@@ -347,9 +347,10 @@ impl App {
             _ => {}
         }
         let len = if source_focus {
-            self.files.history_diff.as_ref().map_or(0, |diff| {
-                diff.hunks.iter().map(|hunk| hunk.lines.len()).sum()
-            })
+            self.files
+                .history_diff
+                .as_ref()
+                .map_or(0, |diff| diff.lines)
         } else {
             self.files.len()
         };
