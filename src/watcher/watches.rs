@@ -14,7 +14,7 @@ use std::{
 
 use super::repository_watcher::{EventSink, WatchError};
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 pub(super) struct WatchSpec {
     pub(super) path: PathBuf,
     pub(super) mode: RecursiveMode,

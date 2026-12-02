@@ -28,7 +28,7 @@ use std::{
 
 const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
     #[default]
     Source,
@@ -36,7 +36,7 @@ pub(crate) enum Mode {
     Blame,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Request {
     pub(crate) revision: u64,
     pub(crate) path: Option<Vec<u8>>,

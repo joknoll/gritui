@@ -1,10 +1,10 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(in crate::app) struct GraphCommit<'a> {
     pub(in crate::app) id: &'a str,
     pub(in crate::app) parents: &'a [String],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct GraphRow {
     pub(in crate::app) cells: Vec<char>,
     pub(in crate::app) lane: usize,

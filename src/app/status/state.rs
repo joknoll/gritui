@@ -7,7 +7,7 @@ pub(in crate::app) struct StatusState {
     pub(in crate::app) focus: Focus,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app) enum Focus {
     #[default]
     Unstaged,

@@ -38,7 +38,7 @@ pub(crate) enum RepositoryMessage {
 }
 
 /// How much of the repository changed. Merging keeps the larger scope.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd)]
 pub(crate) enum RefreshScope {
     #[default]
     None,

@@ -24,7 +24,6 @@ pub(in crate::app) struct DiffState {
 }
 
 /// The diff row under the cursor, as staging and discarding see it.
-#[derive(Clone, Copy)]
 pub(in crate::app) enum DiffRow {
     Header(u64),
     Line(DiffLinePosition, DiffLineType),

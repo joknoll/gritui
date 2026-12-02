@@ -29,7 +29,7 @@ pub(super) struct BulkUnstageTargets {
     by_path: HashMap<Vec<u8>, StagedPath>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 enum StagedPath {
     Present {
         file: FileState,

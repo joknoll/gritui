@@ -2,7 +2,7 @@ use crate::app::history::graph::Graph;
 use crate::app::history::graph::GraphRow;
 use crate::repository::{BranchEntry, HistoryCursor, HistoryEntry};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq)]
 pub(in crate::app) enum PageLoad {
     #[default]
     Idle,
@@ -39,7 +39,7 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) actions: Option<(Vec<HistoryAction>, usize)>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app) enum HistoryFocus {
     #[default]
     Files,

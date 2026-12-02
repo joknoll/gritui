@@ -50,7 +50,7 @@ enum Change {
     Deletion,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 struct IndexState {
     oid: ObjectId,
     mode: FileMode,

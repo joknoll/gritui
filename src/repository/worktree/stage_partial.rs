@@ -17,7 +17,7 @@ use crate::repository::{
 };
 
 /// The displayed diff and both repository-form byte sides used to build it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct StageSnapshot {
     display: u64,
     index_oid: grit_lib::objects::ObjectId,

@@ -39,13 +39,12 @@ pub struct HistoryEntry {
     pub files: Vec<HistoryFile>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HistoryCursor {
     pub(super) session: u64,
     pub(super) offset: usize,
 }
 
-#[derive(Debug)]
 pub struct HistoryPage {
     pub entries: Vec<HistoryEntry>,
     pub next: Option<HistoryCursor>,

@@ -66,7 +66,7 @@ pub struct Note {
     pub stale: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Draft {
     pub notes: Vec<Note>,
 }

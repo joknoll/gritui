@@ -21,13 +21,13 @@ use tree_house::{InjectionLanguageMarker, Language, LanguageConfig, LanguageLoad
 
 use super::helix_runtime::{HelixRuntime, home_dir};
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct RawConfig {
     #[serde(default)]
     language: Vec<RawLang>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct RawLang {
     name: String,
     #[serde(default)]
@@ -42,7 +42,7 @@ struct RawLang {
 
 /// A `file-types` entry: either a bare extension or a `{ glob = .. }` /
 /// `{ suffix = .. }` table.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum FileType {
     Extension(String),

@@ -4,13 +4,13 @@ use super::{
     DiffLinePosition, DiscardApproval, HistoryCursor, RevertCommand, StageSnapshot, StatusItemType,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DiffKey {
     pub path: String,
     pub staged: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum OperationKind {
     Commit,
     Fetch,
@@ -69,7 +69,6 @@ impl BulkScope {
     }
 }
 
-#[derive(Clone, Debug)]
 pub enum Mutation {
     StageFile {
         path: String,
@@ -147,7 +146,6 @@ pub enum Mutation {
     },
 }
 
-#[derive(Clone, Debug)]
 pub struct CheckoutSelection {
     pub name: String,
     pub reference: String,

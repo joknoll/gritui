@@ -1,13 +1,13 @@
 use rootcause::{Report, handlers, prelude::ResultExt};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct StyledSpan {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) style: SyntaxStyle,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Theme modifiers are independent flags that combine freely"

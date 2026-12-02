@@ -93,19 +93,18 @@ struct WorktreeTarget {
     discard: Option<bool>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 enum SelectedIndex {
     Merged(Option<FileState>),
     Unmerged([Option<FileState>; 3]),
 }
 
-#[derive(Clone, Copy)]
 enum WorktreeChange {
     Contents,
     Deleted,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 pub(super) struct FileState {
     oid: ObjectId,
     mode: FileMode,

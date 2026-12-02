@@ -22,16 +22,15 @@ use crate::repository::{
 
 const UNMAPPED_ROWS: &str = "partial discard cannot map the displayed rows to exact worktree bytes";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct DiscardApproval {
     pub(crate) generation: u64,
     pub(crate) snapshot: Arc<DiscardDiffSnapshot>,
 }
 
-#[derive(Debug)]
 pub(crate) struct DiscardDiffSnapshot(DiffFingerprint);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(PartialEq)]
 struct DiffFingerprint {
     display: u64,
     index: (ObjectId, FileMode),

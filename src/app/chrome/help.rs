@@ -10,7 +10,6 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-#[derive(Clone, Copy)]
 pub(super) struct Shortcut {
     pub(super) keys: &'static str,
     pub(super) label: &'static str,

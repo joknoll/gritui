@@ -296,7 +296,6 @@ pub enum StatusItemType {
     Conflicted,
 }
 
-#[derive(Clone, Hash, PartialEq, Eq, Debug)]
 pub struct StatusItem {
     /// Repository-relative storage key, not the display label or an OS path.
     pub path: String,

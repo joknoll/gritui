@@ -29,7 +29,6 @@ use super::{
     log::commit_subject_pretty,
 };
 
-#[derive(Clone, Debug)]
 pub struct BranchEntry {
     pub name: String,
     pub reference: String,

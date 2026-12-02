@@ -33,21 +33,18 @@ pub(in crate::app) enum ReviewKey {
     CopyReview,
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum ConfirmKey {
     Accept,
     Decline,
     Dismiss,
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum HelpKey {
     Close,
     Move(Nav),
 }
 
 /// A vertical menu: the note chooser and the History action list.
-#[derive(Clone, Copy)]
 pub(in crate::app) enum MenuKey {
     Close,
     Up,
@@ -71,14 +68,12 @@ pub(in crate::app) enum TextEdit {
 }
 
 /// The one-line History prompt (search, branch names).
-#[derive(Clone, Copy)]
 pub(in crate::app) enum LineKey {
     Cancel,
     Submit,
     Edit(TextEdit),
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum CommitEditorKey {
     /// Hide the editor while its commit runs.
     Hide,
@@ -90,7 +85,6 @@ pub(in crate::app) enum CommitEditorKey {
     Edit(TextEdit),
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum NoteEditorKey {
     Close,
     Save,
@@ -98,7 +92,6 @@ pub(in crate::app) enum NoteEditorKey {
 }
 
 /// Keys that work in every view when no overlay is open.
-#[derive(Clone, Copy)]
 pub(in crate::app) enum GlobalKey {
     Help,
     Redo,
@@ -109,7 +102,6 @@ pub(in crate::app) enum GlobalKey {
 }
 
 /// Helix-style selection keys in a focused diff or source pane.
-#[derive(Clone, Copy)]
 pub(in crate::app) enum PreviewKey {
     Prefix(Prefix),
     Collapse,
@@ -119,7 +111,6 @@ pub(in crate::app) enum PreviewKey {
 }
 
 /// The key after a selection prefix (`m`, `ma`, `mi`, `g`).
-#[derive(Clone, Copy)]
 pub(in crate::app) enum PreviewSuffix {
     Cancel,
     Prefix(Prefix),
@@ -128,7 +119,6 @@ pub(in crate::app) enum PreviewSuffix {
     Bottom,
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum NoteKey {
     /// `d`; a second `d` opens the delete chooser.
     Delete,
@@ -138,7 +128,6 @@ pub(in crate::app) enum NoteKey {
     Edit,
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum NoteJump {
     Note,
     Hunk,
@@ -167,7 +156,6 @@ pub(in crate::app) enum StatusKey {
     GrowPane,
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum HistoryKey {
     Open,
     Branches,
@@ -191,7 +179,6 @@ pub(in crate::app) enum DetailKey {
     Move(Nav),
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum HistoryDiffKey {
     Back,
     Fullscreen,
@@ -201,7 +188,6 @@ pub(in crate::app) enum HistoryDiffKey {
     Review(ReviewKey),
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::app) enum BranchKey {
     Close,
     Move(Nav),

@@ -125,7 +125,6 @@ pub(super) fn diff_preview_lines(diff: &FileDiff) -> Vec<PreviewLine<'_>> {
 }
 
 /// Why the selected diff rows cannot carry a note; each variant is shown to the user.
-#[derive(Clone, Copy)]
 pub(in crate::app) enum NoteRejection {
     NoLine,
     NotCodeLine,
