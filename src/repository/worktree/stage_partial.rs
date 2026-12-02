@@ -95,13 +95,7 @@ fn selected_bytes(
     let mut out = old.get(..old_pos).ok_or_else(selection_changed)?.to_vec();
     let mut applied = false;
     for line in &hunk.lines {
-        let selected = match selection {
-            PartialSelection::Hunk(_) => true,
-            PartialSelection::Line(position) => {
-                line.old == position.old_lineno.map(|n| n as usize)
-                    && line.new == position.new_lineno.map(|n| n as usize)
-            }
-        };
+        let selected = selection.selects(line);
         match line.kind {
             StructuredLineKind::Context => {
                 let a = *next_row(&old, &mut old_pos, line.old)?;

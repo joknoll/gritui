@@ -1,3 +1,4 @@
+use grit_lib::diff::structured::StructuredLine;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -154,6 +155,19 @@ pub(in crate::repository) fn index_file_action(
 pub(in crate::repository) enum PartialSelection {
     Hunk(u64),
     Line(DiffLinePosition),
+}
+
+impl PartialSelection {
+    /// Whether a hunk line is part of the selection; a hunk selection takes every line.
+    pub(in crate::repository) fn selects(self, line: &StructuredLine) -> bool {
+        match self {
+            Self::Hunk(_) => true,
+            Self::Line(position) => {
+                line.old == position.old_lineno.map(|n| n as usize)
+                    && line.new == position.new_lineno.map(|n| n as usize)
+            }
+        }
+    }
 }
 
 pub(in crate::repository) fn status(
