@@ -20,6 +20,13 @@ worker queues, and external-editor handoffs. Replies carry a request, generation
 or selection identity so an old reply cannot overwrite a newer view. Queue
 saturation and failures are surfaced rather than silently dropping work.
 
+In GritUI, `app.rs` composes the state. `app/update.rs` routes messages and
+collects effects, with input and completion handling in its submodules.
+`app/chrome/` owns tabs, footer, and help; `app/diff/` and `app/notes/` supply
+shared preview rendering. `app/history/` separates the commit list from the
+commit detail and branch views. Status and Files keep their own feature state,
+updates, and views.
+
 GritUI keeps Git config and object access off the reducer. The repository worker
 serializes repository commands and replies, with separate workers for files and
 highlighting and a watcher that triggers refreshes. Status mutations operate on

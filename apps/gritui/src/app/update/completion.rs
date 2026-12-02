@@ -1,0 +1,511 @@
+use super::{EditTarget, ExternalReply};
+use crate::app::{
+    App, CommitEditor, ConfirmAction, Confirmation, Focus, PageLoad, Side, View, diff,
+};
+use crate::repository::{Command, Completion, DiffKey, DiffLineType, OperationKind, SyntaxTarget};
+use crate::watcher::RefreshScope;
+use std::path::Path;
+use unicode_width::UnicodeWidthStr;
+
+impl App {
+    pub(super) fn complete(&mut self, completion: Completion) -> bool {
+        match completion {
+            Completion::Status {
+                generation,
+                unstaged,
+                staged,
+                renames,
+                revert,
+            } if generation == self.generation => {
+                self.review.reconcile_renames(&renames);
+                let unstaged_paths = unstaged
+                    .iter()
+                    .map(|item| Path::new(&item.path))
+                    .collect::<Vec<_>>();
+                let staged_paths = staged
+                    .iter()
+                    .map(|item| Path::new(&item.path))
+                    .collect::<Vec<_>>();
+                let tree_result = self
+                    .status
+                    .unstaged_tree
+                    .update(&unstaged_paths)
+                    .and_then(|()| self.status.staged_tree.update(&staged_paths));
+                self.status.unstaged = unstaged;
+                self.status.staged = staged;
+                {
+                    self.busy = self.grit_revert_request;
+                    self.grit_revert = revert;
+                    if revert != crate::repository::RevertStatus::Unmanaged
+                        && self.message.as_deref() == Some(crate::repository::UNMANAGED_REVERT)
+                    {
+                        self.message = None;
+                    }
+                }
+                self.status_refresh_in_flight = false;
+                if let Err(error) = tree_result {
+                    self.message = Some(format!("failed to build status tree: {error}"));
+                }
+                match self.view {
+                    View::Status => self.request_selected_diff(),
+                    View::History if self.history.detail => {
+                        self.request_history_diff();
+                    }
+                    _ => {}
+                }
+                self.flush_external_refresh();
+                if self.view == View::History && self.history.generation != Some(self.generation) {
+                    self.request_history();
+                }
+            }
+            Completion::History {
+                generation,
+                cursor,
+                page,
+            } if generation == self.generation
+                && self.history.generation == Some(generation)
+                && self.history.page == PageLoad::Loading
+                && cursor == self.history.cursor =>
+            {
+                self.history.page = PageLoad::Idle;
+                match page {
+                    Ok(page) => self.append_history_page(cursor, page),
+                    Err(error) => self.message = Some(crate::errors::concise(&error)),
+                }
+            }
+            Completion::HistorySearch {
+                generation,
+                query,
+                ids,
+            } if generation == self.generation && query == self.history.query => match ids {
+                Ok(ids) => {
+                    self.history.matches = ids;
+                    self.history.match_index = 0;
+                    self.select_history_match();
+                }
+                Err(error) => self.message = Some(crate::errors::concise(&error)),
+            },
+            Completion::Branches {
+                generation,
+                entries,
+            } if generation == self.generation => match entries {
+                Ok(entries) => {
+                    let selected = self
+                        .history
+                        .branches
+                        .get(self.history.branch_selected)
+                        .map(|branch| branch.reference.clone());
+                    self.history.branches = entries;
+                    self.history.branch_selected = selected
+                        .and_then(|reference| {
+                            self.history
+                                .branches
+                                .iter()
+                                .position(|branch| branch.reference == reference)
+                        })
+                        .unwrap_or(0)
+                        .min(self.history.branches.len().saturating_sub(1));
+                }
+                Err(error) => self.message = Some(crate::errors::concise(&error)),
+            },
+            Completion::Revert(event) => self.complete_revert(event),
+            Completion::FileHistoryDiff {
+                generation,
+                id,
+                path,
+                result,
+            } => {
+                return self.complete_file_history_diff(generation, &id, &path, result);
+            }
+            Completion::HistoryDiff {
+                generation,
+                id,
+                path,
+                result,
+            } => {
+                let requested =
+                    self.history
+                        .diff_request
+                        .as_ref()
+                        .is_some_and(|(current, commit, file)| {
+                            *current == generation && *commit == id && *file == path
+                        });
+                if requested {
+                    self.history.diff_request = None;
+                }
+                if !(requested
+                    && self.view == View::History
+                    && generation == self.generation
+                    && self
+                        .history
+                        .entries
+                        .get(self.history.selected)
+                        .is_some_and(|entry| entry.id == id)
+                    && self
+                        .history
+                        .tree
+                        .selected_file()
+                        .is_some_and(|file| file.full_path_str() == path))
+                {
+                    return false;
+                }
+                match result {
+                    Ok(diff) => {
+                        self.emphasis = diff::prepare_emphasis(&diff);
+                        self.diff_max_width = diff
+                            .hunks
+                            .iter()
+                            .flat_map(|hunk| &hunk.lines)
+                            .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
+                            .max()
+                            .unwrap_or(0);
+                        self.diff = Some(diff);
+                        self.syntax.clear();
+                        self.diff_key = Some(DiffKey {
+                            path: format!("{id}:{path}"),
+                            staged: false,
+                        });
+                        self.history.diff = Some((id, path));
+                    }
+                    Err(error) => {
+                        self.history.diff = None;
+                        self.diff = None;
+                        self.diff_key = None;
+                        self.message = Some(crate::errors::concise(&error));
+                    }
+                }
+            }
+            Completion::Diff {
+                generation,
+                key,
+                diff,
+                stage_snapshot,
+                discard_snapshot,
+            } => {
+                if self.view != View::Status
+                    || generation != self.generation
+                    || self.selected_key().as_ref() != Some(&key)
+                {
+                    return false;
+                }
+                self.history.diff = None;
+                self.diff_key = Some(key.clone());
+                {
+                    self.discard_approval =
+                        discard_snapshot.map(|snapshot| crate::repository::DiscardApproval {
+                            generation,
+                            snapshot,
+                        });
+                }
+                self.emphasis = diff::prepare_emphasis(&diff);
+                self.diff_max_width = diff
+                    .hunks
+                    .iter()
+                    .flat_map(|hunk| &hunk.lines)
+                    .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
+                    .max()
+                    .unwrap_or(0);
+                self.diff = Some(diff);
+                {
+                    self.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
+                }
+                self.syntax.clear();
+                self.diff_selected = 0;
+                self.diff_horizontal = 0;
+                self.visual_anchor = None;
+                let anchors = self
+                    .diff
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|diff| diff.hunks.iter())
+                    .flat_map(|hunk| hunk.lines.iter())
+                    .filter_map(|line| {
+                        let (side, number) = if line.line_type == DiffLineType::Delete {
+                            (Side::Old, line.position.old_lineno)
+                        } else {
+                            (Side::New, line.position.new_lineno)
+                        };
+                        number.map(|number| (side, number, line.content.to_string()))
+                    })
+                    .collect::<Vec<_>>();
+                if anchors.is_empty() {
+                    self.review.mark_content_unavailable(&key.path);
+                } else {
+                    self.review.reconcile(&key.path, generation, &anchors);
+                }
+            }
+            Completion::DiffSyntax { target, syntax } => match target {
+                SyntaxTarget::Status { generation, key }
+                    if self.view == View::Status
+                        && generation == self.generation
+                        && self.diff_key.as_ref() == Some(&key) =>
+                {
+                    self.syntax = syntax;
+                }
+                SyntaxTarget::History {
+                    generation,
+                    id,
+                    path,
+                } if self.view == View::History
+                    && generation == self.generation
+                    && self
+                        .history
+                        .diff
+                        .as_ref()
+                        .is_some_and(|current| current.0 == id && current.1 == path) =>
+                {
+                    self.syntax = syntax;
+                }
+                SyntaxTarget::FileHistory {
+                    generation,
+                    id,
+                    path,
+                } if self.files.request.mode == crate::files::Mode::History
+                    && generation == self.files.history_diff_revision
+                    && self.files.path.as_deref() == Some(path.as_str())
+                    && matches!(&self.files.content, crate::files::Content::History(entries)
+                            if entries.get(self.files.history_selected).is_some_and(|entry| entry.id == id)) =>
+                {
+                    self.files.history_syntax = syntax;
+                }
+                _ => return false,
+            },
+            Completion::DiffUnavailable {
+                generation,
+                key,
+                error,
+            } => {
+                if self.view != View::Status
+                    || generation != self.generation
+                    || self.selected_key().as_ref() != Some(&key)
+                {
+                    return false;
+                }
+                self.review.mark_content_unavailable(&key.path);
+                self.diff = None;
+                {
+                    self.discard_approval = None;
+                }
+                self.syntax.clear();
+                self.message = Some(crate::errors::concise(&error));
+            }
+            Completion::PreparedCommit { kind, message } => {
+                self.busy = false;
+                if let Some(operation) = &mut self.operation
+                    && operation.kind == OperationKind::Commit
+                {
+                    operation.active = false;
+                }
+                self.message = None;
+                self.commit_editor_hidden = false;
+                self.editor = Some(CommitEditor { kind, message });
+            }
+            Completion::PrepareCommitFailed(error) => {
+                let message = crate::errors::concise(&error);
+                self.busy = false;
+                self.commit_editor_hidden = false;
+                if let Some(operation) = &mut self.operation
+                    && operation.kind == OperationKind::Commit
+                {
+                    operation.active = false;
+                }
+                self.append_operation_output(format!("{message}\n").as_bytes());
+                self.message = Some(message);
+            }
+            Completion::RewordPrepared(result) => {
+                self.busy = false;
+                match result {
+                    Ok(preview) => {
+                        self.confirmation = Some(Confirmation {
+                            title: "Rewrite history",
+                            prompt: preview.prompt,
+                            action: ConfirmAction::Reword {
+                                preview: preview.id,
+                            },
+                        });
+                    }
+                    Err(error) => self.message = Some(crate::errors::concise(&error)),
+                }
+            }
+            Completion::Mutation { result, reworded } => {
+                self.busy = false;
+                if result.is_ok()
+                    && let Some(id) = reworded
+                {
+                    self.review.mark_commit_stale(&id);
+                    self.history.restore = None;
+                    self.history.reword_index = Some(self.history.selected);
+                }
+                self.message = result.err().as_ref().map(crate::errors::concise);
+                self.refresh();
+                if self.view == View::History {
+                    self.request_history();
+                    self.request_branches();
+                }
+            }
+            Completion::OperationOutput(output) => self.append_operation_output(&output),
+            Completion::OperationFinished { kind, result } => {
+                if kind == OperationKind::Commit {
+                    self.commit_editor_hidden = false;
+                }
+                let refresh_history = kind == OperationKind::Commit && result.is_ok();
+                self.busy = false;
+                if let Some(operation) = &mut self.operation
+                    && operation.kind == kind
+                {
+                    operation.active = false;
+                    if let Err(error) = &result {
+                        if kind != OperationKind::Commit {
+                            operation.drawer_open = true;
+                        }
+                        self.message = Some(crate::errors::concise(error));
+                    }
+                    if kind == OperationKind::Commit && result.is_ok() {
+                        self.editor = None;
+                    }
+                }
+                let summary = match result {
+                    Ok(()) => format!("{} finished\n", kind.label()),
+                    Err(error) => format!(
+                        "{} failed: {}\n",
+                        kind.label(),
+                        crate::errors::concise(&error)
+                    ),
+                };
+                self.append_operation_output(summary.as_bytes());
+                self.refresh();
+                if refresh_history {
+                    self.request_history();
+                }
+            }
+            Completion::RefreshFailed { generation, error } if generation == self.generation => {
+                {
+                    self.busy = self.grit_revert_request;
+                }
+                self.status_refresh_in_flight = false;
+                self.message = Some(crate::errors::concise(&error));
+                self.flush_external_refresh();
+            }
+            Completion::Status { .. }
+            | Completion::History { .. }
+            | Completion::HistorySearch { .. }
+            | Completion::Branches { .. }
+            | Completion::RefreshFailed { .. } => return false,
+        }
+        true
+    }
+
+    fn complete_revert(&mut self, event: crate::repository::RevertEvent) {
+        use crate::repository::{RevertEvent, RevertStatus};
+        self.grit_revert_request = false;
+        self.busy = self.status_refresh_in_flight;
+        if let Some(operation) = &mut self.operation
+            && operation.kind == OperationKind::Commit
+        {
+            operation.active = false;
+        }
+        let message = match event {
+            RevertEvent::Preview(Ok(preview)) => {
+                self.confirmation = Some(Confirmation {
+                    title: preview.title,
+                    prompt: preview.prompt,
+                    action: ConfirmAction::ApproveRevert(preview.id),
+                });
+                return;
+            }
+            RevertEvent::Finished(Ok(status)) => {
+                self.grit_revert = status;
+                if matches!(status, RevertStatus::Owned(_)) {
+                    self.view = View::Status;
+                    self.status.focus = Focus::Unstaged;
+                    self.diff_fullscreen = false;
+                    "Revert has conflicts. Resolve and stage each file · c continue · A abort"
+                        .into()
+                } else {
+                    self.request_history();
+                    "Revert committed".into()
+                }
+            }
+            RevertEvent::Aborted(Ok(())) => {
+                self.grit_revert = RevertStatus::None;
+                "Revert aborted".into()
+            }
+            RevertEvent::Preview(Err(error))
+            | RevertEvent::Finished(Err(error))
+            | RevertEvent::Aborted(Err(error)) => crate::errors::concise(&error),
+        };
+        self.append_operation_output(format!("{message}\n").as_bytes());
+        self.refresh();
+        self.message = Some(message);
+    }
+
+    pub(super) fn complete_external(&mut self, reply: ExternalReply) {
+        match reply {
+            ExternalReply::Edited {
+                target: EditTarget::Note,
+                result,
+            } => {
+                if let Some(editor) = &mut self.note_editor {
+                    match result {
+                        Ok(text) => {
+                            editor.cursor = text.len();
+                            editor.text = text;
+                            editor.error = None;
+                        }
+                        Err(error) => {
+                            editor.error = Some(format!("External editor failed: {error:#}"));
+                        }
+                    }
+                }
+            }
+            ExternalReply::Edited {
+                target:
+                    EditTarget::Commit {
+                        id,
+                        previous_message,
+                    },
+                result,
+            } => match result {
+                Ok(message) if message.trim().is_empty() => {
+                    self.message = Some("commit message is empty".into());
+                }
+                Ok(message) if message.trim_end() != previous_message.trim_end() => {
+                    self.busy = true;
+                    if self
+                        .queue_repository(Command::PrepareReword { id, message })
+                        .is_err()
+                    {
+                        self.busy = false;
+                        self.message = Some("repository operation queue is full".into());
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => self.message = Some(format!("external editor failed: {error:#}")),
+            },
+            ExternalReply::WorktreeEdited(result) => {
+                if let Err(error) = result {
+                    let missing = matches!(
+                        error.current_context(),
+                        crate::runtime::RuntimeError::WorktreeUnavailable(_)
+                    );
+                    self.message = Some(if missing {
+                        error.format_current_context().to_string()
+                    } else {
+                        format!("Helix failed: {error:#}")
+                    });
+                    if missing {
+                        return;
+                    }
+                }
+                self.schedule_external_refresh(RefreshScope::Status);
+            }
+            ExternalReply::ReviewCopied { draft, result } => match result {
+                Ok(()) => {
+                    self.review.mark_exported(draft);
+                    self.message = Some("Review copied".into());
+                }
+                Err(error) => self.message = Some(error.to_string()),
+            },
+        }
+    }
+}

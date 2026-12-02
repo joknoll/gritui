@@ -1,7 +1,7 @@
+use super::card::{note_editor_cursor_row, note_editor_lines, note_lines, note_scope};
 use crate::app::{
     App, Block, Borders, Clear, Color, DiffLineType, FileDiff, Frame, Line, Paragraph, Side, Style,
-    StyledSpan, Target, centered_size, chrome, diff_line, note_editor_cursor_row,
-    note_editor_lines, note_lines, note_scope, viewport_start,
+    StyledSpan, Target, centered_size, chrome, diff::diff_line, viewport_start,
 };
 
 impl App {

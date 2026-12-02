@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::{notes, review};
+use ratatui::widgets::Paragraph;
 
 fn editor(text: &str) -> NoteEditor {
     NoteEditor::new(

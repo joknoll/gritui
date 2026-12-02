@@ -1,8 +1,9 @@
+use super::card::note_editor_projection;
 use super::state::NoteEditor;
 use super::view::RowProjection;
 use crate::app::tests::TestApp;
 use crate::app::*;
-use crate::app::{DiffKey, DiffLinePosition, Event, note_editor_projection};
+use crate::app::{DiffKey, DiffLinePosition, Event};
 use crate::files::{Content, Mode};
 use crate::repository::{Hunk, tests::init_repo};
 
