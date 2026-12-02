@@ -33,7 +33,7 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
 #[test]
 fn help_is_modal_and_legacy_view_falls_back_to_status() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    let state: crate::state::UiState = toml::from_str("view = \"worktrees\"").unwrap();
+    let state: crate::ui_state::UiState = toml::from_str("view = \"worktrees\"").unwrap();
     assert_eq!(state.view, View::Status);
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('4'),

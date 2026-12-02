@@ -1,11 +1,11 @@
 use super::{
-    App, Command, FALLBACK_REFRESH_INTERVAL, Instant, PageLoad, PathBuf, RefreshScope,
-    RenderMetrics, View, review,
+    App, Command, FALLBACK_REFRESH_INTERVAL, Instant, PageLoad, PathBuf, RenderMetrics, View,
+    review,
 };
 use crate::highlight::StyledSpan;
 use crate::repository::{Completion, DiffKey, tracked_file::Request};
-use crate::watcher::RepositoryEvent;
 use crossterm::event::KeyEvent;
+use rootcause::{Report, markers::Dynamic};
 
 mod completion;
 mod input;
@@ -28,7 +28,25 @@ pub(crate) enum Input {
 
 pub(crate) enum RepositoryMessage {
     Completed(Completion),
-    Changed(RepositoryEvent),
+    Changed(RefreshScope),
+    WatchFailed(Report<Dynamic>),
+}
+
+/// How much of the repository changed. Merging keeps the larger scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RefreshScope {
+    #[default]
+    None,
+    Status,
+    History,
+}
+
+impl RefreshScope {
+    pub(crate) fn merge(&mut self, other: Self) {
+        if other > *self {
+            *self = other;
+        }
+    }
 }
 
 pub(crate) enum Effect {
@@ -142,16 +160,12 @@ impl App {
                 Input::Resize => true,
             },
             Message::Repository(RepositoryMessage::Completed(reply)) => self.complete(reply),
-            Message::Repository(RepositoryMessage::Changed(event)) => {
-                match event {
-                    RepositoryEvent::Status => self.schedule_external_refresh(RefreshScope::Status),
-                    RepositoryEvent::History => {
-                        self.schedule_external_refresh(RefreshScope::History);
-                    }
-                    RepositoryEvent::Failure(error) => {
-                        self.message = Some(crate::errors::concise(&error));
-                    }
-                }
+            Message::Repository(RepositoryMessage::Changed(scope)) => {
+                self.schedule_external_refresh(scope);
+                true
+            }
+            Message::Repository(RepositoryMessage::WatchFailed(error)) => {
+                self.message = Some(crate::errors::concise(&error));
                 true
             }
             Message::Files(reply) => self.complete_files(reply),

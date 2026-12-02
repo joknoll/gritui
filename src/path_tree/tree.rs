@@ -1,9 +1,6 @@
 //! Repository-relative byte paths and the rows exposed by their current expansion.
 use std::{collections::HashSet, mem};
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy)]
 pub(crate) enum MoveSelection {
     Up,

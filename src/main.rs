@@ -6,20 +6,20 @@ mod history_graph;
 mod path_tree;
 mod repository;
 mod runtime;
-mod state;
 mod terminal;
+mod ui_state;
 mod watcher;
 
 use app::App;
 use clap::Parser;
 use config::Config;
 use rootcause::{Report, prelude::ResultExt};
-use state::UiState;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use thiserror::Error;
+use ui_state::UiState;
 
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(name = "gritui", bin_name = "gritui", version, about)]
 struct Args {
     /// Repository or path within a repository.
@@ -27,8 +27,9 @@ struct Args {
     repository: PathBuf,
 }
 
+/// What `main` reports after the terminal is restored; everything below it is context.
 #[derive(Debug, Error)]
-enum AppError {
+enum FatalError {
     #[error("discovering Git repository")]
     Discover,
     #[error("repository has no working tree")]
@@ -55,11 +56,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), Report<AppError>> {
+fn run() -> Result<(), Report<FatalError>> {
     let args = Args::parse();
     let root = discover_worktree(&args.repository)?;
-    let config = Config::load().context(AppError::Config)?;
-    let state = UiState::load(config.status_pane_percent).context(AppError::LoadState)?;
+    let config = Config::load().context(FatalError::Config)?;
+    let state = UiState::load(config.status_pane_percent).context(FatalError::LoadState)?;
     let mut app = App::new(
         root.clone(),
         state.view,
@@ -69,13 +70,13 @@ fn run() -> Result<(), Report<AppError>> {
         std::time::Instant::now(),
     );
 
-    let result = runtime::run(&mut app, root).context(AppError::Run);
+    let result = runtime::run(&mut app, root).context(FatalError::Run);
     let saved = UiState {
         status_pane_percent: app.status_pane_percent,
         view: app.view,
     }
     .save()
-    .context(AppError::SaveState);
+    .context(FatalError::SaveState);
     match (result, saved) {
         (Err(mut run), Err(save)) => {
             run.children_mut().push(save.into());
@@ -85,19 +86,19 @@ fn run() -> Result<(), Report<AppError>> {
     }
 }
 
-fn discover_worktree(path: &Path) -> Result<PathBuf, Report<AppError>> {
-    let worktree = {
-        // All workers reopen the repository from the resolved worktree. Keep target
-        // overrides from redirecting one of those opens away from that worktree.
-        if let Some(name) = repository::discovery::target_override() {
-            return Err(Report::new(AppError::RepositoryOverride(name)));
-        }
-        repository::discovery::discover(path).map(|repo| repo.work_tree().map(Path::to_path_buf))
+fn discover_worktree(path: &Path) -> Result<PathBuf, Report<FatalError>> {
+    // All workers reopen the repository from the resolved worktree. Keep target
+    // overrides from redirecting one of those opens away from that worktree.
+    if let Some(name) = repository::discovery::target_override() {
+        return Err(Report::new(FatalError::RepositoryOverride(name)));
+    }
+    let repository = repository::discovery::discover(path)
+        .context(FatalError::Discover)
+        .attach_with(|| path.display().to_string())?;
+    let Some(worktree) = repository.work_tree() else {
+        return Err(
+            Report::<FatalError>::new(FatalError::NoWorktree).attach(path.display().to_string())
+        );
     };
-    worktree
-        .context(AppError::Discover)
-        .attach_with(|| path.display().to_string())?
-        .ok_or_else(|| {
-            Report::<AppError>::new(AppError::NoWorktree).attach(path.display().to_string())
-        })
+    Ok(worktree.to_path_buf())
 }

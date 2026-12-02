@@ -10,7 +10,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::{HighlightError, Result};
+use super::{HighlightError, HighlightResult};
 use regex::Regex;
 use rootcause::{Report, prelude::ResultExt};
 use ropey::RopeSlice;
@@ -19,7 +19,7 @@ use toml::Value;
 use tree_house::highlighter::Highlight;
 use tree_house::{InjectionLanguageMarker, Language, LanguageConfig, LanguageLoader};
 
-use super::runtime::{Runtime, home_dir};
+use super::helix_runtime::{HelixRuntime, home_dir};
 
 #[derive(Debug, Deserialize)]
 struct RawConfig {
@@ -50,16 +50,16 @@ enum FileType {
 }
 
 /// Processed per-language data.
-struct LangData {
+pub(super) struct LangData {
     name: String,
-    grammar: String,
+    pub(super) grammar: String,
     injection_regex: Option<Regex>,
     file_types: Vec<FileType>,
 }
 
-pub struct Loader {
-    rt: Runtime,
-    langs: Vec<LangData>,
+pub(super) struct Loader {
+    rt: HelixRuntime,
+    pub(super) langs: Vec<LangData>,
     configs: Vec<OnceCell<Option<LanguageConfig>>>,
     by_extension: HashMap<String, Language>,
     by_name: HashMap<String, Language>,
@@ -70,7 +70,7 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn discover(rt: Runtime) -> Result<Self> {
+    pub(super) fn discover(rt: HelixRuntime) -> HighlightResult<Self> {
         let user_path = home_dir().map(|home| home.join(".config/helix/languages.toml"));
         let base_path = rt
             .languages_path(user_path.as_deref())
@@ -89,7 +89,7 @@ impl Loader {
         Self::new(rt, config)
     }
 
-    fn new(rt: Runtime, config: Value) -> Result<Self> {
+    pub(super) fn new(rt: HelixRuntime, config: Value) -> HighlightResult<Self> {
         let raw: RawConfig = config
             .try_into()
             .context(HighlightError::Registry("interpreting languages.toml"))?;
@@ -139,7 +139,7 @@ impl Loader {
     }
 
     /// Resolve a `Highlight` back to its dotted scope name.
-    pub fn scope_name(&self, highlight: Highlight) -> String {
+    pub(super) fn scope_name(&self, highlight: Highlight) -> String {
         self.recognized
             .borrow()
             .get(highlight.idx())
@@ -174,13 +174,13 @@ impl Loader {
         Some(config)
     }
 
-    pub fn language_for_name(&self, name: &str) -> Option<Language> {
+    pub(super) fn language_for_name(&self, name: &str) -> Option<Language> {
         self.by_name.get(name).copied()
     }
 
     /// Detect by glob/suffix `file-types` entries first (the longest matching
     /// pattern wins), then by extension, mirroring Helix's precedence.
-    pub fn language_for_filename(&self, path: &Path) -> Option<Language> {
+    pub(super) fn language_for_filename(&self, path: &Path) -> Option<Language> {
         let path_str = path.to_str().unwrap_or_default();
         let name = path
             .file_name()
@@ -217,7 +217,7 @@ impl Loader {
 
     /// Resolve an injected-language token: exact name first, then the longest
     /// `injection-regex` match (mirrors Helix's `language_for_match`).
-    pub fn language_for_match(&self, text: &str) -> Option<Language> {
+    pub(super) fn language_for_match(&self, text: &str) -> Option<Language> {
         if let Some(lang) = self.language_for_name(text) {
             return Some(lang);
         }
@@ -240,7 +240,7 @@ impl Loader {
     }
 
     /// Resolve a language from a `#!` shebang line.
-    pub fn language_for_shebang(&self, line: &str) -> Option<Language> {
+    pub(super) fn language_for_shebang(&self, line: &str) -> Option<Language> {
         let rest = line.strip_prefix("#!")?.trim_start();
         let mut tokens = rest.split_whitespace();
         let first = tokens.next()?;
@@ -285,7 +285,7 @@ fn slice_to_string(slice: RopeSlice) -> String {
 /// A pattern starting with `/` is anchored to the whole path; any other
 /// pattern matches from a path component boundary (Helix prepends `*/`), plus
 /// from the start so a bare filename like `.gitignore` still matches.
-fn glob_match(pattern: &str, path: &str) -> bool {
+pub(super) fn glob_match(pattern: &str, path: &str) -> bool {
     if pattern.starts_with('/') {
         return wildcard_match(pattern, path);
     }
@@ -326,7 +326,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 /// the user config over the default: `[[language]]`/`[[grammar]]` arrays are
 /// merged by `name` (overlay entries override/extend matching base entries and
 /// append new ones); other keys are overridden by the overlay.
-pub fn merge_configs(base: &str, overlay: Option<&str>) -> Result<Value> {
+pub(super) fn merge_configs(base: &str, overlay: Option<&str>) -> HighlightResult<Value> {
     let base: Value =
         toml::from_str(base).context(HighlightError::Registry("parsing base languages.toml"))?;
     match overlay {
@@ -374,128 +374,5 @@ fn merge_named_array(base: Value, overlay: Value) -> Value {
             Value::Array(base)
         }
         (_, overlay) => overlay,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn glob_matching() {
-        // Bare filename patterns, at any depth or as the whole path.
-        assert!(glob_match("Makefile", "Makefile"));
-        assert!(glob_match("Makefile", "src/Makefile"));
-        assert!(!glob_match("Makefile", "makefile"));
-        assert!(!glob_match("Makefile", "notMakefile"));
-        // `*` anywhere, including patterns Helix ships.
-        assert!(glob_match("*.toml", "dir/Cargo.toml"));
-        assert!(glob_match(".*ignore", ".gitignore"));
-        assert!(glob_match(".env.*", "repo/.env.local"));
-        assert!(glob_match("_environment-*", "_environment-prod"));
-        assert!(!glob_match("*.rs", "main.py"));
-        // Path-qualified patterns match trailing components.
-        assert!(glob_match(".git/config", "repo/.git/config"));
-        assert!(glob_match(".git/config", ".git/config"));
-        assert!(!glob_match(".git/config", "config"));
-        assert!(glob_match(
-            ".git/modules/*/config",
-            ".git/modules/sub/config"
-        ));
-        // Absolute patterns anchor to the whole path.
-        assert!(glob_match("/etc/hosts", "/etc/hosts"));
-        assert!(!glob_match("/etc/hosts", "/home/x/etc/hosts"));
-    }
-
-    fn detection_loader() -> Loader {
-        let config = r#"
-[[language]]
-name = "yaml"
-file-types = ["yml", "yaml"]
-
-[[language]]
-name = "docker-compose"
-grammar = "yaml"
-file-types = [{ glob = "docker-compose.yml" }, { glob = "docker-compose.yaml" }]
-
-[[language]]
-name = "gitignore"
-file-types = [{ glob = ".*ignore" }]
-
-[[language]]
-name = "git-config"
-file-types = [{ glob = ".git/config" }]
-"#;
-        Loader::new(Runtime::new(), toml::from_str(config).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn globs_take_precedence_over_extensions() {
-        let loader = detection_loader();
-        let lang = |name: &str| loader.language_for_name(name).unwrap();
-
-        // The glob beats the `yml` extension, at any depth.
-        assert_eq!(
-            loader.language_for_filename(Path::new("docker-compose.yml")),
-            Some(lang("docker-compose"))
-        );
-        assert_eq!(
-            loader.language_for_filename(Path::new("deploy/docker-compose.yml")),
-            Some(lang("docker-compose"))
-        );
-        // Extension fallback still works.
-        assert_eq!(
-            loader.language_for_filename(Path::new("ci.yml")),
-            Some(lang("yaml"))
-        );
-        // Wildcard and path-qualified globs.
-        assert_eq!(
-            loader.language_for_filename(Path::new(".gitignore")),
-            Some(lang("gitignore"))
-        );
-        assert_eq!(
-            loader.language_for_filename(Path::new("repo/.git/config")),
-            Some(lang("git-config"))
-        );
-        assert_eq!(loader.language_for_filename(Path::new("config")), None);
-    }
-
-    #[test]
-    fn merge_overrides_by_name_and_appends() {
-        let base = r#"
-[[language]]
-name = "rust"
-grammar = "rust"
-scope = "source.rust"
-file-types = ["rs"]
-"#;
-        let user = r#"
-[[language]]
-name = "rust"
-grammar = "rust-custom"
-
-[[language]]
-name = "quipu"
-grammar = "quipu"
-"#;
-        let merged = merge_configs(base, Some(user)).unwrap();
-        let langs = merged["language"].as_array().unwrap();
-        assert_eq!(langs.len(), 2, "override merges, new language appends");
-
-        let rust = &langs[0];
-        // overlay wins for overlapping keys...
-        assert_eq!(rust["grammar"].as_str(), Some("rust-custom"));
-        // ...but base-only keys are preserved.
-        assert_eq!(rust["scope"].as_str(), Some("source.rust"));
-
-        assert_eq!(langs[1]["name"].as_str(), Some("quipu"));
-
-        let loader = Loader::new(Runtime::new(), merged).unwrap();
-        let rust = loader.language_for_name("rust").unwrap();
-        assert_eq!(
-            loader.language_for_filename(Path::new("main.rs")),
-            Some(rust)
-        );
-        assert_eq!(loader.langs[rust.idx()].grammar, "rust-custom");
     }
 }

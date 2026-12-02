@@ -25,7 +25,6 @@ use crate::{
         BranchEntry, Command, CommitKind, DiffKey, DiffLine, DiffLineType, FileDiff, HistoryCursor,
         HistoryEntry, HistoryPage, Mutation, OperationKind, StatusItemType,
     },
-    watcher::RefreshScope,
 };
 
 mod chrome;
@@ -51,7 +50,8 @@ pub(crate) use review::Draft;
 use review::{Anchor, Review, Side, Target};
 use update::EditTarget;
 pub(crate) use update::{
-    Effect, ExternalReply, Highlighted, Input, Message, RepositoryMessage, SyntaxJob, SyntaxTarget,
+    Effect, ExternalReply, Highlighted, Input, Message, RefreshScope, RepositoryMessage, SyntaxJob,
+    SyntaxTarget,
 };
 
 const OPERATION_OUTPUT_LIMIT: usize = 1024 * 1024;

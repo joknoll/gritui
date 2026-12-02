@@ -1,31 +1,10 @@
 use rootcause::{Report, handlers::Debug as DebugContext, prelude::ResultExt};
-use thiserror::Error;
-
-pub type Result<T> = std::result::Result<T, Report<HighlightError>>;
-
-#[derive(Debug, Error)]
-pub enum HighlightError {
-    #[error("no syntax runtime found; run `just runtime`")]
-    NoRuntime,
-    #[error("no Helix base languages.toml found beside an installed runtime")]
-    NoRegistry,
-    #[error("reading {0}")]
-    ReadRegistry(std::path::PathBuf),
-    #[error("{0}")]
-    Registry(&'static str),
-    #[error("no compiled grammar for '{0}'")]
-    MissingGrammar(String),
-    #[error("loading grammar '{0}'")]
-    GrammarLoad(String),
-    #[error("failed to parse source")]
-    Parse,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StyledSpan {
-    pub start: usize,
-    pub end: usize,
-    pub style: SyntaxStyle,
+pub(crate) struct StyledSpan {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) style: SyntaxStyle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,13 +12,13 @@ pub struct StyledSpan {
     clippy::struct_excessive_bools,
     reason = "Independent modifiers are also the JSON protocol fields"
 )]
-pub struct SyntaxStyle {
-    pub foreground: Option<(u8, u8, u8)>,
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub crossed_out: bool,
-    pub dim: bool,
+pub(crate) struct SyntaxStyle {
+    pub(crate) foreground: Option<(u8, u8, u8)>,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) underline: bool,
+    pub(crate) crossed_out: bool,
+    pub(crate) dim: bool,
 }
 use ropey::RopeSlice;
 use std::{path::Path, time::Duration};
@@ -48,24 +27,21 @@ use tree_house::{
     highlighter::{Highlight, HighlightEvent, Highlighter},
 };
 
-mod languages;
-mod runtime;
-mod theme;
-
-use languages::Loader;
-use theme::Theme;
+use super::{
+    HighlightError, HighlightResult, helix_runtime::HelixRuntime, languages::Loader, theme::Theme,
+};
 
 // TRADEOFF: Bound parser time even when a grammar is unusually slow on a file.
 const PARSE_TIMEOUT: Duration = Duration::from_secs(15);
 
-pub struct SyntaxHighlighter {
+pub(crate) struct SyntaxHighlighter {
     loader: Loader,
     theme: Theme,
 }
 
 impl SyntaxHighlighter {
-    pub fn discover() -> Result<Self> {
-        let runtime = runtime::Runtime::new();
+    pub(crate) fn discover() -> HighlightResult<Self> {
+        let runtime = HelixRuntime::new();
         if runtime.is_empty() {
             return Err(Report::new(HighlightError::NoRuntime));
         }
@@ -75,11 +51,11 @@ impl SyntaxHighlighter {
         })
     }
 
-    pub fn highlight_file(
+    pub(crate) fn highlight_file(
         &self,
         path: &Path,
         source: &str,
-    ) -> Result<Option<Vec<Vec<StyledSpan>>>> {
+    ) -> HighlightResult<Option<Vec<Vec<StyledSpan>>>> {
         let lang = self.loader.language_for_filename(path).or_else(|| {
             self.loader
                 .language_for_shebang(source.lines().next().unwrap_or_default())
@@ -134,7 +110,10 @@ impl SyntaxHighlighter {
     }
 }
 
-fn to_lines(source: &str, ranges: Vec<(usize, usize, SyntaxStyle)>) -> Vec<Vec<StyledSpan>> {
+pub(super) fn to_lines(
+    source: &str,
+    ranges: Vec<(usize, usize, SyntaxStyle)>,
+) -> Vec<Vec<StyledSpan>> {
     let mut starts = vec![0];
     for (i, byte) in source.bytes().enumerate() {
         if byte == b'\n' {
@@ -161,33 +140,4 @@ fn to_lines(source: &str, ranges: Vec<(usize, usize, SyntaxStyle)>) -> Vec<Vec<S
         }
     }
     lines
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn converts_byte_ranges_to_lines() {
-        let style = SyntaxStyle {
-            bold: true,
-            ..SyntaxStyle::default()
-        };
-        for (source, range, expected) in [
-            ("ab\ncd", (1, 4), vec![(0, 1, 2), (1, 0, 1)]),
-            ("ab\r\ncd", (0, 6), vec![(0, 0, 2), (1, 0, 2)]),
-            ("éx", (0, 3), vec![(0, 0, 3)]),
-        ] {
-            let lines = to_lines(source, vec![(range.0, range.1, style)]);
-            let actual: Vec<_> = lines
-                .iter()
-                .enumerate()
-                .flat_map(|(line, spans)| {
-                    spans.iter().map(move |span| (line, span.start, span.end))
-                })
-                .collect();
-            assert_eq!(actual, expected);
-            assert!(lines.iter().flatten().all(|span| span.style.bold));
-        }
-    }
 }

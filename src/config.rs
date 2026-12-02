@@ -1,27 +1,34 @@
 use rootcause::{Report, prelude::ResultExt};
-use serde::Deserialize;
-use std::{fs, path::PathBuf};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::{fs, io, ops::RangeInclusive, path::Path};
 use thiserror::Error;
 
+/// The Status file panes take this share of the screen width; the diff takes the rest.
+pub(crate) const STATUS_PANE_PERCENT: RangeInclusive<u16> = 20..=45;
+pub(crate) const DEFAULT_STATUS_PANE_PERCENT: u16 = 30;
+
 #[derive(Debug, Error)]
-#[error("{0}")]
-pub(crate) struct SettingsError(pub(crate) &'static str);
+pub(crate) enum SettingsError {
+    #[error("{0}")]
+    Operation(&'static str),
+}
 
 pub(crate) type SettingsResult<T> = Result<T, Report<SettingsError>>;
 
-#[derive(Clone, Debug, Deserialize)]
+/// `~/.config/gritui/config.toml`.
+#[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Config {
-    // Keep accepting these string keys in older config files.
+pub(crate) struct Config {
+    // CONTRACT: Older config files may still set these keys; they are accepted and ignored.
     #[serde(rename = "theme")]
     _theme: String,
     #[serde(rename = "syntax_palette")]
     _syntax_palette: String,
     #[serde(rename = "worktrunk")]
     _worktrunk: String,
-    pub status_pane_percent: u16,
-    pub editor: Option<String>,
-    pub clipboard: Option<String>,
+    pub(crate) status_pane_percent: u16,
+    pub(crate) editor: Option<String>,
+    pub(crate) clipboard: Option<String>,
 }
 
 impl Default for Config {
@@ -30,7 +37,7 @@ impl Default for Config {
             _theme: String::new(),
             _syntax_palette: String::new(),
             _worktrunk: String::new(),
-            status_pane_percent: 30,
+            status_pane_percent: DEFAULT_STATUS_PANE_PERCENT,
             editor: std::env::var("VISUAL")
                 .ok()
                 .or_else(|| std::env::var("EDITOR").ok()),
@@ -40,39 +47,35 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load() -> SettingsResult<Self> {
-        let Some(path) = config_path() else {
+    pub(crate) fn load() -> SettingsResult<Self> {
+        let Some(path) = dirs::config_dir().map(|path| path.join("gritui/config.toml")) else {
             return Ok(Self::default());
         };
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => {
-                return Err(error)
-                    .context(SettingsError("reading configuration"))
-                    .attach_with(|| path.display().to_string());
-            }
+        let Some(mut config) = read_toml::<Self>(&path)? else {
+            return Ok(Self::default());
         };
-        let mut config: Self = toml::from_str(&text)
-            .context(SettingsError("parsing configuration"))
-            .attach_with(|| path.display().to_string())?;
-        config.status_pane_percent = config.status_pane_percent.clamp(20, 45);
+        config.status_pane_percent = clamp_status_pane(config.status_pane_percent);
         Ok(config)
     }
 }
 
-fn config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|path| path.join("gritui/config.toml"))
+pub(crate) fn clamp_status_pane(percent: u16) -> u16 {
+    percent.clamp(*STATUS_PANE_PERCENT.start(), *STATUS_PANE_PERCENT.end())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_status_ratio_matches_product_default() {
-        assert_eq!(Config::default().status_pane_percent, 30);
-    }
+/// Reads a settings file; a missing file is `None` so the caller can use its default.
+pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> SettingsResult<Option<T>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .context(SettingsError::Operation("reading settings file"))
+                .attach_with(|| path.display().to_string());
+        }
+    };
+    toml::from_str(&text)
+        .map(Some)
+        .context(SettingsError::Operation("parsing settings file"))
+        .attach_with(|| path.display().to_string())
 }

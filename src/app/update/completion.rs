@@ -1,3 +1,4 @@
+use super::RefreshScope;
 use super::{EditTarget, Effect, ExternalReply, Highlighted, SyntaxTarget};
 use crate::app::{
     App, CommitEditor, ConfirmAction, Confirmation, Focus, PageLoad, Side, View, diff,
@@ -7,7 +8,6 @@ use crate::repository::{
     Command, Completion, DiffKey, DiffLineType, OperationKind, status_path_label,
     tracked_file::Content,
 };
-use crate::watcher::RefreshScope;
 use grit_lib::repo_relpath::storage_bytes;
 use unicode_width::UnicodeWidthStr;
 

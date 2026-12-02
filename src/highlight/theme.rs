@@ -4,18 +4,18 @@ use toml::{Value, value::Table};
 
 use super::SyntaxStyle;
 
-pub struct Theme {
+pub(super) struct Theme {
     scopes: HashMap<String, SyntaxStyle>,
 }
 
 impl Theme {
-    pub fn embedded_dark_plus() -> Self {
+    pub(super) fn embedded_dark_plus() -> Self {
         let value: Value =
             toml::from_str(include_str!("dark_plus.toml")).expect("embedded Dark+ theme parses");
         Self::from_table(value.as_table().expect("embedded Dark+ theme is a table"))
     }
 
-    fn from_table(table: &Table) -> Self {
+    pub(super) fn from_table(table: &Table) -> Self {
         let palette: HashMap<&str, &str> = table
             .get("palette")
             .and_then(Value::as_table)
@@ -34,7 +34,7 @@ impl Theme {
         Self { scopes }
     }
 
-    pub fn resolve(&self, scope: &str) -> SyntaxStyle {
+    pub(super) fn resolve(&self, scope: &str) -> SyntaxStyle {
         let mut name = scope;
         loop {
             if let Some(style) = self.scopes.get(name) {
@@ -126,28 +126,4 @@ fn parse_color(value: &str) -> Option<(u8, u8, u8)> {
         "light-white" => (255, 255, 255),
         _ => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolution_preserves_foreground_modifiers_and_ignores_background() {
-        let value: Value = toml::from_str(r##"
-scope = { fg = "base", modifiers = ["italic"] }
-"scope.inner" = { fg = "#010203", bg = "#ffffff", modifiers = ["bold", "dim", "crossed_out", "underlined"] }
-[palette]
-base = "#040506"
-"##).unwrap();
-        let theme = Theme::from_table(value.as_table().unwrap());
-        assert_eq!(theme.resolve("scope.other").foreground, Some((4, 5, 6)));
-        let inner = theme.resolve("scope.inner.deep");
-        assert_eq!(inner.foreground, Some((1, 2, 3)));
-        assert!(inner.bold && inner.dim && inner.crossed_out && inner.underline);
-        assert_eq!(
-            Theme::embedded_dark_plus().resolve("ui.background"),
-            SyntaxStyle::default()
-        );
-    }
 }

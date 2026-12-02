@@ -17,7 +17,7 @@ use crate::{
     app::{App, Effect, ExternalReply, Message, RenderState, RepositoryMessage},
     repository::{RepositoryWorker, TrackedFileWorker},
     terminal::{self, Tui},
-    watcher::RepositoryWatcher,
+    watcher::{RepositoryWatcher, WatchEvent},
 };
 
 const INPUT_BATCH: usize = 32;
@@ -314,8 +314,7 @@ impl Runtime {
             let Ok(event) = self.watcher.events.try_recv() else {
                 break;
             };
-            changed |=
-                self.dispatch(app, Message::Repository(RepositoryMessage::Changed(event)))?;
+            changed |= self.dispatch(app, Message::Repository(watch_message(event)))?;
         }
         for _ in 0..COMPLETION_BATCH {
             let Ok(reply) = self.files.completions.try_recv() else {
@@ -342,4 +341,11 @@ fn worktree_target(path: PathBuf, relative: String, line: Option<u32>) -> Runtim
         target.push(format!(":{line}"));
     }
     Ok(PathBuf::from(target))
+}
+
+fn watch_message(event: WatchEvent) -> RepositoryMessage {
+    match event {
+        WatchEvent::Changed(scope) => RepositoryMessage::Changed(scope),
+        WatchEvent::Failed(error) => RepositoryMessage::WatchFailed(error.into_dynamic()),
+    }
 }
