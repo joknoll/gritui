@@ -51,7 +51,7 @@ GritUI is a Linux-first terminal Git client built on [Grit](https://github.com/g
 
 ```sh
 just check          # fmt, strict all-target Clippy, tests, and build
-just walkthrough    # terminal walkthrough of 20 screens; needs hc, git, and python3
+just walkthrough    # 20 terminal screens plus a syntax-color check; needs hc, git, python3, and `just runtime`
 just install        # install the release binary; not a check
 just runtime        # download the highlighting runtime pinned in the justfile
 ```

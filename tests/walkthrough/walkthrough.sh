@@ -155,4 +155,18 @@ git_client() (
     finish
 )
 
+# Screens are plain text, so check syntax colors separately: a changed Rust file
+# must render with more foreground colors than a run without any runtime.
+highlighting() (
+    init_repo "$root/highlight"
+    cd "$root/highlight"
+    printf 'fn main() {\n    let x = 1;\n}\n' > main.rs
+    git add .
+    git commit --quiet -m 'Highlight fixture'
+    printf 'fn main() {\n    let answer: u32 = 42; // changed\n    println!("{answer}");\n}\n' > main.rs
+    XDG_STATE_HOME="$root/highlight-state" python3 "$script_dir/highlight-colors.py" \
+        "$bin/gritui" "$root/highlight" 'answer: u32'
+)
+
 git_client
+highlighting
