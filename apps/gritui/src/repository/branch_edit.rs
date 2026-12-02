@@ -29,10 +29,14 @@ use super::{
     history::commit_subject_pretty,
 };
 
+fn open(root: &Path) -> RepositoryResult<Repository> {
+    discover(root).context(RepositoryError::Operation("opening branch repository"))
+}
+
 pub(super) fn list(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
     use grit_lib::{refs::check_ref_format::RefNameRef, state::HeadState};
 
-    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let repo = open(root)?;
     let refs = repo.references();
     let head = refs
         .head()
@@ -80,7 +84,7 @@ pub(in crate::repository) fn checkout(
     root: &Path,
     selection: &CheckoutSelection,
 ) -> RepositoryResult<()> {
-    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let repo = open(root)?;
     let tip = selection
         .observed_tip
         .parse::<ObjectId>()
@@ -188,7 +192,7 @@ pub(in crate::repository) fn create(
     upstream: Option<&str>,
     checkout: bool,
 ) -> RepositoryResult<()> {
-    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let repo = open(root)?;
     let oid = target
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading branch start commit"))
@@ -238,7 +242,7 @@ pub(in crate::repository) fn rename(
         ))
         .attach(reference.to_owned()));
     }
-    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let repo = open(root)?;
     repo.branches()
         .rename(&BranchRenameOptions::new(old, name))
         .context(RepositoryError::Operation("renaming branch"))
@@ -251,7 +255,7 @@ pub(in crate::repository) fn delete(
     reference: &str,
     observed_tip: &str,
 ) -> RepositoryResult<()> {
-    let repo = discover(root).context(RepositoryError::Operation("opening branch repository"))?;
+    let repo = open(root)?;
     let name = reference.strip_prefix("refs/heads/").ok_or_else(|| {
         Report::<RepositoryError>::new(RepositoryError::Operation("can only delete local branches"))
             .attach(reference.to_owned())

@@ -31,6 +31,24 @@ pub(super) struct WorktreePatch {
     pub(super) hunks: Vec<StructuredHunk>,
 }
 
+pub(super) fn hunk_start(start: usize, count: usize) -> Option<usize> {
+    // A zero-length unified range starts after the named line, not at it.
+    start.checked_sub(usize::from(count != 0))
+}
+
+pub(super) fn next_row<'a, T>(
+    rows: &'a [T],
+    pos: &mut usize,
+    number: Option<usize>,
+) -> RepositoryResult<&'a T> {
+    if number != pos.checked_add(1) {
+        return Err(super::selection_changed());
+    }
+    let row = rows.get(*pos).ok_or_else(super::selection_changed)?;
+    *pos += 1;
+    Ok(row)
+}
+
 pub(super) fn selected_hunk(
     shown: &FileDiff,
     selection: PartialSelection,

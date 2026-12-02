@@ -7,8 +7,8 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    PartialSelection, RepositoryError, RepositoryResult,
-    worktree_diff::{self, WorktreePatch, selected_hunk},
+    PartialSelection, RepositoryError, RepositoryResult, selection_changed,
+    worktree_diff::{self, WorktreePatch, hunk_start, next_row, selected_hunk},
 };
 use crate::repository::{FileDiff, StageSnapshot, status_diff_snapshot};
 
@@ -75,9 +75,8 @@ fn selected_bytes(
     // Use exact byte slices, including CRLF/invalid UTF-8/EOF, not the rendered text.
     let old: Vec<_> = old.split_inclusive(|&byte| byte == b'\n').collect();
     let new: Vec<_> = new.split_inclusive(|&byte| byte == b'\n').collect();
-    let start = |line: usize, len| line.checked_sub(usize::from(len != 0));
-    let mut old_pos = start(hunk.old_start, hunk.old_lines).ok_or_else(selection_changed)?;
-    let mut new_pos = start(hunk.new_start, hunk.new_lines).ok_or_else(selection_changed)?;
+    let mut old_pos = hunk_start(hunk.old_start, hunk.old_lines).ok_or_else(selection_changed)?;
+    let mut new_pos = hunk_start(hunk.new_start, hunk.new_lines).ok_or_else(selection_changed)?;
     let (old_start, new_start) = (old_pos, new_pos);
     let mut out = old.get(..old_pos).ok_or_else(selection_changed)?.to_vec();
     let mut applied = false;
@@ -91,22 +90,22 @@ fn selected_bytes(
         };
         match line.kind {
             StructuredLineKind::Context => {
-                let a = next_row(&old, &mut old_pos, line.old)?;
-                let b = next_row(&new, &mut new_pos, line.new)?;
+                let a = *next_row(&old, &mut old_pos, line.old)?;
+                let b = *next_row(&new, &mut new_pos, line.new)?;
                 if a != b {
                     return Err(selection_changed());
                 }
                 out.push(a);
             }
             StructuredLineKind::Del => {
-                let row = next_row(&old, &mut old_pos, line.old)?;
+                let row = *next_row(&old, &mut old_pos, line.old)?;
                 if !selected {
                     out.push(row);
                 }
                 applied |= selected;
             }
             StructuredLineKind::Add => {
-                let row = next_row(&new, &mut new_pos, line.new)?;
+                let row = *next_row(&new, &mut new_pos, line.new)?;
                 if selected {
                     out.push(row);
                 }
@@ -128,21 +127,4 @@ fn selected_bytes(
         )));
     }
     Ok(out.concat())
-}
-
-fn next_row<'a>(
-    rows: &[&'a [u8]],
-    pos: &mut usize,
-    number: Option<usize>,
-) -> RepositoryResult<&'a [u8]> {
-    if number != pos.checked_add(1) {
-        return Err(selection_changed());
-    }
-    let row = rows.get(*pos).copied().ok_or_else(selection_changed)?;
-    *pos += 1;
-    Ok(row)
-}
-
-fn selection_changed() -> Report<RepositoryError> {
-    Report::new(RepositoryError::StatusSelectionChanged)
 }

@@ -7,9 +7,7 @@ use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
     error::Error as GritError,
-    index::{
-        Index, IndexEntry, IndexLoadOptions, SparseIndexLoad, sparse_checkout::SparseCheckout,
-    },
+    index::{Index, IndexEntry, sparse_checkout::SparseCheckout},
     objects::{FileMode, ObjectId, TreeEntry},
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
     porcelain::{
@@ -22,14 +20,16 @@ use grit_lib::{
     },
     state::HeadState,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 mod bulk_unstage;
 
 use super::{
     PartialSelection, RepositoryError, RepositoryResult,
     discard_partial::{self, DiscardApproval},
-    discover, selected_path,
+    discover, load_edit_index, operation,
+    selected_path::{self, is_below},
+    stale as selection_changed,
 };
 use crate::repository::{DiffLinePosition, StageSnapshot};
 use bulk_unstage::BulkUnstageTargets;
@@ -284,9 +284,7 @@ impl FileEditTargets {
             .begin_update()
             .context(RepositoryError::Operation("locking index for file edit"))?;
         // Read the current index only after locking, so unrelated newer edits survive.
-        let mut index = index_file
-            .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
-            .context(RepositoryError::Operation("loading locked index"))?;
+        let mut index = load_edit_index(index_file)?;
         let current = exact_index_state(&index, &path)?;
         let matches_selection = if action.unstages() {
             matches!(&current, SelectedIndex::Merged(entry) if Some(entry) == staged_target)
@@ -550,11 +548,6 @@ fn exact_index_state(index: &Index, path: &[u8]) -> RepositoryResult<SelectedInd
     }
 }
 
-fn is_below(path: &[u8], dir: &[u8]) -> bool {
-    path.strip_prefix(dir)
-        .is_some_and(|tail| tail.starts_with(b"/"))
-}
-
 fn check_path(path: &[u8], mode: FileMode, protect: ProtectOptions) -> RepositoryResult<()> {
     validate_path(path, mode, protect, PathValidationKind::Worktree)
         .context(RepositoryError::Operation("validating exact index path"))
@@ -569,12 +562,4 @@ fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {
     }
     // The worktree may hold different content: don't attach its cached stat data.
     Ok(IndexEntry::new(path, entry.oid, entry.mode))
-}
-
-fn operation(message: &'static str) -> Report<RepositoryError> {
-    Report::new(RepositoryError::Operation(message))
-}
-
-fn selection_changed(reason: &'static str) -> Report<RepositoryError> {
-    Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged).attach(reason)
 }

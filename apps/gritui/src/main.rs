@@ -87,8 +87,8 @@ fn run() -> Result<(), Report<AppError>> {
 
 fn discover_worktree(path: &Path) -> Result<PathBuf, Report<AppError>> {
     let worktree = {
-        // While writes use a different engine, do not accept overrides that can redirect one
-        // engine to a different repository, index, or ref namespace than the other.
+        // All workers reopen the repository from the resolved worktree. Keep target
+        // overrides from redirecting one of those opens away from that worktree.
         if let Some(name) = repository::discovery::target_override() {
             return Err(Report::new(AppError::RepositoryOverride(name)));
         }

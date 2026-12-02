@@ -52,29 +52,20 @@ const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 #[serde(rename_all = "snake_case")]
 pub enum View {
     #[default]
+    #[serde(alias = "worktrees")]
     Status,
     History,
     Files,
-    Worktrees,
 }
 
 impl View {
     const ALL: [Self; 3] = [Self::Status, Self::History, Self::Files];
-
-    pub(crate) fn available(self) -> Self {
-        if self == Self::Worktrees {
-            Self::Status
-        } else {
-            self
-        }
-    }
 
     fn title(self) -> &'static str {
         match self {
             Self::Status => "Status",
             Self::History => "History",
             Self::Files => "Files",
-            Self::Worktrees => "Worktrees",
         }
     }
 
@@ -83,7 +74,6 @@ impl View {
             Self::Status => '1',
             Self::History => '2',
             Self::Files => '3',
-            Self::Worktrees => '4',
         }
     }
 }
@@ -230,7 +220,6 @@ impl App {
         clipboard: Option<String>,
         now: Instant,
     ) -> Self {
-        let view = view.available();
         Self {
             files: files::State::new(),
             root,

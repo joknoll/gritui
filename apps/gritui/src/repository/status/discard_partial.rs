@@ -11,8 +11,8 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    PartialSelection, RepositoryError, RepositoryResult,
-    worktree_diff::{self, WorktreePatch, selected_hunk, worktree_metadata},
+    PartialSelection, RepositoryError, RepositoryResult, selection_changed,
+    worktree_diff::{self, WorktreePatch, hunk_start, next_row, selected_hunk, worktree_metadata},
 };
 use crate::repository::{FileDiff, status_diff_snapshot};
 
@@ -177,14 +177,8 @@ fn reverse_bytes(
 ) -> RepositoryResult<Vec<u8>> {
     let old = paired_rows((&text.checkout, &patch.change.old_bytes.data))?;
     let new = paired_rows((&text.raw, &patch.change.new_bytes.data))?;
-    let range_start = |start: usize, count| {
-        // A zero-length range starts after the named line, not at it.
-        start
-            .checked_sub(usize::from(count != 0))
-            .ok_or_else(selection_changed)
-    };
-    let old_start = range_start(hunk.old_start, hunk.old_lines)?;
-    let new_start = range_start(hunk.new_start, hunk.new_lines)?;
+    let old_start = hunk_start(hunk.old_start, hunk.old_lines).ok_or_else(selection_changed)?;
+    let new_start = hunk_start(hunk.new_start, hunk.new_lines).ok_or_else(selection_changed)?;
     let (mut old_pos, mut new_pos) = (old_start, new_start);
     let mut out: Vec<_> = new
         .get(..new_start)
@@ -245,25 +239,8 @@ fn reverse_bytes(
         .collect())
 }
 
-fn next_row<'a, 'b>(
-    rows: &'a [Row<'b>],
-    pos: &mut usize,
-    number: Option<usize>,
-) -> RepositoryResult<&'a Row<'b>> {
-    if number != pos.checked_add(1) {
-        return Err(selection_changed());
-    }
-    let row = rows.get(*pos).ok_or_else(selection_changed)?;
-    *pos += 1;
-    Ok(row)
-}
-
 fn unsafe_rows() -> Report<RepositoryError> {
     Report::new(RepositoryError::Operation(
         "partial discard cannot map the displayed rows to exact worktree bytes",
     ))
-}
-
-fn selection_changed() -> Report<RepositoryError> {
-    Report::new(RepositoryError::StatusSelectionChanged)
 }

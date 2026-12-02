@@ -19,6 +19,11 @@ pub(super) fn literal(path: &[u8]) -> String {
     format!(":(top,literal){}", storage_string(path))
 }
 
+pub(super) fn is_below(path: &[u8], dir: &[u8]) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|tail| tail.starts_with(b"/"))
+}
+
 /// Refuse directories: a status leaf must never turn into a recursive edit.
 pub(super) fn present(root: &Path, path: &[u8], config: &ConfigSet) -> RepositoryResult<bool> {
     let validate = || RepositoryError::Operation("checking selected worktree leaf");

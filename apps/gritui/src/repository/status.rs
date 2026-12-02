@@ -11,10 +11,11 @@ use std::path::Path;
 use grit_lib::{
     config::ConfigSet,
     diff::{DiffEntry, DiffStatus},
+    index::{Index, IndexFile, IndexLoadOptions, SparseIndexLoad},
     porcelain::status::{RenameDetection, StatusOptions, UntrackedMode},
     progress::{CancelToken, NullProgress},
 };
-use rootcause::prelude::ResultExt;
+use rootcause::{Report, prelude::ResultExt};
 
 use super::{
     Completion, DiffLinePosition, Mutation, RepositoryError, RepositoryResult, StatusItem,
@@ -25,6 +26,25 @@ use file_edit::{FileEditTargets, FileIndexAction};
 pub(super) struct StatusTargets {
     pub index: FileEditTargets,
     pub stage: bulk_stage::BulkStageTargets,
+}
+
+// Index edits load after locking and must preserve sparse directory entries.
+fn load_edit_index(index: IndexFile<'_>) -> RepositoryResult<Index> {
+    index
+        .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
+        .context(RepositoryError::Operation("loading locked index"))
+}
+
+fn operation(message: &'static str) -> Report<RepositoryError> {
+    Report::new(RepositoryError::Operation(message))
+}
+
+fn selection_changed() -> Report<RepositoryError> {
+    Report::new(RepositoryError::StatusSelectionChanged)
+}
+
+fn stale(reason: &'static str) -> Report<RepositoryError> {
+    selection_changed().attach(reason)
 }
 
 pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction<'_>)> {

@@ -7,10 +7,7 @@ use std::{
 use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
-    index::{
-        Index, IndexEntry, IndexLoadOptions, SparseIndexLoad, sparse_checkout::SparseCheckout,
-        worktree_path_from_index_rel,
-    },
+    index::{Index, IndexEntry, sparse_checkout::SparseCheckout, worktree_path_from_index_rel},
     objects::{FileMode, ObjectId},
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
     porcelain::status::{StatusModel, UntrackedMode},
@@ -18,9 +15,13 @@ use grit_lib::{
     repo_relpath::{directory_marker_stored, display, storage_bytes, storage_string},
     worktree::ignore::IgnoreMatcher,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
-use super::{RepositoryError, RepositoryResult, discover, selected_path, status_untracked_mode};
+use super::{
+    RepositoryError, RepositoryResult, discover, load_edit_index, operation,
+    selected_path::{self, is_below},
+    stale, status_untracked_mode,
+};
 use crate::repository::BulkScope;
 
 pub(in crate::repository) struct BulkStageTargets {
@@ -228,9 +229,7 @@ impl BulkStageTargets {
         let mut lock = index_file
             .begin_update()
             .context(RepositoryError::Operation("locking index for bulk stage"))?;
-        let mut index = index_file
-            .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
-            .context(RepositoryError::Operation("loading locked index"))?;
+        let mut index = load_edit_index(index_file)?;
         let config = repo
             .config()
             .snapshot()
@@ -516,19 +515,6 @@ fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter_map(|(i, &byte)| (byte == b'/').then_some(&path[..i]))
 }
 
-fn is_below(path: &[u8], dir: &[u8]) -> bool {
-    path.strip_prefix(dir)
-        .is_some_and(|tail| tail.starts_with(b"/"))
-}
-
 fn shown(path: &[u8]) -> String {
     display(&storage_string(path), false)
-}
-
-fn operation(message: &'static str) -> Report<RepositoryError> {
-    Report::new(RepositoryError::Operation(message))
-}
-
-fn stale(reason: &'static str) -> Report<RepositoryError> {
-    Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged).attach(reason)
 }

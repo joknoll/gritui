@@ -48,7 +48,6 @@ impl UiState {
             .context(SettingsError("parsing UI state"))
             .attach_with(|| path.display().to_string())?;
         state.status_pane_percent = state.status_pane_percent.clamp(20, 45);
-        state.view = state.view.available();
         Ok(state)
     }
 

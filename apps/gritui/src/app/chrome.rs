@@ -358,7 +358,6 @@ impl App {
                 ]);
                 hints
             }
-            View::Worktrees => Vec::new(),
         }
     }
 
@@ -622,11 +621,9 @@ mod tests {
 
     #[test]
     fn help_is_modal_and_legacy_view_falls_back_to_status() {
-        let (temp, mut app) = super::super::tests::history_app(0);
-        assert_eq!(
-            TestApp::new(temp.path().to_owned(), View::Worktrees, 30, None, None).view,
-            View::Status
-        );
+        let (_temp, mut app) = super::super::tests::history_app(0);
+        let state: crate::state::UiState = toml::from_str("view = \"worktrees\"").unwrap();
+        assert_eq!(state.view, View::Status);
         app.handle(Event::Key(KeyEvent::new(
             KeyCode::Char('4'),
             KeyModifiers::NONE,

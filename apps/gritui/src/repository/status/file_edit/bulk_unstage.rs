@@ -6,9 +6,7 @@ use std::{
 use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
-    index::{
-        Index, IndexEntry, IndexLoadOptions, SparseIndexLoad, sparse_checkout::SparseCheckout,
-    },
+    index::{Index, IndexEntry, sparse_checkout::SparseCheckout},
     objects::FileMode,
     path_validate::ProtectOptions,
     porcelain::status::StatusModel,
@@ -18,7 +16,7 @@ use rootcause::prelude::ResultExt;
 
 use super::{
     FileEditTargets, FileState, RepositoryError, RepositoryResult, check_path, discover, from_head,
-    is_below, operation, selection_changed,
+    is_below, load_edit_index, operation, selection_changed,
 };
 use crate::repository::UnstageScope;
 
@@ -133,9 +131,7 @@ impl FileEditTargets {
             .context(RepositoryError::Operation("locking index for bulk unstage"))?;
         // Reload after locking. Rows staged outside this snapshot are retained, even inside
         // the selected directory. Never expand sparse placeholders to manufacture targets.
-        let mut index = index_file
-            .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
-            .context(RepositoryError::Operation("loading locked index"))?;
+        let mut index = load_edit_index(index_file)?;
         let tree = self.checked_head_tree(&repo)?;
         let config = repo
             .config()

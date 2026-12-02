@@ -426,18 +426,14 @@ impl App {
                 self.syntax.clear();
                 self.message = Some(crate::errors::concise(&error));
             }
-            Completion::PreparedCommit {
-                kind,
-                message,
-                warning,
-            } => {
+            Completion::PreparedCommit { kind, message } => {
                 self.busy = false;
                 if let Some(operation) = &mut self.operation
                     && operation.kind == OperationKind::Commit
                 {
                     operation.active = false;
                 }
-                self.message = warning;
+                self.message = None;
                 self.commit_editor_hidden = false;
                 self.editor = Some(CommitEditor { kind, message });
             }
@@ -687,7 +683,6 @@ impl App {
                         self.request_history_diff();
                         self.request_branches();
                     }
-                    View::Worktrees => {}
                 }
             }
             if view == View::History

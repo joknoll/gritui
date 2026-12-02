@@ -34,7 +34,6 @@ impl App {
                 self.files.request.mode == Mode::Source
                     || self.files.request.mode == Mode::History && self.files.source_focus
             }
-            View::Worktrees => false,
         };
         let delete = std::mem::take(&mut self.pending_note_delete);
         if delete && self.message.as_deref() == Some("d again to delete comment") {

@@ -12,10 +12,14 @@ pub(crate) type SettingsResult<T> = Result<T, Report<SettingsError>>;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub theme: String,
-    pub syntax_palette: String,
+    // Keep accepting these string keys in older config files.
+    #[serde(rename = "theme")]
+    _theme: String,
+    #[serde(rename = "syntax_palette")]
+    _syntax_palette: String,
+    #[serde(rename = "worktrunk")]
+    _worktrunk: String,
     pub status_pane_percent: u16,
-    pub worktrunk: String,
     pub editor: Option<String>,
     pub clipboard: Option<String>,
 }
@@ -23,10 +27,10 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
-            syntax_palette: "default".into(),
+            _theme: String::new(),
+            _syntax_palette: String::new(),
+            _worktrunk: String::new(),
             status_pane_percent: 30,
-            worktrunk: "wt".into(),
             editor: std::env::var("VISUAL")
                 .ok()
                 .or_else(|| std::env::var("EDITOR").ok()),

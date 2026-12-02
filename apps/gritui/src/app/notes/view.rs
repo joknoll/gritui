@@ -78,9 +78,7 @@ pub(in crate::app) fn projected_rows(
     if height == 0 {
         return Vec::new();
     }
-    let start = focus
-        .saturating_sub(height / 2)
-        .min(rows.len().saturating_sub(height));
+    let start = viewport_start(focus, rows.len(), height);
     rows.drain(..start);
     rows.truncate(height);
     rows
@@ -114,11 +112,7 @@ impl<'a> RowProjection<'a> {
             self.rows.push(line);
             let start = self.focus.map_or_else(
                 || self.rows.len().saturating_sub(self.height),
-                |focus| {
-                    focus
-                        .saturating_sub(self.height / 2)
-                        .min(self.rows.len().saturating_sub(self.height))
-                },
+                |focus| viewport_start(focus, self.rows.len(), self.height),
             );
             if start > 0 {
                 self.rows.drain(..start);

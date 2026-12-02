@@ -11,7 +11,9 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, commit_diff};
+use super::{
+    RepositoryError, RepositoryResult, commit_diff, selection_changed, worktree_diff::hunk_start,
+};
 use crate::repository::{DiffLinePosition, DiffLineType, FileDiff, status_diff_snapshot};
 
 /// The caller holds the index lock and has checked the exact entry and HEAD against Status.
@@ -209,11 +211,6 @@ fn zero_based(row: u32) -> RepositoryResult<usize> {
         .ok_or_else(selection_changed)
 }
 
-fn hunk_start(start: usize, count: usize) -> Option<usize> {
-    // A zero-length unified range starts after the named line, not at it.
-    start.checked_sub(usize::from(count != 0))
-}
-
 fn hunk_bytes(bytes: &[u8], start: usize, count: usize) -> RepositoryResult<Range<usize>> {
     hunk_start(start, count)
         .and_then(|start| row_bytes(bytes, start, count))
@@ -238,8 +235,4 @@ fn read_blob(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Vec<u8>> {
         )));
     }
     Ok(object.data)
-}
-
-fn selection_changed() -> Report<RepositoryError> {
-    Report::new(RepositoryError::StatusSelectionChanged)
 }

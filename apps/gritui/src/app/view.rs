@@ -16,9 +16,6 @@ impl App {
             View::Status => self.draw_status(frame, body, render),
             View::History => self.draw_history(frame, body, render),
             View::Files => self.draw_source_view(frame, body, render),
-            View::Worktrees => {
-                frame.render_widget(Paragraph::new(format!("{} view", self.view.title())), body);
-            }
         }
         self.draw_footer(frame, footer);
         self.draw_operation_drawer(frame);

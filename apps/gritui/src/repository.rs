@@ -414,7 +414,6 @@ pub enum Completion {
     PreparedCommit {
         kind: CommitKind,
         message: String,
-        warning: Option<String>,
     },
     PrepareCommitFailed(Report<RepositoryError>),
     Mutation {
@@ -521,7 +520,6 @@ fn run_worker(
     highlight_rx: &Receiver<HighlightJob>,
     stopping: &AtomicBool,
 ) {
-    // The legacy libgit2 cursor borrows its repository; Grit owns the traversal.
     let mut history = None;
     let mut history_session = 0_u64;
     let mut reword_preview = 0_u64;
@@ -541,13 +539,8 @@ fn run_worker(
             Command::History { generation, cursor } => {
                 let page = (|| {
                     if cursor.is_none() {
-                        let repository = repo;
                         history_session = history_session.wrapping_add(1);
-                        history = Some(HistoryTraversal::new(
-                            repository,
-                            generation,
-                            history_session,
-                        )?);
+                        history = Some(HistoryTraversal::new(repo, generation, history_session)?);
                     }
                     let traversal = history
                         .as_mut()
@@ -974,7 +967,6 @@ fn prepare_commit(repo: &Path, amend: bool) -> Completion {
                 .expected_amend
                 .map_or(CommitKind::Normal, CommitKind::Amend),
             message: prepared.message,
-            warning: None,
         },
         Err(error) => Completion::PrepareCommitFailed(error),
     }

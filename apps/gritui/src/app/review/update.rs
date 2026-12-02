@@ -256,7 +256,6 @@ impl App {
                 self.files.source_focus
                     && matches!(self.files.request.mode, Mode::Source | Mode::History)
             }
-            View::Worktrees => false,
         }
     }
 
