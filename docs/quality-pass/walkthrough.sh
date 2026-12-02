@@ -10,7 +10,7 @@ bin=$(realpath "$1")
 script_dir=$(dirname -- "$(realpath "$0")")
 mkdir -p "$2"
 screens=$(realpath "$2")
-root=$(mktemp -d "${TMPDIR:-/tmp}/tuigit-walkthrough.XXXXXXXX")
+root=$(mktemp -d "${TMPDIR:-/tmp}/gritui-walkthrough.XXXXXXXX")
 terminal="quality-$$"
 cleanup() {
     hc kill "$terminal" >/dev/null 2>&1 || true
@@ -37,7 +37,7 @@ init_repo() {
 
 start() {
     local -a program=("$bin/$2" "$1")
-    if [[ $2 == tuigit ]]; then
+    if [[ $2 == gritui ]]; then
         program=(python3 "$script_dir/legacy-keys.py" "${program[@]}")
     fi
     hc run --bg --no-notify --name "$terminal" --cwd "$1" env \
@@ -154,9 +154,9 @@ git_client() (
     local clipboard="$root/clipboard"
     printf '#!/bin/sh\ncat > "$0.md"\n' > "$clipboard"
     chmod +x "$clipboard"
-    mkdir -p "$XDG_CONFIG_HOME/tuigit-git"
-    printf 'clipboard = "%s"\n' "$clipboard" > "$XDG_CONFIG_HOME/tuigit-git/config.toml"
-    start "$PWD" tuigit
+    mkdir -p "$XDG_CONFIG_HOME/gritui"
+    printf 'clipboard = "%s"\n' "$clipboard" > "$XDG_CONFIG_HOME/gritui/config.toml"
+    start "$PWD" gritui
     capture git-01-status 'Staged · 1'
     keys j
     capture git-02-diff 'Diff · src/main.rs'

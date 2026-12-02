@@ -69,7 +69,7 @@ impl UiState {
 }
 
 fn state_path() -> Option<PathBuf> {
-    dirs::state_dir().map(|path| path.join("tuigit-git/ui.toml"))
+    dirs::state_dir().map(|path| path.join("gritui/ui.toml"))
 }
 
 #[cfg(test)]

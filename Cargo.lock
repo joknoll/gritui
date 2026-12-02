@@ -2356,6 +2356,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "gritui"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "crossbeam-channel",
+ "crossterm",
+ "dirs",
+ "grit-lib",
+ "gritui-highlight",
+ "notify",
+ "ratatui",
+ "rootcause",
+ "serde",
+ "similar 2.7.0",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "unicode-width",
+]
+
+[[package]]
+name = "gritui-highlight"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "rootcause",
+ "ropey",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tree-house",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4109,42 +4145,6 @@ name = "triomphe"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
-
-[[package]]
-name = "tuigit-git"
-version = "0.1.0"
-dependencies = [
- "clap",
- "crossbeam-channel",
- "crossterm",
- "dirs",
- "grit-lib",
- "notify",
- "ratatui",
- "rootcause",
- "serde",
- "similar 2.7.0",
- "tempfile",
- "thiserror",
- "toml",
- "tuigit-highlight",
- "unicode-width",
-]
-
-[[package]]
-name = "tuigit-highlight"
-version = "0.1.0"
-dependencies = [
- "regex",
- "rootcause",
- "ropey",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
- "tree-house",
-]
 
 [[package]]
 name = "typenum"

@@ -160,7 +160,7 @@ def main():
 
     variants = list(zip(("legacy", "status", "watcher"), args.binaries, strict=True))
     results = {}
-    with tempfile.TemporaryDirectory(prefix="tuigit-pty-") as isolated:
+    with tempfile.TemporaryDirectory(prefix="gritui-pty-") as isolated:
         env = dict(
             os.environ,
             TERM="xterm-256color",

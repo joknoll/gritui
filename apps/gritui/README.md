@@ -1,8 +1,8 @@
-# tuigit-git
+# GritUI
 
-The `tuigit-git` Cargo package installs the `tuigit` executable, replacing the older command of that name. `tuigit` is a Linux-first terminal Git client focused on staging, history, source browsing, responsive repository operations, and inline review notes. Worktree management remains planned.
+GritUI is a Linux-first terminal Git client focused on staging, history, source browsing, responsive repository operations, and inline review notes. Worktree management remains planned.
 
-The application is a hard fork of selected GitUI 0.28.1 backend code under a new minimal interface. It shares this workspace with the standalone `tiui` TicGit board and `tuigit-highlight` library/service. The older `tuigit` review and Pi live-edit application is not included.
+The application is a hard fork of selected GitUI 0.28.1 backend code under a new minimal interface. It shares this workspace with the standalone `tiui` TicGit board and the `gritui-highlight` library/service. The older review application and its Pi live-edit protocol are not included.
 
 Implementation status and accepted product decisions are tracked in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
@@ -12,12 +12,12 @@ From the workspace root, with [the build prerequisites](../../README.md#build-an
 
 ```sh
 just install
-tuigit /path/to/repository
+gritui /path/to/repository
 ```
 
-This builds a release binary and installs it to Cargo's bin directory (normally `~/.cargo/bin`; ensure it is on `PATH`). It replaces an existing `tuigit` installation. Run `just install` again after pulling changes to update it.
+This builds a release binary and installs it to Cargo's bin directory (normally `~/.cargo/bin`; ensure it is on `PATH`). Run `just install` again after pulling changes to update it.
 
-Without `just`, use `cargo install --locked --path apps/tuigit-git --bin tuigit --force` from the workspace root.
+Without `just`, use `cargo install --locked --path apps/gritui --bin gritui --force` from the workspace root.
 
 ## Navigation
 
@@ -47,13 +47,13 @@ Use `e` to edit, `E` for the configured external editor, and `dd` to delete. Whe
 
 ## Configuration
 
-Configuration lives at `$XDG_CONFIG_HOME/tuigit-git/config.toml` (normally `~/.config/tuigit-git/config.toml`). Supported settings are `status_pane_percent` (20–45), `editor` (defaults to `$VISUAL`, then `$EDITOR`), and `clipboard` (defaults to `wl-copy`; receives `--type text/markdown`). The legacy `theme`, `syntax_palette`, and `worktrunk` fields are accepted for compatibility but do not customize the current interface. Key overrides are not implemented.
+Configuration lives at `$XDG_CONFIG_HOME/gritui/config.toml` (normally `~/.config/gritui/config.toml`). Supported settings are `status_pane_percent` (20–45), `editor` (defaults to `$VISUAL`, then `$EDITOR`), and `clipboard` (defaults to `wl-copy`; receives `--type text/markdown`). The legacy `theme`, `syntax_palette`, and `worktrunk` fields are accepted for compatibility but do not customize the current interface. Key overrides are not implemented.
 
-The last available view and Status pane width are saved under `$XDG_STATE_HOME/tuigit-git/ui.toml`. Review notes and operation output are not persisted. Missing optional editors, clipboard tools, or Helix highlighting runtimes are handled when those features are used.
+The last available view and Status pane width are saved under `$XDG_STATE_HOME/gritui/ui.toml`. Review notes and operation output are not persisted. Missing optional editors, clipboard tools, or Helix highlighting runtimes are handled when those features are used.
 
 ## Opening files
 
-In Status and the History diff pane, `o` opens the selected working-tree file in Helix (`hx` on `PATH`) and returns to tuigit when the editor exits. Diff rows with a new-side line number open at that line. Staged and historical content is not opened as a separate snapshot; missing or deleted working-tree files report an error.
+In Status and the History diff pane, `o` opens the selected working-tree file in Helix (`hx` on `PATH`) and returns to GritUI when the editor exits. Diff rows with a new-side line number open at that line. Staged and historical content is not opened as a separate snapshot; missing or deleted working-tree files report an error.
 
 In the Status diff pane, `l` enters fullscreen review. Further `l` presses scroll horizontally, and Esc returns to the file tree. In the History diff pane, `l` enters fullscreen review and Esc closes fullscreen first.
 

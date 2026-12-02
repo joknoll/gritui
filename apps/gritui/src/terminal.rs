@@ -76,7 +76,7 @@ pub fn edit_file(command: &str, path: &Path) -> RuntimeResult<()> {
     let status = Command::new("sh")
         .arg("-c")
         .arg(format!("exec {command} \"$1\""))
-        .arg("tuigit-git-editor")
+        .arg("gritui-editor")
         .arg(path)
         .status();
     resume_after_editor()?;
@@ -106,7 +106,7 @@ fn resume_after_editor() -> RuntimeResult<()> {
 
 pub fn edit_text(command: &str, text: &str) -> RuntimeResult<String> {
     let mut file = tempfile::Builder::new()
-        .prefix("tuigit-git-note-")
+        .prefix("gritui-note-")
         .suffix(".md")
         .tempfile()
         .context(RuntimeError::Terminal("creating note editor file"))?;

@@ -125,7 +125,7 @@ pub(super) fn status(
     generation: u64,
     revert: &mut revert::RevertWorker,
 ) -> RepositoryResult<(Completion, StatusTargets)> {
-    // Reopen on refresh so config edits made outside Tuigit are visible.
+    // Reopen on refresh so config edits made outside GritUI are visible.
     let repo = discover(path).context(RepositoryError::Operation("opening status repository"))?;
     let config = repo
         .config()
@@ -150,7 +150,7 @@ pub(super) fn status(
     let mut renames = Vec::new();
     let mut staged = status_rows(&model.staged, true, &mut renames);
     let mut unstaged = status_rows(&model.unstaged, false, &mut renames);
-    // Grit lists conflicts on the staged side; Tuigit acts on them from the worktree pane.
+    // Grit lists conflicts on the staged side; GritUI acts on them from the worktree pane.
     unstaged.extend(model.conflicts.into_iter().map(|path| StatusItem {
         path,
         status: StatusItemType::Conflicted,
@@ -181,7 +181,7 @@ pub(super) fn status(
 }
 
 fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
-    // Tuigit historically defaults to individual files, unlike Git's `normal` default.
+    // GritUI defaults to individual files, unlike Git's `normal` default.
     Ok(
         match config
             .get("status.showUntrackedFiles")
@@ -196,7 +196,7 @@ fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> 
 }
 
 // TODO(grit): Remove once the pinned library exposes rename policy independently of
-// untracked-mode parsing. Keep Tuigit's untracked default and fallback unchanged.
+// untracked-mode parsing. Keep GritUI's untracked default and fallback unchanged.
 fn status_renames_from_config(config: &ConfigSet) -> Option<RenameDetection> {
     // These fixed keys are valid. Keep the vendor helper's lenient lookup and precedence.
     let value = config

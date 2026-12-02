@@ -11,6 +11,7 @@ pub(crate) struct FilesError(&'static str);
 
 type FilesResult<T> = Result<T, Report<FilesError>>;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use gritui_highlight::{StyledSpan, SyntaxHighlighter};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -18,7 +19,6 @@ use std::{
     path::{Component, Path, PathBuf},
     thread,
 };
-use tuigit_highlight::{StyledSpan, SyntaxHighlighter};
 
 const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
 

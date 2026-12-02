@@ -17,16 +17,16 @@ Existing config keys, view names, ticket metadata, Git metadata and the highligh
 
 ## Cuts and counts
 
-- Removed GitUI code with no remaining workspace caller, including unused asynchronous wrappers and unrelated repository-management, stash, tag and submodule paths. Kept staging, repository/status/diff history, branch operations, hooks, fetch/push and signing paths used by `tuigit`.
-- Folded `filetreelist` into `apps/tuigit-git/src/file_tree`. Folded `git2-hooks` into `asyncgit` and shared its test config sandbox. `git2-testing` was only used by hook tests; its fixture helpers and attribution were retained there.
+- Removed GitUI code with no remaining workspace caller, including unused asynchronous wrappers and unrelated repository-management, stash, tag and submodule paths. Kept staging, repository/status/diff history, branch operations, hooks, fetch/push and signing paths used by the Git client.
+- Folded `filetreelist` into the Git client's `file_tree` module. Folded `git2-hooks` into `asyncgit` and shared its test config sandbox. `git2-testing` was only used by hook tests; its fixture helpers and attribution were retained there.
 - Replaced the invalid-string fixture with a raw Git object, still exercising malformed commit bytes. Removed the timing/tracing path since neither executable installed its tracing subscriber. Removed the unused ref type from the branch push API, without dropping force/delete coverage.
 - Removed `anyhow` and `color-eyre` from application manifests. The only new lockfile entries are `rootcause` 0.13.0 and its helper packages `rootcause-internals`, `rustc-hash` and `triomphe`.
 
 | Workspace member | Baseline Rust lines | Final Rust lines |
 | --- | ---: | ---: |
 | `tiui` | 923 | 1,785 |
-| `tuigit-git` | 13,537 | 16,185 |
-| `tuigit-highlight` | 1,080 | 1,149 |
+| Git client | 13,537 | 16,185 |
+| Highlighter | 1,080 | 1,149 |
 | `asyncgit` | 17,282 | 8,628 |
 | Other five inherited crates | 3,964 | 0 |
 | **Total** | **36,786** | **27,747** |

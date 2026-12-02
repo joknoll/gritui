@@ -445,11 +445,11 @@ mod tests {
 
     #[test]
     fn history_paths_keep_full_identity_but_render_short_hashes() {
-        let path = "bb9346cb9f52e8ff950c630745cb9e69394fc8c2:apps/tuigit-git/Cargo.toml";
-        assert_eq!(display_path(path), "bb9346cb:apps/tuigit-git/Cargo.toml");
+        let path = "bb9346cb9f52e8ff950c630745cb9e69394fc8c2:apps/gritui/Cargo.toml";
+        assert_eq!(display_path(path), "bb9346cb:apps/gritui/Cargo.toml");
         assert_eq!(
-            display_path("apps/tuigit-git/Cargo.toml"),
-            "apps/tuigit-git/Cargo.toml"
+            display_path("apps/gritui/Cargo.toml"),
+            "apps/gritui/Cargo.toml"
         );
     }
 

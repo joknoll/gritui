@@ -2,9 +2,9 @@ use rootcause::{Report, prelude::ResultExt};
 use std::process::ExitCode;
 use thiserror::Error;
 
+use gritui_highlight::{StyledSpan, SyntaxHighlighter};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
-use tuigit_highlight::{StyledSpan, SyntaxHighlighter};
 
 #[derive(Deserialize)]
 struct Request {
@@ -62,7 +62,7 @@ fn run() -> Result<(), Report<OutputError>> {
     Ok(())
 }
 
-fn respond(input: &str, highlighter: &tuigit_highlight::Result<SyntaxHighlighter>) -> Response {
+fn respond(input: &str, highlighter: &gritui_highlight::Result<SyntaxHighlighter>) -> Response {
     let request: Request = match serde_json::from_str(input) {
         Ok(request) => request,
         Err(error) => {
@@ -107,7 +107,7 @@ fn respond(input: &str, highlighter: &tuigit_highlight::Result<SyntaxHighlighter
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuigit_highlight::HighlightError;
+    use gritui_highlight::HighlightError;
 
     #[test]
     fn malformed_requests_return_protocol_errors() {

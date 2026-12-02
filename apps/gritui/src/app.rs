@@ -3,6 +3,7 @@ use crate::file_tree::{FileTree, MoveSelection};
 #[cfg(test)]
 use crossterm::event::{Event, KeyEventKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use gritui_highlight::{StyledSpan, SyntaxStyle};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -16,7 +17,6 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use tuigit_highlight::{StyledSpan, SyntaxStyle};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{

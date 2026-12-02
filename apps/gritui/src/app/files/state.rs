@@ -2,7 +2,7 @@ use crate::{
     files::{Content, Mode, Request},
     repository::FileDiff,
 };
-use tuigit_highlight::StyledSpan;
+use gritui_highlight::StyledSpan;
 
 pub(in crate::app) struct State {
     pub(in crate::app) tree: crate::file_tree::FileTree,

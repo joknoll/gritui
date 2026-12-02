@@ -1,10 +1,10 @@
-# tuigit-git implementation plan
+# GritUI implementation plan
 
 This is the historical plan from before the Grit migration. For the current executable and Git engine, see the [Grit evaluation](../../../experiments/grit/EVALUATION.md).
 
 ## Purpose
 
-Build a Linux-first, minimal terminal Git client on selected GitUI backend code. The `tuigit-git` package installs `tuigit`; the older review application's Pi `live-edit` protocol is not included. The client stages, commits, fetches, pushes, browses history and files, manages branches, and adds plain review notes to source and diffs. Worktree management remains planned.
+Build a Linux-first, minimal terminal Git client on selected GitUI backend code. The `gritui` package installs `gritui`; the older review application's Pi `live-edit` protocol is not included. The client stages, commits, fetches, pushes, browses history and files, manages branches, and adds plain review notes to source and diffs. Worktree management remains planned.
 
 This document is the durable implementation record. A newly discovered material product or architecture decision requires approval before implementation continues.
 
@@ -18,7 +18,7 @@ This document is the durable implementation record. A newly discovered material 
 
 ### Foundation
 
-- Use the package name `tuigit-git` and executable name `tuigit`. The executable replaces the older `tuigit` command without incorporating its Pi live-edit protocol; configuration and state remain under `tuigit-git`.
+- Use `gritui` for the package, executable, and configuration and state directories. The older review application's Pi live-edit protocol is not included.
 - Build a new UI shell instead of retaining GitUI's tab/component architecture.
 - Reuse selected `asyncgit`, hook, repository, file-tree, and test code.
 - Target Linux first with Rust 2024 and Rust 1.97.1.
@@ -73,7 +73,7 @@ This document is the durable implementation record. A newly discovered material 
 
 ### Highlighting and rendering
 
-- Extract the current `tuigit` Helix loader/highlighter for shared use.
+- Extract the existing Helix loader/highlighter for shared use.
 - Discover `~/.config/helix/runtime` and `HELIX_RUNTIME`; use plain text when unavailable or invalid.
 - Use a bundled syntax palette integrated with the application theme, not the user's Helix theme.
 - Highlight asynchronously, coalesce requests, cache by content identity, and retain the 15-second parse limit.
@@ -141,11 +141,11 @@ Acceptance:
 
 Historical validation at this milestone (not a current workspace report):
 
-- `cargo check --workspace` passes for `tuigit-git` and imported crates.
-- The existing `tuigit` check and its 8 tests pass against the extracted highlighter.
-- `tuigit-highlight` passes 6 tests; `tuigit-git` and non-asyncgit workspace crates pass 66 tests.
+- `cargo check --workspace` passes for the Git client and imported crates.
+- The existing app's check and its 8 tests pass against the extracted highlighter.
+- The highlighter passes 6 tests; the Git client and non-asyncgit workspace crates pass 66 tests.
 - Asyncgit passes 176 tests with the X.509 end-to-end test filtered. The unfiltered suite's only failure is the upstream test's required but unavailable `gpgsm` executable.
-- Formatting passes for the new `tuigit-git` sources and `tuigit-highlight`. A workspace-wide format check is not applicable to the vendored GitUI crates, which retain upstream hard-tab formatting.
+- Formatting passes for the new Git client and highlighter sources. A workspace-wide format check is not applicable to the vendored GitUI crates, which retain upstream hard-tab formatting.
 
 ### 3. Operations and hooks
 
@@ -164,7 +164,7 @@ Acceptance:
 Historical validation at this milestone:
 
 - `git2-hooks` passes 32 tests, including streamed stdout and non-UTF-8 stderr while retaining existing stdin and message-mutation coverage.
-- `tuigit-git` passes 12 tests, including local bare-remote fetch/push, serialized stage mutations, streamed commit lifecycle output, stale generations, and the 1 MiB sanitized output bound.
+- The Git client passes 12 tests, including local bare-remote fetch/push, serialized stage mutations, streamed commit lifecycle output, stale generations, and the 1 MiB sanitized output bound.
 
 ### 4. Review notes
 
@@ -258,7 +258,7 @@ Acceptance:
 
 Daily-use refinement validation:
 
-- All 89 `tuigit-git` tests pass, including bounded card rendering, paragraph selection and safe key prefixes across asynchronous refresh, note editing and navigation, stale completions, remote tracking, revert cancellation, and browsing during active commit hooks and preparation failures.
+- All 89 Git client tests pass, including bounded card rendering, paragraph selection and safe key prefixes across asynchronous refresh, note editing and navigation, stale completions, remote tracking, revert cancellation, and browsing during active commit hooks and preparation failures.
 - `cargo check --workspace --all-targets --locked --offline`, the application build and format check, and `git diff --check` pass.
 - A 120-column terminal walkthrough covers History list/details, multiline paste, Shift-Enter, comment save/edit/discard, delete/undo/redo, help, and clean terminal restoration.
 - Disposable-repository terminal checks cover slow and rejected commit hooks, streamed output, retained failed commit messages, missing clipboard/editor commands, and external-editor input and terminal restoration.
@@ -269,7 +269,7 @@ Daily-use refinement validation:
 ## Deferred work
 
 - Octopus-merge lane rendering, after the full product is built.
-- Incorporating `tuigit live-edit` and its Pi protocol.
+- Incorporating the older review application's `live-edit` command and Pi protocol.
 - Pull policy and conflict workflow initiated by this application.
 - Hard reset, force branch delete, cherry-pick, and interactive rebase.
 - Tag mutation and submodule actions.

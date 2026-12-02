@@ -2,13 +2,13 @@
 resolver = "2"
 members = [
   "apps/ticgitui",
-  "apps/tuigit-git",
-  "crates/tuigit-highlight",
+  "apps/gritui",
+  "crates/gritui-highlight",
 ]
 default-members = [
   "apps/ticgitui",
-  "apps/tuigit-git",
-  "crates/tuigit-highlight",
+  "apps/gritui",
+  "crates/gritui-highlight",
 ]
 
 [workspace.package]
@@ -36,7 +36,7 @@ thiserror = "2"
 ticgit-lib = "0.3.1"
 toml = "1.1"
 tree-house = { version = "0.4.0", default-features = false }
-tuigit-highlight = { path = "crates/tuigit-highlight" }
+gritui-highlight = { path = "crates/gritui-highlight" }
 unicode-width = "0.2"
 uuid = "1"
 

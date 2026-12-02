@@ -9,7 +9,7 @@ current=$(realpath "$1")
 candidate=$2
 if [[ $candidate != - ]]; then candidate=$(realpath "$candidate"); fi
 runs=${RUNS:-30}
-root=$(mktemp -d "${TMPDIR:-/var/tmp}/tuigit-grit-status.XXXXXXXX")
+root=$(mktemp -d "${TMPDIR:-/var/tmp}/gritui-status.XXXXXXXX")
 trap 'rm -rf -- "$root"' EXIT
 # Inherited Git overrides could redirect operations away from the fixture.
 unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \

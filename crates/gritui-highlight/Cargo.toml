@@ -1,11 +1,11 @@
 [package]
-name = "tuigit-highlight"
+name = "gritui-highlight"
 version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Helix runtime syntax highlighting shared by tuigit applications"
+description = "Helix runtime syntax highlighting for GritUI"
 
 [dependencies]
 rootcause.workspace = true

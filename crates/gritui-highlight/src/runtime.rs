@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn ordered_lookup_and_symlinked_adjacent_languages() {
         let temp = tempfile::Builder::new()
-            .prefix("tuigit-runtime-")
+            .prefix("gritui-runtime-")
             .tempdir_in(std::env::current_dir().unwrap())
             .unwrap();
         let base = temp.path();

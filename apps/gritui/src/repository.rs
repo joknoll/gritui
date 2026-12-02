@@ -23,6 +23,7 @@ use {
 use grit_lib::objects::ObjectId as AmendCommitId;
 
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TrySendError, bounded};
+use gritui_highlight::{StyledSpan, SyntaxHighlighter};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
     borrow::Cow,
@@ -37,7 +38,6 @@ use std::{
     time::Duration,
 };
 use thiserror::Error;
-use tuigit_highlight::{StyledSpan, SyntaxHighlighter};
 
 const COMMAND_CAPACITY: usize = 64;
 const COMPLETION_CAPACITY: usize = 64;

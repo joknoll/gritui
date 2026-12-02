@@ -1,16 +1,16 @@
 # Grit evaluation
 
-**Current state:** Grit is the only production Git engine for `gritui` and its `tuigit` compatibility command. The `grit-read` gate and the app's legacy dependencies are gone. The checkpoints below describe the earlier opt-in migration. The existing `tuigit-git/config.toml` and `tuigit-git/ui.toml` paths are unchanged.
+**Current state:** Grit is the only production Git engine for `gritui`, pinned to the unmodified upstream revision in `apps/gritui/Cargo.toml`. Configuration and state live at `gritui/config.toml` and `gritui/ui.toml` under the respective XDG directories. The checkpoints below describe the earlier migration; old package and binary names in the replay commands refer to those revisions.
 
-This worktree branches from `quality-pass` at `2ad650a`. The probes under `experiments/grit/` compare the engines in standalone binaries. The application originally used `grit-lib` 0.5.33. It now uses the vendored MIT-licensed `grit-lib` 0.6.0 sources from exact upstream revision [`b209180`](https://github.com/gitbutlerapp/grit/commit/b20918055c4cb45b35f1c5d9e00ffea9b9cb6ba3), not a moving `main`. The standalone historical probes retain their own pins. The [library guide](https://grit-scm.com/docs/grit-lib.md) is a moving target; use the pinned source for API details. The public API is organized by domain, but 0.x minor upgrades may still require adapter changes.
+This worktree branches from `quality-pass` at `2ad650a`. The probes under `experiments/grit/` compare the engines in standalone binaries. The application originally used `grit-lib` 0.5.33. At an intermediate checkpoint it used the vendored MIT-licensed `grit-lib` 0.6.0 sources from exact upstream revision [`b209180`](https://github.com/gitbutlerapp/grit/commit/b20918055c4cb45b35f1c5d9e00ffea9b9cb6ba3), not a moving `main`. The standalone historical probes retain their own pins. The [library guide](https://grit-scm.com/docs/grit-lib.md) is a moving target; use the pinned source for API details. The public API is organized by domain, but 0.x minor upgrades may still require adapter changes.
 
 The rebase to `b209180` takes upstream fixes for [invalid UTF-8 diff contents](https://github.com/gitbutlerapp/grit/issues/2596), [linked reftable branch listing](https://github.com/gitbutlerapp/grit/issues/2597), and [explicit push URL rewriting](https://github.com/gitbutlerapp/grit/issues/2598). The app now builds its single-path staged diff via public index and object APIs and uses public worktree diff rendering. Hunk labels may fall back to the app's default when a diff driver finds no match; the selected coordinates and source bytes still come from the same diff.
 
-This is not a switch to an unmodified dependency. Keep the remaining patches where the public API cannot carry an approved target through a locked write, preserve the split index's shared bases, or distinguish a confirmed transfer from an incomplete or unknown outcome.
+That checkpoint retained patches for locked writes, split-index reads, and transfer confirmation.
 
 ## First slice
 
-Commit `6547082` adds `grit-read` to `tuigit-git`. The feature uses Grit for startup discovery and the worker's passive status refresh. It preserves the existing reply shape and generation checks and leaves the watcher, diff and history readers, and all writes on the old backend. No Grit failure triggers a fallback. Repository-target environment overrides are rejected in this hybrid build so a read and a later write cannot be redirected to different repositories, indexes, or ref namespaces.
+Commit `6547082` adds the app's `grit-read` feature. The feature uses Grit for startup discovery and the worker's passive status refresh. It preserves the existing reply shape and generation checks and leaves the watcher, diff and history readers, and all writes on the old backend. No Grit failure triggers a fallback. Repository-target environment overrides are rejected in this hybrid build so a read and a later write cannot be redirected to different repositories, indexes, or ref namespaces.
 
 A paired run of `docs/quality-pass/walkthrough.sh` matched all 36 screens. Six additional normalized screens matched for staged rename, nested discovery, ignored and untracked-file modes, linked worktree, conflicts, and unborn HEAD. Both binaries rejected a bare repository; the Grit build rejected a `GIT_DIR` override before entering the terminal. A stale index stat fixture verified unchanged index bytes and mtime during Grit refresh. Formatting, all-target Clippy with and without the feature, build, 275 unit tests and one doctest passed on Rust 1.100.0. The all-feature workspace built and passed all-target `cargo check` on Rust 1.97.1. The local SSH signing patch was not included in either worktree build.
 
@@ -44,7 +44,7 @@ The Lexington clone is `2102c12f225c2ce669afd0d4181848e49a8ba490` (235 MiB workt
 Reproduce on dev from the watcher milestone, using a new disposable directory for `D`:
 
 ```sh
-D=$(mktemp -d /var/tmp/tuigit-pty.XXXXXXXX)
+D=$(mktemp -d /var/tmp/gritui-pty.XXXXXXXX)
 export CARGO_TARGET_DIR="$D/target"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
@@ -52,15 +52,15 @@ git worktree add --detach "$D/base" a77e2e4
 (
   cd "$D/base"
   cargo +1.100.1 build --locked --release -p tuigit-git
-  cp "$CARGO_TARGET_DIR/release/tuigit" "$D/tuigit-legacy"
+  cp "$CARGO_TARGET_DIR/release/tuigit" "$D/gritui-legacy"
   cargo +1.100.1 build --locked --release -p tuigit-git --features grit-read
-  cp "$CARGO_TARGET_DIR/release/tuigit" "$D/tuigit-status"
+  cp "$CARGO_TARGET_DIR/release/tuigit" "$D/gritui-status"
 )
 # Invalidate the workspace package fingerprint when switching worktrees with a shared target.
 cargo +1.100.1 clean --release -p tuigit-git
 cargo +1.100.1 build --locked --release -p tuigit-git --features grit-read
-cp "$CARGO_TARGET_DIR/release/tuigit" "$D/tuigit-watcher"
-sha256sum "$D"/tuigit-*
+cp "$CARGO_TARGET_DIR/release/tuigit" "$D/gritui-watcher"
+sha256sum "$D"/gritui-*
 
 git clone --no-local /home/dev/repos/lexington "$D/lexington"
 test "$(git -C "$D/lexington" rev-parse HEAD)" = 2102c12f225c2ce669afd0d4181848e49a8ba490
@@ -83,7 +83,7 @@ uv pip install --python "$D/pty-env/bin/python" pyte==0.8.2 wcwidth==0.9.5
 for spec in "lexington lexington-aelen/README.md" "synthetic d000/s00/f000.txt"; do
   read -r repo tracked <<< "$spec"
   taskset -c 2-5 "$D/pty-env/bin/python" experiments/grit/bench-tui.py \
-    "$D/$repo" "$tracked" "$D/tuigit-legacy" "$D/tuigit-status" "$D/tuigit-watcher" \
+    "$D/$repo" "$tracked" "$D/gritui-legacy" "$D/gritui-status" "$D/gritui-watcher" \
     > "$D/latency-$repo.csv"
 done
 git worktree remove "$D/base"
@@ -132,19 +132,19 @@ Remaining cutover gaps at the 0.5.33 pin:
 | Status diffs and file actions | The local patch below fixes staged path identity and moves the staged diff read to Grit. Worktree diffs and file actions still use `asyncgit`. Grit's scoped working-tree diff can miss exact raw paths, and `porcelain/restore.rs::restore_paths_with_lock` refuses index-only restore with conflict stages and leaves untracked paths untouched, unlike the legacy reset-index and discard contracts. |
 | Stage all | With both engines, staged blobs, modes and deletion rows matched for ordinary files, raw names and tracked-only conflict resolution. For stage-all including untracked paths, Grit wrote a new mode-160000 entry for an unregistered nested repository that libgit2 skipped. `StageOptions` has no policy to skip those gitlinks while still staging normal untracked files (`stage-all-{probe,edges}.log`). |
 | Individual lines | `HunkSelection::ranges` addresses only new-side line numbers, with no way to identify an individual deleted row. `porcelain/hunk_select.rs` rejects ranges on the staged side. The legacy UI also unstages selected lines and discards line changes. Need exact, stale-checked line identities for both sides rather than widening a selection to a hunk. |
-| Commit and amend | `CommitScope::Staged` fits the index requirement. But `CommitRequest::hooks` can skip verifying hooks only; `prepare-commit-msg` still runs inside commit, after pre-commit. Tuigit streams it before the editor opens, then streams pre-commit, commit-msg and post-commit on submit. Grit's hook output mode is capture or inherit, and the request lacks an expected amend OID from the editor. The migration needs a split hook phase with streamed output, and an expected-tip check inside commit, not a second prepare hook or a preflight-only compare. |
+| Commit and amend | `CommitScope::Staged` fits the index requirement. But `CommitRequest::hooks` can skip verifying hooks only; `prepare-commit-msg` still runs inside commit, after pre-commit. The legacy client streams it before the editor opens, then streams pre-commit, commit-msg and post-commit on submit. Grit's hook output mode is capture or inherit, and the request lacks an expected amend OID from the editor. The migration needs a split hook phase with streamed output, and an expected-tip check inside commit, not a second prepare hook or a preflight-only compare. |
 | Reset | `Checkout::reset` can do soft/mixed, but `ResetOptions` does not bind the operation to an approved branch/tip or check that the target is its ancestor. It also clears replay/merge state and writes `ORIG_HEAD`. The TUI only resets an attached branch with no operation in progress to an earlier commit. A dirty paired fixture matched soft index bytes, mixed staged entries and worktree bytes. Grit created `ORIG_HEAD` in both modes; libgit2 left it absent (`reset-side-effects.log`). |
-| Revert | `Merge::revert_commit` commits immediately on clean apply. In a paired clean-tip fixture, libgit2 staged the inverse and left `REVERT_HEAD` and `MERGE_MSG`; Grit `start_sequence` with `no_commit` staged the same inverse but cleared replay state and rejected `abort_sequence` with `NoReplayInProgress`. Tuigit opens an editor after staging and must also support abort without committing (`revert-state-probe.log`). On a conflict the Grit sequence did preserve matching conflict stages and abort restored the contents, but its state included `sequencer` and `ORIG_HEAD` in addition to the legacy `REVERT_HEAD` and `MERGE_MSG` (`revert-conflict.log`). |
+| Revert | `Merge::revert_commit` commits immediately on clean apply. In a paired clean-tip fixture, libgit2 staged the inverse and left `REVERT_HEAD` and `MERGE_MSG`; Grit `start_sequence` with `no_commit` staged the same inverse but cleared replay state and rejected `abort_sequence` with `NoReplayInProgress`. The legacy client opens an editor after staging and must also support abort without committing (`revert-state-probe.log`). On a conflict the Grit sequence did preserve matching conflict stages and abort restored the contents, but its state included `sequencer` and `ORIG_HEAD` in addition to the legacy `REVERT_HEAD` and `MERGE_MSG` (`revert-conflict.log`). |
 
 A standalone local transfer probe fetched and pruned branches and tags with explicit two-pass refspecs, and pushed only to a disposable bare endpoint. It verified the pre-push payload, no remote ref/object writes on hook refusal, three transferred objects on success, and the updated tracking ref, under a failing `git` stub (`local-transfer-probe.log`). This is not an app transport port. `RepositoryRemotes::fetch_all` skips configured `skipFetchAll` remotes and continues after per-remote failures, unlike the current loop, so an adapter cannot just substitute that call. A paired local fetch with a moved tag found that Grit kept the old tag by default; forcing only the explicit tag pass matched all legacy tracking and tag refs. Even with matching refs, `Remote::fetch` for the named local remote left `FETCH_HEAD` absent while legacy wrote it (`fetch-side-effects.log`). This still needs a way to preserve the on-disk fetch result.
 
-The current pin has no HTTP client enabled in Tuigit. Its default ureq factory uses a helper provider that can run `store`/`erase`, whereas the existing libgit2 credential lookup uses `CredentialHelper::execute()` (`get`). Enabling the feature alone does not preserve credential side effects. For push, `Remote::push` can gate the ref updates on `pre-push`, but the default hook route only captures or inherits output, and success output is not returned in `PushOutcome`. Tuigit streams both channels into its operation pane. A push port needs a streaming hook boundary plus verified remote selection, progress, tracking writes and SSH/HTTP auth and proxy behavior. No authenticated network endpoint or shared remote branch was used for these probes.
+The pin at this checkpoint has no HTTP client enabled in the app. Its default ureq factory uses a helper provider that can run `store`/`erase`, whereas the existing libgit2 credential lookup uses `CredentialHelper::execute()` (`get`). Enabling the feature alone does not preserve credential side effects. For push, `Remote::push` can gate the ref updates on `pre-push`, but the default hook route only captures or inherits output, and success output is not returned in `PushOutcome`. The legacy client streams both channels into its operation pane. A push port needs a streaming hook boundary plus verified remote selection, progress, tracking writes and SSH/HTTP auth and proxy behavior. No authenticated network endpoint or shared remote branch was used for these probes.
 
 The dependency tree still includes `asyncgit`, git2/libgit2, and gix (`dependency-tree.txt`); this is not a cutover. The failing-stub checks are scoped to the migrated operations and isolated probes, not the entire client.
 
 ### Branch rename and tracking on the 0.6.0 revision
 
-Grit now creates Tuigit branches, including ones with upstreams, and renames local branches in the opt-in build. Checkout is still a separate legacy operation and leaves a newly created branch in place if checkout fails. No-force rename distinguishes separately stored `topic` and `Topic` even when they have the same tip. It preserves branch config and reflogs and retargets attached HEADs. Those effects are not jointly atomic. The tracking patch reverses the fetch refspec rather than assuming a remote name and source branch from the destination spelling.
+Grit now creates branches, including ones with upstreams, and renames local branches in the opt-in build. Checkout is still a separate legacy operation and leaves a newly created branch in place if checkout fails. No-force rename distinguishes separately stored `topic` and `Topic` even when they have the same tip. It preserves branch config and reflogs and retargets attached HEADs. Those effects are not jointly atomic. The tracking patch reverses the fetch refspec rather than assuming a remote name and source branch from the destination spelling.
 
 A branch-picker PTY renamed the checked-out branch without changing index or worktree contents, then created and checked out a tracking branch whose local remote-tracking ref was `refs/remotes/origin/renamed` and whose remote source was `refs/heads/actual`. A disposable probe also covered loose, packed and reftable collisions, destination lock refusal, linked worktree HEAD, exact and wildcard fetch mappings, and unmapped, excluded and ambiguous refspecs. No PATH `git` calls were recorded. True case-insensitive ref storage was not tested. Locked Rust 1.97.1 build/tests, Rust 1.100.1 all-target Clippy and 36 normalized walkthrough screens passed. Evidence: `/var/tmp/tuigit-grit-dev/engine-drafts.jXoluM/branch-verify.YdaiuF/{verify,pty}.log` and `branch-{build,test,default,clippy,walk}.log` in its parent.
 
@@ -156,7 +156,7 @@ In the same fixture, also track a literal file named `grit+pathhex:73616d652dfe`
 
 Reported the staged path collision upstream as [#2595](https://github.com/gitbutlerapp/grit/issues/2595).
 
-#### Tuigit-local fix at the same pin
+#### Local fix at the same pin
 
 The first vendor import was the published MIT-licensed 0.5.33 crate (`be0b4abcd4083781de92a43667b5ee97b5ddc5a1`). Its local diff changes preserved stored path identities in both index-to-tree walks and exposed an exact byte-path lookup for staged diffs. The opt-in Status diff pane uses that lookup instead of interpreting the selected filename as a pathspec. It uses the rename destination's single-path diff as before, while Status keeps both names for note reconciliation. Worktree diffs still use libgit2 but now receive the exact decoded bytes in literal mode. The worktree editor receives the decoded filesystem path, not its label.
 
@@ -178,9 +178,9 @@ Independent staged-read checks matched Git for sparse, split, linked, and unborn
 
 #### Upstream #2595 fix and remaining vendor patches
 
-`vendor/grit-lib` is built from the package produced at upstream [`6c0ca7d`](https://github.com/gitbutlerapp/grit/commit/6c0ca7d8ce5b3bef81f26d8992ca5f326480a3a9), which fixes the raw filename collision in both index-to-tree walks. Tuigit no longer carries those overlapping changes. The separate sparse-directory fallback still needs to strip the directory marker after decoding and look up tree components by their exact bytes.
+`vendor/grit-lib` is built from the package produced at upstream [`6c0ca7d`](https://github.com/gitbutlerapp/grit/commit/6c0ca7d8ce5b3bef81f26d8992ca5f326480a3a9), which fixes the raw filename collision in both index-to-tree walks. The vendor patch no longer carries those overlapping changes. The separate sparse-directory fallback still needs to strip the directory marker after decoding and look up tree components by their exact bytes.
 
-Other local changes still provide literal byte-path comparisons for staged selection and rechecking a deletion, preserve invalid UTF-8 distinctions during structured line comparison, publish locked file edits without introducing an index hook, and suppress split-index timestamp changes during passive reads. Two 0.6.0 compatibility re-exports preserve the existing commit-subject formatting and rename configuration policy. The SSH `~/` signing workaround is in Tuigit, not the vendor patch. The older checkout, reset, and cursor probes describe the tested 0.5.33 behavior, not a 0.6.0 retest.
+Other local changes still provide literal byte-path comparisons for staged selection and rechecking a deletion, preserve invalid UTF-8 distinctions during structured line comparison, publish locked file edits without introducing an index hook, and suppress split-index timestamp changes during passive reads. Two 0.6.0 compatibility re-exports preserve the existing commit-subject formatting and rename configuration policy. The SSH `~/` signing workaround is in the app, not the vendor patch. The older checkout, reset, and cursor probes describe the tested 0.5.33 behavior, not a 0.6.0 retest.
 
 The revision change passed locked Rust 1.97.1 workspace builds and tests with and without Grit, Rust 1.100.1 all-target Clippy, and all 36 normalized walkthrough screens. The original raw/literal staged-selection fixture, invalid-byte and type-change diffs, passive split-index timestamps, and 19 exact index-write checks passed under the PATH Git stub. Reword also passed cancel, stale-target and signer-failure checks and real SSH (`~/`), OpenPGP and X.509 signing. Evidence: `/var/tmp/tuigit-grit-dev/upstream-6c0ca7d.acilYD/{build,clippy,walk,exact,invalid,split,writes,reword,x509}.log`.
 
@@ -309,7 +309,7 @@ See the dev history traversal measurements above for first/deep page costs and p
 Grit is the only engine in current `gritui` builds. The `grit-read` flag mentioned in earlier checkpoints was removed at cutover. To try the app on a disposable checkout:
 
 ```sh
-cargo run --locked -p tuigit-git -- /path/to/disposable-repo
+cargo run --locked -p gritui -- /path/to/disposable-repo
 ```
 
 To reproduce the isolated refresh comparison, build the legacy probe from the pinned baseline. This checkout no longer carries the legacy probe or its path dependency. The baseline can be extracted without adding a linked worktree:
@@ -317,7 +317,7 @@ To reproduce the isolated refresh comparison, build the legacy probe from the pi
 ```sh
 legacy=$(mktemp -d)
 git archive a77e2e4a9f4be6a64d0e45b9882b8153b1efb512 | tar -xf - -C "$legacy"
-export CARGO_TARGET_DIR=/var/tmp/tuigit-grit-target
+export CARGO_TARGET_DIR=/var/tmp/gritui-grit-target
 cp "$legacy/Cargo.lock" "$legacy/experiments/grit/current/Cargo.lock"
 cargo build --release --manifest-path "$legacy/experiments/grit/current/Cargo.toml"
 cargo build --release --manifest-path experiments/grit/candidate/Cargo.toml

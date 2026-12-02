@@ -60,7 +60,7 @@ impl Config {
 }
 
 fn config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|path| path.join("tuigit-git/config.toml"))
+    dirs::config_dir().map(|path| path.join("gritui/config.toml"))
 }
 
 #[cfg(test)]
