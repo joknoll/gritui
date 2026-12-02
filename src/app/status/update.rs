@@ -118,15 +118,7 @@ impl App {
         let changed = match self.status.focus {
             Focus::Unstaged => self.status.unstaged_tree.move_selection(direction),
             Focus::Staged => self.status.staged_tree.move_selection(direction),
-            Focus::Diff => {
-                let old = self.diff.selected;
-                self.diff.selected = self
-                    .diff
-                    .selected
-                    .saturating_add_signed(amount)
-                    .min(self.diff_len().saturating_sub(1));
-                old != self.diff.selected
-            }
+            Focus::Diff => self.move_diff_selection(amount),
         };
         if changed && self.status.focus != Focus::Diff {
             self.request_selected_diff();
