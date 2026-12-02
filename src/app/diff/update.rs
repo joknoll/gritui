@@ -1,5 +1,7 @@
-use crate::app::{App, HunkDirection};
-use crate::repository::{DiffLine, DiffLineType};
+use crate::app::{App, HunkDirection, SyntaxJob, SyntaxTarget};
+use crate::repository::{DiffLine, DiffLineType, FileDiff};
+use grit_lib::repo_relpath::worktree_abs;
+use std::path::Path;
 
 impl App {
     pub(in crate::app) fn move_diff_selection(&mut self, amount: isize) -> bool {
@@ -51,5 +53,20 @@ impl App {
 
     pub(in crate::app) fn diff_len(&self) -> usize {
         self.diff.as_ref().map_or(0, |diff| diff.lines)
+    }
+}
+
+/// Highlights the diff's lines as one text, in display order.
+pub(in crate::app) fn syntax_job(target: SyntaxTarget, path: &str, diff: &FileDiff) -> SyntaxJob {
+    let lines: Vec<&str> = diff
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .map(|line| line.content.as_ref())
+        .collect();
+    SyntaxJob {
+        target,
+        path: worktree_abs(Path::new(""), path),
+        text: lines.join("\n"),
     }
 }

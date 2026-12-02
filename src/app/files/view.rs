@@ -4,9 +4,9 @@ use crate::app::{
     note_editor_lines, note_lines, notes, path_label, source_line, syntax_style, viewport_start,
 };
 use crate::{
-    files::{Content, Mode},
     path_tree::RowKind,
     repository::status_path_label,
+    repository::tracked_file::{Content, Mode},
 };
 
 impl App {
@@ -345,7 +345,7 @@ mod tests {
     use crate::app::{
         DiffKey, DiffLineType, FileDiff, KeyCode, KeyEvent, KeyModifiers, View, review,
     };
-    use crate::files::{Completion as FilesCompletion, Request, Source};
+    use crate::repository::tracked_file::{FileLoad as FilesCompletion, Request, Source};
     use crate::repository::{DiffLine, Hunk, tests::init_repo};
 
     #[test]
@@ -444,7 +444,7 @@ mod tests {
         app.files.source_focus = true;
         app.files.selected = 1;
         app.files.path = Some("a".into());
-        app.files.content = Content::History(vec![crate::files::FileCommit {
+        app.files.content = Content::History(vec![crate::repository::tracked_file::FileCommit {
             id: "a".repeat(40),
             author: "A".into(),
             subject: "subject".into(),
@@ -576,10 +576,12 @@ mod tests {
                 snapshot: 1
             })
         }));
-        assert!(!app.complete_files(FilesCompletion::Highlighted {
-            request: stale,
-            path: "old".into(),
-            snapshot: 1,
+        assert!(!app.apply_syntax(crate::app::Highlighted {
+            target: crate::app::SyntaxTarget::Source {
+                request: stale,
+                path: "old".into(),
+                snapshot: 1,
+            },
             syntax: vec![]
         }));
         assert_eq!(app.files.path, None);
@@ -598,12 +600,12 @@ mod tests {
         );
         app.files.tree.select_file(b"a");
         app.files.content = Content::History(vec![
-            crate::files::FileCommit {
+            crate::repository::tracked_file::FileCommit {
                 id: "a".repeat(40),
                 author: "A".into(),
                 subject: "new".into(),
             },
-            crate::files::FileCommit {
+            crate::repository::tracked_file::FileCommit {
                 id: "b".repeat(40),
                 author: "B".into(),
                 subject: "old".into(),

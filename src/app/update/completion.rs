@@ -1,9 +1,12 @@
-use super::{EditTarget, ExternalReply};
+use super::{EditTarget, Effect, ExternalReply, Highlighted, SyntaxTarget};
 use crate::app::{
     App, CommitEditor, ConfirmAction, Confirmation, Focus, PageLoad, Side, View, diff,
 };
 use crate::path_tree::Expansion;
-use crate::repository::{Command, Completion, DiffKey, DiffLineType, OperationKind, SyntaxTarget};
+use crate::repository::{
+    Command, Completion, DiffKey, DiffLineType, OperationKind, status_path_label,
+    tracked_file::Content,
+};
 use crate::watcher::RefreshScope;
 use grit_lib::repo_relpath::storage_bytes;
 use unicode_width::UnicodeWidthStr;
@@ -153,6 +156,15 @@ impl App {
                             .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
                             .max()
                             .unwrap_or(0);
+                        self.effects.push(Effect::Highlight(diff::syntax_job(
+                            SyntaxTarget::History {
+                                generation,
+                                id: id.clone(),
+                                path: path.clone(),
+                            },
+                            &path,
+                            &diff,
+                        )));
                         self.diff = Some(diff);
                         self.syntax.clear();
                         self.diff_key = Some(DiffKey {
@@ -199,10 +211,16 @@ impl App {
                     .map(|line| UnicodeWidthStr::width(line.content.as_ref()))
                     .max()
                     .unwrap_or(0);
+                self.effects.push(Effect::Highlight(diff::syntax_job(
+                    SyntaxTarget::Status {
+                        generation,
+                        key: key.clone(),
+                    },
+                    &status_path_label(&key.path),
+                    &diff,
+                )));
                 self.diff = Some(diff);
-                {
-                    self.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
-                }
+                self.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
                 self.syntax.clear();
                 self.diff_selected = 0;
                 self.diff_horizontal = 0;
@@ -228,42 +246,6 @@ impl App {
                     self.review.reconcile(&key.path, generation, &anchors);
                 }
             }
-            Completion::DiffSyntax { target, syntax } => match target {
-                SyntaxTarget::Status { generation, key }
-                    if self.view == View::Status
-                        && generation == self.generation
-                        && self.diff_key.as_ref() == Some(&key) =>
-                {
-                    self.syntax = syntax;
-                }
-                SyntaxTarget::History {
-                    generation,
-                    id,
-                    path,
-                } if self.view == View::History
-                    && generation == self.generation
-                    && self
-                        .history
-                        .diff
-                        .as_ref()
-                        .is_some_and(|current| current.0 == id && current.1 == path) =>
-                {
-                    self.syntax = syntax;
-                }
-                SyntaxTarget::FileHistory {
-                    generation,
-                    id,
-                    path,
-                } if self.files.request.mode == crate::files::Mode::History
-                    && generation == self.files.history_diff_revision
-                    && self.files.path.as_deref() == Some(path.as_str())
-                    && matches!(&self.files.content, crate::files::Content::History(entries)
-                            if entries.get(self.files.history_selected).is_some_and(|entry| entry.id == id)) =>
-                {
-                    self.files.history_syntax = syntax;
-                }
-                _ => return false,
-            },
             Completion::DiffUnavailable {
                 generation,
                 key,
@@ -385,6 +367,63 @@ impl App {
             | Completion::HistorySearch { .. }
             | Completion::Branches { .. }
             | Completion::RefreshFailed { .. } => return false,
+        }
+        true
+    }
+
+    pub(in crate::app) fn apply_syntax(
+        &mut self,
+        Highlighted { target, syntax }: Highlighted,
+    ) -> bool {
+        match target {
+            SyntaxTarget::Status { generation, key }
+                if self.view == View::Status
+                    && generation == self.generation
+                    && self.diff_key.as_ref() == Some(&key) =>
+            {
+                self.syntax = syntax;
+            }
+            SyntaxTarget::History {
+                generation,
+                id,
+                path,
+            } if self.view == View::History
+                && generation == self.generation
+                && self
+                    .history
+                    .diff
+                    .as_ref()
+                    .is_some_and(|current| current.0 == id && current.1 == path) =>
+            {
+                self.syntax = syntax;
+            }
+            SyntaxTarget::FileHistory {
+                generation,
+                id,
+                path,
+            } if self.files.request.mode == crate::repository::tracked_file::Mode::History
+                && generation == self.files.history_diff_revision
+                && self.files.path.as_deref() == Some(path.as_str())
+                && matches!(&self.files.content, crate::repository::tracked_file::Content::History(entries)
+                        if entries.get(self.files.history_selected).is_some_and(|entry| entry.id == id)) =>
+            {
+                self.files.history_syntax = syntax;
+            }
+            SyntaxTarget::Source {
+                request,
+                path,
+                snapshot,
+            } if request == self.files.request
+                && self
+                    .files
+                    .path
+                    .as_deref()
+                    .is_some_and(|current| storage_bytes(current).as_ref() == path)
+                && matches!(&self.files.content, Content::Source(source) if source.snapshot == snapshot) =>
+            {
+                self.files.syntax = syntax;
+            }
+            _ => return false,
         }
         true
     }

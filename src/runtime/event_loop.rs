@@ -1,32 +1,28 @@
-use crate::{
-    app::review::Draft,
-    app::{App, Effect, ExternalReply, Input, Message, RenderState, RepositoryMessage},
-    files,
-    repository::RepositoryWorker,
-    terminal::{self, Tui},
-    watcher::RepositoryWatcher,
-};
-use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, bounded};
-use crossterm::event::{self, Event, KeyEventKind};
+use crossbeam_channel::RecvTimeoutError;
 use rootcause::{Report, prelude::ResultExt};
 use std::{
-    io::Write,
     num::NonZeroUsize,
     path::PathBuf,
-    process::{Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::{self, JoinHandle},
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
 
-const INPUT_CAPACITY: usize = 256;
+use super::{
+    clipboard::ClipboardWorker,
+    input::{InputGate, InputPump, PumpEvent, input_message},
+    syntax::SyntaxWorker,
+};
+use crate::{
+    app::{App, Effect, ExternalReply, Message, RenderState, RepositoryMessage},
+    repository::{RepositoryWorker, TrackedFileWorker},
+    terminal::{self, Tui},
+    watcher::RepositoryWatcher,
+};
+
 const INPUT_BATCH: usize = 32;
 const COMPLETION_BATCH: usize = 32;
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Error)]
 pub(crate) enum RuntimeError {
@@ -85,13 +81,13 @@ pub fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
 
 pub(crate) struct Runtime {
     pub(crate) repository: RepositoryWorker,
-    files: files::Worker,
+    files: TrackedFileWorker,
+    syntax: SyntaxWorker,
     watcher: RepositoryWatcher,
     render: RenderState,
     input: Arc<InputGate>,
     editor_returned: bool,
-    clipboard: Sender<ClipboardJob>,
-    clipboard_replies: Receiver<ExternalReply>,
+    clipboard: ClipboardWorker,
     clipboard_phase: ClipboardPhase,
 }
 
@@ -107,39 +103,17 @@ impl ClipboardPhase {
     }
 }
 
-struct ClipboardJob {
-    command: String,
-    text: String,
-    draft: Draft,
-}
-
 impl Runtime {
     pub(crate) fn start(root: PathBuf) -> Self {
-        let (clipboard, jobs) = bounded::<ClipboardJob>(1);
-        let (replies, clipboard_replies) = crossbeam_channel::unbounded();
-        thread::spawn(move || {
-            while let Ok(job) = jobs.recv() {
-                let result = copy_review(&job.command, &job.text);
-                if replies
-                    .send(ExternalReply::ReviewCopied {
-                        draft: job.draft,
-                        result,
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         Self {
             repository: RepositoryWorker::start(root.clone()),
-            files: files::Worker::start(root.clone()),
+            files: TrackedFileWorker::start(root.clone()),
+            syntax: SyntaxWorker::start(),
             watcher: RepositoryWatcher::start(root),
             render: RenderState::default(),
             input: Arc::new(InputGate::default()),
             editor_returned: false,
-            clipboard,
-            clipboard_replies,
+            clipboard: ClipboardWorker::start(),
             clipboard_phase: ClipboardPhase::Idle,
         }
     }
@@ -193,7 +167,7 @@ impl Runtime {
         app: &mut App,
         timeout: Duration,
     ) -> RuntimeResult<bool> {
-        match self.clipboard_replies.recv_timeout(timeout) {
+        match self.clipboard.replies.recv_timeout(timeout) {
             Ok(reply) => {
                 self.clipboard_phase = ClipboardPhase::Idle;
                 self.dispatch(app, Message::External(reply))
@@ -285,25 +259,20 @@ impl Runtime {
                     };
                     ExternalReply::WorktreeEdited(result)
                 }
+                Effect::Highlight(job) => {
+                    self.syntax.submit(job);
+                    continue;
+                }
                 Effect::CopyReview {
                     command,
                     text,
                     draft,
                 } => {
-                    match self.clipboard.try_send(ClipboardJob {
-                        command,
-                        text,
-                        draft,
-                    }) {
-                        Ok(()) => {
-                            self.clipboard_phase = ClipboardPhase::Copying;
-                            continue;
-                        }
-                        Err(error) => ExternalReply::ReviewCopied {
-                            draft: error.into_inner().draft,
-                            result: Err(Report::new(RuntimeError::ClipboardUnavailable)),
-                        },
-                    }
+                    let Some(reply) = self.clipboard.copy(command, text, draft) else {
+                        self.clipboard_phase = ClipboardPhase::Copying;
+                        continue;
+                    };
+                    reply
                 }
             };
             changed |= self.dispatch(app, Message::External(reply))?;
@@ -354,18 +323,14 @@ impl Runtime {
             };
             changed |= self.dispatch(app, Message::Files(reply))?;
         }
+        for _ in 0..COMPLETION_BATCH {
+            let Ok(reply) = self.syntax.replies.try_recv() else {
+                break;
+            };
+            changed |= self.dispatch(app, Message::Highlighted(reply))?;
+        }
         Ok(changed)
     }
-}
-
-pub(crate) fn input_message(event: Event) -> Option<Message> {
-    let input = match event {
-        Event::Key(key) if key.kind != KeyEventKind::Release => Input::Key(key),
-        Event::Paste(text) => Input::Paste(text),
-        Event::Resize(_, _) => Input::Resize,
-        _ => return None,
-    };
-    Some(Message::Input(input))
 }
 
 fn worktree_target(path: PathBuf, relative: String, line: Option<u32>) -> RuntimeResult<PathBuf> {
@@ -377,116 +342,4 @@ fn worktree_target(path: PathBuf, relative: String, line: Option<u32>) -> Runtim
         target.push(format!(":{line}"));
     }
     Ok(PathBuf::from(target))
-}
-
-fn copy_review(command: &str, text: &str) -> RuntimeResult<()> {
-    let mut child = Command::new(command)
-        .args(["--type", "text/markdown"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .context(RuntimeError::ClipboardFailed)
-        .attach_with(|| format!("starting {command}"))?;
-    let written = child
-        .stdin
-        .take()
-        .expect("child stdin was configured as piped")
-        .write_all(text.as_bytes());
-    let status = child.wait();
-    written
-        .context(RuntimeError::ClipboardFailed)
-        .attach("writing markdown")?;
-    let status = status
-        .context(RuntimeError::ClipboardFailed)
-        .attach("waiting for clipboard command")?;
-    if !status.success() {
-        return Err(Report::new(RuntimeError::ClipboardExit(status)));
-    }
-    Ok(())
-}
-
-enum PumpEvent {
-    Input(Event),
-    Failure(Report<RuntimeError>),
-}
-
-#[derive(Default)]
-struct InputGate {
-    paused: AtomicBool,
-    reading: Mutex<()>,
-}
-
-struct InputPump {
-    events: Receiver<PumpEvent>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl InputPump {
-    fn start(input: Arc<InputGate>) -> Self {
-        let (sender, events) = bounded(INPUT_CAPACITY);
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop);
-        let thread = thread::spawn(move || pump_input(&sender, &thread_stop, &input));
-        Self {
-            events,
-            stop,
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for InputPump {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool, input: &InputGate) {
-    while !stop.load(Ordering::Acquire) {
-        if input.paused.load(Ordering::Acquire) {
-            thread::sleep(POLL_INTERVAL);
-            continue;
-        }
-        let input = {
-            let Ok(_input) = input.reading.lock() else {
-                let _ = sender.try_send(PumpEvent::Failure(Report::new(RuntimeError::InputLock)));
-                break;
-            };
-            match event::poll(POLL_INTERVAL) {
-                Ok(false) => Ok(None),
-                Ok(true) => event::read().map(Some),
-                Err(error) => Err(error),
-            }
-        };
-        match input {
-            Ok(Some(event)) => {
-                if !send_bounded(sender, PumpEvent::Input(event), stop) {
-                    break;
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let _ = sender.try_send(PumpEvent::Failure(
-                    Report::<_>::new(error)
-                        .context(RuntimeError::Terminal("reading terminal input")),
-                ));
-                break;
-            }
-        }
-    }
-}
-
-fn send_bounded(sender: &Sender<PumpEvent>, mut event: PumpEvent, stop: &AtomicBool) -> bool {
-    loop {
-        match sender.send_timeout(event, POLL_INTERVAL) {
-            Ok(()) => return true,
-            Err(SendTimeoutError::Timeout(returned)) if !stop.load(Ordering::Acquire) => {
-                event = returned;
-            }
-            Err(SendTimeoutError::Timeout(_) | SendTimeoutError::Disconnected(_)) => return false,
-        }
-    }
 }

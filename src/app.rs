@@ -47,9 +47,12 @@ use notes::{
     DiffProjection, NoteChooser, NoteEditor, note_editor_cursor_row, note_editor_lines, note_lines,
 };
 use operations::{CommitEditor, ConfirmAction, Confirmation, OperationState};
+pub(crate) use review::Draft;
 use review::{Anchor, Review, Side, Target};
 use update::EditTarget;
-pub(crate) use update::{Effect, ExternalReply, Input, Message, RepositoryMessage};
+pub(crate) use update::{
+    Effect, ExternalReply, Highlighted, Input, Message, RepositoryMessage, SyntaxJob, SyntaxTarget,
+};
 
 const OPERATION_OUTPUT_LIMIT: usize = 1024 * 1024;
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);

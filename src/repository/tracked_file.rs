@@ -1,4 +1,4 @@
-//! Read-only Files adapter. The index defines membership; content comes from the worktree.
+//! Reads for the Files view. The index defines membership; content comes from the worktree.
 use grit_lib::{
     index::worktree_path_from_index_rel, objects::ObjectId, repo::Repository,
     repo_relpath::storage_string,
@@ -6,14 +6,13 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 use thiserror::Error;
 
-use crate::repository::{commit_subject_pretty, discovery::discover};
+use crate::repository::{commit_subject_pretty, discovery::discover, status_path_label};
 
 #[derive(Debug, Error)]
 #[error("{0}")]
 pub(crate) struct FilesError(&'static str);
 
 type FilesResult<T> = Result<T, Report<FilesError>>;
-use crate::highlight::{StyledSpan, SyntaxHighlighter};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use std::{
     collections::hash_map::DefaultHasher,
@@ -26,7 +25,7 @@ use std::{
 const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     #[default]
     Source,
     History,
@@ -34,31 +33,31 @@ pub enum Mode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub revision: u64,
-    pub path: Option<Vec<u8>>,
-    pub mode: Mode,
+pub(crate) struct Request {
+    pub(crate) revision: u64,
+    pub(crate) path: Option<Vec<u8>>,
+    pub(crate) mode: Mode,
 }
 
-pub struct Source {
-    pub lines: Vec<String>,
-    pub text: String,
-    pub snapshot: u64,
+pub(crate) struct Source {
+    pub(crate) lines: Vec<String>,
+    pub(crate) text: String,
+    pub(crate) snapshot: u64,
 }
 
-pub struct BlameLine {
-    pub commit: Option<ObjectId>,
-    pub author: String,
-    pub text: String,
+pub(crate) struct BlameLine {
+    pub(crate) commit: Option<ObjectId>,
+    pub(crate) author: String,
+    pub(crate) text: String,
 }
 
-pub struct FileCommit {
-    pub id: String,
-    pub author: String,
-    pub subject: String,
+pub(crate) struct FileCommit {
+    pub(crate) id: String,
+    pub(crate) author: String,
+    pub(crate) subject: String,
 }
 
-pub enum Content {
+pub(crate) enum Content {
     Source(Source),
     History(Vec<FileCommit>),
     Blame(Vec<BlameLine>),
@@ -71,18 +70,12 @@ struct LoadedFiles {
     content: Content,
 }
 
-pub enum Completion {
+pub(crate) enum FileLoad {
     Loaded {
         request: Request,
         paths: Vec<Vec<u8>>,
         path: Option<Vec<u8>>,
         content: Content,
-    },
-    Highlighted {
-        request: Request,
-        path: Vec<u8>,
-        snapshot: u64,
-        syntax: Vec<Vec<StyledSpan>>,
     },
     Failed {
         request: Request,
@@ -90,85 +83,34 @@ pub enum Completion {
     },
 }
 
-pub struct Worker {
+pub(crate) struct TrackedFileWorker {
     sender: Sender<Request>,
     pending: Receiver<Request>,
-    pub completions: Receiver<Completion>,
+    pub(crate) completions: Receiver<FileLoad>,
 }
 
-impl Worker {
-    pub fn start(root: PathBuf) -> Self {
+impl TrackedFileWorker {
+    pub(crate) fn start(root: PathBuf) -> Self {
         let (sender, pending) = bounded::<Request>(1);
         let requests = pending.clone();
         let (output, completions) = unbounded();
         thread::spawn(move || {
-            let highlighter = SyntaxHighlighter::discover().ok();
-            let mut cache: Option<(Vec<u8>, u64, Vec<Vec<StyledSpan>>)> = None;
             while let Ok(request) = requests.recv() {
-                let result = load(&root, &request);
-                match result {
+                let completion = match load(&root, &request) {
                     Ok(LoadedFiles {
                         paths,
                         path,
                         content,
-                    }) => {
-                        let highlight = match (&path, &content) {
-                            (Some(path), Content::Source(source)) => {
-                                Some((path.clone(), source.snapshot, source.text.clone()))
-                            }
-                            _ => None,
-                        };
-                        if output
-                            .send(Completion::Loaded {
-                                request: request.clone(),
-                                paths,
-                                path,
-                                content,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                        // A newer selection takes priority over parsing an obsolete file.
-                        if !requests.is_empty() {
-                            continue;
-                        }
-                        if let Some((path, snapshot, text)) = highlight {
-                            let syntax = if let Some((cached_path, cached_snapshot, syntax)) =
-                                &cache
-                                && cached_path == &path
-                                && *cached_snapshot == snapshot
-                            {
-                                syntax.clone()
-                            } else {
-                                highlighter
-                                    .as_ref()
-                                    .and_then(|h| {
-                                        let file =
-                                            worktree_path_from_index_rel(Path::new(""), &path);
-                                        h.highlight_file(&file, &text).ok().flatten()
-                                    })
-                                    .unwrap_or_default()
-                            };
-                            cache = Some((path.clone(), snapshot, syntax.clone()));
-                            if output
-                                .send(Completion::Highlighted {
-                                    request,
-                                    path,
-                                    snapshot,
-                                    syntax,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        if output.send(Completion::Failed { request, error }).is_err() {
-                            break;
-                        }
-                    }
+                    }) => FileLoad::Loaded {
+                        request,
+                        paths,
+                        path,
+                        content,
+                    },
+                    Err(error) => FileLoad::Failed { request, error },
+                };
+                if output.send(completion).is_err() {
+                    break;
                 }
             }
         });
@@ -179,7 +121,7 @@ impl Worker {
         }
     }
 
-    pub fn request(&self, request: Request) {
+    pub(crate) fn request(&self, request: Request) {
         // Single replaceable read request, independent of the mutation queue.
         let _ = self.pending.try_recv();
         let _ = self.sender.try_send(request);
@@ -284,7 +226,7 @@ fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
         Mode::History => file_history(&repo, selected).map(Content::History),
         Mode::Blame => blame(&repo, root, selected).map(Content::Blame),
     }
-    .attach_with(|| crate::repository::status_path_label(&storage_string(selected)).into_owned())
+    .attach_with(|| status_path_label(&storage_string(selected)).into_owned())
     .unwrap_or_else(|error| Content::Unavailable(error.to_string()));
     Ok(LoadedFiles {
         paths,

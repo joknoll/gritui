@@ -244,14 +244,14 @@ impl App {
             View::Files => {
                 let mut hints = vec![shortcut("Tab", "Change pane")];
                 match self.files.request.mode {
-                    crate::files::Mode::Source => hints.extend([
+                    crate::repository::tracked_file::Mode::Source => hints.extend([
                         shortcut("n", "Comment"),
                         shortcut("map", "Paragraph"),
                         shortcut("C", "File note"),
                         shortcut("b", "Blame"),
                         shortcut("H", "File history"),
                     ]),
-                    crate::files::Mode::History => {
+                    crate::repository::tracked_file::Mode::History => {
                         if self.files.source_focus {
                             hints.push(shortcut("n", "Comment"));
                             hints.push(shortcut("map", "Paragraph"));
@@ -261,7 +261,7 @@ impl App {
                         }
                         hints.push(shortcut("s", "Source"));
                     }
-                    crate::files::Mode::Blame => {
+                    crate::repository::tracked_file::Mode::Blame => {
                         hints.extend([shortcut("s", "Source"), shortcut("H", "File history")]);
                     }
                 }

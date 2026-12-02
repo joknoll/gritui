@@ -1,5 +1,3 @@
-mod highlight;
-
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -15,59 +13,37 @@ use rootcause::prelude::ResultExt;
 
 use super::{
     BulkScope, Command, CommitKind, Completion, Mutation, OperationKind, RepositoryError,
-    RepositoryResult, SyntaxTarget, branches, commit, commit_diff,
+    RepositoryResult, branches, commit, commit_diff,
     error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
     log::{HistoryTraversal, search_history},
     remote, revert,
     reword::{PendingReword, RewordPreview},
-    status_path_label,
     worktree::{self as status, StatusDiff, load_diff},
 };
-use highlight::{HighlightJob, run_highlighter, submit_highlight};
 
 const COMMAND_CAPACITY: usize = 64;
 const COMPLETION_CAPACITY: usize = 64;
+const SHUTDOWN_POLL: Duration = Duration::from_millis(10);
 
-pub struct RepositoryWorker {
-    pub commands: Sender<Command>,
-    pub completions: Receiver<Completion>,
-    highlight_jobs: Option<Sender<HighlightJob>>,
+pub(crate) struct RepositoryWorker {
+    pub(crate) commands: Sender<Command>,
+    pub(crate) completions: Receiver<Completion>,
     stopping: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
-    highlight_thread: Option<thread::JoinHandle<()>>,
 }
 
 impl RepositoryWorker {
-    pub fn start(root: PathBuf) -> Self {
-        let (commands_tx, commands_rx) = bounded(COMMAND_CAPACITY);
-        let (completions_tx, completions) = bounded(COMPLETION_CAPACITY);
-        let (highlight_jobs, highlight_rx) = bounded(1);
+    pub(crate) fn start(root: PathBuf) -> Self {
+        let (commands, queued) = bounded(COMMAND_CAPACITY);
+        let (sender, completions) = bounded(COMPLETION_CAPACITY);
         let stopping = Arc::new(AtomicBool::new(false));
         let worker_stopping = Arc::clone(&stopping);
-        let worker_highlight_jobs = highlight_jobs.clone();
-        let worker_highlight_rx = highlight_rx.clone();
-        let highlight_stopping = Arc::clone(&stopping);
-        let highlight_completions = completions_tx.clone();
-        let highlight_thread = thread::spawn(move || {
-            run_highlighter(&highlight_rx, &highlight_completions, &highlight_stopping);
-        });
-        let thread = thread::spawn(move || {
-            run_worker(
-                &root,
-                &commands_rx,
-                &completions_tx,
-                &worker_highlight_jobs,
-                &worker_highlight_rx,
-                &worker_stopping,
-            );
-        });
+        let thread = thread::spawn(move || run_worker(&root, &queued, &sender, &worker_stopping));
         Self {
-            commands: commands_tx,
+            commands,
             completions,
-            highlight_jobs: Some(highlight_jobs),
             stopping,
             thread: Some(thread),
-            highlight_thread: Some(highlight_thread),
         }
     }
 }
@@ -77,7 +53,7 @@ impl Drop for RepositoryWorker {
         self.stopping.store(true, Ordering::Release);
         let mut stop = Command::Stop;
         loop {
-            match self.commands.send_timeout(stop, Duration::from_millis(10)) {
+            match self.commands.send_timeout(stop, SHUTDOWN_POLL) {
                 Ok(()) | Err(SendTimeoutError::Disconnected(_)) => break,
                 Err(SendTimeoutError::Timeout(returned)) => {
                     stop = returned;
@@ -85,30 +61,21 @@ impl Drop for RepositoryWorker {
                 }
             }
         }
+        // The worker blocks on a full completion queue, so keep draining until it exits.
         if let Some(thread) = self.thread.take() {
-            join_while_draining(thread, &self.completions);
-        }
-        self.highlight_jobs.take();
-        if let Some(thread) = self.highlight_thread.take() {
-            join_while_draining(thread, &self.completions);
+            while !thread.is_finished() {
+                while self.completions.try_recv().is_ok() {}
+                thread::sleep(SHUTDOWN_POLL);
+            }
+            let _ = thread.join();
         }
     }
-}
-
-fn join_while_draining(thread: thread::JoinHandle<()>, completions: &Receiver<Completion>) {
-    while !thread.is_finished() {
-        while completions.try_recv().is_ok() {}
-        thread::sleep(Duration::from_millis(10));
-    }
-    let _ = thread.join();
 }
 
 fn run_worker(
     repo: &Path,
     commands: &Receiver<Command>,
     completions: &Sender<Completion>,
-    highlight_jobs: &Sender<HighlightJob>,
-    highlight_rx: &Receiver<HighlightJob>,
     stopping: &AtomicBool,
 ) {
     let mut history = None;
@@ -121,7 +88,6 @@ fn run_worker(
         if stopping.load(Ordering::Acquire) {
             break;
         }
-        let file_history_diff = matches!(&command, Command::FileHistoryDiff { .. });
         let completion = match command {
             Command::Refresh { generation } => {
                 history = None;
@@ -187,88 +153,42 @@ fn run_worker(
                 generation,
                 id,
                 path,
+            } => {
+                let result =
+                    commit_diff::load(repo, &id, &path).attach_with(|| format!("{id}:{path}"));
+                Completion::HistoryDiff {
+                    generation,
+                    id,
+                    path,
+                    result,
+                }
             }
-            | Command::FileHistoryDiff {
+            Command::FileHistoryDiff {
                 generation,
                 id,
                 path,
             } => {
-                let result = commit_diff::load(repo, &id, &path);
-                let result = result.attach_with(|| format!("{id}:{path}"));
-                let highlight = result.as_ref().ok().map(|diff| {
-                    let target = if file_history_diff {
-                        SyntaxTarget::FileHistory {
-                            generation,
-                            id: id.clone(),
-                            path: path.clone(),
-                        }
-                    } else {
-                        SyntaxTarget::History {
-                            generation,
-                            id: id.clone(),
-                            path: path.clone(),
-                        }
-                    };
-                    HighlightJob {
-                        target,
-                        path: path.clone(),
-                        diff: diff.clone(),
-                    }
-                });
-                let reply = if file_history_diff {
-                    Completion::FileHistoryDiff {
-                        generation,
-                        id,
-                        path,
-                        result,
-                    }
-                } else {
-                    Completion::HistoryDiff {
-                        generation,
-                        id,
-                        path,
-                        result,
-                    }
-                };
-                if let Some(highlight) = highlight {
-                    if completions.send(reply).is_err() {
-                        break;
-                    }
-                    submit_highlight(highlight_jobs, highlight_rx, highlight);
-                    continue;
+                let result =
+                    commit_diff::load(repo, &id, &path).attach_with(|| format!("{id}:{path}"));
+                Completion::FileHistoryDiff {
+                    generation,
+                    id,
+                    path,
+                    result,
                 }
-                reply
             }
             Command::Diff { generation, key } => match load_diff(repo, &key) {
                 Ok(StatusDiff {
                     diff,
                     stage_snapshot,
                     discard_snapshot,
-                }) => {
-                    if completions
-                        .send(Completion::Diff {
-                            generation,
-                            key: key.clone(),
-                            diff: diff.clone(),
-                            stage_snapshot,
-                            discard_snapshot,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    let path = status_path_label(&key.path).into_owned();
-                    submit_highlight(
-                        highlight_jobs,
-                        highlight_rx,
-                        HighlightJob {
-                            target: SyntaxTarget::Status { generation, key },
-                            path,
-                            diff,
-                        },
-                    );
-                    continue;
-                }
+                }) => Completion::Diff {
+                    generation,
+                    key,
+                    diff,
+                    stage_snapshot,
+                    discard_snapshot,
+                },
                 Err(error) => Completion::DiffUnavailable {
                     generation,
                     key,

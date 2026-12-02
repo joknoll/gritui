@@ -2,7 +2,7 @@ use crate::app::{
     Anchor, App, DiffLine, DiffLineType, FileDiff, Focus, HistoryFocus, HunkDirection, KeyCode,
     KeyEvent, KeyModifiers, Side, Target, View, source_line,
 };
-use crate::files::{Content, Mode};
+use crate::repository::tracked_file::{Content, Mode};
 
 #[derive(Clone, Copy)]
 pub(in crate::app) enum Prefix {
@@ -531,7 +531,7 @@ mod tests {
             app.diff_selected = 1;
             app.files.request.mode = if source { Mode::Source } else { Mode::History };
             app.files.content = if source {
-                Content::Source(crate::files::Source {
+                Content::Source(crate::repository::tracked_file::Source {
                     lines: ["first", "paragraph", "", "second", ""]
                         .map(str::to_owned)
                         .to_vec(),
@@ -539,7 +539,7 @@ mod tests {
                     snapshot: 1,
                 })
             } else {
-                Content::History(vec![crate::files::FileCommit {
+                Content::History(vec![crate::repository::tracked_file::FileCommit {
                     id: "a".repeat(40),
                     author: "A".into(),
                     subject: "Subject".into(),
@@ -706,7 +706,7 @@ mod tests {
         app.files.source_focus = true;
         app.files.request.mode = Mode::Source;
         app.files.path = Some("notes.md".into());
-        app.files.content = Content::Source(crate::files::Source {
+        app.files.content = Content::Source(crate::repository::tracked_file::Source {
             lines: vec!["remaining".into()],
             text: "remaining".into(),
             snapshot: 2,

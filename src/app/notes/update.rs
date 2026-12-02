@@ -3,7 +3,7 @@ use crate::app::{
     App, DiffLineType, Focus, HistoryFocus, HunkDirection, KeyCode, KeyEvent, KeyModifiers,
     NoteEditor, Side, Target, View, review, source_line,
 };
-use crate::files::{Content, Mode};
+use crate::repository::tracked_file::{Content, Mode};
 
 impl App {
     pub(in crate::app) fn paste_note(&mut self, text: &str) -> bool {
@@ -499,7 +499,9 @@ impl App {
     }
 
     pub(in crate::app) fn open_note(&mut self, hunk: bool) -> bool {
-        if self.view == View::Files && self.files.request.mode != crate::files::Mode::History {
+        if self.view == View::Files
+            && self.files.request.mode != crate::repository::tracked_file::Mode::History
+        {
             return !hunk && self.open_source_note(false);
         }
         let Some(path) = self.review_diff_path() else {

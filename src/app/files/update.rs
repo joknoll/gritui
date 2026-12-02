@@ -2,11 +2,16 @@ use crate::app::{
     Anchor, App, Command, FileDiff, KeyCode, KeyEvent, MoveSelection, NoteEditor, Side, Target,
     source_line,
 };
+use crate::app::{Effect, SyntaxJob, SyntaxTarget, diff};
 use crate::{
-    files::{Completion as FilesCompletion, Content, Mode},
     path_tree::Expansion,
+    repository::tracked_file::{Content, FileLoad as FilesCompletion, Mode},
 };
-use grit_lib::repo_relpath::{storage_bytes, storage_string};
+use grit_lib::{
+    index::worktree_path_from_index_rel,
+    repo_relpath::{storage_bytes, storage_string},
+};
+use std::path::Path;
 
 impl App {
     pub(in crate::app) fn complete_files(&mut self, completion: FilesCompletion) -> bool {
@@ -48,6 +53,17 @@ impl App {
                         self.reload_files();
                         return true;
                     }
+                    if let Content::Source(source) = &content {
+                        self.effects.push(Effect::Highlight(SyntaxJob {
+                            target: SyntaxTarget::Source {
+                                request: request.clone(),
+                                path: file.to_vec(),
+                                snapshot: source.snapshot,
+                            },
+                            path: worktree_path_from_index_rel(Path::new(""), file),
+                            text: source.text.clone(),
+                        }));
+                    }
                     self.files.path = path.as_deref().map(storage_string);
                     self.files.content = content;
                 } else {
@@ -62,22 +78,6 @@ impl App {
                         .min(self.files.len().saturating_sub(1));
                     self.request_file_history_diff();
                 }
-                true
-            }
-            FilesCompletion::Highlighted {
-                request,
-                path,
-                snapshot,
-                syntax,
-            } if request == self.files.request
-                && self
-                    .files
-                    .path
-                    .as_deref()
-                    .is_some_and(|current| storage_bytes(current).as_ref() == path)
-                && matches!(&self.files.content, Content::Source(source) if source.snapshot == snapshot) =>
-            {
-                self.files.syntax = syntax;
                 true
             }
             FilesCompletion::Failed { request, error } if request == self.files.request => {
@@ -251,6 +251,13 @@ impl App {
         }
         match result {
             Ok(diff) => {
+                let target = SyntaxTarget::FileHistory {
+                    generation: revision,
+                    id: id.to_owned(),
+                    path: path.to_owned(),
+                };
+                self.effects
+                    .push(Effect::Highlight(diff::syntax_job(target, path, &diff)));
                 self.files.history_diff = Some(diff);
                 self.files.history_syntax.clear();
             }

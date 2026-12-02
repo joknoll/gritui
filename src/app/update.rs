@@ -2,7 +2,8 @@ use super::{
     App, Command, FALLBACK_REFRESH_INTERVAL, Instant, PageLoad, PathBuf, RefreshScope,
     RenderMetrics, View, review,
 };
-use crate::repository::Completion;
+use crate::highlight::StyledSpan;
+use crate::repository::{Completion, DiffKey, tracked_file::Request};
 use crate::watcher::RepositoryEvent;
 use crossterm::event::KeyEvent;
 
@@ -13,7 +14,8 @@ pub(crate) enum Message {
     Start,
     Input(Input),
     Repository(RepositoryMessage),
-    Files(crate::files::Completion),
+    Files(crate::repository::tracked_file::FileLoad),
+    Highlighted(Highlighted),
     External(ExternalReply),
     Tick,
 }
@@ -31,7 +33,7 @@ pub(crate) enum RepositoryMessage {
 
 pub(crate) enum Effect {
     Repository(Command),
-    Files(crate::files::Request),
+    Files(crate::repository::tracked_file::Request),
     EditText {
         command: String,
         text: String,
@@ -43,10 +45,46 @@ pub(crate) enum Effect {
         relative: String,
         line: Option<u32>,
     },
+    Highlight(SyntaxJob),
     CopyReview {
         command: String,
         text: String,
         draft: review::Draft,
+    },
+}
+
+pub(crate) struct SyntaxJob {
+    pub(crate) target: SyntaxTarget,
+    /// Repository-relative path; only its name selects the language.
+    pub(crate) path: PathBuf,
+    pub(crate) text: String,
+}
+
+pub(crate) struct Highlighted {
+    pub(crate) target: SyntaxTarget,
+    pub(crate) syntax: Vec<Vec<StyledSpan>>,
+}
+
+/// Identifies the pane a highlight was requested for, so an obsolete reply is dropped.
+pub(crate) enum SyntaxTarget {
+    Status {
+        generation: u64,
+        key: DiffKey,
+    },
+    History {
+        generation: u64,
+        id: String,
+        path: String,
+    },
+    FileHistory {
+        generation: u64,
+        id: String,
+        path: String,
+    },
+    Source {
+        request: Request,
+        path: Vec<u8>,
+        snapshot: u64,
     },
 }
 
@@ -117,6 +155,7 @@ impl App {
                 true
             }
             Message::Files(reply) => self.complete_files(reply),
+            Message::Highlighted(reply) => self.apply_syntax(reply),
             Message::External(reply) => {
                 self.complete_external(reply);
                 true

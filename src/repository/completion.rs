@@ -1,31 +1,11 @@
 use std::sync::Arc;
 
-use crate::highlight::StyledSpan;
-
 use super::{
     BranchEntry, CommitKind, DiffKey, DiscardDiffSnapshot, FileDiff, HistoryCursor, HistoryPage,
     OperationKind, RepositoryError, RepositoryResult, RevertEvent, RevertStatus, RewordPreview,
     StageSnapshot, StatusItem,
 };
 use rootcause::Report;
-
-#[derive(Clone, Debug)]
-pub enum SyntaxTarget {
-    Status {
-        generation: u64,
-        key: DiffKey,
-    },
-    History {
-        generation: u64,
-        id: String,
-        path: String,
-    },
-    FileHistory {
-        generation: u64,
-        id: String,
-        path: String,
-    },
-}
 
 pub enum Completion {
     Status {
@@ -74,10 +54,6 @@ pub enum Completion {
         generation: u64,
         key: DiffKey,
         error: Report<RepositoryError>,
-    },
-    DiffSyntax {
-        target: SyntaxTarget,
-        syntax: Vec<Vec<StyledSpan>>,
     },
     PreparedCommit {
         kind: CommitKind,

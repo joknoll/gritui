@@ -4,7 +4,7 @@ use super::view::RowProjection;
 use crate::app::tests::TestApp;
 use crate::app::*;
 use crate::app::{DiffKey, DiffLinePosition, Event};
-use crate::files::{Content, Mode};
+use crate::repository::tracked_file::{Content, Mode};
 use crate::repository::{Hunk, tests::init_repo};
 
 fn editor(text: &str) -> NoteEditor {
@@ -195,7 +195,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     assert_eq!(app.review.draft.notes.len(), 0);
     app.files.request.mode = Mode::History;
     app.files.history_diff = app.diff.clone();
-    app.files.content = Content::History(vec![crate::files::FileCommit {
+    app.files.content = Content::History(vec![crate::repository::tracked_file::FileCommit {
         id: "a".repeat(40),
         author: "A".into(),
         subject: "s".into(),
@@ -314,7 +314,7 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
     app.view = View::Files;
     app.files.path = Some("a".into());
     app.files.source_focus = true;
-    app.files.content = Content::Source(crate::files::Source {
+    app.files.content = Content::Source(crate::repository::tracked_file::Source {
         lines: vec!["remaining".into()],
         text: "remaining".into(),
         snapshot: 1,
