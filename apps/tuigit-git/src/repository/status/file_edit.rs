@@ -473,12 +473,16 @@ impl FileEditTargets {
                 index.remove(&path);
             }
         }
-        if matches!(action, FileIndexAction::Unstage) {
-            // Deliberate whole-file unstage uses Grit's normal post-index-change hook.
+        if action.unstages() {
+            // Selected unstage uses Grit's normal post-index-change hook.
             let result = index_file.commit_update(&mut lock, &mut index, false);
             let context = if matches!(&result, Err(GritError::Hook(_))) {
                 // Grit runs this hook only after replacing the index.
-                "file unstaged, but post-index-change hook failed"
+                if matches!(action, FileIndexAction::Unstage) {
+                    "file unstaged, but post-index-change hook failed"
+                } else {
+                    "selection unstaged, but post-index-change hook failed"
+                }
             } else {
                 "writing index after unstage"
             };
