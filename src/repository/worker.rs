@@ -12,7 +12,7 @@ use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
 use rootcause::prelude::ResultExt;
 
 use super::{
-    BulkScope, Command, CommitKind, Completion, Mutation, OperationKind, RemoteOperation,
+    Command, CommitKind, Completion, Mutation, OperationKind, PathScope, RemoteOperation,
     RepositoryError, RepositoryResult, branches, commit, commit_diff,
     error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
     log::{HistoryTraversal, search_history},
@@ -205,7 +205,7 @@ fn run_worker(
                             .as_ref()
                             .is_some_and(|targets| targets.stage.is_collapsed(path)) =>
                     {
-                        Mutation::StageBulk(BulkScope::Directory(path.clone()))
+                        Mutation::StageBulk(PathScope::Directory(path.clone()))
                     }
                     other => other,
                 };

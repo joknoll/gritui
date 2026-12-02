@@ -20,7 +20,7 @@ use super::{
     selected_path::is_below,
 };
 use crate::repository::{
-    RepositoryError, RepositoryResult, UnstageScope,
+    PathScope, RepositoryError, RepositoryResult,
     discovery::discover,
     error::{fail, selection_changed},
 };
@@ -97,7 +97,7 @@ impl FileEditTargets {
         &self,
         root: &Path,
         generation: u64,
-        scope: &UnstageScope,
+        scope: &PathScope,
     ) -> RepositoryResult<()> {
         self.unstage_scope(root, generation, scope)
             .attach_with(|| scope.label().to_owned())
@@ -107,14 +107,14 @@ impl FileEditTargets {
         &self,
         root: &Path,
         generation: u64,
-        scope: &UnstageScope,
+        scope: &PathScope,
     ) -> RepositoryResult<()> {
         if generation != self.generation {
             return Err(selection_changed().attach("status generation no longer matches"));
         }
         let directory = match scope {
-            UnstageScope::AllStaged => None,
-            UnstageScope::Directory { stored_prefix } => Some(storage_bytes(stored_prefix)),
+            PathScope::All => None,
+            PathScope::Directory(stored_prefix) => Some(storage_bytes(stored_prefix)),
         };
         let selected: HashMap<&[u8], &StagedPath> = self
             .bulk_unstage

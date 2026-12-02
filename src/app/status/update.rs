@@ -5,7 +5,7 @@ use crate::app::{
     status::Focus,
 };
 use crate::path_tree::MoveSelection;
-use crate::repository::{BulkScope, UnstageScope};
+use crate::repository::PathScope;
 use crate::repository::{Command, DiffKey, DiffLineType, Mutation, StatusItemType};
 use grit_lib::repo_relpath::storage_string;
 
@@ -175,7 +175,7 @@ impl App {
                     self.status
                         .unstaged_tree
                         .selected_directory()
-                        .map(|path| Mutation::StageBulk(BulkScope::Directory(storage_string(path))))
+                        .map(|path| Mutation::StageBulk(PathScope::Directory(storage_string(path))))
                 },
                 |(path, status)| {
                     Some(Mutation::StageFile {
@@ -187,9 +187,7 @@ impl App {
             Focus::Staged => self.selected_status(true).map_or_else(
                 || {
                     self.status.staged_tree.selected_directory().map(|path| {
-                        Mutation::UnstageBulk(UnstageScope::Directory {
-                            stored_prefix: storage_string(path),
-                        })
+                        Mutation::UnstageBulk(PathScope::Directory(storage_string(path)))
                     })
                 },
                 |(path, _)| {
@@ -214,10 +212,10 @@ impl App {
         }
         let mutation = match self.status.focus {
             Focus::Unstaged if self.status.unstaged_tree.file_count() != 0 => {
-                Some(Mutation::StageBulk(BulkScope::All))
+                Some(Mutation::StageBulk(PathScope::All))
             }
             Focus::Staged if self.status.staged_tree.file_count() != 0 => {
-                Some(Mutation::UnstageBulk(UnstageScope::AllStaged))
+                Some(Mutation::UnstageBulk(PathScope::All))
             }
             _ => None,
         };

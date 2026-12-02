@@ -22,7 +22,7 @@ use super::{
     selected_path::{self, is_below},
 };
 use crate::repository::{
-    BulkScope, RepositoryError, RepositoryResult,
+    PathScope, RepositoryError, RepositoryResult,
     discovery::discover,
     error::{fail, selection_changed},
 };
@@ -187,19 +187,19 @@ impl BulkStageTargets {
         &self,
         root: &Path,
         generation: u64,
-        scope: &BulkScope,
+        scope: &PathScope,
     ) -> RepositoryResult<()> {
         self.apply_scope(root, generation, scope)
             .attach_with(|| scope.label().to_owned())
     }
 
-    fn apply_scope(&self, root: &Path, generation: u64, scope: &BulkScope) -> RepositoryResult<()> {
+    fn apply_scope(&self, root: &Path, generation: u64, scope: &PathScope) -> RepositoryResult<()> {
         if generation != self.generation {
             return Err(selection_changed().attach("status generation no longer matches"));
         }
         let dir = match scope {
-            BulkScope::All => None,
-            BulkScope::Directory(path) => Some(storage_bytes(path)),
+            PathScope::All => None,
+            PathScope::Directory(path) => Some(storage_bytes(path)),
         };
         let in_scope = |path: &[u8]| dir.as_deref().is_none_or(|dir| is_below(path, dir));
         let roots: Vec<_> = self

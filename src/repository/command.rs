@@ -49,37 +49,18 @@ pub(crate) enum CommitKind {
     Amend(AmendCommitId),
 }
 
-/// With Grit, bulk unstage selects captured staged Status paths, not a pathspec.
+/// Bulk stage and unstage select paths from the current Status snapshot, not pathspecs.
 #[derive(Clone, Debug)]
-pub(crate) enum UnstageScope {
-    AllStaged,
-    /// The stored repo-relative directory name; only strict descendants are selected.
-    Directory {
-        stored_prefix: String,
-    },
-}
-
-impl UnstageScope {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::AllStaged => "all staged Status paths",
-            Self::Directory { stored_prefix } => stored_prefix,
-        }
-    }
-}
-
-/// Bulk Grit edits use the current Status snapshot, not pathspecs.
-#[derive(Clone, Debug)]
-pub(crate) enum BulkScope {
+pub(crate) enum PathScope {
     All,
     /// A stored repo-relative directory; only strict file descendants are in scope.
     Directory(String),
 }
 
-impl BulkScope {
+impl PathScope {
     pub(super) fn label(&self) -> &str {
         match self {
-            Self::All => "all status paths",
+            Self::All => "all Status paths",
             Self::Directory(path) => path,
         }
     }
@@ -93,8 +74,8 @@ pub(crate) enum Mutation {
     UnstageFile {
         path: String,
     },
-    StageBulk(BulkScope),
-    UnstageBulk(UnstageScope),
+    StageBulk(PathScope),
+    UnstageBulk(PathScope),
     StageHunk {
         key: DiffKey,
         hash: u64,
