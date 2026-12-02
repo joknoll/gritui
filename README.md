@@ -8,7 +8,7 @@ My git terminal UI.
 
 GritUI is a Linux-first terminal Git client focused on staging, history, source browsing, responsive repository operations, and inline review notes. Worktree management remains planned.
 
-Git operations use upstream [Grit](https://github.com/gitbutlerapp/grit). See [architecture](docs/ARCHITECTURE.md) for the repository worker.
+Git operations use upstream [Grit](https://github.com/gitbutlerapp/grit). Development notes, architecture, and checks are in [AGENTS.md](AGENTS.md).
 
 ## Installation
 

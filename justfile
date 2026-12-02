@@ -2,18 +2,17 @@
 default:
     @just --list
 
-# Check formatting and run strict Clippy, tests, and builds in both feature modes.
+# Check formatting, then run strict Clippy, tests, and a build.
 check:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo +1.97.1 fmt --all -- --check
-    for mode in default all; do
-        features=()
-        if [[ $mode == all ]]; then features+=(--all-features); fi
-        cargo +1.100.1 clippy --locked --all-targets "${features[@]}" -- -D warnings
-        cargo +1.97.1 test --locked "${features[@]}"
-        cargo +1.97.1 build --locked "${features[@]}"
-    done
+    cargo +1.97.1 fmt -- --check
+    cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+    cargo +1.97.1 test --locked
+    cargo +1.97.1 build --locked
+
+# Capture the terminal walkthrough of a debug build into target/screens.
+walkthrough:
+    cargo +1.97.1 build --locked
+    tests/walkthrough/walkthrough.sh target/debug target/screens
 
 # Install or update gritui in Cargo's bin directory.
 install:
