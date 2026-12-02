@@ -9,7 +9,7 @@ use crate::{
         status::Focus,
     },
     config::clamp_status_pane,
-    repository::{OperationKind, RevertCommand, RevertStatus, UNMANAGED_REVERT},
+    repository::{RemoteOperation, RevertCommand, RevertStatus, UNMANAGED_REVERT},
 };
 
 /// Rows moved by PageUp/PageDown in the Status lists and diff.
@@ -111,12 +111,7 @@ impl App {
     }
 
     fn request_quit(&mut self) -> bool {
-        if self
-            .operations
-            .current
-            .as_ref()
-            .is_some_and(|operation| operation.active)
-        {
+        if self.operations.running() {
             self.chrome.message = Some("Operation still running · O show output".into());
             return true;
         }
@@ -248,8 +243,8 @@ impl App {
                 RevertStatus::None => false,
             },
             StatusKey::StageAll => self.stage_all(),
-            StatusKey::Fetch => self.start_operation(OperationKind::Fetch),
-            StatusKey::Push => self.start_operation(OperationKind::Push),
+            StatusKey::Fetch => self.start_operation(RemoteOperation::Fetch),
+            StatusKey::Push => self.start_operation(RemoteOperation::Push),
             StatusKey::OpenFile => self.open_selected_file(),
             StatusKey::ScrollOutput(direction) => self.scroll_output(direction),
             StatusKey::Back if diff_focus => {
@@ -329,9 +324,7 @@ impl App {
         } else {
             None
         };
-        let Some(command) = self.settings.editor.clone() else {
-            self.chrome.message =
-                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        let Some(command) = self.editor_command() else {
             return true;
         };
         self.context.effects.push(Effect::EditWorktree {

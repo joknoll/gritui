@@ -12,8 +12,8 @@ use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
 use rootcause::prelude::ResultExt;
 
 use super::{
-    BulkScope, Command, CommitKind, Completion, Mutation, OperationKind, RepositoryError,
-    RepositoryResult, branches, commit, commit_diff,
+    BulkScope, Command, CommitKind, Completion, Mutation, OperationKind, RemoteOperation,
+    RepositoryError, RepositoryResult, branches, commit, commit_diff,
     error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
     log::{HistoryTraversal, search_history},
     remote, revert,
@@ -149,28 +149,16 @@ fn run_worker(
                     },
                 }
             }
-            Command::HistoryDiff {
+            Command::CommitFileDiff {
+                origin,
                 generation,
                 id,
                 path,
             } => {
                 let result =
                     commit_diff::load(repo, &id, &path).attach_with(|| format!("{id}:{path}"));
-                Completion::HistoryDiff {
-                    generation,
-                    id,
-                    path,
-                    result,
-                }
-            }
-            Command::FileHistoryDiff {
-                generation,
-                id,
-                path,
-            } => {
-                let result =
-                    commit_diff::load(repo, &id, &path).attach_with(|| format!("{id}:{path}"));
-                Completion::FileHistoryDiff {
+                Completion::CommitFileDiff {
+                    origin,
                     generation,
                     id,
                     path,
@@ -195,10 +183,7 @@ fn run_worker(
                     error,
                 },
             },
-            Command::Mutate {
-                mutation: Mutation::Commit { kind, message },
-                ..
-            } => {
+            Command::Commit { kind, message } => {
                 let result = if revert.active() {
                     Err(fail("finish or abort the active revert before committing"))
                 } else {
@@ -254,12 +239,12 @@ fn run_worker(
                 fail("finish or abort the active revert before committing"),
             ),
             Command::PrepareCommit { amend } => prepare_commit(repo, amend),
-            Command::Operate(kind) if revert.active() => Completion::OperationFinished {
-                kind,
+            Command::Operate(operation) if revert.active() => Completion::OperationFinished {
+                kind: operation.into(),
                 result: Err(fail("finish or abort the active revert first")),
             },
-            Command::Operate(kind) => {
-                operate(repo, kind, completions);
+            Command::Operate(operation) => {
+                operate(repo, operation, completions);
                 continue;
             }
             Command::Stop => break,
@@ -330,7 +315,6 @@ pub(super) fn mutate(
         Mutation::RevertHunk { key, .. } | Mutation::RevertLine { key, .. } => {
             Err(selection_changed().attach(key.path))
         }
-        Mutation::Commit { kind, message } => commit(repo, kind, &message),
         Mutation::CheckoutBranch { selection } => branches::checkout(repo, &selection),
         Mutation::CreateBranch {
             name,
@@ -369,14 +353,14 @@ fn prepare_commit(repo: &Path, amend: bool) -> Completion {
     }
 }
 
-fn operate(repo: &Path, kind: OperationKind, completions: &Sender<Completion>) {
+fn operate(repo: &Path, operation: RemoteOperation, completions: &Sender<Completion>) {
+    let kind = OperationKind::from(operation);
     let _ = completions.send(Completion::OperationOutput(
         format!("{} started\n", kind.label()).into_bytes(),
     ));
-    let result = match kind {
-        OperationKind::Commit => Err(fail("commit requires a message")),
-        OperationKind::Fetch => remote::fetch::run(repo, completions),
-        OperationKind::Push => remote::push::run(repo, completions),
+    let result = match operation {
+        RemoteOperation::Fetch => remote::fetch::run(repo, completions),
+        RemoteOperation::Push => remote::push::run(repo, completions),
     };
     let _ = completions.send(Completion::OperationFinished { kind, result });
 }

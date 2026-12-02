@@ -1,6 +1,7 @@
 use crate::app::history::HistoryFocus;
 use crate::app::history::detail::view::*;
 use crate::repository::Completion;
+use crate::repository::DiffOrigin;
 use crate::repository::FileDiff;
 use crossterm::event::KeyCode;
 
@@ -59,7 +60,8 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     app.history.detail = true;
     assert!(app.request_history_diff());
     let request = app.history.diff_request.clone().unwrap();
-    app.complete(Completion::HistoryDiff {
+    app.complete(Completion::CommitFileDiff {
+        origin: DiffOrigin::History,
         generation: request.0,
         id: request.1.clone(),
         path: request.2.clone(),
@@ -77,7 +79,8 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     assert!(app.history.diff.is_none());
     assert!(app.diff.file.is_none());
     assert_eq!(app.diff.selected, 0);
-    app.complete(Completion::HistoryDiff {
+    app.complete(Completion::CommitFileDiff {
+        origin: DiffOrigin::History,
         generation: request.0,
         id: request.1,
         path: request.2,

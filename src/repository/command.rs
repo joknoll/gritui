@@ -17,6 +17,22 @@ pub enum OperationKind {
     Push,
 }
 
+/// A long-running remote operation; commits arrive as `Command::Commit`.
+#[derive(Clone, Copy)]
+pub enum RemoteOperation {
+    Fetch,
+    Push,
+}
+
+impl From<RemoteOperation> for OperationKind {
+    fn from(operation: RemoteOperation) -> Self {
+        match operation {
+            RemoteOperation::Fetch => Self::Fetch,
+            RemoteOperation::Push => Self::Push,
+        }
+    }
+}
+
 impl OperationKind {
     pub const fn label(self) -> &'static str {
         match self {
@@ -113,10 +129,6 @@ pub enum Mutation {
         line: DiffLinePosition,
         approval: DiscardApproval,
     },
-    Commit {
-        kind: CommitKind,
-        message: String,
-    },
     CheckoutBranch {
         selection: CheckoutSelection,
     },
@@ -152,6 +164,13 @@ pub struct CheckoutSelection {
     pub observed_tip: String,
 }
 
+/// Which view asked for a commit's file diff; the reply goes back to it.
+#[derive(Clone, Copy)]
+pub(crate) enum DiffOrigin {
+    History,
+    FileHistory,
+}
+
 pub enum Command {
     Refresh {
         generation: u64,
@@ -168,12 +187,9 @@ pub enum Command {
         generation: u64,
     },
     Revert(RevertCommand),
-    HistoryDiff {
-        generation: u64,
-        id: String,
-        path: String,
-    },
-    FileHistoryDiff {
+    /// One file as a commit changed it.
+    CommitFileDiff {
+        origin: DiffOrigin,
         generation: u64,
         id: String,
         path: String,
@@ -196,6 +212,10 @@ pub enum Command {
     PrepareCommit {
         amend: bool,
     },
-    Operate(OperationKind),
+    Commit {
+        kind: CommitKind,
+        message: String,
+    },
+    Operate(RemoteOperation),
     Stop,
 }

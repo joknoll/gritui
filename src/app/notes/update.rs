@@ -217,9 +217,7 @@ impl App {
     }
 
     pub(in crate::app) fn run_note_external_editor(&mut self) {
-        let Some(command) = self.settings.editor.clone() else {
-            self.chrome.message =
-                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        let Some(command) = self.editor_command() else {
             return;
         };
         let Some(editor) = &self.notes.editor else {
@@ -547,9 +545,7 @@ impl App {
     }
 
     pub(in crate::app) fn edit_note_externally(&mut self) -> bool {
-        if self.settings.editor.is_none() {
-            self.chrome.message =
-                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        if self.editor_command().is_none() {
             return true;
         }
         if self.choose_note(NoteAction::External) {

@@ -37,7 +37,6 @@ impl App {
         {
             self.diff.file = None;
             self.diff.key = None;
-            self.chrome.message = Some("repository operation queue is full".into());
         }
     }
 

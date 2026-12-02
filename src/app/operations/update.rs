@@ -3,7 +3,7 @@ use crate::app::{
     keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
     operations::{ConfirmAction, OperationState},
 };
-use crate::repository::{Command, Mutation, OperationKind};
+use crate::repository::{Command, Mutation, OperationKind, RemoteOperation};
 use crossterm::event::KeyEvent;
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
@@ -19,7 +19,7 @@ impl App {
             }
             return true;
         }
-        if self.operations.busy || self.operations.current.as_ref().is_some_and(|op| op.active) {
+        if self.operations.busy || self.operations.running() {
             return true;
         }
         match action {
@@ -35,10 +35,11 @@ impl App {
                 if editor.message.trim().is_empty() {
                     self.chrome.message = Some("commit message is empty".into());
                 } else {
-                    self.send_mutation(Mutation::Commit {
+                    let command = Command::Commit {
                         kind: editor.kind,
                         message: editor.message.clone(),
-                    });
+                    };
+                    self.send_commit(command);
                 }
                 true
             }
@@ -88,10 +89,7 @@ impl App {
                                 Some("Wait for the current operation before pushing".into());
                             self.operations.confirmation = Some(confirmation);
                         } else {
-                            self.queue_operation(
-                                OperationKind::Push,
-                                Command::Operate(OperationKind::Push),
-                            );
+                            self.queue_operation(RemoteOperation::Push);
                         }
                     }
                     ConfirmAction::Mutation(mutation) => self.send_mutation(mutation),
@@ -102,8 +100,9 @@ impl App {
                         self.operations.busy = self
                             .queue_repository(Command::ApplyReword { preview })
                             .is_ok();
-                        self.chrome.message = (!self.operations.busy)
-                            .then(|| "repository operation queue is full".into());
+                        if self.operations.busy {
+                            self.chrome.message = None;
+                        }
                     }
                     ConfirmAction::CreateBranch { name, target } => {
                         self.send_mutation(Mutation::CreateBranch {
@@ -142,7 +141,7 @@ impl App {
         let busy = self.operations.busy;
         // Refresh is read-only and queued on the same worker. Do not lose a key press to it.
         let busy = self.operations.revert_request || (busy && !self.refresh.status_in_flight);
-        busy || self.operations.current.as_ref().is_some_and(|op| op.active)
+        busy || self.operations.running()
     }
 
     pub(in crate::app) fn request_revert(
@@ -183,8 +182,9 @@ impl App {
             });
         }
         self.operations.busy = self.operations.revert_request || self.refresh.status_in_flight;
-        self.chrome.message =
-            (!self.operations.revert_request).then(|| "repository operation queue is full".into());
+        if self.operations.revert_request {
+            self.chrome.message = None;
+        }
         self.operations.revert_request
     }
 
@@ -205,11 +205,7 @@ impl App {
             crate::repository::RevertStatus::None => (),
         }
         if self.operations.busy
-            || self
-                .operations
-                .current
-                .as_ref()
-                .is_some_and(|operation| operation.active)
+            || self.operations.running()
             || self.status.staged_tree.file_count() == 0 && !amend
         {
             return false;
@@ -230,7 +226,6 @@ impl App {
         {
             self.operations.busy = false;
             self.operations.current = None;
-            self.chrome.message = Some("repository operation queue is full".into());
             return false;
         }
         true
@@ -249,63 +244,51 @@ impl App {
             self.chrome.message = Some("Status changed; refresh and select the file again".into());
             return;
         }
-        if self
-            .operations
-            .current
-            .as_ref()
-            .is_some_and(|operation| operation.active)
-        {
-            self.chrome.message =
-                Some("Wait for the current operation before changing the repository".into());
+        if self.wait_for_operation() {
             return;
-        }
-        self.operations.busy = true;
-        self.chrome.message = None;
-        if matches!(&mutation, Mutation::Commit { .. }) {
-            if let Some(operation) = &mut self.operations.current {
-                operation.kind = OperationKind::Commit;
-                operation.started = self.context.now;
-                operation.active = true;
-            } else {
-                self.operations.current = Some(OperationState {
-                    kind: OperationKind::Commit,
-                    started: self.context.now,
-                    output: Vec::new(),
-                    drawer_open: false,
-                    scroll: 0,
-                    active: true,
-                    ansi_escape: false,
-                });
-            }
         }
         if self
             .queue_repository(Command::Mutate {
                 generation: self.refresh.generation,
                 mutation,
             })
-            .is_err()
+            .is_ok()
         {
-            self.operations.busy = false;
-            if let Some(operation) = &mut self.operations.current
-                && operation.kind == OperationKind::Commit
-            {
-                operation.active = false;
-            }
-            self.chrome.message = Some("repository operation queue is full".into());
+            self.operations.busy = true;
+            self.chrome.message = None;
         }
     }
 
-    pub(in crate::app) fn start_operation(&mut self, kind: OperationKind) -> bool {
-        if self.operations.busy
-            || self
-                .operations
-                .current
-                .as_ref()
-                .is_some_and(|operation| operation.active)
-        {
+    /// Sends a `Command::Commit`; the commit shows in the operation drawer like Fetch and Push.
+    fn send_commit(&mut self, command: Command) {
+        if self.wait_for_operation() || self.queue_repository(command).is_err() {
+            return;
+        }
+        self.operations.busy = true;
+        self.chrome.message = None;
+        // A commit keeps the output of the operation before it; hooks append to it.
+        if let Some(operation) = &mut self.operations.current {
+            operation.kind = OperationKind::Commit;
+            operation.started = self.context.now;
+            operation.active = true;
+        } else {
+            self.start_operation_state(OperationKind::Commit);
+        }
+    }
+
+    fn wait_for_operation(&mut self) -> bool {
+        if self.operations.running() {
+            self.chrome.message =
+                Some("Wait for the current operation before changing the repository".into());
+        }
+        self.operations.running()
+    }
+
+    pub(in crate::app) fn start_operation(&mut self, operation: RemoteOperation) -> bool {
+        if self.operations.busy || self.operations.running() {
             return false;
         }
-        if kind == OperationKind::Push {
+        if matches!(operation, RemoteOperation::Push) {
             self.operations.confirmation = Some(crate::app::operations::Confirmation {
                 title: "Confirm push",
                 prompt: "Push using this repository's configured remote and refspecs?".into(),
@@ -313,16 +296,20 @@ impl App {
             });
             return true;
         }
-        self.queue_operation(kind, Command::Operate(kind))
+        self.queue_operation(operation)
     }
 
-    fn queue_operation(&mut self, kind: OperationKind, command: Command) -> bool {
-        if self.queue_repository(command).is_err() {
-            self.chrome.message = Some("repository operation queue is full".into());
+    fn queue_operation(&mut self, operation: RemoteOperation) -> bool {
+        if self.queue_repository(Command::Operate(operation)).is_err() {
             return false;
         }
         self.operations.busy = true;
         self.chrome.message = None;
+        self.start_operation_state(operation.into());
+        true
+    }
+
+    fn start_operation_state(&mut self, kind: OperationKind) {
         self.operations.current = Some(OperationState {
             kind,
             started: self.context.now,
@@ -332,7 +319,6 @@ impl App {
             active: true,
             ansi_escape: false,
         });
-        true
     }
 
     pub(in crate::app) fn append_operation_output(&mut self, bytes: &[u8]) {

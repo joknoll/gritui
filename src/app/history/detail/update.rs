@@ -6,6 +6,7 @@ use crate::app::{App, View, history::HistoryFocus};
 use crate::path_tree::Expansion;
 use crate::path_tree::MoveSelection;
 use crate::repository::Command;
+use crate::repository::DiffOrigin;
 use crossterm::event::KeyEvent;
 
 use grit_lib::repo_relpath::storage_string;
@@ -157,7 +158,8 @@ impl App {
         }
         self.clear_history_diff();
         if self
-            .queue_repository(Command::HistoryDiff {
+            .queue_repository(Command::CommitFileDiff {
+                origin: DiffOrigin::History,
                 generation: self.refresh.generation,
                 id,
                 path,
@@ -167,7 +169,6 @@ impl App {
             self.history.diff_request = Some(request);
             true
         } else {
-            self.chrome.message = Some("repository operation queue is full".into());
             false
         }
     }

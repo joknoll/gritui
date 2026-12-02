@@ -144,6 +144,8 @@ pub(crate) enum ExternalError {
 
 pub(crate) type ExternalResult<T> = Result<T, Report<ExternalError>>;
 
+const QUEUE_FULL: &str = "repository operation queue is full";
+
 /// Every repository queue slot is taken; the command was not sent.
 pub(in crate::app) struct QueueFull;
 
@@ -207,14 +209,24 @@ impl App {
         std::mem::take(&mut self.context.effects)
     }
 
-    /// Queues a command into a slot the runtime reported free; callers report a full queue.
+    /// Queues a command into a slot the runtime reported free, or tells the user the queue is full.
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
         if self.context.repository_slots == 0 {
+            self.chrome.message = Some(QUEUE_FULL.into());
             return Err(QueueFull);
         }
         self.context.repository_slots -= 1;
         self.context.effects.push(Effect::Repository(command));
         Ok(())
+    }
+
+    /// The configured external editor; without one, tells the user how to set it.
+    pub(super) fn editor_command(&mut self) -> Option<String> {
+        if self.settings.editor.is_none() {
+            self.chrome.message =
+                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        }
+        self.settings.editor.clone()
     }
 
     pub(super) fn reload_files(&mut self) {
@@ -265,7 +277,6 @@ impl App {
             self.refresh.status_in_flight = true;
             true
         } else {
-            self.chrome.message = Some("repository operation queue is full".into());
             false
         }
     }
@@ -297,11 +308,7 @@ impl App {
     }
 
     pub fn tick(&mut self) -> bool {
-        let operation_active = self
-            .operations
-            .current
-            .as_ref()
-            .is_some_and(|operation| operation.active);
+        let operation_active = self.operations.running();
         let fallback_due = self.context.now.duration_since(self.refresh.last_fallback)
             >= FALLBACK_REFRESH_INTERVAL;
         if fallback_due {

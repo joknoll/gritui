@@ -1,4 +1,5 @@
 use super::{Fixture, git, install_hook};
+use crate::repository::RemoteOperation;
 use crate::repository::{
     Command, CommitKind, Completion, OperationKind, RepositoryWorker, RevertCommand, RevertEvent,
     remote, worker::commit,
@@ -101,7 +102,7 @@ fn fetch_and_push_use_configured_remote() {
     let worker = RepositoryWorker::start(fixture.path.clone());
     worker
         .commands
-        .send(Command::Operate(OperationKind::Fetch))
+        .send(Command::Operate(RemoteOperation::Fetch))
         .expect("request fetch");
     loop {
         let completion = worker

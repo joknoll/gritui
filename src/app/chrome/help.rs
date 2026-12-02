@@ -87,12 +87,7 @@ impl App {
             ];
         }
         if self.operations.commit_editor.is_some() && !self.operations.commit_editor_hidden {
-            if self
-                .operations
-                .current
-                .as_ref()
-                .is_some_and(|operation| operation.active)
-            {
+            if self.operations.running() {
                 return vec![
                     shortcut("Esc", "Browse while running"),
                     shortcut("1/2/3", "Switch view"),

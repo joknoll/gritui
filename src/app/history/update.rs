@@ -282,8 +282,6 @@ impl App {
             .is_ok()
         {
             self.history.page = PageLoad::Loading;
-        } else {
-            self.chrome.message = Some("repository operation queue is full".into());
         }
     }
 
@@ -292,14 +290,12 @@ impl App {
         if query.is_empty() {
             self.history.matches.clear();
             self.history.match_index = 0;
-        } else if self
-            .queue_repository(Command::HistorySearch {
+        } else {
+            // A full queue is reported by `queue_repository`; typing again retries.
+            let _ = self.queue_repository(Command::HistorySearch {
                 generation: self.refresh.generation,
                 query,
-            })
-            .is_err()
-        {
-            self.chrome.message = Some("repository operation queue is full".into());
+            });
         }
     }
 
@@ -422,17 +418,16 @@ impl App {
             self.chrome.message = Some("git history cannot reword merge commits".into());
             return true;
         }
-        let Some(command) = self.settings.editor.clone() else {
-            self.chrome.message =
-                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+        let (id, message) = (entry.id.clone(), entry.message.clone());
+        let Some(command) = self.editor_command() else {
             return true;
         };
         self.context.effects.push(Effect::EditText {
             command,
-            text: entry.message.clone(),
+            text: message.clone(),
             target: EditTarget::Commit {
-                id: entry.id.clone(),
-                previous_message: entry.message.clone(),
+                id,
+                previous_message: message,
             },
         });
         true

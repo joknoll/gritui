@@ -10,6 +10,7 @@ use crate::app::{
 use crate::app::{Effect, SyntaxJob, SyntaxTarget, diff};
 use crate::error_summary::error_summary;
 use crate::path_tree::MoveSelection;
+use crate::repository::DiffOrigin;
 use crate::repository::{Command, FileDiff};
 use crate::{
     path_tree::Expansion,
@@ -237,7 +238,8 @@ impl App {
             return;
         };
         if self
-            .queue_repository(Command::FileHistoryDiff {
+            .queue_repository(Command::CommitFileDiff {
+                origin: DiffOrigin::FileHistory,
                 generation: self.files.history_diff_revision,
                 id: entry.id.clone(),
                 path,

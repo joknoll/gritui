@@ -19,8 +19,8 @@ pub(crate) mod tests;
 
 pub(crate) use branches::BranchEntry;
 pub(crate) use command::{
-    BulkScope, CheckoutSelection, Command, CommitKind, DiffKey, Mutation, OperationKind,
-    UnstageScope,
+    BulkScope, CheckoutSelection, Command, CommitKind, DiffKey, DiffOrigin, Mutation,
+    OperationKind, RemoteOperation, UnstageScope,
 };
 pub(crate) use completion::Completion;
 pub(crate) use error::{RepositoryError, RepositoryResult};

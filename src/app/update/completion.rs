@@ -10,6 +10,7 @@ use crate::app::{
 };
 use crate::error_summary::error_summary;
 use crate::path_tree::Expansion;
+use crate::repository::DiffOrigin;
 use crate::{
     path_label::stored_path_label,
     repository::{
@@ -119,7 +120,8 @@ impl App {
                 Err(error) => self.chrome.message = Some(error_summary(&error)),
             },
             Completion::Revert(event) => self.complete_revert(event),
-            Completion::FileHistoryDiff {
+            Completion::CommitFileDiff {
+                origin: DiffOrigin::FileHistory,
                 generation,
                 id,
                 path,
@@ -127,7 +129,8 @@ impl App {
             } => {
                 return self.complete_file_history_diff(generation, &id, &path, result);
             }
-            Completion::HistoryDiff {
+            Completion::CommitFileDiff {
+                origin: DiffOrigin::History,
                 generation,
                 id,
                 path,
@@ -529,7 +532,6 @@ impl App {
                         .is_err()
                     {
                         self.operations.busy = false;
-                        self.chrome.message = Some("repository operation queue is full".into());
                     }
                 }
                 Ok(_) => {}

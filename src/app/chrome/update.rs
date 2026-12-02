@@ -23,17 +23,12 @@ impl App {
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
             .collect();
+        let blocked = self.operations.busy || self.operations.running();
         if let Some(editor) = &mut self.operations.commit_editor
             && !self.operations.commit_editor_hidden
             && self.history.input.is_none()
         {
-            if self.operations.busy
-                || self
-                    .operations
-                    .current
-                    .as_ref()
-                    .is_some_and(|operation| operation.active)
-            {
+            if blocked {
                 return false;
             }
             editor.message.push_str(&text);

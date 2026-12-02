@@ -1,3 +1,4 @@
+use crate::repository::DiffOrigin;
 use std::sync::Arc;
 
 use super::{
@@ -30,13 +31,8 @@ pub enum Completion {
         entries: RepositoryResult<Vec<BranchEntry>>,
     },
     Revert(RevertEvent),
-    HistoryDiff {
-        generation: u64,
-        id: String,
-        path: String,
-        result: RepositoryResult<FileDiff>,
-    },
-    FileHistoryDiff {
+    CommitFileDiff {
+        origin: DiffOrigin,
         generation: u64,
         id: String,
         path: String,

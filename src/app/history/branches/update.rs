@@ -126,14 +126,10 @@ impl App {
     }
 
     pub(in crate::app) fn request_branches(&mut self) {
-        if self
-            .queue_repository(Command::Branches {
-                generation: self.refresh.generation,
-            })
-            .is_err()
-        {
-            self.chrome.message = Some("repository operation queue is full".into());
-        }
+        // A full queue is reported by `queue_repository`; the next refresh asks again.
+        let _ = self.queue_repository(Command::Branches {
+            generation: self.refresh.generation,
+        });
     }
 
     pub(in crate::app) fn select_branch_query(&mut self, query: &str) {

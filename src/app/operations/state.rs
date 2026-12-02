@@ -47,3 +47,12 @@ pub(in crate::app) struct OperationsState {
     pub(in crate::app) confirmation: Option<Confirmation>,
     pub(in crate::app) current: Option<OperationState>,
 }
+
+impl OperationsState {
+    /// A fetch, push or commit is still running.
+    pub(in crate::app) fn running(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|operation| operation.active)
+    }
+}
