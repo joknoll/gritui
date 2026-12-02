@@ -37,20 +37,3 @@ pub struct FileDiff {
     pub sizes: (u64, u64),
     pub size_delta: i64,
 }
-
-#[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
-pub enum StatusItemType {
-    New,
-    Modified,
-    Deleted,
-    Renamed,
-    Typechange,
-    Conflicted,
-}
-
-#[derive(Clone, Hash, PartialEq, Eq, Debug)]
-pub struct StatusItem {
-    /// Repository-relative storage key, not the display label or an OS path.
-    pub path: String,
-    pub status: StatusItemType,
-}

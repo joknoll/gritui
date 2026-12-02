@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::repository::error::{REWORD_TARGET_CHANGED, fail};
 use grit_lib::{
     command_runner::hooks::PostOperationHooks,
     config::{
@@ -15,12 +16,17 @@ use grit_lib::{
     },
     state::HeadState,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{
     RepositoryError, RepositoryResult,
     discovery::{discover, discover_with_options},
 };
+
+pub struct RewordPreview {
+    pub id: u64,
+    pub prompt: String,
+}
 
 pub(in crate::repository) struct PendingReword {
     repo: Repository,
@@ -56,16 +62,10 @@ impl PendingReword {
             .context(RepositoryError::Operation("planning history reword"))
             .attach_with(|| id.clone())?;
         let [update] = plan.ref_updates.as_slice() else {
-            return Err(Report::<RepositoryError>::new(RepositoryError::Operation(
-                "no HEAD ref to rewrite",
-            ))
-            .attach(id));
+            return Err(fail("no HEAD ref to rewrite").attach(id));
         };
         if plan.head.old_tree != plan.head.new_tree {
-            return Err(Report::<RepositoryError>::new(RepositoryError::Operation(
-                "reword would change the HEAD tree",
-            ))
-            .attach(id));
+            return Err(fail("reword would change the HEAD tree").attach(id));
         }
         history
             .verify_plan(&plan)
@@ -120,9 +120,7 @@ impl PendingReword {
                 .context(RepositoryError::Operation("signing reworded commits"))
                 .attach_with(|| id.clone())?;
             if !same_rewrite(&self.plan, &signed) {
-                return Err(
-                    Report::<RepositoryError>::new(RepositoryError::RewordTargetChanged).attach(id),
-                );
+                return Err(fail(REWORD_TARGET_CHANGED).attach(id));
             }
             self.plan = signed;
             self.check_targets().attach_with(|| id.clone())?;
@@ -149,7 +147,7 @@ impl PendingReword {
         if head.oid().copied() != self.plan.head.old_commit
             || reference != self.plan.head.head_ref.as_deref()
         {
-            return Err(Report::new(RepositoryError::RewordTargetChanged));
+            return Err(fail(REWORD_TARGET_CHANGED));
         }
         for update in &self.plan.ref_updates {
             let name = update.name.as_str();
@@ -158,10 +156,7 @@ impl PendingReword {
                 .context(RepositoryError::Operation("checking reword ref"))
                 .attach_with(|| name.to_owned())?;
             if live != update.old {
-                return Err(
-                    Report::<RepositoryError>::new(RepositoryError::RewordTargetChanged)
-                        .attach(name.to_owned()),
-                );
+                return Err(fail(REWORD_TARGET_CHANGED).attach(name.to_owned()));
             }
             if let Some(branch) = name.strip_prefix("refs/heads/") {
                 self.repo
@@ -201,19 +196,16 @@ pub(super) fn signing_repository(
         return Ok(None);
     };
     let path = std::path::PathBuf::from(home).join(relative.trim_start_matches('/'));
-    let resolved = path.into_os_string().into_string().map_err(|_| {
-        Report::new(RepositoryError::Operation(
-            "SSH signing key path is not UTF-8",
-        ))
-    })?;
+    let resolved = path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| fail("SSH signing key path is not UTF-8"))?;
     let setting = ConfigOverride::new("user.signingkey", Some(resolved))
         .context(RepositoryError::Operation("resolving SSH signing key"))?;
     environment.push_config_override(&setting);
-    let root = repo.work_tree().ok_or_else(|| {
-        Report::new(RepositoryError::Operation(
-            "signing operation requires a worktree",
-        ))
-    })?;
+    let root = repo
+        .work_tree()
+        .ok_or_else(|| fail("signing operation requires a worktree"))?;
     let options = RepositoryOptions::with_environment(environment);
     let signing = discover_with_options(root, &options)
         .context(RepositoryError::Operation("opening signing repository"))?;

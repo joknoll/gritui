@@ -11,17 +11,17 @@ use std::{
 };
 
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{
     BulkScope, Command, CommitKind, Completion, Mutation, OperationKind, RepositoryError,
     RepositoryResult, SyntaxTarget, branches, commit, commit_diff,
-    history::{HistoryTraversal, search_history},
-    protocol::RewordPreview,
+    error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
+    log::{HistoryTraversal, search_history},
     remote, revert,
-    reword::PendingReword,
-    status::{self, StatusDiff, load_diff},
+    reword::{PendingReword, RewordPreview},
     status_path_label,
+    worktree::{self as status, StatusDiff, load_diff},
 };
 use highlight::{HighlightJob, run_highlighter, submit_highlight};
 
@@ -135,7 +135,7 @@ fn run_worker(
                     }
                     let traversal = history
                         .as_mut()
-                        .ok_or_else(|| Report::new(RepositoryError::ExpiredCursor))?;
+                        .ok_or_else(|| fail(HISTORY_CURSOR_EXPIRED))?;
                     traversal.page(generation, cursor)
                 })();
                 Completion::History {
@@ -163,16 +163,14 @@ fn run_worker(
             Command::ApplyReword { preview } => {
                 if revert.active() {
                     let _ = completions.send(Completion::Mutation {
-                        result: Err(Report::new(RepositoryError::Operation(
-                            "finish the revert before rewriting history",
-                        ))),
+                        result: Err(fail("finish the revert before rewriting history")),
                         reworded: None,
                     });
                     continue;
                 }
                 let outcome = pending_reword
                     .take_if(|(id, _)| *id == preview)
-                    .ok_or_else(|| Report::new(RepositoryError::ExpiredRewordPreview))
+                    .ok_or_else(|| fail(REWORD_PREVIEW_EXPIRED))
                     .and_then(|(_, pending)| pending.apply());
                 match outcome {
                     Ok(id) => Completion::Mutation {
@@ -282,9 +280,7 @@ fn run_worker(
                 ..
             } => {
                 let result = if revert.active() {
-                    Err(Report::new(RepositoryError::Operation(
-                        "finish or abort the active revert before committing",
-                    )))
+                    Err(fail("finish or abort the active revert before committing"))
                 } else {
                     commit(repo, kind, &message)
                 };
@@ -320,9 +316,7 @@ fn run_worker(
                     )
                 {
                     let _ = completions.send(Completion::Mutation {
-                        result: Err(Report::new(RepositoryError::Operation(
-                            "finish the revert first; only exact staging and unstaging are available",
-                        ))),
+                        result: Err(fail("finish the revert first; only exact staging and unstaging are available")),
                         reworded: None,
                     });
                     continue;
@@ -336,17 +330,13 @@ fn run_worker(
                     reworded: None,
                 }
             }
-            Command::PrepareCommit { .. } if revert.active() => {
-                Completion::PrepareCommitFailed(Report::new(RepositoryError::Operation(
-                    "finish or abort the active revert before committing",
-                )))
-            }
+            Command::PrepareCommit { .. } if revert.active() => Completion::PrepareCommitFailed(
+                fail("finish or abort the active revert before committing"),
+            ),
             Command::PrepareCommit { amend } => prepare_commit(repo, amend),
             Command::Operate(kind) if revert.active() => Completion::OperationFinished {
                 kind,
-                result: Err(Report::new(RepositoryError::Operation(
-                    "finish or abort the active revert first",
-                ))),
+                result: Err(fail("finish or abort the active revert first")),
             },
             Command::Operate(kind) => {
                 operate(repo, kind, completions);
@@ -392,31 +382,22 @@ pub(super) fn mutate(
     status_targets: Option<(u64, &status::StatusTargets)>,
 ) -> RepositoryResult<()> {
     if let Some((path, action)) = status::index_file_action(&mutation) {
-        let (generation, targets) = status_targets.ok_or_else(|| {
-            Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
-                .attach(path.to_owned())
-        })?;
+        let (generation, targets) =
+            status_targets.ok_or_else(|| selection_changed().attach(path.to_owned()))?;
         return targets.index.apply(repo, generation, path, action);
     }
     match mutation {
         Mutation::StageFile { path, .. }
         | Mutation::UnstageFile { path }
-        | Mutation::RevertFile { path, .. } => Err(Report::<RepositoryError>::new(
-            RepositoryError::StatusSelectionChanged,
-        )
-        .attach(path)),
+        | Mutation::RevertFile { path, .. } => Err(selection_changed().attach(path)),
         Mutation::UnstageBulk(scope) => {
-            let (generation, targets) = status_targets.ok_or_else(|| {
-                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
-                    .attach(scope.label().to_owned())
-            })?;
+            let (generation, targets) = status_targets
+                .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
             targets.index.unstage_bulk(repo, generation, &scope)
         }
         Mutation::StageBulk(scope) => {
-            let (generation, targets) = status_targets.ok_or_else(|| {
-                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
-                    .attach(scope.label().to_owned())
-            })?;
+            let (generation, targets) = status_targets
+                .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
             targets.stage.apply(repo, generation, &scope)
         }
         Mutation::StageHunk { key, .. }
@@ -424,16 +405,10 @@ pub(super) fn mutate(
         | Mutation::UnstageHunk { key, .. }
         | Mutation::UnstageLine { key, .. } => {
             // Valid keys were handled by the locked index dispatcher above.
-            Err(
-                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
-                    .attach(key.path),
-            )
+            Err(selection_changed().attach(key.path))
         }
         Mutation::RevertHunk { key, .. } | Mutation::RevertLine { key, .. } => {
-            Err(
-                Report::<RepositoryError>::new(RepositoryError::StatusSelectionChanged)
-                    .attach(key.path),
-            )
+            Err(selection_changed().attach(key.path))
         }
         Mutation::Commit { kind, message } => commit(repo, kind, &message),
         Mutation::CheckoutBranch { selection } => branches::checkout(repo, &selection),
@@ -479,9 +454,7 @@ fn operate(repo: &Path, kind: OperationKind, completions: &Sender<Completion>) {
         format!("{} started\n", kind.label()).into_bytes(),
     ));
     let result = match kind {
-        OperationKind::Commit => Err(Report::new(RepositoryError::Operation(
-            "commit requires a message",
-        ))),
+        OperationKind::Commit => Err(fail("commit requires a message")),
         OperationKind::Fetch => remote::fetch::run(repo, completions),
         OperationKind::Push => remote::push::run(repo, completions),
     };

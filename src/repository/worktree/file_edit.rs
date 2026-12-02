@@ -22,17 +22,17 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-mod bulk_unstage;
-
+use super::bulk_unstage::BulkUnstageTargets;
 use super::{
-    PartialSelection, RepositoryError, RepositoryResult,
     discard_partial::{self, DiscardApproval},
-    discover, load_edit_index, operation,
+    scan::{PartialSelection, load_edit_index},
     selected_path::{self, is_below},
-    stale as selection_changed,
 };
-use crate::repository::{DiffLinePosition, StageSnapshot};
-use bulk_unstage::BulkUnstageTargets;
+use crate::repository::{
+    DiffLinePosition, RepositoryError, RepositoryResult, StageSnapshot,
+    discovery::discover,
+    error::{fail, selection_changed},
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::repository) enum FileIndexAction<'a> {
@@ -78,12 +78,12 @@ impl FileIndexAction<'_> {
 }
 
 pub(in crate::repository) struct FileEditTargets {
-    generation: u64,
+    pub(super) generation: u64,
     untracked_mode: UntrackedMode,
     head: HeadState,
     head_tree: Option<ObjectId>,
     staged: HashMap<String, Option<FileState>>,
-    bulk_unstage: BulkUnstageTargets,
+    pub(super) bulk_unstage: BulkUnstageTargets,
     worktree: HashMap<String, WorktreeTarget>,
 }
 
@@ -106,7 +106,7 @@ enum WorktreeChange {
 }
 
 #[derive(PartialEq, Eq)]
-struct FileState {
+pub(super) struct FileState {
     oid: ObjectId,
     mode: FileMode,
     intent_to_add: bool,
@@ -247,11 +247,12 @@ impl FileEditTargets {
                 .opening_generation()
                 .is_some_and(|opening| opening != generation)
         {
-            return Err(selection_changed("status generation no longer matches"));
+            return Err(selection_changed().attach("status generation no longer matches"));
         }
         let worktree_target = self.worktree.get(stored_path);
         let discard = worktree_target.and_then(|target| target.discard);
-        let unavailable = || selection_changed("not a distinct status path for this action");
+        let unavailable =
+            || selection_changed().attach("not a distinct status path for this action");
         if !match action {
             FileIndexAction::Unstage
             | FileIndexAction::UnstageHunk { .. }
@@ -292,7 +293,7 @@ impl FileEditTargets {
             worktree_target.is_some_and(|target| current == target.index)
         };
         if !matches_selection {
-            return Err(selection_changed("the selected index entry changed"));
+            return Err(selection_changed().attach("the selected index entry changed"));
         }
         let current = index.get(&path, 0);
         let config = repo
@@ -308,22 +309,23 @@ impl FileEditTargets {
             FileIndexAction::Discard { .. } => {
                 let snapshot = discard.ok_or_else(unavailable)?;
                 if current.is_none()
-                    && super::status_untracked_mode(&config)? != self.untracked_mode
+                    && super::scan::status_untracked_mode(&config)? != self.untracked_mode
                 {
-                    return Err(selection_changed("the untracked file display mode changed"));
+                    return Err(
+                        selection_changed().attach("the untracked file display mode changed")
+                    );
                 }
                 let worktree = repo
                     .work_tree()
-                    .ok_or_else(|| operation("discard requires a worktree"))?;
+                    .ok_or_else(|| fail("discard requires a worktree"))?;
                 if selected_path::present(worktree, &path, &config)? != snapshot
                     || index
                         .entries()
                         .iter()
                         .any(|entry| is_below(&entry.path, &path))
                 {
-                    return Err(selection_changed(
-                        "selected path is no longer the same kind of leaf",
-                    ));
+                    return Err(selection_changed()
+                        .attach("selected path is no longer the same kind of leaf"));
                 }
                 if current.is_none() {
                     return selected_path::remove_untracked(worktree, &path);
@@ -356,19 +358,20 @@ impl FileEditTargets {
             FileIndexAction::UnstageLine { position, snapshot } => {
                 let tree = self.checked_head_tree(&repo)?;
                 let Some(current) = current else {
-                    return Err(operation(
-                        "unstaging a line requires an existing index entry",
-                    ));
+                    return Err(fail("unstaging a line requires an existing index entry"));
                 };
                 check_path(&path, current.mode, protect)?;
-                let entry =
-                    super::unstage_line::reverse(&repo, &index, current, tree, position, snapshot)?;
+                let entry = super::unstage_partial::reverse(
+                    &repo, &index, current, tree, position, snapshot,
+                )?;
                 index.add_or_replace(entry);
             }
             FileIndexAction::Unstage | FileIndexAction::UnstageHunk { .. } => {
                 let tree = self.checked_head_tree(&repo)?;
                 let replacement = if let FileIndexAction::UnstageHunk { hash, snapshot } = action {
-                    super::unstage_line::reverse_hunk(&repo, &index, &path, tree, hash, snapshot)?
+                    super::unstage_partial::reverse_hunk(
+                        &repo, &index, &path, tree, hash, snapshot,
+                    )?
                 } else if let Some(tree) = tree {
                     repo.odb()
                         .tree_entry_at_path(tree, &path)
@@ -386,7 +389,7 @@ impl FileEditTargets {
                         .iter()
                         .any(|entry| is_below(&entry.path, &path) || is_below(&path, &entry.path))
                     {
-                        return Err(operation(
+                        return Err(fail(
                             "restoring this file would collide with another index path",
                         ));
                     }
@@ -402,9 +405,9 @@ impl FileEditTargets {
                     }
                     index.add_or_replace(entry);
                 } else if !index.remove(&path) {
-                    return Err(selection_changed(
-                        "there is no exact staged entry to remove",
-                    ));
+                    return Err(
+                        selection_changed().attach("there is no exact staged entry to remove")
+                    );
                 }
             }
             FileIndexAction::StagePartial {
@@ -412,9 +415,7 @@ impl FileEditTargets {
                 snapshot,
             } => {
                 let (Some(entry), Some(snapshot)) = (current, snapshot) else {
-                    return Err(operation(
-                        "partial staging requires a tracked regular-file diff",
-                    ));
+                    return Err(fail("partial staging requires a tracked regular-file diff"));
                 };
                 let replacement = super::stage_partial::forward(
                     &repo,
@@ -429,20 +430,19 @@ impl FileEditTargets {
             FileIndexAction::StageContents => {
                 let worktree = repo
                     .work_tree()
-                    .ok_or_else(|| operation("stage requires a worktree"))?;
+                    .ok_or_else(|| fail("stage requires a worktree"))?;
                 if !selected_path::present(worktree, &path, &config)? {
-                    return Err(selection_changed("selected worktree file is missing"));
+                    return Err(selection_changed().attach("selected worktree file is missing"));
                 }
                 selected_path::stage(&repo, &mut index, &[&path])?;
             }
             FileIndexAction::StageDeletion => {
                 let Some(entry) = current else {
-                    return Err(selection_changed("the selected deletion is not tracked"));
+                    return Err(selection_changed().attach("the selected deletion is not tracked"));
                 };
                 if entry.skip_worktree() || entry.assume_unchanged() {
-                    return Err(selection_changed(
-                        "the index now excludes this path from worktree checks",
-                    ));
+                    return Err(selection_changed()
+                        .attach("the index now excludes this path from worktree checks"));
                 }
                 #[cfg(not(unix))]
                 std::str::from_utf8(&path).context(RepositoryError::Operation(
@@ -450,15 +450,15 @@ impl FileEditTargets {
                 ))?;
                 #[cfg(windows)]
                 if path.contains(&b'\\') || path.contains(&b':') {
-                    return Err(operation(
-                        "the index path does not name one exact Windows path",
-                    ));
+                    return Err(fail("the index path does not name one exact Windows path"));
                 }
                 let root = repo
                     .work_tree()
-                    .ok_or_else(|| operation("stage requires a worktree"))?;
+                    .ok_or_else(|| fail("stage requires a worktree"))?;
                 if selected_path::present(root, &path, &config)? {
-                    return Err(selection_changed("the worktree path is no longer deleted"));
+                    return Err(
+                        selection_changed().attach("the worktree path is no longer deleted")
+                    );
                 }
                 index.remove(&path);
             }
@@ -483,7 +483,7 @@ impl FileEditTargets {
             .context(RepositoryError::Operation("writing index after file edit"))
     }
 
-    fn checked_head_tree(
+    pub(super) fn checked_head_tree(
         &self,
         repo: &grit_lib::repo::Repository,
     ) -> RepositoryResult<Option<&ObjectId>> {
@@ -492,11 +492,11 @@ impl FileEditTargets {
             .head()
             .context(RepositoryError::Operation("reading HEAD under index lock"))?;
         if matches!(head, HeadState::Invalid) || head != self.head {
-            return Err(selection_changed("HEAD changed or is invalid"));
+            return Err(selection_changed().attach("HEAD changed or is invalid"));
         }
         // Use the tree captured with the status snapshot, not another ref resolution.
         if self.head_tree.is_none() && !head.is_unborn() {
-            return Err(selection_changed("status did not record a HEAD tree"));
+            return Err(selection_changed().attach("status did not record a HEAD tree"));
         }
         Ok(self.head_tree.as_ref())
     }
@@ -523,9 +523,7 @@ fn exact_index_state(index: &Index, path: &[u8]) -> RepositoryResult<SelectedInd
         if entry.is_sparse_directory_placeholder() {
             let dir = entry.path.strip_suffix(b"/").unwrap_or(&entry.path);
             if dir == path || is_below(path, dir) {
-                return Err(operation(
-                    "selected path is covered by a sparse index directory",
-                ));
+                return Err(fail("selected path is covered by a sparse index directory"));
             }
         }
         if entry.path == path
@@ -533,7 +531,7 @@ fn exact_index_state(index: &Index, path: &[u8]) -> RepositoryResult<SelectedInd
                 .replace(FileState::from(entry))
                 .is_some()
         {
-            return Err(selection_changed("the selected index path is ambiguous"));
+            return Err(selection_changed().attach("the selected index path is ambiguous"));
         }
     }
     let [merged, base, ours, theirs] = stages;
@@ -542,23 +540,25 @@ fn exact_index_state(index: &Index, path: &[u8]) -> RepositoryResult<SelectedInd
     } else if merged.is_none() {
         Ok(SelectedIndex::Unmerged([base, ours, theirs]))
     } else {
-        Err(selection_changed(
-            "the selected index path is both merged and unmerged",
-        ))
+        Err(selection_changed().attach("the selected index path is both merged and unmerged"))
     }
 }
 
-fn check_path(path: &[u8], mode: FileMode, protect: ProtectOptions) -> RepositoryResult<()> {
+pub(super) fn check_path(
+    path: &[u8],
+    mode: FileMode,
+    protect: ProtectOptions,
+) -> RepositoryResult<()> {
     validate_path(path, mode, protect, PathValidationKind::Worktree)
         .context(RepositoryError::Operation("validating exact index path"))
 }
 
-fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {
+pub(super) fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {
     if !matches!(
         entry.mode,
         FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
     ) {
-        return Err(operation("cannot restore an unsupported HEAD file mode"));
+        return Err(fail("cannot restore an unsupported HEAD file mode"));
     }
     // The worktree may hold different content: don't attach its cached stat data.
     Ok(IndexEntry::new(path, entry.oid, entry.mode))

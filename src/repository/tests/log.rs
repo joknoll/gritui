@@ -1,7 +1,7 @@
 use super::{git, history_commit, init_repo};
 use crate::repository::{
     HistoryCursor,
-    history::{HISTORY_PAGE_SIZE, HistoryTraversal},
+    log::{HISTORY_PAGE_SIZE, HistoryTraversal},
 };
 
 #[cfg(unix)]

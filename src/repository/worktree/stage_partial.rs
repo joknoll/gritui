@@ -4,13 +4,27 @@ use grit_lib::{
     objects::ObjectKind,
     repo::Repository,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{
-    PartialSelection, RepositoryError, RepositoryResult, selection_changed,
+    scan::PartialSelection,
     worktree_diff::{self, WorktreePatch, hunk_start, next_row, selected_hunk},
 };
-use crate::repository::{FileDiff, StageSnapshot, status_diff_snapshot};
+use crate::repository::{
+    FileDiff, RepositoryError, RepositoryResult,
+    error::{fail, selection_changed},
+    status_diff_snapshot,
+};
+
+/// The displayed diff and both repository-form byte sides used to build it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageSnapshot {
+    display: u64,
+    index_oid: grit_lib::objects::ObjectId,
+    index_mode: grit_lib::objects::FileMode,
+    worktree_oid: grit_lib::objects::ObjectId,
+    worktree_mode: grit_lib::objects::FileMode,
+}
 
 impl WorktreePatch {
     pub(super) fn snapshot(
@@ -122,9 +136,9 @@ fn selected_bytes(
         .take(out.len().saturating_sub(1))
         .any(|row| !row.ends_with(b"\n"))
     {
-        return Err(Report::new(RepositoryError::Operation(
+        return Err(fail(
             "partial staging would join an unterminated line to another line",
-        )));
+        ));
     }
     Ok(out.concat())
 }

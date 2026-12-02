@@ -1,11 +1,3 @@
-mod bulk_stage;
-pub(super) mod discard_partial;
-mod file_edit;
-mod selected_path;
-mod stage_partial;
-mod unstage_line;
-mod worktree_diff;
-
 use std::{
     borrow::Cow,
     collections::hash_map::DefaultHasher,
@@ -21,24 +13,17 @@ use grit_lib::{
     porcelain::status::{RenameDetection, StatusOptions, UntrackedMode},
     progress::{CancelToken, NullProgress},
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{
-    Completion, DiffKey, DiffLinePosition, DiscardDiffSnapshot, FileDiff, Mutation,
-    RepositoryError, RepositoryResult, StatusItem, StatusItemType, commit_diff,
-    discovery::discover, revert,
+    DiscardDiffSnapshot, StageSnapshot, bulk_stage,
+    file_edit::{FileEditTargets, FileIndexAction},
+    worktree_diff,
 };
-use file_edit::{FileEditTargets, FileIndexAction};
-
-/// The displayed diff and both repository-form byte sides used to build it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StageSnapshot {
-    display: u64,
-    index_oid: grit_lib::objects::ObjectId,
-    index_mode: grit_lib::objects::FileMode,
-    worktree_oid: grit_lib::objects::ObjectId,
-    worktree_mode: grit_lib::objects::FileMode,
-}
+use crate::repository::{
+    Completion, DiffKey, DiffLinePosition, FileDiff, Mutation, RepositoryError, RepositoryResult,
+    commit_diff, discovery::discover, revert,
+};
 
 pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -61,13 +46,13 @@ pub(crate) fn status_worktree_path(root: &Path, path: &str) -> (PathBuf, String)
     (absolute, status_path_label(path).into_owned())
 }
 
-pub(super) struct StatusDiff {
-    pub(super) diff: FileDiff,
-    pub(super) stage_snapshot: Option<StageSnapshot>,
-    pub(super) discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
+pub(in crate::repository) struct StatusDiff {
+    pub(in crate::repository) diff: FileDiff,
+    pub(in crate::repository) stage_snapshot: Option<StageSnapshot>,
+    pub(in crate::repository) discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
 }
 
-pub(super) fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDiff> {
+pub(in crate::repository) fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDiff> {
     let result = if key.staged {
         commit_diff::staged(repo, &key.path).map(|diff| StatusDiff {
             diff,
@@ -80,31 +65,21 @@ pub(super) fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDi
     result.attach_with(|| key.path.clone())
 }
 
-pub(super) struct StatusTargets {
+pub(in crate::repository) struct StatusTargets {
     pub index: FileEditTargets,
     pub stage: bulk_stage::BulkStageTargets,
 }
 
 // Index edits load after locking and must preserve sparse directory entries.
-fn load_edit_index(index: IndexFile<'_>) -> RepositoryResult<Index> {
+pub(super) fn load_edit_index(index: IndexFile<'_>) -> RepositoryResult<Index> {
     index
         .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
         .context(RepositoryError::Operation("loading locked index"))
 }
 
-fn operation(message: &'static str) -> Report<RepositoryError> {
-    Report::new(RepositoryError::Operation(message))
-}
-
-fn selection_changed() -> Report<RepositoryError> {
-    Report::new(RepositoryError::StatusSelectionChanged)
-}
-
-fn stale(reason: &'static str) -> Report<RepositoryError> {
-    selection_changed().attach(reason)
-}
-
-pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexAction<'_>)> {
+pub(in crate::repository) fn index_file_action(
+    mutation: &Mutation,
+) -> Option<(&str, FileIndexAction<'_>)> {
     match mutation {
         Mutation::StageHunk {
             key,
@@ -192,12 +167,12 @@ pub(super) fn index_file_action(mutation: &Mutation) -> Option<(&str, FileIndexA
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum PartialSelection {
+pub(in crate::repository) enum PartialSelection {
     Hunk(u64),
     Line(DiffLinePosition),
 }
 
-pub(super) fn status(
+pub(in crate::repository) fn status(
     path: &Path,
     generation: u64,
     revert: &mut revert::RevertWorker,
@@ -257,7 +232,7 @@ pub(super) fn status(
     ))
 }
 
-fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
+pub(super) fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
     // GritUI defaults to individual files, unlike Git's `normal` default.
     Ok(
         match config
@@ -325,4 +300,21 @@ fn status_rows(
             })
         })
         .collect()
+}
+
+#[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
+pub enum StatusItemType {
+    New,
+    Modified,
+    Deleted,
+    Renamed,
+    Typechange,
+    Conflicted,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq, Debug)]
+pub struct StatusItem {
+    /// Repository-relative storage key, not the display label or an OS path.
+    pub path: String,
+    pub status: StatusItemType,
 }

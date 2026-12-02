@@ -37,12 +37,11 @@ todo = "deny"
 panic = "deny"
 unimplemented = "deny"
 undocumented_unsafe_blocks = "deny"
-# Typed error signatures and targeted context carry the failure contract.
+# Pedantic lints switched off:
+# Fallible functions return typed reports; the error type is the documentation.
 missing_errors_doc = "allow"
-# Drawing and updates keep ordered decisions together rather than splitting by length.
+# Drawing and update functions keep ordered decisions together instead of splitting by length.
 too_many_lines = "allow"
-# Crate-internal visibility is explicit even under a private module.
-redundant_pub_crate = "allow"
 
 [profile.release]
 lto = true

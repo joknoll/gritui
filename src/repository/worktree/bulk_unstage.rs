@@ -15,10 +15,15 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{
-    FileEditTargets, FileState, RepositoryError, RepositoryResult, check_path, discover, from_head,
-    is_below, load_edit_index, operation, selection_changed,
+    file_edit::{FileEditTargets, FileState, check_path, from_head},
+    scan::load_edit_index,
+    selected_path::is_below,
 };
-use crate::repository::UnstageScope;
+use crate::repository::{
+    RepositoryError, RepositoryResult, UnstageScope,
+    discovery::discover,
+    error::{fail, selection_changed},
+};
 
 pub(super) struct BulkUnstageTargets {
     by_path: HashMap<Vec<u8>, StagedPath>,
@@ -105,7 +110,7 @@ impl FileEditTargets {
         scope: &UnstageScope,
     ) -> RepositoryResult<()> {
         if generation != self.generation {
-            return Err(selection_changed("status generation no longer matches"));
+            return Err(selection_changed().attach("status generation no longer matches"));
         }
         let directory = match scope {
             UnstageScope::AllStaged => None,
@@ -119,9 +124,7 @@ impl FileEditTargets {
             .map(|(path, expected)| (path.as_slice(), expected))
             .collect();
         if selected.is_empty() {
-            return Err(selection_changed(
-                "no staged Status paths in the selected scope",
-            ));
+            return Err(selection_changed().attach("no staged Status paths in the selected scope"));
         }
 
         let repo = discover(root).context(RepositoryError::Operation("opening file repository"))?;
@@ -154,9 +157,8 @@ impl FileEditTargets {
                 retained.insert(path.strip_suffix(b"/").unwrap_or(path));
             } else if selected.contains_key(path) {
                 if entry.stage() != 0 || current.insert(path, entry).is_some() {
-                    return Err(selection_changed(
-                        "a selected index path is unmerged or ambiguous",
-                    ));
+                    return Err(selection_changed()
+                        .attach("a selected index path is unmerged or ambiguous"));
                 }
             } else {
                 retained.insert(path);
@@ -166,15 +168,14 @@ impl FileEditTargets {
         let mut replacements = Vec::new();
         for (&path, &expected) in &selected {
             if inside_sparse_directory(path, &placeholders) {
-                return Err(operation(
+                return Err(fail(
                     "a selected path is covered by a sparse index directory",
                 ));
             }
             let entry = current.get(path).copied();
             if &StagedPath::from(entry) != expected {
-                return Err(selection_changed(
-                    "a selected index entry changed or was not exact in Status",
-                ));
+                return Err(selection_changed()
+                    .attach("a selected index entry changed or was not exact in Status"));
             }
             check_path(path, FileMode::REGULAR, protect)?;
             let leaf = tree
@@ -186,7 +187,7 @@ impl FileEditTargets {
             if let Some(leaf) = leaf {
                 check_path(path, leaf.mode, protect)?;
                 if collides_with_retained_path(path, &retained) {
-                    return Err(operation(
+                    return Err(fail(
                         "restoring a file would collide with an unselected index path",
                     ));
                 }
@@ -201,9 +202,7 @@ impl FileEditTargets {
                 ));
                 replacements.push(replacement);
             } else if entry.is_none() {
-                return Err(selection_changed(
-                    "there is no exact staged entry to remove",
-                ));
+                return Err(selection_changed().attach("there is no exact staged entry to remove"));
             }
         }
 
@@ -231,7 +230,7 @@ fn check_sparse_index_enabled(config: &ConfigSet) -> RepositoryResult<()> {
             .as_deref()
             != Some("true")
         {
-            return Err(operation(
+            return Err(fail(
                 "bulk unstage cannot preserve sparse directories with sparse index disabled",
             ));
         }

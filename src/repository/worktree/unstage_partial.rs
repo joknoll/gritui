@@ -9,12 +9,14 @@ use grit_lib::{
     objects::{FileMode, ObjectId, ObjectKind},
     repo::Repository,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
-use super::{
-    RepositoryError, RepositoryResult, commit_diff, selection_changed, worktree_diff::hunk_start,
+use super::worktree_diff::hunk_start;
+use crate::repository::{
+    DiffLinePosition, DiffLineType, FileDiff, RepositoryError, RepositoryResult, commit_diff,
+    error::{fail, selection_changed},
+    status_diff_snapshot,
 };
-use crate::repository::{DiffLinePosition, DiffLineType, FileDiff, status_diff_snapshot};
 
 /// The caller holds the index lock and has checked the exact entry and HEAD against Status.
 /// Reverse one row of the staged diff, not a re-diff with different context or a fuzzy patch.
@@ -42,17 +44,13 @@ pub(super) fn reverse(
         return Err(selection_changed());
     }
     let [file] = files.as_slice() else {
-        return Err(Report::new(RepositoryError::Operation(
-            "cannot unstage a line from a staged file type change",
-        )));
+        return Err(fail("cannot unstage a line from a staged file type change"));
     };
     if !matches!(
         entry.mode,
         FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK
     ) {
-        return Err(Report::new(RepositoryError::Operation(
-            "unstaging a line requires an indexed blob",
-        )));
+        return Err(fail("unstaging a line requires an indexed blob"));
     }
 
     let mut updated = read_blob(repo, &entry.oid)?;
@@ -97,9 +95,9 @@ pub(super) fn reverse_hunk(
         [file] => file,
         [] => return Err(selection_changed()),
         _ => {
-            return Err(Report::new(RepositoryError::Operation(
+            return Err(fail(
                 "unstage the whole file to undo a staged file type change",
-            )));
+            ));
         }
     };
     let mut matching = shown
@@ -119,9 +117,9 @@ pub(super) fn reverse_hunk(
             FileMode::ABSENT | FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK
         )
     }) {
-        return Err(Report::new(RepositoryError::Operation(
+        return Err(fail(
             "unstaging a hunk requires blob content; unstage the whole file instead",
-        )));
+        ));
     }
     let current = index.get(path, 0);
     let old = if change.old_mode == FileMode::ABSENT {
@@ -230,9 +228,7 @@ fn read_blob(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Vec<u8>> {
         .read(oid)
         .context(RepositoryError::Operation("reading staged diff blob"))?;
     if object.kind != ObjectKind::Blob {
-        return Err(Report::new(RepositoryError::Operation(
-            "staged diff object is not a blob",
-        )));
+        return Err(fail("staged diff object is not a blob"));
     }
     Ok(object.data)
 }

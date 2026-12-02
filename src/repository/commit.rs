@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::repository::error::fail;
 use grit_lib::{
     objects::ObjectId,
     porcelain::{CommitError, commit::CommitRequest},
@@ -65,9 +66,7 @@ pub(in crate::repository) fn submit(
             .context(RepositoryError::Operation("checking amend HEAD"))?
             != expected
     {
-        return Err(Report::new(RepositoryError::Operation(
-            "HEAD changed; reopen the amend editor",
-        )));
+        return Err(fail("HEAD changed; reopen the amend editor"));
     }
     repo.commits()
         .create_staged(&request, &mut NullProgress, &CancelToken::never())

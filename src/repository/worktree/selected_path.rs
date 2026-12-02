@@ -12,7 +12,8 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, worktree_diff::worktree_metadata};
+use super::worktree_diff::worktree_metadata;
+use crate::repository::{RepositoryError, RepositoryResult};
 
 // TODO(grit): Remove once stock literal staging matches tracked non-UTF-8 paths encoded with storage_string.
 pub(super) fn literal(path: &[u8]) -> String {

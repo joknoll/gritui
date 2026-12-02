@@ -25,9 +25,20 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    CheckoutSelection, RepositoryError, RepositoryResult, discovery::discover,
-    history::commit_subject_pretty,
+    CheckoutSelection, RepositoryError, RepositoryResult, discovery::discover, error::fail,
+    log::commit_subject_pretty,
 };
+
+#[derive(Clone, Debug)]
+pub struct BranchEntry {
+    pub name: String,
+    pub reference: String,
+    pub id: String,
+    pub subject: String,
+    pub is_local: bool,
+    pub is_head: bool,
+    pub upstream: Option<String>,
+}
 
 fn open(root: &Path) -> RepositoryResult<Repository> {
     discover(root).context(RepositoryError::Operation("opening branch repository"))
@@ -200,10 +211,7 @@ pub(in crate::repository) fn create(
     let (label, track) = match upstream {
         Some(reference) if reference.starts_with("refs/remotes/") => (reference, TrackMode::Always),
         Some(reference) => {
-            return Err(Report::<RepositoryError>::new(RepositoryError::Operation(
-                "tracking requires a remote branch",
-            ))
-            .attach(reference.to_owned()));
+            return Err(fail("tracking requires a remote branch").attach(reference.to_owned()));
         }
         None => (target, TrackMode::Never),
     };
@@ -232,15 +240,13 @@ pub(in crate::repository) fn rename(
     reference: &str,
     name: &str,
 ) -> RepositoryResult<()> {
-    let old = reference.strip_prefix("refs/heads/").ok_or_else(|| {
-        Report::<RepositoryError>::new(RepositoryError::Operation("can only rename local branches"))
-            .attach(reference.to_owned())
-    })?;
+    let old = reference
+        .strip_prefix("refs/heads/")
+        .ok_or_else(|| fail("can only rename local branches").attach(reference.to_owned()))?;
     if old == name {
-        return Err(Report::<RepositoryError>::new(RepositoryError::Operation(
-            "a local branch with that name already exists",
-        ))
-        .attach(reference.to_owned()));
+        return Err(
+            fail("a local branch with that name already exists").attach(reference.to_owned())
+        );
     }
     let repo = open(root)?;
     repo.branches()
@@ -256,10 +262,9 @@ pub(in crate::repository) fn delete(
     observed_tip: &str,
 ) -> RepositoryResult<()> {
     let repo = open(root)?;
-    let name = reference.strip_prefix("refs/heads/").ok_or_else(|| {
-        Report::<RepositoryError>::new(RepositoryError::Operation("can only delete local branches"))
-            .attach(reference.to_owned())
-    })?;
+    let name = reference
+        .strip_prefix("refs/heads/")
+        .ok_or_else(|| fail("can only delete local branches").attach(reference.to_owned()))?;
     let tip = observed_tip
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading selected branch tip"))

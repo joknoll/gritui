@@ -1,13 +1,7 @@
-use std::sync::Arc;
-
-use crate::highlight::StyledSpan;
 use grit_lib::objects::ObjectId as AmendCommitId;
-use rootcause::Report;
-use thiserror::Error;
 
 use super::{
-    DiffLinePosition, DiscardApproval, DiscardDiffSnapshot, FileDiff, RevertCommand, RevertEvent,
-    RevertStatus, StageSnapshot, StatusItem, StatusItemType,
+    DiffLinePosition, DiscardApproval, HistoryCursor, RevertCommand, StageSnapshot, StatusItemType,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,49 +154,6 @@ pub struct CheckoutSelection {
     pub observed_tip: String,
 }
 
-#[derive(Clone, Debug)]
-pub struct BranchEntry {
-    pub name: String,
-    pub reference: String,
-    pub id: String,
-    pub subject: String,
-    pub is_local: bool,
-    pub is_head: bool,
-    pub upstream: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct HistoryFile {
-    pub path: Vec<u8>,
-    pub status: char,
-}
-
-#[derive(Clone, Debug)]
-pub struct HistoryEntry {
-    pub id: String,
-    pub parents: Vec<String>,
-    pub subject: String,
-    pub message: String,
-    pub author: String,
-    pub email: String,
-    pub time: i64,
-    pub time_offset_minutes: i32,
-    pub decorations: Vec<String>,
-    pub files: Vec<HistoryFile>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HistoryCursor {
-    pub(super) session: u64,
-    pub(super) offset: usize,
-}
-
-#[derive(Debug)]
-pub struct HistoryPage {
-    pub entries: Vec<HistoryEntry>,
-    pub next: Option<HistoryCursor>,
-}
-
 pub enum Command {
     Refresh {
         generation: u64,
@@ -249,117 +200,4 @@ pub enum Command {
     },
     Operate(OperationKind),
     Stop,
-}
-
-#[derive(Clone, Debug)]
-pub enum SyntaxTarget {
-    Status {
-        generation: u64,
-        key: DiffKey,
-    },
-    History {
-        generation: u64,
-        id: String,
-        path: String,
-    },
-    FileHistory {
-        generation: u64,
-        id: String,
-        path: String,
-    },
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum RepositoryError {
-    #[error("{0}")]
-    Operation(&'static str),
-    #[error("commit hook output: {0}")]
-    CommitHook(String),
-    #[error("history cursor expired")]
-    ExpiredCursor,
-    #[error("reword preview expired; prepare it again")]
-    ExpiredRewordPreview,
-    #[error("reword target changed since preview; prepare it again")]
-    RewordTargetChanged,
-    #[error("status selection changed; refresh and select the file again")]
-    StatusSelectionChanged,
-}
-
-pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
-
-pub struct RewordPreview {
-    pub id: u64,
-    pub prompt: String,
-}
-
-pub enum Completion {
-    Status {
-        generation: u64,
-        unstaged: Vec<StatusItem>,
-        staged: Vec<StatusItem>,
-        renames: Vec<(String, String)>,
-        revert: RevertStatus,
-    },
-    History {
-        generation: u64,
-        cursor: Option<HistoryCursor>,
-        page: RepositoryResult<HistoryPage>,
-    },
-    HistorySearch {
-        generation: u64,
-        query: String,
-        ids: RepositoryResult<Vec<String>>,
-    },
-    Branches {
-        generation: u64,
-        entries: RepositoryResult<Vec<BranchEntry>>,
-    },
-    Revert(RevertEvent),
-    HistoryDiff {
-        generation: u64,
-        id: String,
-        path: String,
-        result: RepositoryResult<FileDiff>,
-    },
-    FileHistoryDiff {
-        generation: u64,
-        id: String,
-        path: String,
-        result: RepositoryResult<FileDiff>,
-    },
-    RewordPrepared(RepositoryResult<RewordPreview>),
-    Diff {
-        generation: u64,
-        key: DiffKey,
-        diff: FileDiff,
-        stage_snapshot: Option<StageSnapshot>,
-        discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
-    },
-    DiffUnavailable {
-        generation: u64,
-        key: DiffKey,
-        error: Report<RepositoryError>,
-    },
-    DiffSyntax {
-        target: SyntaxTarget,
-        syntax: Vec<Vec<StyledSpan>>,
-    },
-    PreparedCommit {
-        kind: CommitKind,
-        message: String,
-    },
-    PrepareCommitFailed(Report<RepositoryError>),
-    Mutation {
-        result: RepositoryResult<()>,
-        reworded: Option<String>,
-    },
-    OperationOutput(Vec<u8>),
-    OperationFinished {
-        kind: OperationKind,
-        result: RepositoryResult<()>,
-    },
-    RefreshFailed {
-        generation: u64,
-        error: Report<RepositoryError>,
-    },
 }

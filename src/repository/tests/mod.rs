@@ -1,12 +1,11 @@
 mod branches;
-mod history;
+mod log;
 mod operations;
-mod status;
+mod worktree;
 
 use super::{
-    DiffKey, FileDiff, Mutation, RepositoryResult, revert,
-    status::{self as status_ops, StatusDiff, load_diff},
-    worker,
+    DiffKey, FileDiff, Mutation, RepositoryResult, revert, worker,
+    worktree::{self as status_ops, StatusDiff, load_diff},
 };
 use crate::repository::{DiffLinePosition, DiffLineType};
 use std::path::{Path, PathBuf};

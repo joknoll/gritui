@@ -17,15 +17,15 @@ use grit_lib::{
     worktree::pathspec::PathspecOptions,
     worktree::{crlf::is_binary, ignore::IgnoreMatcher},
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
-use super::StatusDiff;
-use super::{
-    PartialSelection, RepositoryError, RepositoryResult,
+use super::scan::{PartialSelection, StatusDiff};
+use crate::repository::{
+    DiffLineType, FileDiff, RepositoryError, RepositoryResult,
     commit_diff::{append_file, diff_options},
-    discover,
+    discovery::discover,
+    error::{fail, selection_changed},
 };
-use crate::repository::{DiffLineType, FileDiff};
 
 pub(super) struct WorktreePatch {
     pub(super) change: FileChange,
@@ -43,9 +43,9 @@ pub(super) fn next_row<'a, T>(
     number: Option<usize>,
 ) -> RepositoryResult<&'a T> {
     if number != pos.checked_add(1) {
-        return Err(super::selection_changed());
+        return Err(selection_changed());
     }
-    let row = rows.get(*pos).ok_or_else(super::selection_changed)?;
+    let row = rows.get(*pos).ok_or_else(selection_changed)?;
     *pos += 1;
     Ok(row)
 }
@@ -74,7 +74,7 @@ pub(super) fn selected_hunk(
     {
         Ok(i)
     } else {
-        Err(Report::new(RepositoryError::StatusSelectionChanged))
+        Err(selection_changed())
     }
 }
 
@@ -118,7 +118,7 @@ fn load_from_index_map<T>(
 ) -> RepositoryResult<(FileDiff, Option<T>)> {
     let worktree = repo
         .work_tree()
-        .ok_or_else(|| Report::new(RepositoryError::Operation("diff requires a working tree")))?;
+        .ok_or_else(|| fail("diff requires a working tree"))?;
     let path = storage_bytes(stored_path);
     validate_path(
         &path,

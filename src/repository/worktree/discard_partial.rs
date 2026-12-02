@@ -11,10 +11,14 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    PartialSelection, RepositoryError, RepositoryResult, selection_changed,
+    scan::PartialSelection,
     worktree_diff::{self, WorktreePatch, hunk_start, next_row, selected_hunk, worktree_metadata},
 };
-use crate::repository::{FileDiff, status_diff_snapshot};
+use crate::repository::{
+    FileDiff, RepositoryError, RepositoryResult,
+    error::{fail, selection_changed},
+    status_diff_snapshot,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct DiscardApproval {
@@ -229,9 +233,9 @@ fn reverse_bytes(
         .take(out.len().saturating_sub(1))
         .any(|row| !row.raw.ends_with(b"\n"))
     {
-        return Err(Report::new(RepositoryError::Operation(
+        return Err(fail(
             "partial discard would join an unterminated line to another line",
-        )));
+        ));
     }
     Ok(out
         .into_iter()
@@ -240,7 +244,5 @@ fn reverse_bytes(
 }
 
 fn unsafe_rows() -> Report<RepositoryError> {
-    Report::new(RepositoryError::Operation(
-        "partial discard cannot map the displayed rows to exact worktree bytes",
-    ))
+    fail("partial discard cannot map the displayed rows to exact worktree bytes")
 }

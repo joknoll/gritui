@@ -18,11 +18,14 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{
-    RepositoryError, RepositoryResult, discover, load_edit_index, operation,
+    scan::{load_edit_index, status_untracked_mode},
     selected_path::{self, is_below},
-    stale, status_untracked_mode,
 };
-use crate::repository::BulkScope;
+use crate::repository::{
+    BulkScope, RepositoryError, RepositoryResult,
+    discovery::discover,
+    error::{fail, selection_changed},
+};
 
 pub(in crate::repository) struct BulkStageTargets {
     generation: u64,
@@ -191,7 +194,7 @@ impl BulkStageTargets {
 
     fn apply_scope(&self, root: &Path, generation: u64, scope: &BulkScope) -> RepositoryResult<()> {
         if generation != self.generation {
-            return Err(stale("status generation no longer matches"));
+            return Err(selection_changed().attach("status generation no longer matches"));
         }
         let dir = match scope {
             BulkScope::All => None,
@@ -205,7 +208,7 @@ impl BulkStageTargets {
             .collect();
         for (path, result) in &roots {
             if let Err(detail) = result {
-                return Err(operation("cannot expand selected untracked directory")
+                return Err(fail("cannot expand selected untracked directory")
                     .attach(detail.clone())
                     .attach(shown(path)));
             }
@@ -217,14 +220,14 @@ impl BulkStageTargets {
             .map(|(path, target)| (path.as_slice(), target))
             .collect();
         if selected.is_empty() {
-            return Err(stale("no worktree files in the selected scope"));
+            return Err(selection_changed().attach("no worktree files in the selected scope"));
         }
 
         let repo =
             discover(root).context(RepositoryError::Operation("opening bulk stage repository"))?;
         let worktree = repo
             .work_tree()
-            .ok_or_else(|| operation("bulk stage requires a worktree"))?;
+            .ok_or_else(|| fail("bulk stage requires a worktree"))?;
         let index_file = repo.index();
         let mut lock = index_file
             .begin_update()
@@ -237,13 +240,13 @@ impl BulkStageTargets {
                 "reading bulk stage configuration",
             ))?;
         if status_untracked_mode(&config)? != self.untracked_mode {
-            return Err(stale("the untracked file display mode changed"));
+            return Err(selection_changed().attach("the untracked file display mode changed"));
         }
         let sparse = SparseCheckout::from_config(repo.git_dir(), &config)
             .context(RepositoryError::Operation("reading sparse checkout rules"))?;
         if index.sparse_directories {
             if sparse.is_none() {
-                return Err(operation(
+                return Err(fail(
                     "cannot preserve sparse index without sparse checkout rules",
                 ));
             }
@@ -257,7 +260,7 @@ impl BulkStageTargets {
                     .as_deref()
                     != Some("true")
                 {
-                    return Err(operation(
+                    return Err(fail(
                         "bulk stage cannot preserve sparse directories with sparse index disabled",
                     ));
                 }
@@ -277,7 +280,9 @@ impl BulkStageTargets {
             } else if selected.contains_key(path) {
                 let slots = current.entry(path).or_insert([None; 4]);
                 if slots[usize::from(entry.stage())].replace(entry).is_some() {
-                    return Err(stale("a selected index path is ambiguous").attach(shown(path)));
+                    return Err(selection_changed()
+                        .attach("a selected index path is ambiguous")
+                        .attach(shown(path)));
                 }
             }
         }
@@ -287,15 +292,15 @@ impl BulkStageTargets {
         for (path, target) in selected {
             let (expected, change) = match target {
                 Target::Exact { index, change } => (index, change),
-                Target::Blocked(reason) => return Err(operation(reason).attach(shown(path))),
+                Target::Blocked(reason) => return Err(fail(reason).attach(shown(path))),
             };
             let entries = current.get(path).copied().unwrap_or([None; 4]);
             let tracked = entries.iter().any(Option::is_some);
             let unmerged = entries[1..].iter().any(Option::is_some);
             if entries[0].is_some() && unmerged {
-                return Err(
-                    stale("a selected index path is both merged and unmerged").attach(shown(path))
-                );
+                return Err(selection_changed()
+                    .attach("a selected index path is both merged and unmerged")
+                    .attach(shown(path)));
             }
             if placeholders.contains(path)
                 || parents(path).any(|p| placeholders.contains(p))
@@ -304,7 +309,7 @@ impl BulkStageTargets {
                     .is_some_and(|sparse| !sparse.includes_index_path(path))
             {
                 return Err(
-                    operation("selected path is outside the sparse checkout").attach(shown(path))
+                    fail("selected path is outside the sparse checkout").attach(shown(path))
                 );
             }
             if &entries.map(|entry| entry.map(IndexState::from)) != expected
@@ -313,10 +318,9 @@ impl BulkStageTargets {
                     .flatten()
                     .any(|e| e.skip_worktree() || e.assume_unchanged())
             {
-                return Err(
-                    stale("a selected index entry changed or excludes worktree checks")
-                        .attach(shown(path)),
-                );
+                return Err(selection_changed()
+                    .attach("a selected index entry changed or excludes worktree checks")
+                    .attach(shown(path)));
             }
             if matches!(change, Change::Contents(Some(FileMode::GITLINK)))
                 || entries
@@ -325,8 +329,7 @@ impl BulkStageTargets {
                     .any(|e| e.mode == FileMode::GITLINK)
             {
                 return Err(
-                    operation("bulk stage refuses nested repositories and gitlinks")
-                        .attach(shown(path)),
+                    fail("bulk stage refuses nested repositories and gitlinks").attach(shown(path))
                 );
             }
             let present =
@@ -339,14 +342,17 @@ impl BulkStageTargets {
                         "checking exact bulk stage ignores",
                     ))?
             {
-                return Err(stale("a selected untracked path is now ignored").attach(shown(path)));
+                return Err(selection_changed()
+                    .attach("a selected untracked path is now ignored")
+                    .attach(shown(path)));
             }
             match (change, present, tracked) {
                 (Change::Contents(_), true, _) | (Change::Deletion, false, true) => {
                     changes.push((path, *change));
                 }
                 _ => {
-                    return Err(stale("selected worktree path changed kind or presence")
+                    return Err(selection_changed()
+                        .attach("selected worktree path changed kind or presence")
                         .attach(shown(path)));
                 }
             }
@@ -395,9 +401,9 @@ fn capture_untracked(
         let check = || -> RepositoryResult<bool> {
             let worktree = repo
                 .work_tree()
-                .ok_or_else(|| operation("bulk stage requires a worktree"))?;
+                .ok_or_else(|| fail("bulk stage requires a worktree"))?;
             selected_path::present(worktree, &path, config)?;
-            let ignores = ignores.ok_or_else(|| operation("could not load ignore rules"))?;
+            let ignores = ignores.ok_or_else(|| fail("could not load ignore rules"))?;
             ignores
                 .is_path_ignored(repo, Some(index), &String::from_utf8_lossy(&path), false)
                 .context(RepositoryError::Operation("checking worktree ignores"))
@@ -428,7 +434,7 @@ fn expand_directory(
 ) -> RepositoryResult<Vec<Vec<u8>>> {
     let worktree = repo
         .work_tree()
-        .ok_or_else(|| operation("bulk stage requires a worktree"))?;
+        .ok_or_else(|| fail("bulk stage requires a worktree"))?;
     check_directory(worktree, dir, config)?;
     let mut expanded = repo
         .status()
@@ -438,19 +444,18 @@ fn expand_directory(
         ))?;
     normalize_directory_markers(&mut expanded);
     if expanded.is_empty() {
-        return Err(stale("the collapsed directory has no visible files"));
+        return Err(selection_changed().attach("the collapsed directory has no visible files"));
     }
     expanded
         .iter()
         .map(|path| {
             let raw = storage_bytes(path);
             if raw.ends_with(b"/") {
-                return Err(operation("bulk stage refuses nested repositories").attach(shown(&raw)));
+                return Err(fail("bulk stage refuses nested repositories").attach(shown(&raw)));
             }
             if !is_below(&raw, dir) {
                 return Err(
-                    operation("untracked expansion escaped its selected directory")
-                        .attach(shown(&raw)),
+                    fail("untracked expansion escaped its selected directory").attach(shown(&raw))
                 );
             }
             Ok(raw.into_owned())
@@ -486,17 +491,15 @@ fn check_directory(worktree: &Path, dir: &[u8], config: &ConfigSet) -> Repositor
         {
             use std::os::windows::fs::MetadataExt as _;
             if meta.file_attributes() & 0x400 != 0 {
-                return Err(operation("bulk stage directory is a reparse point"));
+                return Err(fail("bulk stage directory is a reparse point"));
             }
         }
         if !meta.is_dir() {
-            return Err(operation("bulk stage directory is not a real directory"));
+            return Err(fail("bulk stage directory is not a real directory"));
         }
         match fs::symlink_metadata(absolute.join(".git")) {
             Ok(_) => {
-                return Err(
-                    operation("bulk stage refuses nested repositories").attach(shown(component))
-                );
+                return Err(fail("bulk stage refuses nested repositories").attach(shown(component)));
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => (),
             Err(err) => {

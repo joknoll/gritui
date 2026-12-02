@@ -11,12 +11,45 @@ use grit_lib::{
     repo::Repository,
     revwalk::RevWalkListOptions,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{commit_diff, discovery::discover};
 use crate::repository::{
-    Completion, HistoryCursor, HistoryEntry, HistoryPage, RepositoryError, RepositoryResult,
+    Completion, RepositoryError, RepositoryResult,
+    error::{HISTORY_CURSOR_EXPIRED, fail},
 };
+
+#[derive(Clone, Debug)]
+pub struct HistoryFile {
+    pub path: Vec<u8>,
+    pub status: char,
+}
+
+#[derive(Clone, Debug)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub message: String,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub time_offset_minutes: i32,
+    pub decorations: Vec<String>,
+    pub files: Vec<HistoryFile>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryCursor {
+    pub(super) session: u64,
+    pub(super) offset: usize,
+}
+
+#[derive(Debug)]
+pub struct HistoryPage {
+    pub entries: Vec<HistoryEntry>,
+    pub next: Option<HistoryCursor>,
+}
 
 pub(super) const HISTORY_PAGE_SIZE: usize = 200;
 
@@ -94,7 +127,7 @@ impl HistoryTraversal {
             offset: self.offset,
         });
         if generation != self.generation || cursor != expected || self.finished {
-            return Err(Report::new(RepositoryError::ExpiredCursor));
+            return Err(fail(HISTORY_CURSOR_EXPIRED));
         }
         // Retain the page until hydration succeeds, so retrying never skips a row.
         while self.pending.len() <= HISTORY_PAGE_SIZE && !self.exhausted {

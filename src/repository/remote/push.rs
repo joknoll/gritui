@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::repository::error::fail;
 use crossbeam_channel::Sender;
 use grit_lib::{
     progress::{CancelToken, NullProgress},
@@ -9,7 +10,7 @@ use grit_lib::{
         transfer::PushOptions,
     },
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::http::ReadOnlyHttp;
 use crate::repository::{Completion, RepositoryError, RepositoryResult, discovery::discover};
@@ -68,10 +69,7 @@ pub(in crate::repository) fn run(
         }
     }
     if let Some(message) = rejection {
-        return Err(
-            Report::<RepositoryError>::new(RepositoryError::Operation("push rejected"))
-                .attach(message),
-        );
+        return Err(fail("push rejected").attach(message));
     }
     if config
         .get_bool("push.autoSetupRemote")
