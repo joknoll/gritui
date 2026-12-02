@@ -197,8 +197,7 @@ fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
                 email.unwrap_or_default(),
                 decorations
                     .get(&id)
-                    .map(|labels| labels.join(" "))
-                    .unwrap_or_default(),
+                    .map_or_default(|labels| labels.join(" ")),
             );
             if haystack.to_lowercase().contains(&needle) {
                 ids.push(name);

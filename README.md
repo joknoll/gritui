@@ -12,7 +12,7 @@ Git operations use upstream [Grit](https://github.com/gitbutlerapp/grit). Develo
 
 ## Installation
 
-Building needs Rust 1.97.1 or newer and a native C toolchain. Syntax highlighting uses an installed Helix runtime, and review export uses `wl-copy` by default. With `just` installed:
+Building needs [rustup](https://rustup.rs), which installs the Rust version pinned in `rust-toolchain.toml`, and a native C toolchain. Syntax highlighting uses an installed Helix runtime, and review export uses `wl-copy` by default. With `just` installed:
 
 ```sh
 just install

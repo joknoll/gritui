@@ -1,6 +1,6 @@
 # GritUI agent guide
 
-GritUI is a Linux-first terminal Git client built on [Grit](https://github.com/gitbutlerapp/grit). It is a single Rust crate. User-facing behavior is described in `README.md`.
+GritUI is a Linux-first terminal Git client built on [Grit](https://github.com/gitbutlerapp/grit). It is a single Rust crate built with the Rust version pinned in `rust-toolchain.toml`; to update Rust, change that file, then run `just check` and `just walkthrough`. User-facing behavior is described in `README.md`.
 
 ## Grit rules
 
@@ -50,7 +50,7 @@ GritUI is a Linux-first terminal Git client built on [Grit](https://github.com/g
 ## Checks
 
 ```sh
-just check          # fmt (Rust 1.97.1), strict all-target Clippy (1.100.1), tests and build (1.97.1)
+just check          # fmt, strict all-target Clippy, tests, and build
 just walkthrough    # terminal walkthrough of 20 screens; needs hc, git, and python3
 just install        # install the release binary; not a check
 ```

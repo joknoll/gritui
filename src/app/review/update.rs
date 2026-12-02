@@ -279,13 +279,9 @@ impl App {
                 .files
                 .history_diff
                 .as_ref()
-                .map(diff_preview_lines)
-                .unwrap_or_default();
+                .map_or_default(diff_preview_lines);
         }
-        self.diff
-            .as_ref()
-            .map(diff_preview_lines)
-            .unwrap_or_default()
+        self.diff.as_ref().map_or_default(diff_preview_lines)
     }
 
     fn preview_cursor(&self) -> usize {

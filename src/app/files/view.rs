@@ -54,12 +54,7 @@ impl App {
         let id = entries
             .get(self.files.history_selected)
             .map_or("", |entry| &entry.id[..8]);
-        let path = self
-            .files
-            .path
-            .as_deref()
-            .map(status_path_label)
-            .unwrap_or_default();
+        let path = self.files.path.as_deref().map_or_default(status_path_label);
         let title = format!("Diff  {id}  {path}");
         let block = Block::default()
             .title(title)
@@ -73,8 +68,9 @@ impl App {
         } else if let Some(diff) = &self.files.history_diff {
             let path = entries
                 .get(self.files.history_selected)
-                .map(|entry| format!("{}:{}", entry.id, self.files.path.as_deref().unwrap_or("")))
-                .unwrap_or_default();
+                .map_or_default(|entry| {
+                    format!("{}:{}", entry.id, self.files.path.as_deref().unwrap_or(""))
+                });
             rows = self.annotated_diff_rows(DiffProjection {
                 diff,
                 path: &path,
@@ -138,11 +134,7 @@ impl App {
         let title = format!(
             "{:?}  {}",
             self.files.request.mode,
-            self.files
-                .path
-                .as_deref()
-                .map(status_path_label)
-                .unwrap_or_default()
+            self.files.path.as_deref().map_or_default(status_path_label)
         );
         let block = Block::default()
             .title(title)
@@ -238,11 +230,7 @@ impl App {
                     )];
                     spans.extend(source_spans(
                         text,
-                        self.files
-                            .syntax
-                            .get(index)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default(),
+                        self.files.syntax.get(index).map_or_default(Vec::as_slice),
                         self.files.horizontal,
                         inner.width.saturating_sub(7) as usize,
                         background,

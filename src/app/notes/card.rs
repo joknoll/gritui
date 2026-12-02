@@ -265,8 +265,7 @@ pub(super) fn note_editor_projection(
         let text = row
             .spans
             .first()
-            .map(|span| span.content.to_string())
-            .unwrap_or_default();
+            .map_or_default(|span| span.content.to_string());
         if text
             .get(cursor_byte..)
             .is_some_and(|text| text.starts_with('▏'))

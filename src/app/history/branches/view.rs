@@ -27,8 +27,7 @@ impl App {
                 let upstream = branch
                     .upstream
                     .as_ref()
-                    .map(|value| format!(" → {value}"))
-                    .unwrap_or_default();
+                    .map_or_default(|value| format!(" → {value}"));
                 let style = if index == self.history.branch_selected {
                     Style::default().bg(Color::DarkGray).fg(Color::White)
                 } else {

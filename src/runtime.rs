@@ -218,8 +218,7 @@ impl Runtime {
         self.render.unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
-            .map(|time| time.as_secs())
-            .unwrap_or_default();
+            .map_or_default(|time| time.as_secs());
         tui.terminal
             .draw(|frame| app.draw(frame, &mut self.render))
             .context(RuntimeError::Terminal("drawing terminal UI"))?;

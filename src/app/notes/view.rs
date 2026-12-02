@@ -235,8 +235,8 @@ impl App {
                                 }));
                     let mut row = diff_line(
                         line,
-                        syntax.get(index).map(Vec::as_slice).unwrap_or_default(),
-                        emphasis.get(index).map(Vec::as_slice).unwrap_or_default(),
+                        syntax.get(index).map_or_default(Vec::as_slice),
+                        emphasis.get(index).map_or_default(Vec::as_slice),
                         width,
                         horizontal,
                         active,
