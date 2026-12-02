@@ -225,13 +225,7 @@ impl App {
 
     fn clear_history_diff(&mut self) {
         if self.view == View::History || self.history.diff.is_some() {
-            self.diff.file = None;
-            self.diff.key = None;
-            self.diff.syntax.clear();
-            self.diff.emphasis.clear();
-            self.diff.selected = 0;
-            self.diff.horizontal = 0;
-            self.diff.visual_anchor = None;
+            self.diff.open(None);
             self.notes.active = None;
             self.notes.pending_delete = false;
         }

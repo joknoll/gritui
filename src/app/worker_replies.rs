@@ -260,9 +260,7 @@ impl App {
                 }
                 self.review.mark_content_unavailable(&key.path);
                 self.diff.file = None;
-                {
-                    self.diff.discard_approval = None;
-                }
+                self.diff.discard_approval = None;
                 self.diff.syntax.clear();
                 self.chrome.message = Some(error_summary(&error));
             }

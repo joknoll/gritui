@@ -23,6 +23,19 @@ pub(in crate::app) struct DiffState {
     pub(in crate::app) discard_confirmation: bool,
 }
 
+impl DiffState {
+    /// Shows `key` from the top, dropping the previous file's content and decorations.
+    pub(in crate::app) fn open(&mut self, key: Option<DiffKey>) {
+        self.file = None;
+        self.key = key;
+        self.syntax.clear();
+        self.emphasis.clear();
+        self.selected = 0;
+        self.horizontal = 0;
+        self.visual_anchor = None;
+    }
+}
+
 /// The diff row under the cursor, as staging and discarding see it.
 pub(in crate::app) enum DiffRow {
     Header(u64),

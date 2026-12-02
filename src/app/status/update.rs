@@ -19,13 +19,7 @@ impl App {
         };
         // Refresh the same file in place; never label an old file's content as a new selection.
         if self.history.diff.take().is_some() || self.diff.key.as_ref() != Some(&key) {
-            self.diff.file = None;
-            self.diff.key = Some(key.clone());
-            self.diff.syntax.clear();
-            self.diff.emphasis.clear();
-            self.diff.selected = 0;
-            self.diff.horizontal = 0;
-            self.diff.visual_anchor = None;
+            self.diff.open(Some(key.clone()));
             self.notes.active = None;
         }
         if self
