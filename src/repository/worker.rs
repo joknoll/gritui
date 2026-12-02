@@ -126,14 +126,11 @@ fn run_worker(
                 });
                 Completion::RewordPrepared(result)
             }
+            Command::ApplyReword { .. } if revert.active() => Completion::Mutation {
+                result: Err(fail("finish the revert before rewriting history")),
+                reworded: None,
+            },
             Command::ApplyReword { preview } => {
-                if revert.active() {
-                    let _ = completions.send(Completion::Mutation {
-                        result: Err(fail("finish the revert before rewriting history")),
-                        reworded: None,
-                    });
-                    continue;
-                }
                 let outcome = pending_reword
                     .take_if(|(id, _)| *id == preview)
                     .ok_or_else(|| fail(REWORD_PREVIEW_EXPIRED))
@@ -183,18 +180,14 @@ fn run_worker(
                     error,
                 },
             },
-            Command::Commit { kind, message } => {
-                let result = if revert.active() {
+            Command::Commit { kind, message } => Completion::OperationFinished {
+                kind: OperationKind::Commit,
+                result: if revert.active() {
                     Err(fail("finish or abort the active revert before committing"))
                 } else {
                     commit(repo, kind, &message)
-                };
-                let _ = completions.send(Completion::OperationFinished {
-                    kind: OperationKind::Commit,
-                    result,
-                });
-                continue;
-            }
+                },
+            },
             Command::Mutate {
                 generation,
                 mutation,
@@ -209,7 +202,7 @@ fn run_worker(
                     }
                     other => other,
                 };
-                if revert.active()
+                let result = if revert.active()
                     && !matches!(
                         &mutation,
                         Mutation::StageFile { .. }
@@ -218,20 +211,19 @@ fn run_worker(
                             | Mutation::UnstageFile { .. }
                             | Mutation::UnstageHunk { .. }
                             | Mutation::UnstageLine { .. }
-                    )
-                {
-                    let _ = completions.send(Completion::Mutation {
-                        result: Err(fail("finish the revert first; only exact staging and unstaging are available")),
-                        reworded: None,
-                    });
-                    continue;
-                }
-                Completion::Mutation {
-                    result: mutate(
+                    ) {
+                    Err(fail(
+                        "finish the revert first; only exact staging and unstaging are available",
+                    ))
+                } else {
+                    mutate(
                         repo,
                         mutation,
                         status_targets.as_ref().map(|targets| (generation, targets)),
-                    ),
+                    )
+                };
+                Completion::Mutation {
+                    result,
                     reworded: None,
                 }
             }
