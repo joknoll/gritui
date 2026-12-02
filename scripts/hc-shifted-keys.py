@@ -1,4 +1,4 @@
-"""Replay legacy shifted character bytes through hc's enhanced keyboard mode."""
+"""Translate hc shifted-key reports to the character bytes GritUI expects."""
 
 import fcntl
 import os

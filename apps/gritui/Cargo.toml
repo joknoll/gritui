@@ -13,21 +13,21 @@ name = "gritui"
 path = "src/main.rs"
 
 [dependencies]
-clap.workspace = true
-crossbeam-channel.workspace = true
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
 crossterm.workspace = true
-dirs.workspace = true
+dirs = "6"
 grit-lib = { git = "https://github.com/gitbutlerapp/grit.git", rev = "aeddf5e561b49aea802bf0155aae60eb53e5134b", features = ["http-ureq"] }
-notify.workspace = true
+gritui-highlight = { path = "../../crates/gritui-highlight" }
+notify = "8"
 ratatui.workspace = true
 rootcause.workspace = true
 serde.workspace = true
-similar.workspace = true
+similar = "2"
 tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-gritui-highlight.workspace = true
-unicode-width.workspace = true
+unicode-width = "0.2"
 
 [lints]
 workspace = true

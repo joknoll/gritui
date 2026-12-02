@@ -9,13 +9,13 @@ description = "A TicGit task kanban"
 
 [dependencies]
 crossterm.workspace = true
-gix.workspace = true
+gix = { version = "0.81", default-features = false, features = ["sha1", "revision"] }
 ratatui.workspace = true
 rootcause.workspace = true
 thiserror.workspace = true
-ticgit-lib.workspace = true
+ticgit-lib = "0.3.1"
 tempfile.workspace = true
-uuid.workspace = true
+uuid = "1"
 
 [lints]
 workspace = true

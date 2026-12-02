@@ -5,11 +5,6 @@ members = [
   "apps/gritui",
   "crates/gritui-highlight",
 ]
-default-members = [
-  "apps/ticgitui",
-  "apps/gritui",
-  "crates/gritui-highlight",
-]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,27 +13,13 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-clap = { version = "4", features = ["derive"] }
-crossbeam-channel = "0.5"
 crossterm = "0.29"
-dirs = "6"
-gix = { version = "0.81", default-features = false, features = ["sha1", "revision"] }
-notify = "8"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
-regex = "1"
 rootcause = "0.13.0"
-ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-similar = "2"
 tempfile = "3"
 thiserror = "2"
-ticgit-lib = "0.3.1"
 toml = "1.1"
-tree-house = { version = "0.4.0", default-features = false }
-gritui-highlight = { path = "crates/gritui-highlight" }
-unicode-width = "0.2"
-uuid = "1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -53,16 +34,10 @@ unimplemented = "deny"
 undocumented_unsafe_blocks = "deny"
 # Typed error signatures and targeted context carry the failure contract.
 missing_errors_doc = "allow"
-# Invariant messages document bugs, not cases a caller must handle.
-missing_panics_doc = "allow"
 # Drawing and updates keep ordered decisions together rather than splitting by length.
 too_many_lines = "allow"
-# Public types may be meaningful both with and without their module prefix.
-module_name_repetitions = "allow"
 # Crate-internal visibility is explicit even under a private module.
 redundant_pub_crate = "allow"
-# Return values only need must_use when ignoring them is a bug.
-must_use_candidate = "allow"
 
 [profile.release]
 lto = true

@@ -18,11 +18,10 @@
 
 ## Checks
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-cargo build --workspace
-```
+`just check` checks formatting, then runs locked workspace Clippy (all targets,
+`-D warnings`), tests, and build in default and all-feature modes. The workspace
+inherits its lint policy from `Cargo.toml`; local exceptions need a reason.
 
-The workspace inherits its lint policy from `Cargo.toml`. A local exception needs a reason. The signing suite needs `gpg`, `gpgsm`, `openssl`, and `ssh-keygen` on `PATH`. Terminal walkthroughs use `docs/quality-pass/walkthrough.sh` and create disposable repos and isolated config. The `justfile` has no verification recipe; `just install` installs release binaries and is not a check.
+`scripts/walkthrough.sh` creates disposable repositories and isolated config.
+[Architecture](ARCHITECTURE.md#verification) gives the walkthrough and screen
+comparison commands. `just install` installs a release binary and is not a check.

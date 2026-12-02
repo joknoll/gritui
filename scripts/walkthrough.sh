@@ -38,7 +38,7 @@ init_repo() {
 start() {
     local -a program=("$bin/$2" "$1")
     if [[ $2 == gritui ]]; then
-        program=(python3 "$script_dir/legacy-keys.py" "${program[@]}")
+        program=(python3 "$script_dir/hc-shifted-keys.py" "${program[@]}")
     fi
     hc run --bg --no-notify --name "$terminal" --cwd "$1" env \
         GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM=1 \

@@ -2,9 +2,7 @@
 
 GritUI is a Linux-first terminal Git client focused on staging, history, source browsing, responsive repository operations, and inline review notes. Worktree management remains planned.
 
-The application is a hard fork of selected GitUI 0.28.1 backend code under a new minimal interface. It shares this workspace with the standalone `tiui` TicGit board and the `gritui-highlight` library/service. The older review application and its Pi live-edit protocol are not included.
-
-Implementation status and accepted product decisions are tracked in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+Git operations use upstream Grit. See [architecture](../../docs/ARCHITECTURE.md) for the workspace and repository worker.
 
 ## Installation
 
@@ -59,6 +57,6 @@ In the Status diff pane, `l` enters fullscreen review. Further `l` presses scrol
 
 ## Provenance
 
-Selected backend crates were imported from [GitUI](https://github.com/gitui-org/gitui) 0.28.1 at commit `2fa693cb6ed431b21ebc300dd02e83c2476699ce`. GitUI is MIT licensed; its license and copyright notice are preserved in [`crates/LICENSE.md`](../../crates/LICENSE.md).
+The file-tree code is adapted from [GitUI](https://github.com/gitui-org/gitui) 0.28.1 at commit `2fa693cb6ed431b21ebc300dd02e83c2476699ce`. Its MIT license and copyright notice are preserved in [`LICENSE-GITUI`](src/file_tree/LICENSE-GITUI).
 
 The history graph is visually inspired by [git-igitt](https://github.com/mlange-42/git-igitt) at commit `508d51379944f3ce612ae8b1a20d7b62cdc3a25a`. No git-igitt source is included. Wide graphs display an explicit overflow marker; octopus-merge rendering remains deferred.

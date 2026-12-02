@@ -198,7 +198,7 @@ fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> 
 // TODO(grit): Remove once the pinned library exposes rename policy independently of
 // untracked-mode parsing. Keep GritUI's untracked default and fallback unchanged.
 fn status_renames_from_config(config: &ConfigSet) -> Option<RenameDetection> {
-    // These fixed keys are valid. Keep the vendor helper's lenient lookup and precedence.
+    // These fixed keys are valid. Keep Grit's lenient lookup and precedence.
     let value = config
         .get("status.renames")
         .ok()
