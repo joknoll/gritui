@@ -1,8 +1,9 @@
 use super::card::{note_editor_cursor_row, note_editor_lines, note_lines, note_scope};
+use crate::app::review::line_anchor;
 use crate::app::{
     App, chrome,
     diff::diff_line,
-    review::{Side, Target},
+    review::Target,
     view::{centered_size, viewport_start},
 };
 use crate::highlight::StyledSpan;
@@ -204,16 +205,7 @@ impl App {
                     if index == selected && !editing && self.notes.active.is_none() {
                         rows.focus_here(0);
                     }
-                    let side = if line.line_type == DiffLineType::Delete {
-                        Side::Old
-                    } else {
-                        Side::New
-                    };
-                    let number = if side == Side::Old {
-                        line.position.old_lineno
-                    } else {
-                        line.position.new_lineno
-                    };
+                    let (side, number) = line_anchor(line);
                     let editor_targeted =
                         self.notes
                             .editor

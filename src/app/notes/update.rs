@@ -11,11 +11,10 @@ use crate::app::{
     diff::HunkDirection,
     history::HistoryFocus,
     notes::NoteEditor,
-    review::{Side, Target, source_line},
+    review::{Target, line_anchor, source_line},
     status::Focus,
 };
 use crate::error_summary::error_summary;
-use crate::repository::DiffLineType;
 use crate::repository::tracked_file::{Content, Mode};
 use crossterm::event::KeyEvent;
 
@@ -127,16 +126,7 @@ impl App {
             } => {
                 path == &current_path
                     && self.selected_review_line().is_some_and(|(line, _)| {
-                        let line_side = if line.line_type == DiffLineType::Delete {
-                            Side::Old
-                        } else {
-                            Side::New
-                        };
-                        let number = if *side == Side::Old {
-                            line.position.old_lineno
-                        } else {
-                            line.position.new_lineno
-                        };
+                        let (line_side, number) = line_anchor(line);
                         *side == line_side
                             && number.is_some_and(|number| number >= *start && number <= *end)
                     })
@@ -333,18 +323,8 @@ impl App {
                                 end,
                                 ..
                             } => {
-                                let line_side = if line.line_type == DiffLineType::Delete {
-                                    Side::Old
-                                } else {
-                                    Side::New
-                                };
-                                target == &path
-                                    && *side == line_side
-                                    && (if *side == Side::Old {
-                                        line.position.old_lineno
-                                    } else {
-                                        line.position.new_lineno
-                                    }) == Some(*end)
+                                let (line_side, line_number) = line_anchor(line);
+                                target == &path && *side == line_side && line_number == Some(*end)
                             }
                             Target::Source { .. } => false,
                         };

@@ -1,3 +1,5 @@
+use crate::repository::DiffLine;
+use crate::repository::DiffLineType;
 use std::fmt::Write as _;
 
 use rootcause::Report;
@@ -19,6 +21,15 @@ type ReviewResult<T> = Result<T, Report<ReviewError>>;
 pub(in crate::app) enum Side {
     Old,
     New,
+}
+
+/// The side a diff line is noted on and its number there; deletions sit on the old side.
+pub(in crate::app) fn line_anchor(line: &DiffLine) -> (Side, Option<u32>) {
+    if line.line_type == DiffLineType::Delete {
+        (Side::Old, line.position.old_lineno)
+    } else {
+        (Side::New, line.position.new_lineno)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

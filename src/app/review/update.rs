@@ -5,7 +5,7 @@ use crate::app::{
     App, View,
     diff::HunkDirection,
     history::HistoryFocus,
-    review::{Anchor, Side, Target, source_line},
+    review::{Anchor, Side, Target, line_anchor, source_line},
     status::Focus,
 };
 use crate::repository::tracked_file::{Content, Mode};
@@ -103,16 +103,7 @@ pub(super) fn diff_preview_lines(diff: &FileDiff) -> Vec<PreviewLine<'_>> {
         .enumerate()
         .flat_map(|(hunk, entry)| {
             entry.lines.iter().map(move |line| {
-                let side = if line.line_type == DiffLineType::Delete {
-                    Side::Old
-                } else {
-                    Side::New
-                };
-                let number = if side == Side::Old {
-                    line.position.old_lineno
-                } else {
-                    line.position.new_lineno
-                };
+                let (side, number) = line_anchor(line);
                 PreviewLine {
                     text: &line.content,
                     location: number
@@ -170,17 +161,8 @@ pub(in crate::app) fn diff_note(
             None,
         ));
     }
-    let side = if line.line_type == DiffLineType::Delete {
-        Side::Old
-    } else {
-        Side::New
-    };
-    let number = if side == Side::Old {
-        line.position.old_lineno
-    } else {
-        line.position.new_lineno
-    }
-    .ok_or(NoteRejection::NotCodeLine)?;
+    let (side, number) = line_anchor(line);
+    let number = number.ok_or(NoteRejection::NotCodeLine)?;
     let first = visual.unwrap_or(selected).min(selected);
     let last = visual.unwrap_or(selected).max(selected);
     let mut expected = None;
@@ -188,17 +170,8 @@ pub(in crate::app) fn diff_note(
     let mut end = number;
     for index in first..=last {
         let (candidate, candidate_hunk) = *lines.get(index).ok_or(NoteRejection::SelectionGone)?;
-        let candidate_side = if candidate.line_type == DiffLineType::Delete {
-            Side::Old
-        } else {
-            Side::New
-        };
-        let candidate_number = if candidate_side == Side::Old {
-            candidate.position.old_lineno
-        } else {
-            candidate.position.new_lineno
-        }
-        .ok_or(NoteRejection::Unnumbered)?;
+        let (candidate_side, candidate_number) = line_anchor(candidate);
+        let candidate_number = candidate_number.ok_or(NoteRejection::Unnumbered)?;
         if candidate_hunk != hunk
             || candidate_side != side
             || expected.is_some_and(|wanted| wanted != candidate_number)

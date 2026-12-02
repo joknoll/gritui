@@ -1,9 +1,9 @@
+use crate::app::review::line_anchor;
 use crate::app::update::EditTarget;
 use crate::app::{
     App, View, diff,
     history::PageLoad,
     operations::{CommitEditor, ConfirmAction, Confirmation},
-    review::Side,
     status::Focus,
 };
 use crate::app::{Effect, ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
@@ -12,9 +12,7 @@ use crate::path_tree::Expansion;
 use crate::repository::DiffOrigin;
 use crate::{
     path_label::stored_path_label,
-    repository::{
-        Command, Completion, DiffKey, DiffLineType, OperationKind, tracked_file::Content,
-    },
+    repository::{Command, Completion, DiffKey, OperationKind, tracked_file::Content},
 };
 use grit_lib::repo_relpath::storage_bytes;
 use unicode_width::UnicodeWidthStr;
@@ -252,11 +250,7 @@ impl App {
                     .flat_map(|diff| diff.hunks.iter())
                     .flat_map(|hunk| hunk.lines.iter())
                     .filter_map(|line| {
-                        let (side, number) = if line.line_type == DiffLineType::Delete {
-                            (Side::Old, line.position.old_lineno)
-                        } else {
-                            (Side::New, line.position.new_lineno)
-                        };
+                        let (side, number) = line_anchor(line);
                         number.map(|number| (side, number, line.content.to_string()))
                     })
                     .collect::<Vec<_>>();
