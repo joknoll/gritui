@@ -340,8 +340,6 @@ pub enum SyntaxTarget {
 pub(crate) enum RepositoryError {
     #[error("{0}")]
     Operation(&'static str),
-    #[error("Abort would overwrite local changes in: {0}")]
-    AbortWouldOverwrite(String),
     #[error("commit hook output: {0}")]
     CommitHook(String),
     #[error("history cursor expired")]

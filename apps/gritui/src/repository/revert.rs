@@ -1,32 +1,20 @@
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 use grit_lib::{
-    config::{
-        environment::{ConfigOverride, RepositoryOptions},
-        ident_resolve::{IdentRole, resolve_signature_with},
-    },
-    diff::TreeDiffOptions,
+    config::ident_resolve::{IdentRole, resolve_signature_with},
     ident::Signature,
-    index::{Index, IndexLoadOptions},
     objects::ObjectId,
     porcelain::{
         replay::ReplayDirection,
         replay_sequence::{ReplaySequenceRequest, SequenceOutcome},
-        status::IgnoredMode,
     },
     progress::{CancelToken, NullProgress},
     repo::Repository,
-    repo_relpath::{display, storage_bytes, storage_string},
     state::HeadState,
-    status::{UntrackedCachePolicy, UntrackedOptions},
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{
-    RepositoryError, RepositoryResult,
-    discovery::{discover, discover_with_options},
-    reword::signing_repository,
-};
+use super::{RepositoryError, RepositoryResult, discovery::discover, reword::signing_repository};
 
 pub enum RevertCommand {
     PreviewPrepare { source: String },
@@ -67,9 +55,6 @@ pub(in crate::repository) struct RevertWorker {
 struct ActiveRevert {
     id: u64,
     source: ObjectId,
-    head: HeadState,
-    // Captured once, before the user can edit or stage a resolution.
-    abort_paths: Option<BTreeSet<Vec<u8>>>,
 }
 
 enum Approval {
@@ -185,15 +170,7 @@ impl RevertWorker {
             outcome,
             SequenceOutcome::Conflicts { .. } | SequenceOutcome::Empty { .. }
         ) {
-            let mut active = ActiveRevert {
-                id,
-                source,
-                head: head.clone(),
-                abort_paths: None,
-            };
-            let paths = revert_paths(repo, head).map(|paths| active.abort_paths = Some(paths));
-            self.active = Some(active);
-            paths?;
+            self.active = Some(ActiveRevert { id, source });
         }
         self.finished(id, &outcome)
     }
@@ -225,15 +202,15 @@ impl RevertWorker {
     fn abort(&mut self, root: &Path, id: u64) -> RepositoryResult<()> {
         let operation = || RepositoryError::Operation("aborting revert");
         let repo = discover(root).context(operation())?;
-        let active = self.active_revert(&repo, id)?;
-        check_abort_scope(root, &repo, active)?;
+        self.active_revert(&repo, id)?;
         repo.merge().abort_sequence().context(operation())?;
         self.active = None;
         Ok(())
     }
 
-    fn active_revert(&self, repo: &Repository, id: u64) -> RepositoryResult<&ActiveRevert> {
+    fn active_revert(&self, repo: &Repository, id: u64) -> RepositoryResult<()> {
         self.active.as_ref().filter(|active| active.id == id && has_source(repo, active.source))
+            .map(|_| ())
             .ok_or_else(|| error("revert operation expired; only this session's active revert can be continued or aborted"))
     }
 
@@ -265,138 +242,6 @@ impl RevertWorker {
             prompt,
         }
     }
-}
-
-fn revert_paths(repo: &Repository, head: &HeadState) -> RepositoryResult<BTreeSet<Vec<u8>>> {
-    let operation = || RepositoryError::Operation("recording revert paths");
-    let index = repo
-        .index()
-        .load(&IndexLoadOptions::default())
-        .context(operation())?;
-    staged_paths(repo, head, &index).context(operation())
-}
-
-fn staged_paths(
-    repo: &Repository,
-    head: &HeadState,
-    index: &Index,
-) -> grit_lib::error::Result<BTreeSet<Vec<u8>>> {
-    let tree = head.tree(repo.odb())?;
-    let staged = repo
-        .diff()
-        .index_to_tree(index, tree.as_ref(), &TreeDiffOptions::default())?;
-    Ok(staged
-        .entries
-        .iter()
-        .map(|entry| storage_bytes(entry.path()).into_owned())
-        .chain(
-            index
-                .entries()
-                .iter()
-                .filter(|entry| entry.stage() != 0)
-                .map(|entry| entry.path.clone()),
-        )
-        .collect())
-}
-
-// TODO(grit): Remove the scope check when abort_sequence preserves unrelated local edits.
-fn check_abort_scope(
-    root: &Path,
-    repo: &Repository,
-    active: &ActiveRevert,
-) -> RepositoryResult<()> {
-    let allowed = active
-        .abort_paths
-        .as_ref()
-        .ok_or_else(|| error("cannot verify revert paths; use git revert --abort"))?;
-    let operation = || RepositoryError::Operation("checking local changes before revert abort");
-    let head = repo.references().head().context(operation())?;
-    if head != active.head {
-        return Err(error(
-            "HEAD changed since the revert started; use git revert --abort",
-        ));
-    }
-
-    // A hard reset can overwrite paths hidden by fsmonitor or assume-unchanged.
-    // Disable those shortcuts for this scan without changing config or the on-disk index.
-    let mut environment = repo.environment().clone();
-    let setting =
-        ConfigOverride::new("core.fsmonitor", Some("false".into())).context(operation())?;
-    environment.push_config_override(&setting);
-    let scan = discover_with_options(root, &RepositoryOptions::with_environment(environment))
-        .context(operation())?;
-    let mut index = scan
-        .index()
-        .load(&IndexLoadOptions::default())
-        .context(operation())?;
-    let mut changed = staged_paths(&scan, &head, &index).context(operation())?;
-    for entry in index.entries_mut() {
-        entry.set_assume_unchanged(false);
-        entry.set_fsmonitor_valid(false);
-    }
-    let unstaged = scan
-        .diff()
-        .index_to_worktree(
-            &mut index,
-            &TreeDiffOptions::default(),
-            &mut NullProgress,
-            &CancelToken::never(),
-        )
-        .context(operation())?;
-    changed.extend(
-        unstaged
-            .entries
-            .iter()
-            .map(|entry| storage_bytes(entry.path()).into_owned()),
-    );
-
-    let options = UntrackedOptions::default()
-        .with_show_all(true)
-        .with_ignored_mode(IgnoredMode::Traditional)
-        .with_cache(UntrackedCachePolicy::Skip);
-    let (untracked, ignored) = scan
-        .status()
-        .untracked(
-            &mut index,
-            &options,
-            &mut NullProgress,
-            &CancelToken::never(),
-        )
-        .context(operation())?;
-    changed.extend(untracked.iter().map(|path| untracked_path(path)));
-    // Ignore build products elsewhere, but not an ignored file that could obstruct
-    // restoring one of the revert paths (including its parent or children).
-    changed.extend(
-        ignored
-            .iter()
-            .map(|path| untracked_path(path))
-            .filter(|path| {
-                allowed
-                    .iter()
-                    .any(|other| below(path, other) || below(other, path))
-            }),
-    );
-    let blocked = changed
-        .difference(allowed)
-        .map(|path| display(&storage_string(path), false))
-        .collect::<Vec<_>>();
-    if blocked.is_empty() {
-        Ok(())
-    } else {
-        Err(Report::new(RepositoryError::AbortWouldOverwrite(
-            blocked.join(", "),
-        )))
-    }
-}
-
-fn untracked_path(stored: &str) -> Vec<u8> {
-    let raw = storage_bytes(stored.strip_suffix('/').unwrap_or(stored));
-    raw.strip_suffix(b"/").unwrap_or(&raw).to_vec()
-}
-
-fn below(path: &[u8], parent: &[u8]) -> bool {
-    path.strip_prefix(parent)
-        .is_some_and(|suffix| suffix.starts_with(b"/"))
 }
 
 fn replay_identity(repo: &Repository) -> RepositoryResult<(Signature, Option<Repository>)> {
