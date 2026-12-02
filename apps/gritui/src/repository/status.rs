@@ -4,9 +4,15 @@ mod file_edit;
 mod selected_path;
 mod stage_partial;
 mod unstage_line;
-pub(super) mod worktree_diff;
+mod worktree_diff;
 
-use std::path::Path;
+use std::{
+    borrow::Cow,
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use grit_lib::{
     config::ConfigSet,
@@ -18,10 +24,61 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    Completion, DiffLinePosition, Mutation, RepositoryError, RepositoryResult, StatusItem,
-    StatusItemType, commit_diff, discovery::discover, revert,
+    Completion, DiffKey, DiffLinePosition, DiscardDiffSnapshot, FileDiff, Mutation,
+    RepositoryError, RepositoryResult, StatusItem, StatusItemType, commit_diff,
+    discovery::discover, revert,
 };
 use file_edit::{FileEditTargets, FileIndexAction};
+
+/// The displayed diff and both repository-form byte sides used to build it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageSnapshot {
+    display: u64,
+    index_oid: grit_lib::objects::ObjectId,
+    index_mode: grit_lib::objects::FileMode,
+    worktree_oid: grit_lib::objects::ObjectId,
+    worktree_mode: grit_lib::objects::FileMode,
+}
+
+pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    diff.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub(crate) fn status_path_label(path: &str) -> Cow<'_, str> {
+    if let Cow::Owned(bytes) = grit_lib::repo_relpath::storage_bytes(path) {
+        return Cow::Owned(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|_| grit_lib::repo_relpath::display(path, true)),
+        );
+    }
+    Cow::Borrowed(path)
+}
+
+pub(crate) fn status_worktree_path(root: &Path, path: &str) -> (PathBuf, String) {
+    let absolute = grit_lib::repo_relpath::worktree_abs(root, path);
+    (absolute, status_path_label(path).into_owned())
+}
+
+pub(super) struct StatusDiff {
+    pub(super) diff: FileDiff,
+    pub(super) stage_snapshot: Option<StageSnapshot>,
+    pub(super) discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
+}
+
+pub(super) fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDiff> {
+    let result = if key.staged {
+        commit_diff::staged(repo, &key.path).map(|diff| StatusDiff {
+            diff,
+            stage_snapshot: None,
+            discard_snapshot: None,
+        })
+    } else {
+        worktree_diff::load(repo, &key.path)
+    };
+    result.attach_with(|| key.path.clone())
+}
 
 pub(super) struct StatusTargets {
     pub index: FileEditTargets,

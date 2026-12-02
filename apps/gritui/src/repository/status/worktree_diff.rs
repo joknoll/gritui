@@ -19,12 +19,13 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
+use super::StatusDiff;
 use super::{
     PartialSelection, RepositoryError, RepositoryResult,
     commit_diff::{append_file, diff_options},
     discover,
 };
-use crate::repository::{DiffLineType, FileDiff, StatusDiff};
+use crate::repository::{DiffLineType, FileDiff};
 
 pub(super) struct WorktreePatch {
     pub(super) change: FileChange,

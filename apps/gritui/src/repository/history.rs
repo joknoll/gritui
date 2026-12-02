@@ -15,9 +15,10 @@ use rootcause::{Report, prelude::ResultExt};
 
 use super::{commit_diff, discovery::discover};
 use crate::repository::{
-    Completion, HISTORY_PAGE_SIZE, HistoryCursor, HistoryEntry, HistoryPage, RepositoryError,
-    RepositoryResult,
+    Completion, HistoryCursor, HistoryEntry, HistoryPage, RepositoryError, RepositoryResult,
 };
+
+pub(super) const HISTORY_PAGE_SIZE: usize = 200;
 
 type Decorations = HashMap<ObjectId, Vec<String>>;
 

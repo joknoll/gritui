@@ -30,15 +30,16 @@ watch roots and filters repository and worktree changes.
 
 ## Repository map
 
-Under `apps/gritui/src/`, `repository.rs` is the worker interface and dispatch.
-`repository/` holds operation-specific code:
+Under `apps/gritui/src/`, `repository.rs` exposes the repository interface.
+`repository/protocol.rs` defines commands and completions, and `worker.rs` runs
+and dispatches them. Operation-specific code lives alongside the worker:
 
 | Module | Responsibility |
 | --- | --- |
 | `discovery`, `model` | Repository opening and shared status/diff values |
 | `status` and its children | Status queries, exact staging, unstaging, and discard |
 | `history`, `commit_diff` | RevWalk pagination, commit details, and stored diffs |
-| `branch_edit` | Branch inventory, checkout, rename, delete, and reset |
+| `branches` | Branch inventory, checkout, rename, delete, and reset |
 | `commit`, `revert`, `reword` | Commit editor preparation and approved writes |
 | `remote` | Fetch, Push, and HTTP credential helper setup |
 
