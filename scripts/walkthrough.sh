@@ -2,8 +2,8 @@
 # Run against new repositories and isolated config, never the surrounding worktree.
 set -euo pipefail
 
-if [[ $# != 3 ]]; then
-    printf 'usage: %s BIN_DIR SCREEN_DIR ti|git|all\n' "$0" >&2
+if [[ $# != 2 ]]; then
+    printf 'usage: %s BIN_DIR SCREEN_DIR\n' "$0" >&2
     exit 2
 fi
 bin=$(realpath "$1")
@@ -87,55 +87,6 @@ finish() {
     hc rm "$terminal" >/dev/null
 }
 
-board() (
-    init_repo "$root/tickets"
-    cd "$root/tickets"
-    git commit -q --allow-empty -m 'Initial fixture'
-    ti init >/dev/null
-    ti new -t 'Backlog fixture' --id-only >/dev/null
-    local state id
-    for state in 'assigned Todo fixture' 'in-progress Active fixture' 'resolved Done fixture'; do
-        id=$(ti new -t "${state#* }" --id-only)
-        ti state "${state%% *}" -t "$id" >/dev/null
-    done
-    start "$PWD" tiui
-    capture ti-01-board 'Todo fixture'
-    keys enter
-    capture ti-02-detail 'open:assigned'
-    keys esc c
-    capture ti-03-comment '┌Comment'
-    type_text 'fixture comment'
-    keys enter
-    capture ti-04-just-commented 'fixture comment'
-    keys esc e
-    capture ti-05-edited 'Edited description'
-    keys /
-    capture ti-06-filter '┌Filter'
-    type_text 'Active'
-    capture ti-07-filtered '  /Active'
-    keys / backspace backspace backspace backspace backspace backspace enter b
-    capture ti-08-backlog 'Backlog fixture'
-    keys a
-    capture ti-09-form 'New ticket'
-    type_text 'Created fixture'
-    capture ti-10-created 'Backlog (2)'
-    keys shift+l
-    capture ti-11-promoted 'Todo (2)'
-    keys shift+h
-    capture ti-12-returned 'Backlog (2)'
-    keys x
-    capture ti-13-confirm-archive 'Set this ticket to invalid?'
-    keys n x y
-    capture ti-14-archived 'Backlog (1)'
-    keys a enter
-    capture ti-15-validation 'title is required'
-    keys esc r
-    type_text '?'
-    capture ti-16-help 'hjkl / arrows'
-    keys esc
-    finish
-)
-
 git_client() (
     init_repo "$root/git"
     cd "$root/git"
@@ -204,9 +155,4 @@ git_client() (
     finish
 )
 
-case "$3" in
-    ti) board ;;
-    git) git_client ;;
-    all) board; git_client ;;
-    *) exit 2 ;;
-esac
+git_client

@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-  "apps/ticgitui",
   "apps/gritui",
   "crates/gritui-highlight",
 ]
@@ -43,5 +42,3 @@ redundant_pub_crate = "allow"
 lto = true
 strip = true
 
-[profile.release.package.tiui]
-opt-level = "z"

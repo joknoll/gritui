@@ -3,7 +3,6 @@
 ## Workspace
 
 - `apps/gritui`: Git status, history, file browsing, and session-only review notes.
-- `apps/ticgitui`: standalone `tiui` TicGit board with its own repository and ticket storage.
 - `crates/gritui-highlight`: Helix runtime discovery and syntax highlighting as a
   Rust library and a standalone JSON-lines service.
 
@@ -72,13 +71,13 @@ The seven `TODO(grit)` markers track the conditions for removal:
 Rust 1.100.1, and locked workspace tests and builds with Rust 1.97.1 in default
 and all-feature modes. `CARGO_NET_OFFLINE=true` uses an already-populated cache.
 
-The terminal walkthrough requires `hc`, `ti`, Git, and Python 3 on `PATH`. It
+The terminal walkthrough requires `hc`, Git, and Python 3 on `PATH`. It
 creates disposable Git repositories and isolates config and UI state. Capture
-36 screens from each build and compare the normalized output:
+20 screens from each build and compare the normalized output:
 
 ```sh
-scripts/walkthrough.sh /path/to/baseline/bin target/screens-before all
-scripts/walkthrough.sh target/debug target/screens-after all
+scripts/walkthrough.sh /path/to/baseline/bin target/screens-before
+scripts/walkthrough.sh target/debug target/screens-after
 diff -ru target/screens-before target/screens-after
 ```
 
