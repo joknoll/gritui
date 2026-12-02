@@ -1,14 +1,18 @@
-use super::{
-    App, Command, FALLBACK_REFRESH_INTERVAL, Instant, PageLoad, PathBuf, RenderMetrics, View,
-    review,
-};
+use crate::app::error_message::error_message;
+use crate::app::{App, RenderMetrics, View, history::PageLoad, review};
 use crate::highlight::StyledSpan;
+use crate::repository::Command;
 use crate::repository::{Completion, DiffKey, tracked_file::Request};
 use crossterm::event::KeyEvent;
 use rootcause::{Report, markers::Dynamic};
+use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 
 mod completion;
 mod input;
+
+const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) enum Message {
     Start,
@@ -165,7 +169,7 @@ impl App {
                 true
             }
             Message::Repository(RepositoryMessage::WatchFailed(error)) => {
-                self.message = Some(crate::errors::concise(&error));
+                self.message = Some(error_message(&error));
                 true
             }
             Message::Files(reply) => self.complete_files(reply),

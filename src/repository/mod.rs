@@ -34,5 +34,5 @@ pub(crate) use tracked_file::TrackedFileWorker;
 pub(crate) use worker::RepositoryWorker;
 pub(crate) use worktree::{
     DiscardApproval, DiscardDiffSnapshot, StageSnapshot, StatusItem, StatusItemType,
-    status_diff_snapshot, status_path_label, status_worktree_path,
+    status_diff_snapshot,
 };

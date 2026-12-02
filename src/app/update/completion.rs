@@ -1,12 +1,19 @@
 use super::RefreshScope;
 use super::{EditTarget, Effect, ExternalReply, Highlighted, SyntaxTarget};
+use crate::app::error_message::error_message;
 use crate::app::{
-    App, CommitEditor, ConfirmAction, Confirmation, Focus, PageLoad, Side, View, diff,
+    App, View, diff,
+    history::PageLoad,
+    operations::{CommitEditor, ConfirmAction, Confirmation},
+    review::Side,
+    status::Focus,
 };
 use crate::path_tree::Expansion;
-use crate::repository::{
-    Command, Completion, DiffKey, DiffLineType, OperationKind, status_path_label,
-    tracked_file::Content,
+use crate::{
+    path_label::stored_path_label,
+    repository::{
+        Command, Completion, DiffKey, DiffLineType, OperationKind, tracked_file::Content,
+    },
 };
 use grit_lib::repo_relpath::storage_bytes;
 use unicode_width::UnicodeWidthStr;
@@ -67,7 +74,7 @@ impl App {
                 self.history.page = PageLoad::Idle;
                 match page {
                     Ok(page) => self.append_history_page(cursor, page),
-                    Err(error) => self.message = Some(crate::errors::concise(&error)),
+                    Err(error) => self.message = Some(error_message(&error)),
                 }
             }
             Completion::HistorySearch {
@@ -80,7 +87,7 @@ impl App {
                     self.history.match_index = 0;
                     self.select_history_match();
                 }
-                Err(error) => self.message = Some(crate::errors::concise(&error)),
+                Err(error) => self.message = Some(error_message(&error)),
             },
             Completion::Branches {
                 generation,
@@ -103,7 +110,7 @@ impl App {
                         .unwrap_or(0)
                         .min(self.history.branches.len().saturating_sub(1));
                 }
-                Err(error) => self.message = Some(crate::errors::concise(&error)),
+                Err(error) => self.message = Some(error_message(&error)),
             },
             Completion::Revert(event) => self.complete_revert(event),
             Completion::FileHistoryDiff {
@@ -177,7 +184,7 @@ impl App {
                         self.history.diff = None;
                         self.diff = None;
                         self.diff_key = None;
-                        self.message = Some(crate::errors::concise(&error));
+                        self.message = Some(error_message(&error));
                     }
                 }
             }
@@ -216,7 +223,7 @@ impl App {
                         generation,
                         key: key.clone(),
                     },
-                    &status_path_label(&key.path),
+                    &stored_path_label(&key.path),
                     &diff,
                 )));
                 self.diff = Some(diff);
@@ -263,7 +270,7 @@ impl App {
                     self.discard_approval = None;
                 }
                 self.syntax.clear();
-                self.message = Some(crate::errors::concise(&error));
+                self.message = Some(error_message(&error));
             }
             Completion::PreparedCommit { kind, message } => {
                 self.busy = false;
@@ -277,7 +284,7 @@ impl App {
                 self.editor = Some(CommitEditor { kind, message });
             }
             Completion::PrepareCommitFailed(error) => {
-                let message = crate::errors::concise(&error);
+                let message = error_message(&error);
                 self.busy = false;
                 self.commit_editor_hidden = false;
                 if let Some(operation) = &mut self.operation
@@ -300,7 +307,7 @@ impl App {
                             },
                         });
                     }
-                    Err(error) => self.message = Some(crate::errors::concise(&error)),
+                    Err(error) => self.message = Some(error_message(&error)),
                 }
             }
             Completion::Mutation { result, reworded } => {
@@ -312,7 +319,10 @@ impl App {
                     self.history.restore = None;
                     self.history.reword_index = Some(self.history.selected);
                 }
-                self.message = result.err().as_ref().map(crate::errors::concise);
+                self.message = result
+                    .err()
+                    .as_ref()
+                    .map(crate::app::error_message::error_message);
                 self.refresh();
                 if self.view == View::History {
                     self.request_history();
@@ -334,7 +344,7 @@ impl App {
                         if kind != OperationKind::Commit {
                             operation.drawer_open = true;
                         }
-                        self.message = Some(crate::errors::concise(error));
+                        self.message = Some(error_message(error));
                     }
                     if kind == OperationKind::Commit && result.is_ok() {
                         self.editor = None;
@@ -342,11 +352,7 @@ impl App {
                 }
                 let summary = match result {
                     Ok(()) => format!("{} finished\n", kind.label()),
-                    Err(error) => format!(
-                        "{} failed: {}\n",
-                        kind.label(),
-                        crate::errors::concise(&error)
-                    ),
+                    Err(error) => format!("{} failed: {}\n", kind.label(), error_message(&error)),
                 };
                 self.append_operation_output(summary.as_bytes());
                 self.refresh();
@@ -359,7 +365,7 @@ impl App {
                     self.busy = self.grit_revert_request;
                 }
                 self.status_refresh_in_flight = false;
-                self.message = Some(crate::errors::concise(&error));
+                self.message = Some(error_message(&error));
                 self.flush_external_refresh();
             }
             Completion::Status { .. }
@@ -465,7 +471,7 @@ impl App {
             }
             RevertEvent::Preview(Err(error))
             | RevertEvent::Finished(Err(error))
-            | RevertEvent::Aborted(Err(error)) => crate::errors::concise(&error),
+            | RevertEvent::Aborted(Err(error)) => error_message(&error),
         };
         self.append_operation_output(format!("{message}\n").as_bytes());
         self.refresh();

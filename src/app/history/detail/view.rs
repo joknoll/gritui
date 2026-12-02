@@ -1,18 +1,25 @@
 use crate::app::chrome::{panel_border, selection_style};
 use crate::app::history::view::{fit_text, history_block};
-use crate::app::{
-    App, Block, Borders, Color, Frame, HistoryEntry, HistoryFocus, Line, Paragraph, Rect, Style,
-    UnicodeWidthChar, Wrap, format_commit_date, path_label, viewport_start,
-};
 use crate::path_tree::RowKind;
+use crate::repository::HistoryEntry;
+use crate::{
+    app::{App, history::HistoryFocus, view::viewport_start},
+    path_label::byte_path_label,
+};
 use grit_lib::repo_relpath::storage_bytes;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use unicode_width::UnicodeWidthChar;
 
 pub(in crate::app) struct CommitLayout {
     id: String,
     decorations: Vec<String>,
     width: usize,
     text: String,
-    rows: Vec<std::ops::Range<usize>>,
+    pub(super) rows: Vec<std::ops::Range<usize>>,
 }
 
 impl App {
@@ -112,7 +119,7 @@ impl App {
             .rows(start, height)
             .map(|row| {
                 let indent = "  ".repeat(row.depth.min(width / 2));
-                let label = path_label(row.label);
+                let label = byte_path_label(row.label);
                 let text = match row.kind {
                     RowKind::File(status) => format!("{status} {indent}{label}"),
                     RowKind::Directory { collapsed } => {
@@ -144,7 +151,7 @@ impl App {
 }
 
 impl CommitLayout {
-    fn new(entry: &HistoryEntry, width: usize) -> Self {
+    pub(super) fn new(entry: &HistoryEntry, width: usize) -> Self {
         let refs = if entry.decorations.is_empty() {
             String::new()
         } else {
@@ -203,7 +210,7 @@ impl CommitLayout {
         self.rows.push(start..self.text.len());
     }
 
-    fn visible_lines(&self, start: usize, height: usize) -> Vec<Line<'_>> {
+    pub(super) fn visible_lines(&self, start: usize, height: usize) -> Vec<Line<'_>> {
         self.rows
             .iter()
             .skip(start)
@@ -213,139 +220,19 @@ impl CommitLayout {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::history::view::{
-        relative_age,
-        tests::{app, entry, key, render},
-    };
-    use crate::app::{Completion, FileDiff, KeyCode};
-
-    #[test]
-    fn history_details_focus_scroll_and_file_selection_survive_reentry() {
-        let (_temp, mut app) = app();
-        app.history.tree.select_file(b"file-20.rs");
-        assert!(app.handle_history_key(key(KeyCode::Enter)));
-        assert_eq!(app.history.focus, HistoryFocus::Files);
-        let rendered = render(&app, 80, 24);
-        assert!(rendered.contains("file-20.rs"));
-        assert!(!rendered.contains("Author:"));
-        assert!(app.handle_history_key(key(KeyCode::Tab)));
-        assert_eq!(app.history.focus, HistoryFocus::Diff);
-        assert!(app.handle_history_key(key(KeyCode::Tab)));
-        assert_eq!(app.history.focus, HistoryFocus::Commit);
-        let mut rendered = crate::app::RenderState::default();
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-        terminal
-            .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
-            .unwrap();
-        app.metrics = rendered.metrics;
-        assert!(app.handle_history_key(key(KeyCode::PageDown)));
-        let scroll = app.history.commit_scroll;
-        assert!(scroll > 0);
-        assert!(app.handle_history_key(key(KeyCode::Esc)));
-        assert_eq!(app.history.focus, HistoryFocus::Files);
-        assert!(app.handle_history_key(key(KeyCode::Esc)));
-        assert!(!app.history.detail);
-        assert!(app.handle_history_key(key(KeyCode::Char('l'))));
-        assert_eq!(app.history.tree.selected_file().unwrap().0, b"file-20.rs");
-        assert_eq!(app.history.commit_scroll, scroll);
-        assert!(app.handle_history_key(key(KeyCode::BackTab)));
-        assert_eq!(app.history.focus, HistoryFocus::Commit);
-        for width in [80, 120, 160, 80] {
-            render(&app, width, 24);
-            assert_eq!(app.history.commit_scroll, scroll);
-            assert_eq!(app.history.tree.selected_file().unwrap().0, b"file-20.rs");
-        }
-        assert!(app.handle_history_key(key(KeyCode::BackTab)));
-        assert_eq!(app.history.focus, HistoryFocus::Diff);
-        app.diff_fullscreen = true;
-        assert!(app.handle_history_key(key(KeyCode::Esc)));
-        assert!(!app.diff_fullscreen);
-        assert_eq!(app.history.focus, HistoryFocus::Diff);
-    }
-
-    #[test]
-    fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
-        let (_temp, mut app) = app();
-        app.history.detail = true;
-        assert!(app.request_history_diff());
-        let request = app.history.diff_request.clone().unwrap();
-        app.complete(Completion::HistoryDiff {
-            generation: request.0,
-            id: request.1.clone(),
-            path: request.2.clone(),
-            result: Ok(FileDiff::default()),
-        });
-        assert!(app.history.diff.is_some());
-        app.diff_selected = 17;
-        app.diff_horizontal = 9;
-        assert!(app.request_history_diff());
-        assert_eq!(app.diff_selected, 17);
-        assert_eq!(app.diff_horizontal, 9);
-        assert!(app.history.diff_request.is_none());
-        app.history.tree.select_file(b"file-01.rs");
-        assert!(app.request_history_diff());
-        assert!(app.history.diff.is_none());
-        assert!(app.diff.is_none());
-        assert_eq!(app.diff_selected, 0);
-        app.complete(Completion::HistoryDiff {
-            generation: request.0,
-            id: request.1,
-            path: request.2,
-            result: Ok(FileDiff::default()),
-        });
-        assert!(app.diff.is_none());
-        assert_eq!(app.history.diff_request.as_ref().unwrap().2, "file-01.rs");
-        assert!(render(&app, 120, 32).contains("Loading commit diff"));
-    }
-
-    #[test]
-    fn history_commit_wrap_exposes_complete_metadata_and_message() {
-        let entry = entry();
-        for width in [20, 46, 78] {
-            let layout = CommitLayout::new(&entry, width);
-            let lines = layout.visible_lines(0, usize::MAX);
-            assert!(lines.iter().all(|line| line.width() <= width));
-            let joined = lines.iter().map(ToString::to_string).collect::<String>();
-            assert!(joined.contains(&entry.id));
-            assert!(joined.contains(&entry.email));
-            assert!(joined.contains("Body line 49"));
-        }
-        assert_eq!(relative_age(200, 100), "<1m ago");
-        assert_eq!(relative_age(0, 3600), "1h ago");
-    }
-
-    #[test]
-    fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
-        let (_temp, mut app) = app();
-        app.history.entries[0].message = "Long commit body with useful context\n".repeat(10_000);
-        app.history.detail = true;
-        app.history.focus = HistoryFocus::Commit;
-        let mut rendered = crate::app::RenderState::default();
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-        terminal
-            .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
-            .unwrap();
-        let pointer = rendered
-            .history_commit_layout
-            .as_ref()
-            .unwrap()
-            .rows
-            .as_ptr();
-        app.metrics = rendered.metrics;
-        app.handle_history_key(key(KeyCode::PageDown));
-        terminal
-            .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
-            .unwrap();
-        let cached = &rendered.history_commit_layout;
-        let layout = cached.as_ref().unwrap();
-        assert_eq!(layout.rows.as_ptr(), pointer);
-        let visible = layout.visible_lines(app.history.commit_scroll, 22);
-        assert_eq!(visible.len(), 22);
-        assert!(visible.iter().all(|line| line.width() <= 78));
-    }
+pub(in crate::app) fn format_commit_date(seconds: i64, offset_minutes: i32) -> String {
+    let local_seconds = seconds.saturating_add(i64::from(offset_minutes) * 60);
+    let days = local_seconds.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }

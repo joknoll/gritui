@@ -1,8 +1,7 @@
 mod app;
 mod config;
-mod errors;
 mod highlight;
-mod history_graph;
+mod path_label;
 mod path_tree;
 mod repository;
 mod runtime;

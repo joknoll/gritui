@@ -1,8 +1,16 @@
 use super::card::{note_editor_cursor_row, note_editor_lines, note_lines, note_scope};
 use crate::app::{
-    App, Block, Borders, Clear, Color, DiffLineType, FileDiff, Frame, Line, Paragraph, Side, Style,
-    StyledSpan, Target, centered_size, chrome, diff::diff_line, viewport_start,
+    App, chrome,
+    diff::diff_line,
+    review::{Side, Target},
+    view::{centered_size, viewport_start},
 };
+use crate::highlight::StyledSpan;
+use crate::repository::{DiffLineType, FileDiff};
+use ratatui::Frame;
+use ratatui::style::{Color, Style};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 impl App {
     pub(in crate::app) fn draw_note_overlays(&self, frame: &mut Frame) {

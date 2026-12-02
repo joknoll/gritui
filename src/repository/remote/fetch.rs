@@ -1,3 +1,4 @@
+use rootcause::Report;
 use std::path::Path;
 
 use crossbeam_channel::Sender;
@@ -26,22 +27,22 @@ pub(in crate::repository) fn run(
         .context(RepositoryError::Operation("fetching configured remotes"))?;
     let mut first_error = None;
     for (name, result) in results {
-        match result
-            .context(RepositoryError::Operation("fetching remote"))
-            .attach_with(|| name.clone())
-        {
-            Ok(outcome) => {
-                let _ = completions.try_send(Completion::OperationOutput(
-                    format!("{name}: {} ref results\n", outcome.updates.len()).into_bytes(),
-                ));
-            }
+        let outcome = match result {
+            Ok(outcome) => outcome,
             Err(error) => {
                 let _ = completions.try_send(Completion::OperationOutput(
-                    format!("{}\n", crate::errors::concise(&error)).into_bytes(),
+                    format!("fetching remote: {error}\n").into_bytes(),
                 ));
+                let error = Report::<grit_lib::error::Error>::new(error)
+                    .context(RepositoryError::Operation("fetching remote"))
+                    .attach(name);
                 first_error.get_or_insert(error);
+                continue;
             }
-        }
+        };
+        let _ = completions.try_send(Completion::OperationOutput(
+            format!("{name}: {} ref results\n", outcome.updates.len()).into_bytes(),
+        ));
     }
     first_error.map_or(Ok(()), Err)
 }

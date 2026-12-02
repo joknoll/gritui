@@ -1,9 +1,15 @@
 use crate::app::{
-    Alignment, App, Block, Borders, Clear, Color, CommitEditor, CommitKind, Confirmation,
-    Constraint, Frame, Layout, Line, OperationKind, Paragraph, Rect, Span, Style, Text, Wrap,
-    centered, centered_size,
+    App,
+    operations::{CommitEditor, Confirmation},
+    view::centered_size,
 };
+use crate::repository::{CommitKind, OperationKind};
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 impl App {
     pub(in crate::app) fn draw_operation_drawer(&self, frame: &mut Frame) {
         let Some(operation) = &self.operation else {
@@ -172,4 +178,14 @@ impl App {
             no,
         );
     }
+}
+
+fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
+    let [vertical] = Layout::vertical([Constraint::Percentage(percent_y)])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(area);
+    let [horizontal] = Layout::horizontal([Constraint::Percentage(percent_x)])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(vertical);
+    horizontal
 }

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod tests;
 mod update;
 mod view;
 

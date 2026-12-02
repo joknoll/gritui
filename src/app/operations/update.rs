@@ -1,7 +1,9 @@
 use crate::app::{
-    App, Command, ConfirmAction, KeyCode, KeyEvent, KeyModifiers, Mutation, OPERATION_OUTPUT_LIMIT,
-    OperationKind, OperationState,
+    App,
+    operations::{ConfirmAction, OperationState},
 };
+use crate::repository::{Command, Mutation, OperationKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
         if self
@@ -298,7 +300,7 @@ impl App {
             return false;
         }
         if kind == OperationKind::Push {
-            self.confirmation = Some(crate::app::Confirmation {
+            self.confirmation = Some(crate::app::operations::Confirmation {
                 title: "Confirm push",
                 prompt: "Push using this repository's configured remote and refspecs?".into(),
                 action: ConfirmAction::ApprovePush,
@@ -361,3 +363,5 @@ impl App {
         .unwrap_or(u16::MAX);
     }
 }
+
+pub(in crate::app) const OPERATION_OUTPUT_LIMIT: usize = 1024 * 1024;

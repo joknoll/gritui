@@ -1,12 +1,17 @@
+use crate::app::error_message::error_message;
 use crate::app::{
-    Anchor, App, Command, FileDiff, KeyCode, KeyEvent, MoveSelection, NoteEditor, Side, Target,
-    source_line,
+    App,
+    notes::NoteEditor,
+    review::{Anchor, Side, Target, source_line},
 };
 use crate::app::{Effect, SyntaxJob, SyntaxTarget, diff};
+use crate::path_tree::MoveSelection;
+use crate::repository::{Command, FileDiff};
 use crate::{
     path_tree::Expansion,
     repository::tracked_file::{Content, FileLoad as FilesCompletion, Mode},
 };
+use crossterm::event::{KeyCode, KeyEvent};
 use grit_lib::{
     index::worktree_path_from_index_rel,
     repo_relpath::{storage_bytes, storage_string},
@@ -261,7 +266,7 @@ impl App {
                 self.files.history_diff = Some(diff);
                 self.files.history_syntax.clear();
             }
-            Err(error) => self.files.history_error = Some(crate::errors::concise(&error)),
+            Err(error) => self.files.history_error = Some(error_message(&error)),
         }
         true
     }

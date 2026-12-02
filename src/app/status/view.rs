@@ -1,9 +1,15 @@
-use crate::app::{
-    App, Block, Borders, Color, Constraint, Direction, Focus, Frame, Layout, Line, Paragraph, Rect,
-    RenderState, StatusItemType, Style, UnicodeWidthStr, chrome, path_label, status_color,
-    status_marker, viewport_start,
-};
 use crate::path_tree::{RowKind, Tree};
+use crate::repository::StatusItemType;
+use crate::{
+    app::{App, RenderState, chrome, status::Focus, view::viewport_start},
+    path_label::byte_path_label,
+};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Paragraph};
+use unicode_width::UnicodeWidthStr;
 impl App {
     pub(in crate::app) fn draw_status(
         &self,
@@ -68,7 +74,7 @@ impl App {
             .map(|row| {
                 let indent = "  ".repeat(row.depth.min(width / 2));
                 let active = self.status.focus == focus && row.selected;
-                let label = path_label(row.label);
+                let label = byte_path_label(row.label);
                 let (status, marker) = match row.kind {
                     RowKind::File(&status) => (Some(status), ' '),
                     RowKind::Directory { collapsed } => (None, if collapsed { '▸' } else { '▾' }),
@@ -113,5 +119,26 @@ impl App {
             ),
             area,
         );
+    }
+}
+
+fn status_color(status: StatusItemType) -> Color {
+    match status {
+        StatusItemType::New => Color::Green,
+        StatusItemType::Modified => Color::Yellow,
+        StatusItemType::Deleted => Color::Red,
+        StatusItemType::Renamed | StatusItemType::Typechange => Color::Cyan,
+        StatusItemType::Conflicted => Color::Magenta,
+    }
+}
+
+fn status_marker(status: StatusItemType) -> &'static str {
+    match status {
+        StatusItemType::New => "A",
+        StatusItemType::Modified => "M",
+        StatusItemType::Deleted => "D",
+        StatusItemType::Renamed => "R",
+        StatusItemType::Typechange => "T",
+        StatusItemType::Conflicted => "U",
     }
 }

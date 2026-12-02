@@ -1,4 +1,4 @@
-use crate::app::{App, HistoryInputKind};
+use crate::app::{App, history::HistoryInputKind};
 use crossterm::event::{KeyCode, KeyEvent};
 
 impl App {

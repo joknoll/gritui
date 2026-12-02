@@ -1,11 +1,28 @@
 use super::*;
+use crate::app::history::PageLoad;
+use crate::app::operations::ConfirmAction;
+use crate::app::operations::OperationState;
+use crate::app::status::Focus;
+use crate::app::view::viewport_start;
+use crate::repository::Command;
+use crate::repository::Completion;
+use crate::repository::DiffKey;
+use crate::repository::OperationKind;
+use crate::repository::StatusItemType;
 use crate::repository::{RevertCommand, RevertEvent, RevertStatus, tests::stage_and_commit};
 use crate::{
     repository::tests::{git, history_commit, init_repo},
     runtime::{Runtime, input_message},
 };
+use crossterm::event::Event;
+use crossterm::event::KeyCode;
+use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
+use crossterm::event::KeyModifiers;
 use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 
 pub(super) struct TestApp {
     state: App,
@@ -335,13 +352,6 @@ fn status_diff_l_opens_fullscreen_and_escape_returns_to_tree() {
 }
 
 #[test]
-fn commit_dates_are_formatted_as_iso_dates() {
-    assert_eq!(format_commit_date(1_788_385_711, 0), "2026-09-02");
-    assert_eq!(format_commit_date(0, 0), "1970-01-01");
-    assert_eq!(format_commit_date(0, -60), "1969-12-31");
-}
-
-#[test]
 fn viewport_projection_stays_bounded() {
     assert_eq!(viewport_start(500, 1_000, 20), 490);
     assert_eq!(viewport_start(999, 1_000, 20), 980);
@@ -404,34 +414,6 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
             .expect("selected file")
             .0,
         b"beta"
-    );
-}
-
-#[test]
-fn operation_output_is_sanitized_and_bounded() {
-    let temp = tempfile::tempdir().expect("temporary repository");
-    init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
-    app.operation = Some(OperationState {
-        kind: OperationKind::Fetch,
-        started: Instant::now(),
-        output: Vec::new(),
-        drawer_open: false,
-        scroll: 0,
-        active: true,
-        ansi_escape: false,
-    });
-
-    app.append_operation_output(b"plain\x1b[31mred\x1b[0m\0\n");
-    assert_eq!(
-        app.operation.as_ref().expect("operation").output,
-        b"plainred\n"
-    );
-
-    app.append_operation_output(&vec![b'x'; OPERATION_OUTPUT_LIMIT + 64]);
-    assert_eq!(
-        app.operation.as_ref().expect("operation").output.len(),
-        OPERATION_OUTPUT_LIMIT,
     );
 }
 

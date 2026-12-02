@@ -1,5 +1,7 @@
 use super::view::panel_border;
-use crate::app::{App, Focus, HistoryFocus, RenderState, View, centered_size, review};
+use crate::app::{
+    App, RenderState, View, history::HistoryFocus, review, status::Focus, view::centered_size,
+};
 use ratatui::{
     Frame,
     style::{Color, Modifier, Style},

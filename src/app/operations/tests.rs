@@ -1,0 +1,38 @@
+use std::time::Instant;
+
+use crate::{
+    app::{
+        View,
+        operations::{OperationState, update::OPERATION_OUTPUT_LIMIT},
+        tests::TestApp,
+    },
+    repository::{OperationKind, tests::init_repo},
+};
+
+#[test]
+fn operation_output_is_sanitized_and_bounded() {
+    let temp = tempfile::tempdir().expect("temporary repository");
+    init_repo(temp.path());
+    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+    app.operation = Some(OperationState {
+        kind: OperationKind::Fetch,
+        started: Instant::now(),
+        output: Vec::new(),
+        drawer_open: false,
+        scroll: 0,
+        active: true,
+        ansi_escape: false,
+    });
+
+    app.append_operation_output(b"plain\x1b[31mred\x1b[0m\0\n");
+    assert_eq!(
+        app.operation.as_ref().expect("operation").output,
+        b"plainred\n"
+    );
+
+    app.append_operation_output(&vec![b'x'; OPERATION_OUTPUT_LIMIT + 64]);
+    assert_eq!(
+        app.operation.as_ref().expect("operation").output.len(),
+        OPERATION_OUTPUT_LIMIT,
+    );
+}

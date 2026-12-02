@@ -1,8 +1,7 @@
 use std::{
-    borrow::Cow,
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -29,21 +28,6 @@ pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
     let mut hasher = DefaultHasher::new();
     diff.hash(&mut hasher);
     hasher.finish()
-}
-
-pub(crate) fn status_path_label(path: &str) -> Cow<'_, str> {
-    if let Cow::Owned(bytes) = grit_lib::repo_relpath::storage_bytes(path) {
-        return Cow::Owned(
-            String::from_utf8(bytes)
-                .unwrap_or_else(|_| grit_lib::repo_relpath::display(path, true)),
-        );
-    }
-    Cow::Borrowed(path)
-}
-
-pub(crate) fn status_worktree_path(root: &Path, path: &str) -> (PathBuf, String) {
-    let absolute = grit_lib::repo_relpath::worktree_abs(root, path);
-    (absolute, status_path_label(path).into_owned())
 }
 
 pub(in crate::repository) struct StatusDiff {

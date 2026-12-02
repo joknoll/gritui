@@ -1,5 +1,8 @@
 use super::state::NoteEditor;
-use crate::app::{Side, Target, chrome};
+use crate::app::{
+    chrome,
+    review::{Side, Target},
+};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -33,12 +36,12 @@ pub(super) fn note_scope(target: &Target) -> String {
     }
 }
 
-const COMMENT_CARD_MAX_WIDTH: usize = 96;
+pub(super) const COMMENT_CARD_MAX_WIDTH: usize = 96;
 const COMMENT_EDITOR_BG: Color = Color::Reset;
 const COMMENT_SAVED_BG: Color = Color::Reset;
 const COMMENT_TEXT: Color = Color::Rgb(225, 232, 240);
 const COMMENT_MUTED: Color = Color::Rgb(151, 169, 189);
-const COMMENT_SAVED_BORDER: Color = Color::Rgb(74, 90, 108);
+pub(super) const COMMENT_SAVED_BORDER: Color = Color::Rgb(74, 90, 108);
 
 fn comment_heading(target: &Target) -> String {
     match target {
@@ -450,7 +453,3 @@ pub(in crate::app) fn note_lines(
     }
     rows
 }
-
-#[cfg(test)]
-#[path = "comment_render_tests.rs"]
-mod comment_render_tests;

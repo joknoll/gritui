@@ -1,8 +1,16 @@
+use crate::app::notes;
 use crate::app::{
-    App, Block, Borders, Clear, Color, Constraint, DiffProjection, Focus, Frame, HistoryAction,
-    HistoryFocus, Layout, Line, Paragraph, Rect, RenderState, Style, Target, View, centered_size,
-    chrome, note_editor_cursor_row, note_editor_lines, note_lines, notes,
+    App, RenderState, View, chrome,
+    history::{HistoryAction, HistoryFocus},
+    notes::{DiffProjection, note_editor_cursor_row, note_editor_lines, note_lines},
+    review::Target,
+    status::Focus,
 };
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 impl App {
     pub fn draw(&self, frame: &mut Frame, render: &mut RenderState) {
         let [tabs, body, footer] = Layout::vertical([
@@ -96,11 +104,11 @@ impl App {
             self.history
                 .diff
                 .as_ref()
-                .map(|(_, path)| crate::repository::status_path_label(path))
+                .map(|(_, path)| crate::path_label::stored_path_label(path))
         } else {
             self.diff_key
                 .as_ref()
-                .map(|key| crate::repository::status_path_label(&key.path))
+                .map(|key| crate::path_label::stored_path_label(&key.path))
         };
         let title = path
             .as_deref()
@@ -171,4 +179,22 @@ impl App {
         };
         frame.render_widget(Paragraph::new(rows), inner);
     }
+}
+
+pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize) -> usize {
+    if height == 0 || len <= height {
+        0
+    } else {
+        selected.saturating_sub(height / 2).min(len - height)
+    }
+}
+
+pub(in crate::app) fn centered_size(area: Rect, width: u16, height: u16) -> Rect {
+    let [vertical] = Layout::vertical([Constraint::Length(height.min(area.height))])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(area);
+    let [horizontal] = Layout::horizontal([Constraint::Length(width.min(area.width))])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(vertical);
+    horizontal
 }

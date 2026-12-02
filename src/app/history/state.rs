@@ -1,7 +1,6 @@
-use crate::app::{
-    BranchEntry, HistoryAction, HistoryCursor, HistoryEntry, HistoryFocus, HistoryGraphRow,
-    HistoryInput, history_graph,
-};
+use crate::app::history::graph::Graph;
+use crate::app::history::graph::GraphRow;
+use crate::repository::{BranchEntry, HistoryCursor, HistoryEntry};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::app) enum PageLoad {
@@ -14,14 +13,14 @@ pub(in crate::app) enum PageLoad {
 #[derive(Default)]
 pub(in crate::app) struct HistoryState {
     pub(in crate::app) entries: Vec<HistoryEntry>,
-    pub(in crate::app) graph: Vec<HistoryGraphRow>,
+    pub(in crate::app) graph: Vec<GraphRow>,
     pub(in crate::app) selected: usize,
     pub(in crate::app) reword_index: Option<usize>,
     pub(in crate::app) page: PageLoad,
     pub(in crate::app) generation: Option<u64>,
     pub(in crate::app) cursor: Option<HistoryCursor>,
     pub(in crate::app) restore: Option<String>,
-    pub(in crate::app) lanes: history_graph::Graph,
+    pub(in crate::app) lanes: Graph,
     pub(in crate::app) tree: crate::path_tree::Tree<char>,
     pub(in crate::app) detail: bool,
     pub(in crate::app) focus: HistoryFocus,
@@ -38,4 +37,36 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) matches: Vec<String>,
     pub(in crate::app) match_index: usize,
     pub(in crate::app) actions: Option<(Vec<HistoryAction>, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum HistoryFocus {
+    #[default]
+    Files,
+    Diff,
+    Commit,
+}
+
+#[derive(Clone)]
+pub(in crate::app) enum HistoryInputKind {
+    Search,
+    BranchSearch,
+    CreateBranch { target: String },
+    RenameBranch { reference: String },
+}
+
+pub(in crate::app) struct HistoryInput {
+    pub(in crate::app) title: &'static str,
+    pub(in crate::app) value: String,
+    pub(in crate::app) kind: HistoryInputKind,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) enum HistoryAction {
+    Reword,
+    Revert,
+    Undo,
+    Uncommit,
+    SoftReset,
+    MixedReset,
 }

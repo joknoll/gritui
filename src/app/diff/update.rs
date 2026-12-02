@@ -1,4 +1,4 @@
-use crate::app::{App, HunkDirection, SyntaxJob, SyntaxTarget};
+use crate::app::{App, SyntaxJob, SyntaxTarget};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use grit_lib::repo_relpath::worktree_abs;
 use std::path::Path;
@@ -69,4 +69,10 @@ pub(in crate::app) fn syntax_job(target: SyntaxTarget, path: &str, diff: &FileDi
         path: worktree_abs(Path::new(""), path),
         text: lines.join("\n"),
     }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) enum HunkDirection {
+    Previous,
+    Next,
 }

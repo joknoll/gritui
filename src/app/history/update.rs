@@ -1,9 +1,15 @@
 use super::PageLoad;
 use crate::app::{
-    App, Command, ConfirmAction, Confirmation, EditTarget, Effect, HistoryAction, HistoryCursor,
-    HistoryFocus, HistoryInput, HistoryInputKind, HistoryPage, KeyCode, KeyEvent, KeyModifiers,
-    Mutation, history_graph,
+    App, Effect,
+    history::{
+        HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind,
+        graph::{Graph, GraphCommit},
+    },
+    operations::{ConfirmAction, Confirmation},
+    update::EditTarget,
 };
+use crate::repository::{Command, HistoryCursor, HistoryPage, Mutation};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 impl App {
     pub(in crate::app) fn handle_history_key(&mut self, key: KeyEvent) -> bool {
@@ -214,16 +220,16 @@ impl App {
         if cursor.is_none() {
             self.history.entries.clear();
             self.history.graph.clear();
-            self.history.lanes = history_graph::Graph::default();
+            self.history.lanes = Graph::default();
             self.history.selected = 0;
         }
-        let rows =
-            self.history
-                .lanes
-                .append(page.entries.iter().map(|entry| history_graph::Commit {
-                    id: &entry.id,
-                    parents: &entry.parents,
-                }));
+        let rows = self
+            .history
+            .lanes
+            .append(page.entries.iter().map(|entry| GraphCommit {
+                id: &entry.id,
+                parents: &entry.parents,
+            }));
         self.history.graph.extend(rows);
         if let Some(id) = &self.history.restore
             && let Some(index) = page.entries.iter().position(|entry| &entry.id == id)

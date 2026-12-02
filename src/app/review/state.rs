@@ -315,15 +315,15 @@ impl Review {
 }
 
 pub(crate) fn display_path(path: &str) -> String {
-    use crate::repository::status_path_label;
+    use crate::path_label::stored_path_label;
     if let Some((commit, file)) = path.split_once(':')
         && commit.len() == 40
         && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
         && let Some(prefix) = commit.get(..8)
     {
-        format!("{prefix}:{}", status_path_label(file))
+        format!("{prefix}:{}", stored_path_label(file))
     } else {
-        status_path_label(path).into_owned()
+        stored_path_label(path).into_owned()
     }
 }
 
@@ -371,184 +371,7 @@ pub fn markdown(draft: &Draft) -> ReviewResult<String> {
     Ok(output)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn undo_retains_the_latest_hundred_changes() {
-        let mut review = Review::default();
-        review
-            .add("0".into(), Target::File { path: "a".into() }, None)
-            .unwrap();
-        for value in 1..=110 {
-            review.edit(0, value.to_string()).unwrap();
-        }
-        review.undo();
-        assert_eq!(review.draft.notes[0].text, "109");
-        for _ in 0..99 {
-            review.undo();
-        }
-        assert_eq!(review.draft.notes[0].text, "10");
-        review.undo();
-        assert_eq!(review.draft.notes[0].text, "10");
-        review.redo();
-        assert_eq!(review.draft.notes[0].text, "11");
-    }
-
-    #[test]
-    fn source_ranges_require_the_entire_excerpt_and_ignore_diff_refresh() {
-        let mut review = Review::default();
-        review
-            .add(
-                "note".into(),
-                Target::Source {
-                    path: "a".into(),
-                    range: Some((1, 2)),
-                },
-                Some(Anchor {
-                    path: "a".into(),
-                    side: Side::New,
-                    start: 1,
-                    end: 2,
-                    excerpt: "one\ntwo".into(),
-                    excerpt_offset: 0,
-                    context_before: None,
-                    context_after: None,
-                    snapshot: 1,
-                    stale: false,
-                }),
-            )
-            .unwrap();
-        review.reconcile("a", 2, &[]);
-        assert!(!review.draft.notes[0].anchor.as_ref().unwrap().stale);
-        review.reconcile_source(
-            "a",
-            Some((&["prefix".into(), "one".into(), "two".into()], 3)),
-        );
-        assert!(matches!(
-            review.draft.notes[0].target,
-            Target::Source {
-                range: Some((2, 3)),
-                ..
-            }
-        ));
-        review.reconcile_source("a", Some((&["one".into(), "edited".into()], 4)));
-        assert!(review.draft.notes[0].stale);
-        assert_eq!(
-            review.draft.notes[0].anchor.as_ref().unwrap().excerpt,
-            "one\ntwo"
-        );
-        assert!(
-            markdown(&review.draft)
-                .unwrap()
-                .contains("(source) (stale)")
-        );
-    }
-
-    #[test]
-    fn history_paths_keep_full_identity_but_render_short_hashes() {
-        let path = "bb9346cb9f52e8ff950c630745cb9e69394fc8c2:apps/gritui/Cargo.toml";
-        assert_eq!(display_path(path), "bb9346cb:apps/gritui/Cargo.toml");
-        assert_eq!(
-            display_path("apps/gritui/Cargo.toml"),
-            "apps/gritui/Cargo.toml"
-        );
-    }
-
-    #[test]
-    fn reconciliation_preserves_only_unique_excerpt() {
-        let mut review = Review::default();
-        review
-            .add(
-                "note".into(),
-                Target::Lines {
-                    path: "a".into(),
-                    side: Side::New,
-                    start: 2,
-                    end: 2,
-                },
-                Some(Anchor {
-                    path: "a".into(),
-                    side: Side::New,
-                    start: 2,
-                    end: 2,
-                    excerpt: "x".into(),
-                    excerpt_offset: 0,
-                    context_before: None,
-                    context_after: None,
-                    snapshot: 1,
-                    stale: false,
-                }),
-            )
-            .unwrap();
-        review.reconcile("a", 2, &[(Side::New, 4, "x".into())]);
-        assert!(matches!(
-            review.draft.notes[0].target,
-            Target::Lines {
-                start: 4,
-                end: 4,
-                ..
-            }
-        ));
-        review.reconcile(
-            "a",
-            3,
-            &[(Side::New, 4, "x".into()), (Side::New, 5, "x".into())],
-        );
-        assert!(review.draft.notes[0].anchor.as_ref().unwrap().stale);
-    }
-
-    #[test]
-    fn unique_rename_retargets_note_and_anchor() {
-        let mut review = Review::default();
-        review
-            .add(
-                "note".into(),
-                Target::Lines {
-                    path: "old".into(),
-                    side: Side::New,
-                    start: 1,
-                    end: 1,
-                },
-                Some(Anchor {
-                    path: "old".into(),
-                    side: Side::New,
-                    start: 1,
-                    end: 1,
-                    excerpt: "x".into(),
-                    excerpt_offset: 0,
-                    context_before: None,
-                    context_after: None,
-                    snapshot: 1,
-                    stale: false,
-                }),
-            )
-            .unwrap();
-        review.reconcile_renames(&[("old".into(), "new".into())]);
-        assert!(
-            matches!(&review.draft.notes[0].target, Target::Lines { path, .. } if path == "new")
-        );
-        assert_eq!(review.draft.notes[0].anchor.as_ref().unwrap().path, "new");
-    }
-
-    #[test]
-    fn unavailable_content_stales_non_file_notes_only() {
-        let mut review = Review::default();
-        review
-            .add("file".into(), Target::File { path: "a".into() }, None)
-            .unwrap();
-        review
-            .add(
-                "hunk".into(),
-                Target::Hunk {
-                    path: "a".into(),
-                    header: 1,
-                },
-                None,
-            )
-            .unwrap();
-        review.mark_content_unavailable("a");
-        assert!(!review.draft.notes[0].stale);
-        assert!(review.draft.notes[1].stale);
-    }
+/// One-based line number for a zero-based row index.
+pub(crate) fn source_line(index: usize) -> u32 {
+    u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX)
 }

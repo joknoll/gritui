@@ -1,4 +1,4 @@
-use crate::app::{App, Effect, Focus, PageLoad, View};
+use crate::app::{App, Effect, View, history::PageLoad, status::Focus};
 use crate::repository::OperationKind;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -296,7 +296,7 @@ impl App {
         } else {
             &key.path
         };
-        let (path, relative) = crate::repository::status_worktree_path(&self.root, worktree_path);
+        let (path, relative) = crate::path_label::worktree_file(&self.root, worktree_path);
         let line = if self.view == View::History || self.status.focus == Focus::Diff {
             self.selected_line_with_hunk()
                 .and_then(|(line, _)| line.position.new_lineno)

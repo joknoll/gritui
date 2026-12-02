@@ -1,8 +1,12 @@
 use crate::app::{
-    App, Command, ConfirmAction, Confirmation, DiffKey, DiffLineType, DiffRow, Focus,
-    MoveSelection, Mutation, StatusItemType,
+    App,
+    diff::DiffRow,
+    operations::{ConfirmAction, Confirmation},
+    status::Focus,
 };
+use crate::path_tree::MoveSelection;
 use crate::repository::{BulkScope, UnstageScope};
+use crate::repository::{Command, DiffKey, DiffLineType, Mutation, StatusItemType};
 use grit_lib::repo_relpath::storage_string;
 
 impl App {

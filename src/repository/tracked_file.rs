@@ -6,7 +6,10 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 use thiserror::Error;
 
-use crate::repository::{commit_subject_pretty, discovery::discover, status_path_label};
+use crate::{
+    path_label::stored_path_label,
+    repository::{commit_subject_pretty, discovery::discover},
+};
 
 #[derive(Debug, Error)]
 #[error("{0}")]
@@ -226,7 +229,7 @@ fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
         Mode::History => file_history(&repo, selected).map(Content::History),
         Mode::Blame => blame(&repo, root, selected).map(Content::Blame),
     }
-    .attach_with(|| status_path_label(&storage_string(selected)).into_owned())
+    .attach_with(|| stored_path_label(&storage_string(selected)).into_owned())
     .unwrap_or_else(|error| Content::Unavailable(error.to_string()));
     Ok(LoadedFiles {
         paths,

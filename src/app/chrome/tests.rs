@@ -1,11 +1,15 @@
 use super::fit;
 use crate::app::{
-    CommitEditor, CommitKind, Completion, ConfirmAction, Confirmation, DiffKey, Duration, FileDiff,
-    HistoryAction, Instant, OperationKind, OperationState, View, tests::TestApp,
+    View,
+    history::HistoryAction,
+    operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
+    tests::TestApp,
 };
 use crate::repository::tests::{git, init_repo, stage_and_commit};
+use crate::repository::{CommitKind, Completion, DiffKey, FileDiff, OperationKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
+use std::time::{Duration, Instant};
 
 #[test]
 fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {

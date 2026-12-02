@@ -1,5 +1,8 @@
-use crate::app::{App, Command, HistoryFocus, KeyCode, KeyEvent, MoveSelection, View};
+use crate::app::{App, View, history::HistoryFocus};
 use crate::path_tree::Expansion;
+use crate::path_tree::MoveSelection;
+use crate::repository::Command;
+use crossterm::event::{KeyCode, KeyEvent};
 use grit_lib::repo_relpath::storage_string;
 
 impl App {

@@ -1,6 +1,6 @@
-use crate::app::{
-    Anchor, KeyCode, KeyEvent, KeyModifiers, Target, UnicodeWidthChar, UnicodeWidthStr,
-};
+use crate::app::review::{Anchor, Target};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy)]
 pub(in crate::app) enum NoteAction {

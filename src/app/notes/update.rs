@@ -1,9 +1,16 @@
 use super::state::{NoteAction, NoteChooser};
+use crate::app::review;
 use crate::app::{
-    App, DiffLineType, Focus, HistoryFocus, HunkDirection, KeyCode, KeyEvent, KeyModifiers,
-    NoteEditor, Side, Target, View, review, source_line,
+    App, View,
+    diff::HunkDirection,
+    history::HistoryFocus,
+    notes::NoteEditor,
+    review::{Side, Target, source_line},
+    status::Focus,
 };
+use crate::repository::DiffLineType;
 use crate::repository::tracked_file::{Content, Mode};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 impl App {
     pub(in crate::app) fn paste_note(&mut self, text: &str) -> bool {
@@ -217,7 +224,7 @@ impl App {
         self.effects.push(crate::app::Effect::EditText {
             command,
             text: editor.text.clone(),
-            target: crate::app::EditTarget::Note,
+            target: crate::app::update::EditTarget::Note,
         });
     }
 

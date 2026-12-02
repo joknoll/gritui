@@ -1,8 +1,11 @@
 use crate::app::{
-    App, Command, ConfirmAction, Confirmation, HistoryInput, HistoryInputKind, KeyCode, KeyEvent,
-    Mutation,
+    App,
+    history::{HistoryInput, HistoryInputKind},
+    operations::{ConfirmAction, Confirmation},
 };
 use crate::repository::CheckoutSelection;
+use crate::repository::{Command, Mutation};
+use crossterm::event::{KeyCode, KeyEvent};
 
 impl App {
     pub(in crate::app::history) fn handle_branch_key(&mut self, key: KeyEvent) -> bool {

@@ -1,5 +1,3 @@
-use crate::app::{CommitKind, Instant, Mutation, OperationKind};
-
 pub(in crate::app) struct OperationState {
     pub(in crate::app) kind: OperationKind,
     pub(in crate::app) started: Instant,
@@ -34,3 +32,5 @@ impl ConfirmAction {
         matches!(self, Self::ApproveRevert(_))
     }
 }
+use crate::repository::{CommitKind, Mutation, OperationKind};
+use std::time::Instant;

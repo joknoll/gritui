@@ -1,7 +1,9 @@
-use crate::app::{
-    App, Block, Borders, Color, Constraint, Frame, Layout, Line, Paragraph, Rect, Style, Text,
-    Wrap, viewport_start,
-};
+use crate::app::{App, view::viewport_start};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Text};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 impl App {
     pub(in crate::app::history) fn draw_branches(&self, frame: &mut Frame, area: Rect) {

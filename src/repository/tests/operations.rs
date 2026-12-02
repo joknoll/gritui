@@ -29,7 +29,7 @@ fn abort_revert_rejects_clean_state_without_discarding_edits() {
         panic!("abort preview accepted without a session-owned revert");
     };
     assert_eq!(
-        crate::errors::concise(&error),
+        error.format_current_context().to_string(),
         "revert operation expired; only this session's active revert can be continued or aborted"
     );
     drop(worker);
