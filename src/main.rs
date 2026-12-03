@@ -62,20 +62,22 @@ fn run() -> Result<(), Report<FatalError>> {
     let args = Args::parse();
     let root = discover_worktree(&args.repository)?;
     let config = Config::load().context(FatalError::Config)?;
-    let state = UiState::load(config.status_pane_percent).context(FatalError::LoadState)?;
+    let state = UiState::load().context(FatalError::LoadState)?;
     let settings = Settings {
         root: root.clone(),
         clipboard: config
             .clipboard
             .unwrap_or_else(|| DEFAULT_CLIPBOARD.to_owned()),
         editor: config.editor,
-        status_pane_percent: state.status_pane_percent,
+        status_pane_percent: state
+            .status_pane_percent
+            .unwrap_or(config.status_pane_percent),
     };
     let mut app = App::new(settings, state.view, std::time::Instant::now());
 
     let result = runtime::run(&mut app, root).context(FatalError::Run);
     let saved = UiState {
-        status_pane_percent: app.settings.status_pane_percent,
+        status_pane_percent: Some(app.settings.status_pane_percent),
         view: app.view,
     }
     .save()

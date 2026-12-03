@@ -39,6 +39,10 @@ fn help_is_modal_and_legacy_view_falls_back_to_status() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     let state: crate::ui_state::UiState = toml::from_str("view = \"worktrees\"").unwrap();
     assert_eq!(state.view, View::Status);
+    assert_eq!(
+        state.status_pane_percent, None,
+        "the configured width applies"
+    );
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('4'),
         KeyModifiers::NONE,

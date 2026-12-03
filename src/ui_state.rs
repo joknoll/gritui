@@ -4,42 +4,25 @@ use std::{fs, path::PathBuf};
 
 use crate::{
     app::View,
-    config::{
-        DEFAULT_STATUS_PANE_PERCENT, SettingsError, SettingsResult, clamp_status_pane, read_toml,
-    },
+    config::{SettingsError, SettingsResult, clamp_status_pane, read_toml},
 };
 
 /// `~/.local/state/gritui/ui.toml`: what the last session left open.
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct UiState {
-    pub(crate) status_pane_percent: u16,
+    /// Unset until a session saves it; the configured width applies until then.
+    pub(crate) status_pane_percent: Option<u16>,
     pub(crate) view: View,
 }
 
-impl Default for UiState {
-    fn default() -> Self {
-        Self {
-            status_pane_percent: DEFAULT_STATUS_PANE_PERCENT,
-            view: View::Status,
-        }
-    }
-}
-
 impl UiState {
-    /// Without a saved state, the configured pane width applies.
-    pub(crate) fn load(configured_pane_percent: u16) -> SettingsResult<Self> {
-        let first_run = Self {
-            status_pane_percent: configured_pane_percent,
-            ..Self::default()
-        };
+    pub(crate) fn load() -> SettingsResult<Self> {
         let Some(path) = state_path() else {
-            return Ok(first_run);
+            return Ok(Self::default());
         };
-        let Some(mut state) = read_toml::<Self>(&path)? else {
-            return Ok(first_run);
-        };
-        state.status_pane_percent = clamp_status_pane(state.status_pane_percent);
+        let mut state = read_toml::<Self>(&path)?.unwrap_or_default();
+        state.status_pane_percent = state.status_pane_percent.map(clamp_status_pane);
         Ok(state)
     }
 
