@@ -2,7 +2,7 @@ use crate::app::keymap;
 use crate::app::keymap::DetailKey;
 use crate::app::keymap::HistoryDiffKey;
 use crate::app::keymap::Nav;
-use crate::app::{App, View, history::HistoryFocus};
+use crate::app::{App, Effect, SyntaxTarget, View, history::HistoryFocus};
 use crate::path_tree::Expansion;
 use crate::path_tree::MoveSelection;
 use crate::repository::Command;
@@ -148,8 +148,19 @@ impl App {
             return false;
         };
         if self.history.diff.as_ref() == Some(&(id.clone(), path.clone()))
-            && self.diff.file.is_some()
+            && let Some(diff) = &self.diff.file
         {
+            // The highlight is dropped when another view's job replaces it or its reply
+            // arrives elsewhere, so a shown diff without one asks again; repeats hit the cache.
+            if self.diff.syntax.is_empty() {
+                let target = SyntaxTarget::History {
+                    generation: self.refresh.generation,
+                    id,
+                    path: path.clone(),
+                };
+                let job = crate::app::diff::syntax_job(target, &path, diff);
+                self.context.effects.push(Effect::Highlight(job));
+            }
             return true;
         }
         let request = (self.refresh.generation, id.clone(), path.clone());

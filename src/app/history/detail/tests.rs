@@ -1,5 +1,6 @@
 use crate::app::history::HistoryFocus;
 use crate::app::history::detail::view::*;
+use crate::app::{Effect, SyntaxJob, SyntaxTarget};
 use crate::repository::Completion;
 use crate::repository::DiffOrigin;
 use crate::repository::FileDiff;
@@ -68,6 +69,19 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         result: Ok(FileDiff::default()),
     });
     assert!(app.history.diff.is_some());
+    // Shown again without a highlight, for example after visiting Files, the diff asks again.
+    assert!(app.request_history_diff());
+    assert!(matches!(
+        app.context.effects.as_slice(),
+        [Effect::Highlight(SyntaxJob {
+            target: SyntaxTarget::History { .. },
+            ..
+        })]
+    ));
+    app.context.effects.clear();
+    app.diff.syntax = vec![Vec::new()];
+    assert!(app.request_history_diff());
+    assert!(app.context.effects.is_empty());
     app.diff.selected = 17;
     app.diff.horizontal = 9;
     assert!(app.request_history_diff());
