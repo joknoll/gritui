@@ -270,7 +270,12 @@ impl App {
 
     pub(in crate::app) fn start_operation(&mut self, operation: RemoteOperation) -> bool {
         if self.operations.busy || self.operations.running() {
-            return false;
+            let action = match operation {
+                RemoteOperation::Fetch => "fetching",
+                RemoteOperation::Push => "pushing",
+            };
+            self.chrome.message = Some(format!("Wait for the current operation before {action}"));
+            return true;
         }
         if matches!(operation, RemoteOperation::Push) {
             self.operations.confirmation = Some(crate::app::operations::Confirmation {

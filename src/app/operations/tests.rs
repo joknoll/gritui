@@ -1,3 +1,4 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
 use crate::{
@@ -40,5 +41,24 @@ fn operation_output_is_sanitized_and_bounded() {
             .output
             .len(),
         OPERATION_OUTPUT_LIMIT,
+    );
+}
+
+#[test]
+fn fetch_during_refresh_says_why_it_waits() {
+    let temp = tempfile::tempdir().expect("temporary repository");
+    init_repo(temp.path());
+    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+    assert!(
+        app.refresh.status_in_flight,
+        "start queues the first refresh"
+    );
+
+    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE)));
+
+    assert!(app.operations.current.is_none());
+    assert_eq!(
+        app.chrome.message.as_deref(),
+        Some("Wait for the current operation before fetching")
     );
 }
