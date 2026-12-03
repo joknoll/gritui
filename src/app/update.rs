@@ -133,7 +133,7 @@ pub(crate) enum ExternalReply {
 pub(crate) enum ExternalError {
     #[error("working-tree file is unavailable: {0}")]
     WorktreeUnavailable(String),
-    #[error("editor failed")]
+    #[error("external editor failed")]
     Editor,
     #[error("clipboard export failed")]
     Clipboard,

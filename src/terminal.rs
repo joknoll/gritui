@@ -25,7 +25,7 @@ pub(crate) enum TerminalError {
     /// The terminal could not be put back after the editor; drawing cannot continue.
     #[error("restoring {0} after external editor")]
     Restore(&'static str),
-    #[error("external editor exited with {0}")]
+    #[error("exited with {0}")]
     EditorExit(ExitStatus),
 }
 

@@ -486,8 +486,7 @@ impl App {
                             editor.error = None;
                         }
                         Err(error) => {
-                            editor.error =
-                                Some(format!("External editor failed: {}", error_summary(&error)));
+                            editor.error = Some(error_summary(&error));
                         }
                     }
                 }
@@ -514,8 +513,7 @@ impl App {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.chrome.message =
-                        Some(format!("external editor failed: {}", error_summary(&error)));
+                    self.chrome.message = Some(error_summary(&error));
                 }
             },
             ExternalReply::WorktreeEdited(result) => {

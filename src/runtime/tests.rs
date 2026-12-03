@@ -3,7 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rootcause::prelude::ResultExt;
+
 use super::clipboard::{ClipboardError, copy_review};
+use crate::{app::ExternalError, error_summary::error_summary};
 
 /// A clipboard command that neither reads its input nor exits.
 #[test]
@@ -62,4 +65,17 @@ fn clipboard_command_receives_the_review() {
     copy_review(command.to_str().unwrap(), "review", Duration::from_secs(5)).unwrap();
 
     assert_eq!(std::fs::read_to_string(output).unwrap(), "review");
+}
+
+#[test]
+fn missing_clipboard_command_is_named_with_its_cause() {
+    let error = copy_review("/nonexistent/wl-copy", "review", Duration::from_secs(5))
+        .context(ExternalError::Clipboard)
+        .unwrap_err();
+
+    assert_eq!(
+        error_summary(&error),
+        "clipboard export failed: starting clipboard command (/nonexistent/wl-copy): \
+         No such file or directory (os error 2)"
+    );
 }
