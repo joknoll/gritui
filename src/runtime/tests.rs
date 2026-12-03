@@ -1,0 +1,44 @@
+use std::{
+    os::unix::fs::PermissionsExt,
+    time::{Duration, Instant},
+};
+
+use super::clipboard::{ClipboardError, copy_review};
+
+/// A clipboard command that neither reads its input nor exits.
+#[test]
+fn hung_clipboard_command_times_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let command = temp.path().join("hang");
+    std::fs::write(&command, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Larger than a pipe buffer, so the write alone would block forever.
+    let text = "x".repeat(1 << 20);
+
+    let started = Instant::now();
+    let error =
+        copy_review(command.to_str().unwrap(), &text, Duration::from_millis(200)).unwrap_err();
+
+    assert!(matches!(
+        error.current_context(),
+        ClipboardError::TimedOut(_)
+    ));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn clipboard_command_receives_the_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let command = temp.path().join("copy");
+    let output = temp.path().join("copied");
+    std::fs::write(
+        &command,
+        format!("#!/bin/sh\ncat > '{}'\n", output.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    copy_review(command.to_str().unwrap(), "review", Duration::from_secs(5)).unwrap();
+
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "review");
+}
