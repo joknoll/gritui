@@ -54,6 +54,33 @@ pub(in crate::app) enum Target {
     },
 }
 
+impl Target {
+    /// The path of the diff the target is in; worktree source targets are in none.
+    pub(in crate::app) fn diff_path(&self) -> Option<&str> {
+        match self {
+            Self::File { path } | Self::Hunk { path, .. } | Self::Lines { path, .. } => Some(path),
+            Self::Source { .. } => None,
+        }
+    }
+
+    /// Whether the target spans a diff line: a line range holding it, or its hunk.
+    pub(in crate::app) fn covers(&self, side: Side, number: Option<u32>, hunk: u64) -> bool {
+        match self {
+            Self::Lines {
+                side: target_side,
+                start,
+                end,
+                ..
+            } => {
+                *target_side == side
+                    && number.is_some_and(|number| (*start..=*end).contains(&number))
+            }
+            Self::Hunk { header, .. } => *header == hunk,
+            Self::File { .. } | Self::Source { .. } => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct Anchor {
     pub(in crate::app) path: String,

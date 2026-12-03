@@ -4,7 +4,7 @@ use crate::{
     app::{
         App, chrome,
         diff::syntax_style,
-        notes::{DiffProjection, note_editor_cursor_row, note_editor_lines},
+        notes::DiffProjection,
         review::{Target, source_line},
         view::viewport_start,
     },
@@ -170,8 +170,7 @@ impl App {
         if let Some(editor) = &self.notes.editor
             && matches!(editor.target, Target::Source { range: None, .. })
         {
-            rows.focus_here(note_editor_cursor_row(editor, inner.width as usize, height));
-            rows.extend(note_editor_lines(editor, inner.width as usize, height));
+            rows.push_editor(editor, inner.width as usize, height);
         }
         match &self.files.content {
             Content::Unavailable(message) => {
@@ -182,8 +181,7 @@ impl App {
                 if let Some(editor) = &self.notes.editor
                     && matches!(editor.target, Target::Source { range: Some(_), .. })
                 {
-                    rows.focus_here(note_editor_cursor_row(editor, inner.width as usize, height));
-                    rows.extend(note_editor_lines(editor, inner.width as usize, height));
+                    rows.push_editor(editor, inner.width as usize, height);
                 }
             }
             Content::Source(source) => {
@@ -191,8 +189,7 @@ impl App {
                     && let Some(editor) = &self.notes.editor
                     && matches!(editor.target, Target::Source { range: Some(_), .. })
                 {
-                    rows.focus_here(note_editor_cursor_row(editor, inner.width as usize, height));
-                    rows.extend(note_editor_lines(editor, inner.width as usize, height));
+                    rows.push_editor(editor, inner.width as usize, height);
                 }
                 let end = self.files.selected.saturating_add(height).saturating_add(1);
                 for (index, text) in source.lines.iter().enumerate().take(end).skip(start) {
@@ -250,12 +247,7 @@ impl App {
                         && matches!(editor.target, Target::Source { range: Some(_), .. })
                         && index == self.files.selected
                     {
-                        rows.focus_here(note_editor_cursor_row(
-                            editor,
-                            inner.width as usize,
-                            height,
-                        ));
-                        rows.extend(note_editor_lines(editor, inner.width as usize, height));
+                        rows.push_editor(editor, inner.width as usize, height);
                     }
                 }
             }

@@ -108,30 +108,17 @@ impl App {
         let Some(current_path) = self.review_diff_path() else {
             return false;
         };
-        match &note.target {
-            Target::Source { .. } => false,
-            Target::File { path } => path == &current_path,
-            Target::Hunk { path, header } => {
-                path == &current_path
-                    && self.selected_review_line().is_some_and(|(_, index)| {
-                        self.review_diff()
-                            .is_some_and(|diff| diff.hunks[index].header_hash == *header)
-                    })
-            }
-            Target::Lines {
-                path,
-                side,
-                start,
-                end,
-            } => {
-                path == &current_path
-                    && self.selected_review_line().is_some_and(|(line, _)| {
-                        let (line_side, number) = line_anchor(line);
-                        *side == line_side
-                            && number.is_some_and(|number| number >= *start && number <= *end)
-                    })
-            }
+        if note.target.diff_path() != Some(current_path.as_str()) {
+            return false;
         }
+        matches!(note.target, Target::File { .. })
+            || self.selected_review_line().is_some_and(|(line, index)| {
+                let (side, number) = line_anchor(line);
+                self.review_diff().is_some_and(|diff| {
+                    note.target
+                        .covers(side, number, diff.hunks[index].header_hash)
+                })
+            })
     }
 
     pub(in crate::app) fn matching_note_ids(&self) -> Vec<u64> {
@@ -296,13 +283,7 @@ impl App {
             .notes
             .iter()
             .filter_map(|note| {
-                let (Target::File { path: target }
-                | Target::Hunk { path: target, .. }
-                | Target::Lines { path: target, .. }) = &note.target
-                else {
-                    return None;
-                };
-                if target != &path {
+                if note.target.diff_path() != Some(path.as_str()) {
                     return None;
                 }
                 let index = lines.iter().position(|(hunk, line)| match &note.target {

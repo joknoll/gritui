@@ -2,7 +2,7 @@ use crate::app::notes;
 use crate::app::{
     App, RenderState, View, chrome,
     history::{HistoryAction, HistoryFocus},
-    notes::{DiffProjection, note_editor_cursor_row, note_editor_lines, note_lines},
+    notes::{DiffProjection, note_lines},
     review::Target,
     status::Focus,
 };
@@ -153,18 +153,9 @@ impl App {
                     }
                 }
                 if let Some(editor) = &self.notes.editor
-                    && matches!(&editor.target, Target::File { path } | Target::Hunk { path, .. } | Target::Lines { path, .. } if path == &key.path)
+                    && editor.target.diff_path() == Some(&key.path)
                 {
-                    rows.focus_here(note_editor_cursor_row(
-                        editor,
-                        inner.width as usize,
-                        inner.height as usize,
-                    ));
-                    rows.extend(note_editor_lines(
-                        editor,
-                        inner.width as usize,
-                        inner.height as usize,
-                    ));
+                    rows.push_editor(editor, inner.width as usize, inner.height as usize);
                 }
             }
             if rows.is_empty() {

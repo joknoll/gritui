@@ -1,4 +1,7 @@
-use super::card::{note_editor_cursor_row, note_editor_lines, note_lines, note_scope};
+use super::{
+    NoteEditor,
+    card::{note_editor_projection, note_lines, note_scope},
+};
 use crate::app::review::Note;
 use crate::app::review::line_anchor;
 use crate::app::{
@@ -136,6 +139,12 @@ impl<'a> RowProjection<'a> {
             }
         }
     }
+    /// Adds the note editor and keeps its cursor row in view.
+    pub(in crate::app) fn push_editor(&mut self, editor: &NoteEditor, width: usize, height: usize) {
+        let (lines, cursor_row) = note_editor_projection(editor, width, height);
+        self.focus_here(cursor_row);
+        self.extend(lines);
+    }
     pub(in crate::app) fn finish(self) -> Vec<Line<'a>> {
         projected_rows(self.rows, self.focus.unwrap_or(0), self.height)
     }
@@ -175,145 +184,103 @@ impl App {
         let start = selected.saturating_sub(height);
         let end = selected.saturating_add(height).saturating_add(1);
         let mut rows = RowProjection::new(height);
-        let editing = self.notes.editor.is_some();
-        let mut editor_projected = false;
+        let editor = self.notes.editor.as_ref();
+        let in_diff = |target: &Target| target.diff_path() == Some(path);
+        let is_file = |target: &Target| matches!(target, Target::File { .. });
         for note in &self.review.draft.notes {
-            if matches!(&note.target, Target::File { path: target } if target == path) {
+            if in_diff(&note.target) && is_file(&note.target) {
                 self.project_note(&mut rows, note, width, height);
             }
         }
-        if let Some(editor) = &self.notes.editor
-            && matches!(&editor.target, Target::File { path: target } if target == path)
+        // A file comment's editor sits above the diff, any other at the selected line.
+        let mut editor_projected = false;
+        if let Some(editor) = editor
+            && in_diff(&editor.target)
+            && is_file(&editor.target)
         {
-            rows.focus_here(note_editor_cursor_row(editor, width, height));
-            rows.extend(note_editor_lines(editor, width, height));
+            rows.push_editor(editor, width, height);
             editor_projected = true;
         }
-        let mut index = 0;
-        for hunk in &diff.hunks {
-            for line in &hunk.lines {
-                if index >= start && index < end {
-                    if index == selected && !editing && self.notes.active.is_none() {
-                        rows.focus_here(0);
-                    }
-                    let (side, number) = line_anchor(line);
-                    let editor_targeted =
-                        self.notes
-                            .editor
-                            .as_ref()
-                            .is_some_and(|editor| match &editor.target {
-                                Target::Lines {
-                                    path: target,
-                                    side: target_side,
-                                    start,
-                                    end,
-                                } => {
-                                    target == path
-                                        && *target_side == side
-                                        && number.is_some_and(|number| {
-                                            number >= *start && number <= *end
-                                        })
-                                }
-                                Target::Hunk {
-                                    path: target,
-                                    header,
-                                } => target == path && *header == hunk.header_hash,
-                                _ => false,
-                            });
-                    let active = editor_targeted
-                        || !editing
-                            && focused
-                            && (index == selected
-                                || visual.is_some_and(|anchor| {
-                                    index >= anchor.min(selected) && index <= anchor.max(selected)
-                                }));
-                    let mut row = diff_line(
-                        line,
-                        syntax.get(index).map_or_default(Vec::as_slice),
-                        emphasis.get(index).map_or_default(Vec::as_slice),
-                        width,
-                        horizontal,
-                        active,
-                    );
-                    let annotated = self.review.draft.notes.iter().any(|note| !note.stale && matches!(&note.target,
-                        Target::Lines { path: target, side: note_side, start, end } if target == path && *note_side == side && number.is_some_and(|n| n >= *start && n <= *end)));
-                    let selected_range = !editing && active && visual.is_some();
-                    if (annotated || editor_targeted || selected_range)
-                        && let Some(gutter) = row.spans.first_mut()
-                    {
-                        let mut text = gutter.content.to_string();
-                        if text.ends_with(' ') {
-                            text.pop();
-                            text.push(if editor_targeted || selected_range {
-                                '▌'
-                            } else {
-                                '│'
-                            });
-                        }
-                        gutter.content = text.into();
-                        gutter.style = gutter.style.fg(if editor_targeted || selected_range {
-                            Color::Cyan
-                        } else {
-                            Color::Yellow
-                        });
-                    }
-                    rows.push(row);
-                    for note in &self.review.draft.notes {
-                        let here = match &note.target {
-                            Target::Hunk {
-                                path: target,
-                                header,
-                            } => {
-                                target == path
-                                    && *header == hunk.header_hash
-                                    && (line.line_type == DiffLineType::Header || index == start)
-                            }
-                            Target::Lines {
-                                path: target,
-                                side: note_side,
-                                end,
-                                ..
-                            } => target == path && *note_side == side && Some(*end) == number,
-                            _ => false,
-                        };
-                        if here
-                            || self.notes.active == Some(note.id)
-                                && index == selected
-                                && matches!(&note.target, Target::Hunk { path: target, .. } | Target::Lines { path: target, .. } if target == path)
-                        {
-                            self.project_note(&mut rows, note, width, height);
-                        }
-                    }
-                    if let Some(editor) = &self.notes.editor {
-                        let here = match &editor.target {
-                            Target::Hunk { path: target, .. }
-                            | Target::Lines { path: target, .. } => {
-                                target == path && index == selected
-                            }
-                            _ => false,
-                        };
-                        if here {
-                            rows.focus_here(note_editor_cursor_row(editor, width, height));
-                            rows.extend(note_editor_lines(editor, width, height));
-                            editor_projected = true;
-                        }
-                    }
+        let lines = diff
+            .hunks
+            .iter()
+            .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)));
+        for (index, (hunk, line)) in lines.enumerate().take(end).skip(start) {
+            if index == selected && editor.is_none() && self.notes.active.is_none() {
+                rows.focus_here(0);
+            }
+            let (side, number) = line_anchor(line);
+            let covers =
+                |target: &Target| in_diff(target) && target.covers(side, number, hunk.header_hash);
+            let editor_targeted = editor.is_some_and(|editor| covers(&editor.target));
+            let in_visual = visual.is_some_and(|anchor| {
+                (anchor.min(selected)..=anchor.max(selected)).contains(&index)
+            });
+            let active =
+                editor_targeted || editor.is_none() && focused && (index == selected || in_visual);
+            let marked = editor_targeted || editor.is_none() && focused && in_visual;
+            let mut row = diff_line(
+                line,
+                syntax.get(index).map_or_default(Vec::as_slice),
+                emphasis.get(index).map_or_default(Vec::as_slice),
+                width,
+                horizontal,
+                active,
+            );
+            let annotated = self.review.draft.notes.iter().any(|note| {
+                !note.stale && matches!(note.target, Target::Lines { .. }) && covers(&note.target)
+            });
+            if (annotated || marked)
+                && let Some(gutter) = row.spans.first_mut()
+            {
+                let (mark, color) = if marked {
+                    ('▌', Color::Cyan)
+                } else {
+                    ('│', Color::Yellow)
+                };
+                let mut text = gutter.content.to_string();
+                if text.ends_with(' ') {
+                    text.pop();
+                    text.push(mark);
                 }
-                index += 1;
-                if index >= end {
-                    break;
+                gutter.content = text.into();
+                gutter.style = gutter.style.fg(color);
+            }
+            rows.push(row);
+            for note in &self.review.draft.notes {
+                // A card follows its range's last line, or its hunk's first shown line.
+                let placed = match &note.target {
+                    Target::Hunk { header, .. } => {
+                        *header == hunk.header_hash
+                            && (line.line_type == DiffLineType::Header || index == start)
+                    }
+                    Target::Lines {
+                        side: end_side,
+                        end,
+                        ..
+                    } => (*end_side, Some(*end)) == (side, number),
+                    Target::File { .. } | Target::Source { .. } => continue,
+                };
+                if in_diff(&note.target)
+                    && (placed || self.notes.active == Some(note.id) && index == selected)
+                {
+                    self.project_note(&mut rows, note, width, height);
                 }
             }
-            if index >= end {
-                break;
+            if index == selected
+                && !editor_projected
+                && let Some(editor) = editor
+                && in_diff(&editor.target)
+            {
+                rows.push_editor(editor, width, height);
+                editor_projected = true;
             }
         }
         if !editor_projected
-            && let Some(editor) = &self.notes.editor
-            && matches!(&editor.target, Target::File { path: target } | Target::Hunk { path: target, .. } | Target::Lines { path: target, .. } if target == path)
+            && let Some(editor) = editor
+            && in_diff(&editor.target)
         {
-            rows.focus_here(note_editor_cursor_row(editor, width, height));
-            rows.extend(note_editor_lines(editor, width, height));
+            rows.push_editor(editor, width, height);
         }
         if rows.is_empty() {
             rows.push(Line::styled(

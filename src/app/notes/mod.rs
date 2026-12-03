@@ -5,6 +5,6 @@ mod tests;
 mod update;
 mod view;
 
-pub(super) use card::{note_editor_cursor_row, note_editor_lines, note_lines};
+pub(super) use card::note_lines;
 pub(super) use state::{NoteEditor, NotesState};
 pub(super) use view::{DiffProjection, RowProjection};

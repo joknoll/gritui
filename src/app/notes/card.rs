@@ -379,22 +379,6 @@ pub(super) fn note_editor_projection(
     (rows, cursor_row)
 }
 
-pub(in crate::app) fn note_editor_lines(
-    editor: &NoteEditor,
-    width: usize,
-    height: usize,
-) -> Vec<Line<'static>> {
-    note_editor_projection(editor, width, height).0
-}
-
-pub(in crate::app) fn note_editor_cursor_row(
-    editor: &NoteEditor,
-    width: usize,
-    height: usize,
-) -> usize {
-    note_editor_projection(editor, width, height).1
-}
-
 pub(in crate::app) fn note_lines(
     note: &crate::app::review::Note,
     width: usize,
