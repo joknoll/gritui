@@ -103,7 +103,8 @@ pub(super) fn copy_review(
         .expect("child stdin was configured as piped");
     // A command that never reads would block this write once the pipe fills.
     let text = text.to_owned();
-    let writer = thread::spawn(move || stdin.write_all(text.as_bytes()));
+    let (finished, written) = bounded(1);
+    thread::spawn(move || finished.send(stdin.write_all(text.as_bytes())));
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -122,12 +123,15 @@ pub(super) fn copy_review(
             }
         }
     };
-    writer
-        .join()
-        .expect("clipboard writer does not panic")
-        .context(ClipboardError::Operation(
-            "writing review to clipboard command",
-        ))?;
+    // A background process the command started can hold the pipe without reading it.
+    // The writer then stays blocked, detached, and the copy is reported as timed out.
+    let Ok(written) = written.recv_deadline(deadline) else {
+        return Err(Report::new(ClipboardError::TimedOut(timeout)))
+            .attach_with(|| command.to_owned());
+    };
+    written.context(ClipboardError::Operation(
+        "writing review to clipboard command",
+    ))?;
     if !status.success() {
         return Err(Report::new(ClipboardError::Exit(status)));
     }

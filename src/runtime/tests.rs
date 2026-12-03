@@ -26,6 +26,27 @@ fn hung_clipboard_command_times_out() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+/// A clipboard command that exits at once but leaves a helper holding its input unread.
+#[test]
+fn clipboard_helper_holding_input_times_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let command = temp.path().join("detach");
+    // Without job control a background command reads /dev/null unless given stdin explicitly.
+    std::fs::write(&command, "#!/bin/sh\nexec 3<&0\nsleep 3 <&3 &\nexit 0\n").unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = "x".repeat(1 << 20);
+
+    let started = Instant::now();
+    let error =
+        copy_review(command.to_str().unwrap(), &text, Duration::from_millis(200)).unwrap_err();
+
+    assert!(matches!(
+        error.current_context(),
+        ClipboardError::TimedOut(_)
+    ));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
 #[test]
 fn clipboard_command_receives_the_review() {
     let temp = tempfile::tempdir().unwrap();
