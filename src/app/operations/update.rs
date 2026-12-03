@@ -269,7 +269,7 @@ impl App {
     }
 
     pub(in crate::app) fn start_operation(&mut self, operation: RemoteOperation) -> bool {
-        if self.operations.busy || self.operations.running() {
+        if self.revert_controls_blocked() {
             let action = match operation {
                 RemoteOperation::Fetch => "fetching",
                 RemoteOperation::Push => "pushing",

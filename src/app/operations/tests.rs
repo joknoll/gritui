@@ -45,7 +45,7 @@ fn operation_output_is_sanitized_and_bounded() {
 }
 
 #[test]
-fn fetch_during_refresh_says_why_it_waits() {
+fn fetch_waits_for_operations_but_not_for_a_refresh() {
     let temp = tempfile::tempdir().expect("temporary repository");
     init_repo(temp.path());
     let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
@@ -53,10 +53,15 @@ fn fetch_during_refresh_says_why_it_waits() {
         app.refresh.status_in_flight,
         "start queues the first refresh"
     );
+    let fetch = || KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE);
 
-    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE)));
+    // The repository worker runs the fetch after the refresh.
+    assert!(app.handle_key(fetch()));
+    let operation = app.operations.current.as_ref().expect("fetch started");
+    assert!(operation.kind == OperationKind::Fetch);
+    assert!(app.chrome.message.is_none());
 
-    assert!(app.operations.current.is_none());
+    assert!(app.handle_key(fetch()));
     assert_eq!(
         app.chrome.message.as_deref(),
         Some("Wait for the current operation before fetching")
