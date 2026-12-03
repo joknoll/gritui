@@ -9,6 +9,7 @@ use std::{
 
 use thiserror::Error;
 
+use super::event_loop::{RuntimeError, RuntimeResult};
 use crate::app::{Draft, ExternalError, ExternalReply};
 
 #[derive(Debug, Error)]
@@ -61,26 +62,27 @@ impl ClipboardWorker {
         Self { jobs, replies }
     }
 
-    /// Returns the reply to deliver now when the copy cannot be queued.
+    /// Returns the reply to deliver now when another copy is still running. A worker
+    /// that hung up panicked, which ends the session like any other worker's.
     pub(super) fn copy(
         &self,
         command: String,
         text: String,
         draft: Draft,
-    ) -> Option<ExternalReply> {
+    ) -> RuntimeResult<Option<ExternalReply>> {
         let job = ClipboardJob {
             command,
             text,
             draft,
         };
         match self.jobs.try_send(job) {
-            Ok(()) => None,
-            Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
-                Some(ExternalReply::ReviewCopied {
-                    draft: job.draft,
-                    result: Err(Report::new(ClipboardError::Busy))
-                        .context(ExternalError::Clipboard),
-                })
+            Ok(()) => Ok(None),
+            Err(TrySendError::Full(job)) => Ok(Some(ExternalReply::ReviewCopied {
+                draft: job.draft,
+                result: Err(Report::new(ClipboardError::Busy)).context(ExternalError::Clipboard),
+            })),
+            Err(TrySendError::Disconnected(_)) => {
+                Err(Report::new(RuntimeError::WorkerStopped("clipboard")))
             }
         }
     }

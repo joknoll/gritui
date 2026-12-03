@@ -269,7 +269,7 @@ impl Runtime {
                     text,
                     draft,
                 } => {
-                    let Some(reply) = self.clipboard.copy(command, text, draft) else {
+                    let Some(reply) = self.clipboard.copy(command, text, draft)? else {
                         self.clipboard_phase = ClipboardPhase::Copying;
                         continue;
                     };
