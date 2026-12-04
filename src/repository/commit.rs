@@ -8,7 +8,7 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discovery::discover, reword::signing_repository};
+use super::{RepositoryError, RepositoryResult, discovery::discover, signing::signing_repository};
 
 pub(in crate::repository) struct PreparedCommit {
     pub(in crate::repository) expected_amend: Option<ObjectId>,

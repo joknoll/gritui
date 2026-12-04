@@ -1,25 +1,22 @@
 mod app;
 mod config;
-mod error_summary;
 #[cfg(test)]
-mod git_fixture;
+mod fixture;
 mod highlight;
-mod path_label;
-mod path_tree;
+mod paths;
+mod preferences;
+mod report;
 mod repository;
 mod runtime;
-mod terminal;
-mod ui_state;
-mod watcher;
 
 use app::{App, Settings};
 use clap::Parser;
 use config::{Config, DEFAULT_CLIPBOARD};
+use preferences::Preferences;
 use rootcause::{Report, prelude::ResultExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use thiserror::Error;
-use ui_state::UiState;
 
 #[derive(Parser)]
 #[command(name = "gritui", bin_name = "gritui", version, about)]
@@ -62,7 +59,7 @@ fn run() -> Result<(), Report<FatalError>> {
     let args = Args::parse();
     let root = discover_worktree(&args.repository)?;
     let config = Config::load().context(FatalError::Config)?;
-    let state = UiState::load().context(FatalError::LoadState)?;
+    let state = Preferences::load().context(FatalError::LoadState)?;
     let settings = Settings {
         root: root.clone(),
         clipboard: config
@@ -76,7 +73,7 @@ fn run() -> Result<(), Report<FatalError>> {
     let mut app = App::new(settings, state.view, std::time::Instant::now());
 
     let result = runtime::run(&mut app, root).context(FatalError::Run);
-    let saved = UiState {
+    let saved = Preferences {
         status_pane_percent: Some(app.settings.status_pane_percent),
         view: app.view,
     }

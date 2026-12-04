@@ -1,10 +1,12 @@
 mod clipboard;
-mod event_loop;
 mod input;
+mod session;
 mod syntax;
+mod terminal;
 #[cfg(test)]
 mod tests;
+mod watch;
 
-pub(crate) use event_loop::run;
+pub(crate) use session::run;
 #[cfg(test)]
-pub(crate) use {event_loop::Runtime, input::input_message};
+pub(crate) use {input::input_message, session::Runtime};

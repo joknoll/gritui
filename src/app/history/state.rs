@@ -21,11 +21,13 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) cursor: Option<HistoryCursor>,
     pub(in crate::app) restore: Option<String>,
     pub(in crate::app) lanes: Graph,
-    pub(in crate::app) tree: crate::path_tree::Tree<char>,
+    pub(in crate::app) tree: crate::paths::Tree<char>,
     pub(in crate::app) detail: bool,
     pub(in crate::app) focus: HistoryFocus,
     pub(in crate::app) diff: Option<(String, String)>,
-    pub(in crate::app) diff_request: Option<(u64, String, String)>,
+    pub(in crate::app) diff_request: Option<DiffRequest>,
+    /// The last revision a commit file diff request was accepted under.
+    pub(in crate::app) diff_revision: u64,
     pub(in crate::app) detail_id: Option<String>,
     pub(in crate::app) commit_scroll: usize,
     pub(in crate::app) branches_open: bool,
@@ -37,6 +39,16 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) matches: Vec<String>,
     pub(in crate::app) match_index: usize,
     pub(in crate::app) actions: Option<(Vec<HistoryAction>, usize)>,
+}
+
+/// The commit file diff the worker accepted for the History detail. Only the reply carrying
+/// its revision answers it, so selecting a file again cannot be answered by an older request.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct DiffRequest {
+    pub(in crate::app) revision: u64,
+    pub(in crate::app) generation: u64,
+    pub(in crate::app) id: String,
+    pub(in crate::app) path: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

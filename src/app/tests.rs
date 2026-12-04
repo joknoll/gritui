@@ -5,7 +5,7 @@ use crate::app::operations::OperationState;
 use crate::app::status::Focus;
 use crate::app::view::viewport_start;
 use crate::config::DEFAULT_CLIPBOARD;
-use crate::git_fixture::stage_and_commit;
+use crate::fixture::stage_and_commit;
 use crate::repository::Command;
 use crate::repository::Completion;
 use crate::repository::DiffKey;
@@ -13,7 +13,7 @@ use crate::repository::OperationKind;
 use crate::repository::StatusItemType;
 use crate::repository::{RevertCommand, RevertEvent, RevertStatus};
 use crate::{
-    git_fixture::{git, history_commit, init_repo},
+    fixture::{git, history_commit, init_repo},
     runtime::{Runtime, input_message},
 };
 use crossterm::event::Event;
@@ -32,7 +32,7 @@ pub(super) struct TestApp {
 }
 
 /// Settings for a repository path that no worker opens.
-fn unopened_settings() -> Settings {
+pub(in crate::app) fn unopened_settings() -> Settings {
     Settings {
         root: PathBuf::from("not-opened"),
         clipboard: DEFAULT_CLIPBOARD.to_owned(),
@@ -168,6 +168,67 @@ fn obsolete_status_failure_does_not_retire_the_current_refresh() {
     assert!(current.changed);
     assert!(!state.refresh.status_in_flight);
     assert_eq!(state.chrome.message.as_deref(), Some("fixture error"));
+}
+
+#[test]
+fn refused_reload_keeps_the_accepted_refresh_current() {
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+    let reload = || {
+        Message::Input(Input::Key(KeyEvent::new(
+            KeyCode::Char('R'),
+            KeyModifiers::NONE,
+        )))
+    };
+    for succeeds in [true, false] {
+        let mut state = App::new(unopened_settings(), View::Status, now);
+        state.update(Message::Start, now, 1, metrics);
+        assert_eq!(state.refresh.generation, 1);
+        let shown = DiffKey {
+            path: "shown.txt".into(),
+            staged: false,
+        };
+        state.diff.key = Some(shown.clone());
+        state.history.page = PageLoad::Loading;
+
+        let refused = state.update(reload(), now, 0, metrics);
+        assert!(refused.effects.is_empty());
+        assert_eq!(
+            state.chrome.message.as_deref(),
+            Some("repository operation queue is full")
+        );
+        assert_eq!(state.refresh.generation, 1);
+        assert!(state.history.page == PageLoad::Loading);
+        assert_eq!(state.diff.key.as_ref(), Some(&shown));
+
+        let reply = if succeeds {
+            Completion::Status {
+                generation: 1,
+                unstaged: Vec::new(),
+                staged: Vec::new(),
+                renames: Vec::new(),
+                revert: RevertStatus::None,
+            }
+        } else {
+            Completion::RefreshFailed {
+                generation: 1,
+                error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
+                    "fixture error",
+                )),
+            }
+        };
+        let completed = Message::Repository(RepositoryMessage::Completed(reply));
+        assert!(state.update(completed, now, 1, metrics).changed);
+        assert!(!state.refresh.status_in_flight);
+
+        let changed = Message::Repository(RepositoryMessage::Changed(RefreshScope::Status));
+        let watched = state.update(changed, now, 1, metrics);
+        assert!(matches!(
+            watched.effects.as_slice(),
+            [Effect::Repository(Command::Refresh { generation: 2 })]
+        ));
+        assert!(state.refresh.status_in_flight);
+    }
 }
 
 #[test]
@@ -484,7 +545,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     app.complete(Completion::Revert(RevertEvent::Finished(Ok(status))));
     finish_revert_status_refresh(&mut app);
     assert!(app.operations.commit_editor.is_none());
-    assert!(!app.operations.busy);
+    assert!(!app.operations.changing());
     (temp, app, head)
 }
 
@@ -506,7 +567,7 @@ fn preview_revert_abort(app: &mut TestApp) {
         ConfirmAction::ApproveRevert(_)
     ));
     assert_eq!(confirmation.title, "Abort revert");
-    assert!(!app.operations.busy);
+    assert!(!app.operations.changing());
 }
 
 #[test]
@@ -542,7 +603,7 @@ fn revert_confirmed_abort_restores_head_and_clears_state() {
     result.expect("abort revert");
     app.complete(Completion::Revert(RevertEvent::Aborted(Ok(()))));
     finish_revert_status_refresh(&mut app);
-    assert!(!app.operations.busy);
+    assert!(!app.operations.changing());
     assert!(app.operations.revert == RevertStatus::None);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), head);
     assert_eq!(git(path, &["status", "--porcelain"]), "");
@@ -554,10 +615,10 @@ fn revert_confirmed_abort_restores_head_and_clears_state() {
 fn revert_cannot_abort_while_mutation_or_operation_is_active() {
     let (_temp, mut app, _) = conflicted_revert_app();
     let abort = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE);
-    app.operations.busy = true;
+    app.operations.queued_writes = 1;
     assert!(!app.handle_key(abort));
     assert!(!app.operations.revert_request);
-    app.operations.busy = false;
+    app.operations.queued_writes = 0;
     app.operations.current = Some(OperationState {
         kind: OperationKind::Commit,
         started: Instant::now(),
@@ -571,7 +632,7 @@ fn revert_cannot_abort_while_mutation_or_operation_is_active() {
     assert!(app.operations.confirmation.is_none());
     app.operations.current = None;
     preview_revert_abort(&mut app);
-    app.operations.busy = true;
+    app.operations.queued_writes = 1;
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
     assert!(app.operations.confirmation.is_some());
     assert!(!app.operations.revert_request);

@@ -20,7 +20,6 @@ pub(in crate::app) struct DiffState {
     pub(in crate::app) emphasis: Vec<Vec<(usize, usize)>>,
     pub(in crate::app) stage_snapshot: Option<(u64, StageSnapshot)>,
     pub(in crate::app) discard_approval: Option<DiscardApproval>,
-    pub(in crate::app) discard_confirmation: bool,
 }
 
 impl DiffState {

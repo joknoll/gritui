@@ -18,9 +18,9 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use ratatui::text::Line;
 
-use crate::git_fixture::init_repo;
+use crate::fixture::init_repo;
 use crate::repository::Hunk;
-use crate::repository::tracked_file::{Content, Mode};
+use crate::repository::files::{Content, Mode};
 
 fn editor(text: &str) -> NoteEditor {
     NoteEditor::new(None, Target::File { path: "a".into() }, None, text.into())
@@ -210,7 +210,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     assert_eq!(app.review.draft.notes.len(), 0);
     app.files.request.mode = Mode::History;
     app.files.history_diff = app.diff.file.clone();
-    app.files.content = Content::History(vec![crate::repository::tracked_file::FileCommit {
+    app.files.content = Content::History(vec![crate::repository::files::FileCommit {
         id: "a".repeat(40),
         author: "A".into(),
         subject: "s".into(),
@@ -367,7 +367,7 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
     app.view = View::Files;
     app.files.path = Some("a".into());
     app.files.source_focus = true;
-    app.files.content = Content::Source(crate::repository::tracked_file::Source {
+    app.files.content = Content::Source(crate::repository::files::Source {
         lines: vec!["remaining".into()],
         text: "remaining".into(),
         snapshot: 1,

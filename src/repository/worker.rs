@@ -12,13 +12,16 @@ use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
 use rootcause::prelude::ResultExt;
 
 use super::{
-    Command, CommitKind, Completion, Mutation, OperationKind, PathScope, RemoteOperation,
-    RepositoryError, RepositoryResult, branches, commit, commit_diff,
-    error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
+    Command, CommitKind, Completion, EditAction, FileEdit, Mutation, OperationKind, PathScope,
+    RemoteOperation, RepositoryError, RepositoryResult, branches, commit, diff,
+    error::{
+        HISTORY_CURSOR_EXPIRED, REVERT_ALLOWS_EXACT_EDITS, REWORD_PREVIEW_EXPIRED, fail,
+        selection_changed,
+    },
     log::{HistoryTraversal, search_history},
     remote, revert,
     reword::{PendingReword, RewordPreview},
-    worktree::{self as status, StatusDiff, load_diff},
+    worktree::{self as status, load_diff},
 };
 
 const COMMAND_CAPACITY: usize = 64;
@@ -148,38 +151,28 @@ fn run_worker(
             }
             Command::CommitFileDiff {
                 origin,
-                generation,
+                revision,
                 id,
                 path,
             } => {
                 let result =
-                    commit_diff::load(repo, &id, &path).attach_with(|| format!("{id}:{path}"));
+                    diff::tree::load(repo, &id, &path).attach_with(|| format!("{id}:{path}"));
                 Completion::CommitFileDiff {
                     origin,
-                    generation,
+                    revision,
                     id,
                     path,
                     result,
                 }
             }
-            Command::Diff { generation, key } => match load_diff(repo, &key) {
-                Ok(StatusDiff {
-                    diff,
-                    stage_snapshot,
-                    discard_snapshot,
-                }) => Completion::Diff {
+            Command::Diff { generation, key } => {
+                let result = load_diff(repo, &key);
+                Completion::Diff {
                     generation,
                     key,
-                    diff,
-                    stage_snapshot,
-                    discard_snapshot,
-                },
-                Err(error) => Completion::DiffUnavailable {
-                    generation,
-                    key,
-                    error,
-                },
-            },
+                    result,
+                }
+            }
             Command::Commit { kind, message } => Completion::OperationFinished {
                 kind: OperationKind::Commit,
                 result: if revert.active() {
@@ -191,42 +184,15 @@ fn run_worker(
             Command::Mutate {
                 generation,
                 mutation,
-            } => {
-                let mutation = match mutation {
-                    Mutation::StageFile { ref path, .. }
-                        if status_targets
-                            .as_ref()
-                            .is_some_and(|targets| targets.stage.is_collapsed(path)) =>
-                    {
-                        Mutation::StageBulk(PathScope::Directory(path.clone()))
-                    }
-                    other => other,
-                };
-                let result = if revert.active()
-                    && !matches!(
-                        &mutation,
-                        Mutation::StageFile { .. }
-                            | Mutation::StageHunk { .. }
-                            | Mutation::StageLine { .. }
-                            | Mutation::UnstageFile { .. }
-                            | Mutation::UnstageHunk { .. }
-                            | Mutation::UnstageLine { .. }
-                    ) {
-                    Err(fail(
-                        "finish the revert first; only exact staging and unstaging are available",
-                    ))
-                } else {
-                    mutate(
-                        repo,
-                        mutation,
-                        status_targets.as_ref().map(|targets| (generation, targets)),
-                    )
-                };
-                Completion::Mutation {
-                    result,
-                    reworded: None,
-                }
-            }
+            } => Completion::Mutation {
+                result: mutate(
+                    repo,
+                    mutation,
+                    status_targets.as_ref().map(|targets| (generation, targets)),
+                    revert.active(),
+                ),
+                reworded: None,
+            },
             Command::PrepareCommit { .. } if revert.active() => Completion::PrepareCommitFailed(
                 fail("finish or abort the active revert before committing"),
             ),
@@ -273,20 +239,17 @@ fn load_branches(repo: &Path, generation: u64) -> Completion {
     }
 }
 
+/// Applies one mutation against the Status snapshot of `generation`. While a revert is
+/// active, only exact staging and unstaging are allowed.
 pub(super) fn mutate(
     repo: &Path,
     mutation: Mutation,
     status_targets: Option<(u64, &status::StatusTargets)>,
+    reverting: bool,
 ) -> RepositoryResult<()> {
-    if let Some((path, action)) = status::index_file_action(&mutation) {
-        let (generation, targets) =
-            status_targets.ok_or_else(|| selection_changed().attach(path.to_owned()))?;
-        return targets.index.apply(repo, generation, path, action);
-    }
     match mutation {
-        Mutation::StageFile { path, .. }
-        | Mutation::UnstageFile { path }
-        | Mutation::RevertFile { path, .. } => Err(selection_changed().attach(path)),
+        Mutation::Edit(edit) => edit_file(repo, &edit, status_targets, reverting),
+        _ if reverting => Err(fail(REVERT_ALLOWS_EXACT_EDITS)),
         Mutation::UnstageBulk(scope) => {
             let (generation, targets) = status_targets
                 .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
@@ -296,16 +259,6 @@ pub(super) fn mutate(
             let (generation, targets) = status_targets
                 .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
             targets.stage.apply(repo, generation, &scope)
-        }
-        Mutation::StageHunk { key, .. }
-        | Mutation::StageLine { key, .. }
-        | Mutation::UnstageHunk { key, .. }
-        | Mutation::UnstageLine { key, .. } => {
-            // Valid keys were handled by the locked index dispatcher above.
-            Err(selection_changed().attach(key.path))
-        }
-        Mutation::RevertHunk { key, .. } | Mutation::RevertLine { key, .. } => {
-            Err(selection_changed().attach(key.path))
         }
         Mutation::CheckoutBranch { selection } => branches::checkout(repo, &selection),
         Mutation::CreateBranch {
@@ -330,6 +283,34 @@ pub(super) fn mutate(
             observed_tip,
         } => branches::mixed_reset(repo, &branch, &observed_tip, &target),
     }
+}
+
+/// A collapsed untracked directory in Status has no exact entry: staging it stages the files
+/// below it, which a revert does not allow.
+fn edit_file(
+    repo: &Path,
+    edit: &FileEdit,
+    status_targets: Option<(u64, &status::StatusTargets)>,
+    reverting: bool,
+) -> RepositoryResult<()> {
+    if reverting
+        && matches!(
+            edit.action,
+            EditAction::Discard { .. } | EditAction::DiscardPart { .. }
+        )
+    {
+        return Err(fail(REVERT_ALLOWS_EXACT_EDITS));
+    }
+    let (generation, targets) =
+        status_targets.ok_or_else(|| selection_changed().attach(edit.path.clone()))?;
+    if matches!(edit.action, EditAction::Stage) && targets.stage.is_collapsed(&edit.path) {
+        if reverting {
+            return Err(fail(REVERT_ALLOWS_EXACT_EDITS));
+        }
+        let scope = PathScope::Directory(edit.path.clone());
+        return targets.stage.apply(repo, generation, &scope);
+    }
+    targets.index.apply(repo, generation, edit)
 }
 
 fn prepare_commit(repo: &Path, amend: bool) -> Completion {

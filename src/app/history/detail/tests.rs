@@ -1,10 +1,12 @@
 use crate::app::history::HistoryFocus;
 use crate::app::history::detail::view::*;
-use crate::app::{Effect, SyntaxJob, SyntaxTarget};
+use crate::app::{App, Effect, SyntaxJob, SyntaxTarget};
 use crate::repository::Completion;
 use crate::repository::DiffOrigin;
 use crate::repository::FileDiff;
+use crate::repository::RepositoryError;
 use crossterm::event::KeyCode;
+use rootcause::Report;
 
 use crate::app::history::{
     tests::{app, entry, key, render},
@@ -63,9 +65,9 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     let request = app.history.diff_request.clone().unwrap();
     app.complete(Completion::CommitFileDiff {
         origin: DiffOrigin::History,
-        generation: request.0,
-        id: request.1.clone(),
-        path: request.2.clone(),
+        revision: request.revision,
+        id: request.id.clone(),
+        path: request.path.clone(),
         result: Ok(FileDiff::default()),
     });
     assert!(app.history.diff.is_some());
@@ -95,14 +97,63 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     assert_eq!(app.diff.selected, 0);
     app.complete(Completion::CommitFileDiff {
         origin: DiffOrigin::History,
-        generation: request.0,
-        id: request.1,
-        path: request.2,
+        revision: request.revision,
+        id: request.id,
+        path: request.path,
         result: Ok(FileDiff::default()),
     });
     assert!(app.diff.file.is_none());
-    assert_eq!(app.history.diff_request.as_ref().unwrap().2, "file-01.rs");
+    assert_eq!(
+        app.history.diff_request.as_ref().unwrap().path,
+        "file-01.rs"
+    );
     assert!(render(&app, 120, 32).contains("Loading commit diff"));
+}
+
+#[test]
+fn reselected_history_file_is_answered_only_by_its_latest_request() {
+    let (_temp, mut app) = app();
+    app.history.detail = true;
+    let revision = |app: &App| {
+        app.history
+            .diff_request
+            .as_ref()
+            .expect("diff request")
+            .revision
+    };
+    // file-00 (A), then file-01 (B), then A again, all in one refresh generation.
+    assert!(app.request_history_diff());
+    let first = revision(&app);
+    assert!(app.handle_history_key(key(KeyCode::Char('j'))));
+    let other = revision(&app);
+    assert!(app.handle_history_key(key(KeyCode::Char('k'))));
+    let latest = revision(&app);
+    let id = app.history.entries[0].id.clone();
+    let reply = |revision, path: &str, result| Completion::CommitFileDiff {
+        origin: DiffOrigin::History,
+        revision,
+        id: id.clone(),
+        path: path.into(),
+        result,
+    };
+
+    app.complete(reply(
+        first,
+        "file-00.rs",
+        Err(Report::new(RepositoryError::Operation(
+            "first request failed",
+        ))),
+    ));
+    assert!(app.chrome.message.is_none());
+    assert_eq!(revision(&app), latest);
+    app.complete(reply(other, "file-01.rs", Ok(FileDiff::default())));
+    assert!(app.history.diff.is_none());
+
+    app.complete(reply(latest, "file-00.rs", Ok(FileDiff::default())));
+    assert_eq!(app.history.diff, Some((id.clone(), "file-00.rs".into())));
+    assert!(app.diff.file.is_some());
+    assert!(app.history.diff_request.is_none());
+    assert!(app.chrome.message.is_none());
 }
 
 #[test]

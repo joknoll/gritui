@@ -8,13 +8,13 @@ use crate::app::{
     review::{Anchor, Side, Target, source_line},
 };
 use crate::app::{Effect, SyntaxJob, SyntaxTarget, diff};
-use crate::error_summary::error_summary;
-use crate::path_tree::MoveSelection;
+use crate::paths::MoveSelection;
+use crate::report::error_summary;
 use crate::repository::DiffOrigin;
 use crate::repository::{Command, FileDiff};
 use crate::{
-    path_tree::Expansion,
-    repository::tracked_file::{Content, FileLoad as FilesCompletion, Mode},
+    paths::Expansion,
+    repository::files::{Content, FileLoad as FilesCompletion, Mode},
 };
 use crossterm::event::KeyEvent;
 
@@ -240,7 +240,7 @@ impl App {
         if self
             .queue_repository(Command::CommitFileDiff {
                 origin: DiffOrigin::FileHistory,
-                generation: self.files.history_diff_revision,
+                revision: self.files.history_diff_revision,
                 id: entry.id.clone(),
                 path,
             })

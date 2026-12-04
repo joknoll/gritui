@@ -80,14 +80,8 @@ impl App {
 
     pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let width = area.width as usize;
-        let help_available = !self.chrome.help_open
-            && (self.operations.commit_editor.is_none() || self.operations.commit_editor_hidden)
-            && self.notes.editor.is_none()
-            && self.operations.confirmation.is_none()
-            && !self.diff.discard_confirmation
-            && self.notes.chooser.is_none()
-            && self.history.input.is_none()
-            && self.history.actions.is_none();
+        // `?` opens help only when no modal layer takes the key.
+        let help_available = self.modal().is_none();
         let help_width = if help_available { 9 } else { 0 };
         let mut indicators = Vec::new();
         if self.notes.editor.is_some() {

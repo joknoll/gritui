@@ -2,13 +2,14 @@ use std::{path::PathBuf, time::Instant};
 
 use crate::{
     app::{
-        Effect, RefreshScope, View,
+        Effect, View,
         chrome::ChromeState,
         diff::DiffState,
         files,
         history::{self, HistoryState},
         notes::NotesState,
         operations::OperationsState,
+        refresh::RefreshState,
         review::Review,
         status::StatusState,
     },
@@ -53,14 +54,6 @@ pub(crate) struct Settings {
     pub(crate) status_pane_percent: u16,
 }
 
-/// Repository refresh bookkeeping; the generation retires replies to older refreshes.
-pub(in crate::app) struct RefreshState {
-    pub(in crate::app) generation: u64,
-    pub(in crate::app) last_fallback: Instant,
-    pub(in crate::app) pending: RefreshScope,
-    pub(in crate::app) status_in_flight: bool,
-}
-
 /// What one `update` call receives from the runtime and the effects it hands back.
 pub(in crate::app) struct UpdateContext {
     pub(in crate::app) now: Instant,
@@ -100,12 +93,7 @@ impl App {
                 metrics: RenderMetrics::default(),
                 effects: Vec::new(),
             },
-            refresh: RefreshState {
-                generation: 0,
-                last_fallback: now,
-                pending: RefreshScope::None,
-                status_in_flight: false,
-            },
+            refresh: RefreshState::new(now),
             chrome: ChromeState::default(),
             status: StatusState::default(),
             diff: DiffState::default(),

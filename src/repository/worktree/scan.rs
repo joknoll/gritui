@@ -1,4 +1,3 @@
-use grit_lib::diff::structured::StructuredLine;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -15,14 +14,10 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{
-    DiscardDiffSnapshot, StageSnapshot, bulk_stage,
-    file_edit::{FileEditTargets, FileIndexAction},
-    worktree_diff,
-};
+use super::{DiscardDiffSnapshot, StageSnapshot, bulk, diff, edit::FileEditTargets};
 use crate::repository::{
-    Completion, DiffKey, DiffLinePosition, FileDiff, Mutation, RepositoryError, RepositoryResult,
-    commit_diff, discovery::discover, revert,
+    Completion, DiffKey, FileDiff, RepositoryError, RepositoryResult, diff::tree,
+    discovery::discover, revert,
 };
 
 pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
@@ -31,28 +26,30 @@ pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
     hasher.finish()
 }
 
-pub(in crate::repository) struct StatusDiff {
-    pub(in crate::repository) diff: FileDiff,
-    pub(in crate::repository) stage_snapshot: Option<StageSnapshot>,
-    pub(in crate::repository) discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
+/// One Status file diff with the snapshots that partial staging and discarding check.
+pub(crate) struct StatusDiff {
+    pub(crate) diff: FileDiff,
+    pub(crate) stage_snapshot: Option<StageSnapshot>,
+    pub(crate) discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
 }
 
 pub(in crate::repository) fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDiff> {
     let result = if key.staged {
-        commit_diff::staged(repo, &key.path).map(|diff| StatusDiff {
+        tree::staged(repo, &key.path).map(|diff| StatusDiff {
             diff,
             stage_snapshot: None,
             discard_snapshot: None,
         })
     } else {
-        worktree_diff::load(repo, &key.path)
+        diff::load(repo, &key.path)
     };
     result.attach_with(|| key.path.clone())
 }
 
+/// What one Status snapshot allows to be edited: exact paths and bulk scopes.
 pub(in crate::repository) struct StatusTargets {
     pub(crate) index: FileEditTargets,
-    pub(crate) stage: bulk_stage::BulkStageTargets,
+    pub(crate) stage: bulk::BulkStageTargets,
 }
 
 // Index edits load after locking and must preserve sparse directory entries.
@@ -60,114 +57,6 @@ pub(super) fn load_edit_index(index: IndexFile<'_>) -> RepositoryResult<Index> {
     index
         .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
         .context(RepositoryError::Operation("loading locked index"))
-}
-
-pub(in crate::repository) fn index_file_action(
-    mutation: &Mutation,
-) -> Option<(&str, FileIndexAction<'_>)> {
-    match mutation {
-        Mutation::StageHunk {
-            key,
-            hash,
-            snapshot,
-        } if !key.staged => Some((
-            &key.path,
-            FileIndexAction::StagePartial {
-                selection: PartialSelection::Hunk(*hash),
-                snapshot: *snapshot,
-            },
-        )),
-        Mutation::StageLine {
-            key,
-            line,
-            snapshot,
-        } if !key.staged => Some((
-            &key.path,
-            FileIndexAction::StagePartial {
-                selection: PartialSelection::Line(*line),
-                snapshot: *snapshot,
-            },
-        )),
-        Mutation::UnstageFile { path } => Some((path, FileIndexAction::Unstage)),
-        Mutation::UnstageHunk {
-            key,
-            hash,
-            snapshot,
-        } if key.staged => Some((
-            &key.path,
-            FileIndexAction::UnstageHunk {
-                hash: *hash,
-                snapshot: *snapshot,
-            },
-        )),
-        Mutation::UnstageLine {
-            key,
-            line,
-            snapshot,
-        } if key.staged => Some((
-            &key.path,
-            FileIndexAction::UnstageLine {
-                position: *line,
-                snapshot: *snapshot,
-            },
-        )),
-        Mutation::StageFile {
-            path,
-            status: StatusItemType::Deleted,
-        } => Some((path, FileIndexAction::StageDeletion)),
-        Mutation::StageFile { path, .. } => Some((path, FileIndexAction::StageContents)),
-        Mutation::RevertFile {
-            path,
-            opening_generation,
-        } => Some((
-            path,
-            FileIndexAction::Discard {
-                opening_generation: *opening_generation,
-            },
-        )),
-        Mutation::RevertHunk {
-            key,
-            hash,
-            approval,
-        } if !key.staged => Some((
-            &key.path,
-            FileIndexAction::DiscardPartial {
-                selection: PartialSelection::Hunk(*hash),
-                approval,
-            },
-        )),
-        Mutation::RevertLine {
-            key,
-            line,
-            approval,
-        } if !key.staged => Some((
-            &key.path,
-            FileIndexAction::DiscardPartial {
-                selection: PartialSelection::Line(*line),
-                approval,
-            },
-        )),
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::repository) enum PartialSelection {
-    Hunk(u64),
-    Line(DiffLinePosition),
-}
-
-impl PartialSelection {
-    /// Whether a hunk line is part of the selection; a hunk selection takes every line.
-    pub(in crate::repository) fn selects(self, line: &StructuredLine) -> bool {
-        match self {
-            Self::Hunk(_) => true,
-            Self::Line(position) => {
-                line.old == position.old_lineno.map(|n| n as usize)
-                    && line.new == position.new_lineno.map(|n| n as usize)
-            }
-        }
-    }
 }
 
 pub(in crate::repository) fn status(
@@ -192,11 +81,10 @@ pub(in crate::repository) fn status(
         .run(&options, &mut NullProgress, &CancelToken::never())
         .context(RepositoryError::Operation("reading Git status"))?;
 
-    bulk_stage::normalize_directory_markers(&mut model.untracked);
+    bulk::normalize_directory_markers(&mut model.untracked);
     let index_targets =
         FileEditTargets::from_status(generation, &model, repo.work_tree(), &config, untracked);
-    let stage =
-        bulk_stage::BulkStageTargets::capture(generation, &repo, &mut model, &config, untracked);
+    let stage = bulk::BulkStageTargets::capture(generation, &repo, &mut model, &config, untracked);
     let mut renames = Vec::new();
     let mut staged = status_rows(&model.staged, true, &mut renames);
     let mut unstaged = status_rows(&model.unstaged, false, &mut renames);

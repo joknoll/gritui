@@ -91,7 +91,7 @@ impl App {
         }
         if let Some(confirmation) = &self.operations.confirmation {
             Self::draw_confirmation(frame, confirmation);
-        } else if self.diff.discard_confirmation {
+        } else if self.chrome.quit_confirmation {
             Self::draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
         }
         self.draw_note_overlays(frame);
@@ -104,12 +104,12 @@ impl App {
             self.history
                 .diff
                 .as_ref()
-                .map(|(_, path)| crate::path_label::stored_path_label(path))
+                .map(|(_, path)| crate::paths::stored_path_label(path))
         } else {
             self.diff
                 .key
                 .as_ref()
-                .map(|key| crate::path_label::stored_path_label(&key.path))
+                .map(|key| crate::paths::stored_path_label(&key.path))
         };
         let title = path
             .as_deref()

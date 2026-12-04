@@ -1,10 +1,9 @@
 use crate::repository::DiffOrigin;
-use std::sync::Arc;
 
 use super::{
-    BranchEntry, CommitKind, DiffKey, DiscardDiffSnapshot, FileDiff, HistoryCursor, HistoryPage,
-    OperationKind, RepositoryError, RepositoryResult, RevertEvent, RevertStatus, RewordPreview,
-    StageSnapshot, StatusItem,
+    BranchEntry, CommitKind, DiffKey, FileDiff, HistoryCursor, HistoryPage, OperationKind,
+    RepositoryError, RepositoryResult, RevertEvent, RevertStatus, RewordPreview, StatusDiff,
+    StatusItem,
 };
 use rootcause::Report;
 
@@ -33,7 +32,7 @@ pub(crate) enum Completion {
     Revert(RevertEvent),
     CommitFileDiff {
         origin: DiffOrigin,
-        generation: u64,
+        revision: u64,
         id: String,
         path: String,
         result: RepositoryResult<FileDiff>,
@@ -42,14 +41,7 @@ pub(crate) enum Completion {
     Diff {
         generation: u64,
         key: DiffKey,
-        diff: FileDiff,
-        stage_snapshot: Option<StageSnapshot>,
-        discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
-    },
-    DiffUnavailable {
-        generation: u64,
-        key: DiffKey,
-        error: Report<RepositoryError>,
+        result: RepositoryResult<StatusDiff>,
     },
     PreparedCommit {
         kind: CommitKind,

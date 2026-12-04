@@ -2,14 +2,18 @@ use crate::app::keymap;
 use crate::app::keymap::DetailKey;
 use crate::app::keymap::HistoryDiffKey;
 use crate::app::keymap::Nav;
-use crate::app::{App, Effect, SyntaxTarget, View, history::HistoryFocus};
-use crate::path_tree::Expansion;
-use crate::path_tree::MoveSelection;
+use crate::app::{
+    App, Effect, SyntaxTarget, View, diff,
+    history::{HistoryFocus, state::DiffRequest},
+};
+use crate::paths::{Expansion, MoveSelection};
+use crate::report::error_summary;
 use crate::repository::Command;
 use crate::repository::DiffOrigin;
+use crate::repository::{DiffKey, FileDiff, RepositoryResult};
 use crossterm::event::KeyEvent;
 
-use grit_lib::repo_relpath::storage_string;
+use grit_lib::repo_relpath::{storage_bytes, storage_string};
 
 /// Diff rows moved by PageUp/PageDown in the History diff.
 const PAGE_ROWS: isize = 10;
@@ -163,25 +167,96 @@ impl App {
             }
             return true;
         }
-        let request = (self.refresh.generation, id.clone(), path.clone());
-        if self.history.diff_request.as_ref() == Some(&request) {
+        let generation = self.refresh.generation;
+        if self.history.diff_request.as_ref().is_some_and(|request| {
+            request.generation == generation && request.id == id && request.path == path
+        }) {
             return true;
         }
         self.clear_history_diff();
+        let revision = self.history.diff_revision.wrapping_add(1);
         if self
             .queue_repository(Command::CommitFileDiff {
                 origin: DiffOrigin::History,
-                generation: self.refresh.generation,
-                id,
-                path,
+                revision,
+                id: id.clone(),
+                path: path.clone(),
             })
-            .is_ok()
+            .is_err()
         {
-            self.history.diff_request = Some(request);
-            true
-        } else {
-            false
+            return false;
         }
+        self.history.diff_revision = revision;
+        self.history.diff_request = Some(DiffRequest {
+            revision,
+            generation,
+            id,
+            path,
+        });
+        true
+    }
+
+    /// Applies the reply to the outstanding `request_history_diff` if its selection is still shown.
+    pub(in crate::app) fn complete_history_diff(
+        &mut self,
+        revision: u64,
+        id: String,
+        path: String,
+        result: RepositoryResult<FileDiff>,
+    ) -> bool {
+        if self
+            .history
+            .diff_request
+            .take_if(|request| request.revision == revision)
+            .is_none_or(|request| {
+                request.generation != self.refresh.generation
+                    || request.id != id
+                    || request.path != path
+            })
+        {
+            return false;
+        }
+        let selected = self.view == View::History
+            && self
+                .history
+                .entries
+                .get(self.history.selected)
+                .is_some_and(|entry| entry.id == id)
+            && self
+                .history
+                .tree
+                .selected_file()
+                .is_some_and(|(file, _)| file == storage_bytes(&path).as_ref());
+        if !selected {
+            return false;
+        }
+        match result {
+            Ok(diff) => {
+                self.diff.emphasis = diff::prepare_emphasis(&diff);
+                self.diff.max_width = diff::max_line_width(&diff);
+                let target = SyntaxTarget::History {
+                    generation: self.refresh.generation,
+                    id: id.clone(),
+                    path: path.clone(),
+                };
+                let job = diff::syntax_job(target, &path, &diff);
+                self.context.effects.push(Effect::Highlight(job));
+                self.diff.file = Some(diff);
+                self.diff.syntax.clear();
+                self.diff.key = Some(DiffKey {
+                    path: format!("{id}:{path}"),
+                    staged: false,
+                });
+                self.history.diff = Some((id, path));
+            }
+            Err(error) => {
+                self.history.diff = None;
+                self.diff.file = None;
+                self.diff.key = None;
+                self.chrome.message = Some(error_summary(&error));
+            }
+        }
+        true
     }
 
     pub(in crate::app::history) fn sync_history_tree(&mut self) {

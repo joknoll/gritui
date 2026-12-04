@@ -1,8 +1,6 @@
-use grit_lib::objects::ObjectId as AmendCommitId;
+use grit_lib::{diff::structured::StructuredLine, objects::ObjectId as AmendCommitId};
 
-use super::{
-    DiffLinePosition, DiscardApproval, HistoryCursor, RevertCommand, StageSnapshot, StatusItemType,
-};
+use super::{DiffLinePosition, DiscardApproval, HistoryCursor, RevertCommand, StageSnapshot};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DiffKey {
@@ -67,49 +65,9 @@ impl PathScope {
 }
 
 pub(crate) enum Mutation {
-    StageFile {
-        path: String,
-        status: StatusItemType,
-    },
-    UnstageFile {
-        path: String,
-    },
+    Edit(FileEdit),
     StageBulk(PathScope),
     UnstageBulk(PathScope),
-    StageHunk {
-        key: DiffKey,
-        hash: u64,
-        snapshot: Option<StageSnapshot>,
-    },
-    UnstageHunk {
-        key: DiffKey,
-        hash: u64,
-        snapshot: u64,
-    },
-    StageLine {
-        key: DiffKey,
-        line: DiffLinePosition,
-        snapshot: Option<StageSnapshot>,
-    },
-    UnstageLine {
-        key: DiffKey,
-        line: DiffLinePosition,
-        snapshot: u64,
-    },
-    RevertFile {
-        path: String,
-        opening_generation: u64,
-    },
-    RevertHunk {
-        key: DiffKey,
-        hash: u64,
-        approval: DiscardApproval,
-    },
-    RevertLine {
-        key: DiffKey,
-        line: DiffLinePosition,
-        approval: DiscardApproval,
-    },
     CheckoutBranch {
         selection: CheckoutSelection,
     },
@@ -137,6 +95,76 @@ pub(crate) enum Mutation {
         branch: String,
         observed_tip: String,
     },
+}
+
+/// One exact edit of a selected Status path. Bulk scopes and repository-wide changes are
+/// separate `Mutation`s.
+pub(crate) struct FileEdit {
+    /// The stored repo-relative path from the Status snapshot, not a pathspec.
+    pub(crate) path: String,
+    pub(crate) action: EditAction,
+}
+
+/// What an exact edit does to its path; each partial edit carries the check its diff was
+/// shown with.
+pub(crate) enum EditAction {
+    /// Stage the worktree file; a collapsed untracked directory stages its files instead.
+    Stage,
+    StageDeletion,
+    StagePart {
+        selection: PartialSelection,
+        snapshot: Option<StageSnapshot>,
+    },
+    Unstage,
+    UnstagePart {
+        selection: PartialSelection,
+        /// `status_diff_snapshot` of the staged diff the selection was made in.
+        snapshot: u64,
+    },
+    /// Discard the path's working-tree change; reverting a commit is `Command::Revert`.
+    Discard {
+        opening_generation: u64,
+    },
+    DiscardPart {
+        selection: PartialSelection,
+        approval: DiscardApproval,
+    },
+}
+
+impl EditAction {
+    /// The Status generation a discard was confirmed in; other edits carry none.
+    pub(crate) fn opening_generation(&self) -> Option<u64> {
+        match self {
+            Self::Discard { opening_generation } => Some(*opening_generation),
+            Self::DiscardPart { approval, .. } => Some(approval.generation),
+            _ => None,
+        }
+    }
+
+    pub(super) fn unstages(&self) -> bool {
+        matches!(self, Self::Unstage | Self::UnstagePart { .. })
+    }
+}
+
+/// A hunk or changed line of the shown Status diff.
+#[derive(Clone, Copy)]
+pub(crate) enum PartialSelection {
+    /// The hunk's `header_hash`.
+    Hunk(u64),
+    Line(DiffLinePosition),
+}
+
+impl PartialSelection {
+    /// Whether a hunk line is part of the selection; a hunk selection takes every line.
+    pub(super) fn selects(self, line: &StructuredLine) -> bool {
+        match self {
+            Self::Hunk(_) => true,
+            Self::Line(position) => {
+                line.old == position.old_lineno.map(|n| n as usize)
+                    && line.new == position.new_lineno.map(|n| n as usize)
+            }
+        }
+    }
 }
 
 pub(crate) struct CheckoutSelection {
@@ -168,10 +196,10 @@ pub(crate) enum Command {
         generation: u64,
     },
     Revert(RevertCommand),
-    /// One file as a commit changed it.
+    /// One file as a commit changed it. `revision` is the requesting view's request identity.
     CommitFileDiff {
         origin: DiffOrigin,
-        generation: u64,
+        revision: u64,
         id: String,
         path: String,
     },

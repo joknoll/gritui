@@ -1,6 +1,7 @@
 use super::view::panel_border;
 use crate::app::{
-    App, RenderState, View, history::HistoryFocus, review, status::Focus, view::centered_size,
+    App, RenderState, View, history::HistoryFocus, input::Modal, review, status::Focus,
+    view::centered_size,
 };
 use ratatui::{
     Frame,
@@ -52,52 +53,58 @@ const NOTES: &[Shortcut] = &[
 ];
 
 impl App {
+    /// The keys of the modal layer that takes them, else of the focused view.
     pub(super) fn context_shortcuts(&self) -> Vec<Shortcut> {
-        if self.operations.confirmation.is_some()
-            || self.diff.discard_confirmation
-            || self
-                .notes
-                .editor
-                .as_ref()
-                .is_some_and(|editor| editor.discard_confirmation)
-        {
-            return vec![shortcut("y/Enter", "Confirm"), shortcut("n/Esc", "Cancel")];
-        }
-        if self.notes.chooser.is_some() || self.history.actions.is_some() {
-            return vec![
-                shortcut("Enter", "Choose"),
-                shortcut("j/k", "Select"),
-                shortcut("Esc", "Cancel"),
-            ];
-        }
-        if self.history.input.is_some() {
-            return vec![shortcut("Enter", "Apply"), shortcut("Esc", "Cancel")];
-        }
-        if self.chrome.help_open {
-            return vec![
-                shortcut("j/k", "Scroll"),
-                shortcut("PgUp/PgDn", "Page"),
-                shortcut("Esc", "Close help"),
-            ];
-        }
-        if self.notes.editor.is_some() {
-            return vec![
-                shortcut("←/→/↑/↓", "Move cursor"),
-                shortcut("Home/End", "Line boundaries"),
-            ];
-        }
-        if self.operations.commit_editor.is_some() && !self.operations.commit_editor_hidden {
-            if self.operations.running() {
+        match self.modal() {
+            Some(Modal::Confirmation | Modal::QuitConfirmation) => {
+                return vec![shortcut("y/Enter", "Confirm"), shortcut("n/Esc", "Cancel")];
+            }
+            Some(Modal::NoteEditor)
+                if self
+                    .notes
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.discard_confirmation) =>
+            {
+                return vec![shortcut("y/Enter", "Confirm"), shortcut("n/Esc", "Cancel")];
+            }
+            Some(Modal::NoteChooser | Modal::HistoryActions) => {
+                return vec![
+                    shortcut("Enter", "Choose"),
+                    shortcut("j/k", "Select"),
+                    shortcut("Esc", "Cancel"),
+                ];
+            }
+            Some(Modal::HistoryInput) => {
+                return vec![shortcut("Enter", "Apply"), shortcut("Esc", "Cancel")];
+            }
+            Some(Modal::Help) => {
+                return vec![
+                    shortcut("j/k", "Scroll"),
+                    shortcut("PgUp/PgDn", "Page"),
+                    shortcut("Esc", "Close help"),
+                ];
+            }
+            Some(Modal::NoteEditor) => {
+                return vec![
+                    shortcut("←/→/↑/↓", "Move cursor"),
+                    shortcut("Home/End", "Line boundaries"),
+                ];
+            }
+            Some(Modal::CommitEditor) if self.operations.running() => {
                 return vec![
                     shortcut("Esc", "Browse while running"),
                     shortcut("1/2/3", "Switch view"),
                 ];
             }
-            return vec![
-                shortcut("Ctrl-s", "Commit"),
-                shortcut("Ctrl-a", "Amend"),
-                shortcut("Esc", "Cancel"),
-            ];
+            Some(Modal::CommitEditor) => {
+                return vec![
+                    shortcut("Ctrl-s", "Commit"),
+                    shortcut("Ctrl-a", "Amend"),
+                    shortcut("Esc", "Cancel"),
+                ];
+            }
+            None => {}
         }
         if let Some(prefix) = self.notes.preview_prefix {
             return match prefix {
@@ -197,7 +204,7 @@ impl App {
                             "Stage all"
                         },
                     ),
-                    shortcut("r", "Revert"),
+                    shortcut("r", "Discard"),
                     shortcut("w", "Switch list"),
                     shortcut("f/p", "Fetch/push"),
                     shortcut("R", "Refresh"),
@@ -245,14 +252,14 @@ impl App {
             View::Files => {
                 let mut hints = vec![shortcut("Tab", "Change pane")];
                 match self.files.request.mode {
-                    crate::repository::tracked_file::Mode::Source => hints.extend([
+                    crate::repository::files::Mode::Source => hints.extend([
                         shortcut("n", "Comment"),
                         shortcut("map", "Paragraph"),
                         shortcut("C", "File note"),
                         shortcut("b", "Blame"),
                         shortcut("H", "File history"),
                     ]),
-                    crate::repository::tracked_file::Mode::History => {
+                    crate::repository::files::Mode::History => {
                         if self.files.source_focus {
                             hints.push(shortcut("n", "Comment"));
                             hints.push(shortcut("map", "Paragraph"));
@@ -262,7 +269,7 @@ impl App {
                         }
                         hints.push(shortcut("s", "Source"));
                     }
-                    crate::repository::tracked_file::Mode::Blame => {
+                    crate::repository::files::Mode::Blame => {
                         hints.extend([shortcut("s", "Source"), shortcut("H", "File history")]);
                     }
                 }

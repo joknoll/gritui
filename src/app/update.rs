@@ -1,22 +1,19 @@
-use crate::app::{App, RenderMetrics, View, history::PageLoad, review};
-use crate::error_summary::error_summary;
+use crate::app::{App, RefreshScope, RenderMetrics, View, review};
 use crate::highlight::StyledSpan;
+use crate::report::error_summary;
 use crate::repository::Command;
-use crate::repository::{Completion, DiffKey, tracked_file::Request};
+use crate::repository::{Completion, DiffKey, files::Request};
 use crossterm::event::KeyEvent;
 use rootcause::{Report, markers::Dynamic};
 use std::path::PathBuf;
-use std::time::Duration;
 use std::time::Instant;
 use thiserror::Error;
-
-const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) enum Message {
     Start,
     Input(Input),
     Repository(RepositoryMessage),
-    Files(crate::repository::tracked_file::FileLoad),
+    Files(crate::repository::files::FileLoad),
     Highlighted(Highlighted),
     External(ExternalReply),
     Tick,
@@ -34,26 +31,9 @@ pub(crate) enum RepositoryMessage {
     WatchFailed(Report<Dynamic>),
 }
 
-/// How much of the repository changed. Merging keeps the larger scope.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd)]
-pub(crate) enum RefreshScope {
-    #[default]
-    None,
-    Status,
-    History,
-}
-
-impl RefreshScope {
-    pub(crate) fn merge(&mut self, other: Self) {
-        if other > *self {
-            *self = other;
-        }
-    }
-}
-
 pub(crate) enum Effect {
     Repository(Command),
-    Files(crate::repository::tracked_file::Request),
+    Files(crate::repository::files::Request),
     EditText {
         command: String,
         text: String,
@@ -246,72 +226,5 @@ impl App {
             draft: self.review.draft.clone(),
         });
         true
-    }
-
-    pub(super) fn reload(&mut self) {
-        self.refresh.last_fallback = self.context.now;
-        self.diff.file = None;
-        self.diff.key = None;
-        self.diff.discard_approval = None;
-        self.request_status_refresh();
-    }
-
-    pub(super) fn request_status_refresh(&mut self) -> bool {
-        if self.view == View::Files {
-            self.reload_files();
-        }
-        self.refresh.generation = self.refresh.generation.wrapping_add(1);
-        if self.history.page == PageLoad::Loading {
-            self.history.page = PageLoad::Idle;
-        }
-        if self
-            .queue_repository(Command::Refresh {
-                generation: self.refresh.generation,
-            })
-            .is_ok()
-        {
-            self.operations.busy = true;
-            self.refresh.status_in_flight = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) fn schedule_external_refresh(&mut self, refresh: RefreshScope) {
-        self.refresh.pending.merge(refresh);
-        self.flush_external_refresh();
-    }
-
-    pub(super) fn flush_external_refresh(&mut self) {
-        if self.refresh.status_in_flight || matches!(self.refresh.pending, RefreshScope::None) {
-            return;
-        }
-        let refresh = std::mem::take(&mut self.refresh.pending);
-        let refresh_history = matches!(refresh, RefreshScope::History)
-            && (self.view == View::History || !self.history.entries.is_empty());
-        if self.request_status_refresh() {
-            if refresh_history {
-                self.request_history();
-            }
-            // The refresh advances the generation and can obsolete a branch
-            // list already requested by the checkout completion.
-            if self.history.branches_open {
-                self.request_branches();
-            }
-        } else if !self.refresh.status_in_flight {
-            self.refresh.pending.merge(refresh);
-        }
-    }
-
-    pub(in crate::app) fn tick(&mut self) -> bool {
-        let operation_active = self.operations.running();
-        let fallback_due = self.context.now.duration_since(self.refresh.last_fallback)
-            >= FALLBACK_REFRESH_INTERVAL;
-        if fallback_due {
-            self.refresh.last_fallback = self.context.now;
-            self.schedule_external_refresh(RefreshScope::History);
-        }
-        operation_active || fallback_due
     }
 }

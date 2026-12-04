@@ -24,7 +24,7 @@ use tree_house::{
 };
 
 use super::{
-    HighlightError, HighlightResult, helix_runtime::HelixRuntime, languages::Loader, theme::Theme,
+    HighlightError, HighlightResult, helix::HelixRuntime, languages::Loader, theme::Theme,
 };
 
 /// Bounds parser time when a grammar is unusually slow on a file; the pane then stays plain.

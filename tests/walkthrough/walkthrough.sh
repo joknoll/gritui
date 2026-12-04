@@ -110,7 +110,7 @@ git_client() (
     start "$PWD" gritui
     capture git-01-status 'Staged · 1'
     keys j
-    capture git-02-diff 'Diff · src/main.rs'
+    capture git-02-diff 'println!("change");'
     keys shift+c
     capture git-note-editor 'Comment on this file'
     type_text 'Walkthrough note'
@@ -138,7 +138,7 @@ git_client() (
     keys b
     capture git-08-blame 'Blame  tracked.txt'
     keys shift+h
-    capture git-09-file-history '┌File history'
+    capture git-09-file-history '@@ -1 +1,2 @@'
     keys shift+/
     capture git-10-help 'Navigation'
     keys esc

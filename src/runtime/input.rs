@@ -9,7 +9,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use super::event_loop::{POLL_INTERVAL, RuntimeError};
+use super::session::{POLL_INTERVAL, RuntimeError};
 use crate::app::{Input, Message};
 
 const INPUT_CAPACITY: usize = 256;

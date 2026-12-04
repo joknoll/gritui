@@ -1,9 +1,9 @@
 //! A repository with one committed file and a worker-side mutation entry point.
 use crate::{
-    git_fixture::{git, init_repo, stage_and_commit},
+    fixture::{git, init_repo, stage_and_commit},
     repository::{
-        DiffKey, DiffLinePosition, DiffLineType, FileDiff, Mutation, RepositoryResult, revert,
-        worker,
+        DiffKey, DiffLinePosition, DiffLineType, EditAction, FileDiff, FileEdit, Mutation,
+        RepositoryResult, revert, worker,
         worktree::{self as status_ops, StatusDiff, load_diff},
     },
 };
@@ -76,8 +76,25 @@ impl Fixture {
 }
 
 pub(super) fn mutate(repo: &Path, mutation: Mutation) -> RepositoryResult<()> {
+    mutate_during_revert(repo, mutation, false)
+}
+
+/// The worker's dispatch with `reverting` standing in for this session's active revert.
+pub(super) fn mutate_during_revert(
+    repo: &Path,
+    mutation: Mutation,
+    reverting: bool,
+) -> RepositoryResult<()> {
     let (_, targets) = status_ops::status(repo, 0, &mut revert::RevertWorker::default())?;
-    worker::mutate(repo, mutation, Some((0, &targets)))
+    worker::mutate(repo, mutation, Some((0, &targets)), reverting)
+}
+
+/// An exact edit of `path` as Status sends it.
+pub(super) fn edit(path: &str, action: EditAction) -> Mutation {
+    Mutation::Edit(FileEdit {
+        path: path.into(),
+        action,
+    })
 }
 
 pub(super) fn changed_line(diff: &FileDiff) -> DiffLinePosition {

@@ -1,4 +1,4 @@
-use crate::{path_tree::Tree, repository::StatusItemType};
+use crate::{paths::Tree, repository::StatusItemType};
 
 #[derive(Default)]
 pub(in crate::app) struct StatusState {

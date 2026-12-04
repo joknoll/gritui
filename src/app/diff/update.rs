@@ -1,10 +1,47 @@
-use crate::app::{App, SyntaxJob, SyntaxTarget};
+use crate::app::{App, Effect, SyntaxJob, SyntaxTarget, View, status::Focus};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use grit_lib::repo_relpath::worktree_abs;
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
 impl App {
+    /// Opens the shown diff's worktree file in the editor, at the selected line in a diff.
+    pub(in crate::app) fn open_selected_file(&mut self) -> bool {
+        let key = if self.view == View::History {
+            self.diff.key.clone()
+        } else {
+            self.selected_key()
+        };
+        let Some(key) = key else {
+            return false;
+        };
+        let worktree_path = if self.view == View::History {
+            self.history
+                .diff
+                .as_ref()
+                .map_or(key.path.as_str(), |(_, path)| path.as_str())
+        } else {
+            &key.path
+        };
+        let (path, relative) = crate::paths::worktree_file(&self.settings.root, worktree_path);
+        let line = if self.view == View::History || self.status.focus == Focus::Diff {
+            self.selected_line_with_hunk()
+                .and_then(|(line, _)| line.position.new_lineno)
+        } else {
+            None
+        };
+        let Some(command) = self.editor_command() else {
+            return true;
+        };
+        self.context.effects.push(Effect::EditWorktree {
+            command,
+            path,
+            relative,
+            line,
+        });
+        true
+    }
+
     pub(in crate::app) fn move_diff_selection(&mut self, amount: isize) -> bool {
         let old = self.diff.selected;
         self.diff.selected = self

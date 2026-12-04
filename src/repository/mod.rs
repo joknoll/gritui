@@ -1,16 +1,16 @@
 mod branches;
 mod command;
 mod commit;
-mod commit_diff;
 mod completion;
+mod diff;
 pub(crate) mod discovery;
 mod error;
-mod file_diff;
+pub(crate) mod files;
 mod log;
 mod remote;
 mod revert;
 mod reword;
-pub(crate) mod tracked_file;
+mod signing;
 mod worker;
 mod worktree;
 
@@ -19,20 +19,22 @@ pub(crate) mod tests;
 
 pub(crate) use branches::BranchEntry;
 pub(crate) use command::{
-    CheckoutSelection, Command, CommitKind, DiffKey, DiffOrigin, Mutation, OperationKind,
-    PathScope, RemoteOperation,
+    CheckoutSelection, Command, CommitKind, DiffKey, DiffOrigin, EditAction, FileEdit, Mutation,
+    OperationKind, PartialSelection, PathScope, RemoteOperation,
 };
 pub(crate) use completion::Completion;
+// The app reaches hunks through `FileDiff`; tests build them.
+#[cfg(test)]
+pub(crate) use diff::Hunk;
+pub(crate) use diff::{DiffLine, DiffLinePosition, DiffLineType, FileDiff};
 pub(crate) use error::{RepositoryError, RepositoryResult};
-pub(crate) use file_diff::{DiffLine, DiffLinePosition, DiffLineType, FileDiff, Hunk};
+pub(crate) use files::TrackedFileWorker;
 pub(crate) use log::{
     HistoryCursor, HistoryEntry, HistoryFile, HistoryPage, commit_subject_pretty,
 };
 pub(crate) use revert::{RevertCommand, RevertEvent, RevertStatus, UNMANAGED_REVERT};
 pub(crate) use reword::RewordPreview;
-pub(crate) use tracked_file::TrackedFileWorker;
 pub(crate) use worker::RepositoryWorker;
 pub(crate) use worktree::{
-    DiscardApproval, DiscardDiffSnapshot, StageSnapshot, StatusItem, StatusItemType,
-    status_diff_snapshot,
+    DiscardApproval, StageSnapshot, StatusDiff, StatusItem, StatusItemType, status_diff_snapshot,
 };

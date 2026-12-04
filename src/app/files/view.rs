@@ -8,12 +8,12 @@ use crate::{
         review::{Target, source_line},
         view::viewport_start,
     },
-    path_label::byte_path_label,
+    paths::byte_path_label,
 };
 use crate::{
-    path_label::stored_path_label,
-    path_tree::RowKind,
-    repository::tracked_file::{Content, Mode},
+    paths::RowKind,
+    paths::stored_path_label,
+    repository::files::{Content, Mode},
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};

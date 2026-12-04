@@ -1,11 +1,8 @@
 use crate::app::chrome::{panel_border, selection_style};
 use crate::app::history::view::{fit_text, history_block};
-use crate::path_tree::RowKind;
+use crate::app::{App, history::HistoryFocus, view::viewport_start};
+use crate::paths::{RowKind, byte_path_label};
 use crate::repository::HistoryEntry;
-use crate::{
-    app::{App, history::HistoryFocus, view::viewport_start},
-    path_label::byte_path_label,
-};
 use grit_lib::repo_relpath::storage_bytes;
 use ratatui::Frame;
 use ratatui::layout::Rect;

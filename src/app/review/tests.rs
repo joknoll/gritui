@@ -195,8 +195,9 @@ mod update {
     use crate::repository::DiffLineType;
     use crate::repository::FileDiff;
     use crate::repository::Hunk;
-    use crate::repository::tracked_file::Content;
-    use crate::repository::tracked_file::Mode;
+    use crate::repository::StatusDiff;
+    use crate::repository::files::Content;
+    use crate::repository::files::Mode;
     use crossterm::event::Event;
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
@@ -245,7 +246,8 @@ mod update {
         });
         app.diff.file = Some(diff(&["first", "paragraph", "", "second", ""]));
         app.diff.selected = 1;
-        app.operations.busy = false;
+        // Without a pending refresh, only the key handling keeps these tests from staging.
+        app.refresh.status_in_flight = false;
         (dir, app)
     }
 
@@ -268,7 +270,7 @@ mod update {
             app.diff.selected = 1;
             app.files.request.mode = if source { Mode::Source } else { Mode::History };
             app.files.content = if source {
-                Content::Source(crate::repository::tracked_file::Source {
+                Content::Source(crate::repository::files::Source {
                     lines: ["first", "paragraph", "", "second", ""]
                         .map(str::to_owned)
                         .to_vec(),
@@ -276,7 +278,7 @@ mod update {
                     snapshot: 1,
                 })
             } else {
-                Content::History(vec![crate::repository::tracked_file::FileCommit {
+                Content::History(vec![crate::repository::files::FileCommit {
                     id: "a".repeat(40),
                     author: "A".into(),
                     subject: "Subject".into(),
@@ -384,7 +386,7 @@ mod update {
         let (_dir, mut app) = app();
         press(&mut app, "m");
         app.handle(key(KeyCode::Enter));
-        assert!(!app.operations.busy);
+        assert_eq!(app.operations.queued_writes, 0);
         press(&mut app, "mp");
         assert!(app.operations.current.is_none());
         press(&mut app, "mO");
@@ -410,7 +412,7 @@ mod update {
         assert!(app.notes.preview_prefix.is_none());
         assert_eq!(app.status.focus, Focus::Diff);
         press(&mut app, "[a");
-        assert!(!app.operations.busy);
+        assert_eq!(app.operations.queued_writes, 0);
         press(&mut app, "mip");
         assert_eq!(app.preview_selection(), Some((1, 2)));
         app.handle(key(KeyCode::Esc));
@@ -449,7 +451,7 @@ mod update {
         app.files.source_focus = true;
         app.files.request.mode = Mode::Source;
         app.files.path = Some("notes.md".into());
-        app.files.content = Content::Source(crate::repository::tracked_file::Source {
+        app.files.content = Content::Source(crate::repository::files::Source {
             lines: vec!["remaining".into()],
             text: "remaining".into(),
             snapshot: 2,
@@ -476,15 +478,17 @@ mod update {
                 b"notes.md".to_vec(),
                 crate::repository::StatusItemType::Modified,
             )],
-            crate::path_tree::Expansion::Expanded,
+            crate::paths::Expansion::Expanded,
         );
         let refresh = |app: &mut TestApp| {
             app.complete(Completion::Diff {
-                discard_snapshot: None,
                 generation: app.refresh.generation,
                 key: app.diff.key.clone().unwrap(),
-                diff: app.diff.file.clone().unwrap(),
-                stage_snapshot: None,
+                result: Ok(StatusDiff {
+                    diff: app.diff.file.clone().unwrap(),
+                    stage_snapshot: None,
+                    discard_snapshot: None,
+                }),
             });
             assert_eq!(app.diff.selected, 0); // confirms the completion was accepted
         };
@@ -492,12 +496,12 @@ mod update {
         refresh(&mut app);
         press(&mut app, "p");
         assert!(app.operations.current.is_none());
-        assert!(!app.operations.busy);
+        assert_eq!(app.operations.queued_writes, 0);
         assert!(app.notes.preview_prefix.is_none());
         press(&mut app, "[");
         refresh(&mut app);
         app.handle(key(KeyCode::Enter));
-        assert!(!app.operations.busy);
+        assert_eq!(app.operations.queued_writes, 0);
         assert!(app.notes.pending_navigation.is_none());
         press(&mut app, "ma");
         app.status.focus = Focus::Unstaged;

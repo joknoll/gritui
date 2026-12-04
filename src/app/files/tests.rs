@@ -3,14 +3,14 @@ use crate::app::files::view::*;
 use crate::app::review::Target;
 use crate::app::tests::TestApp;
 use crate::app::{View, review};
-use crate::git_fixture::init_repo;
-use crate::path_tree::RowKind;
+use crate::fixture::init_repo;
+use crate::paths::RowKind;
 use crate::repository::DiffKey;
 use crate::repository::DiffLineType;
 use crate::repository::FileDiff;
-use crate::repository::tracked_file::Content;
-use crate::repository::tracked_file::Mode;
-use crate::repository::tracked_file::{FileLoad as FilesCompletion, Request, Source};
+use crate::repository::files::Content;
+use crate::repository::files::Mode;
+use crate::repository::files::{FileLoad as FilesCompletion, Request, Source};
 use crate::repository::{DiffLine, Hunk};
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -57,7 +57,7 @@ fn refresh_loads_the_leaf_at_the_previous_visual_position() {
     let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
     app.files.tree.replace(
         [b"a", b"b", b"c", b"d"].map(|path| (path.to_vec(), ())),
-        crate::path_tree::Expansion::Collapsed,
+        crate::paths::Expansion::Collapsed,
     );
     app.files.tree.select_file(b"c");
     let request = app.files.reload();
@@ -115,7 +115,7 @@ fn hunk_notes_work_from_body_lines_in_every_diff_view() {
     app.files.source_focus = true;
     app.files.selected = 1;
     app.files.path = Some("a".into());
-    app.files.content = Content::History(vec![crate::repository::tracked_file::FileCommit {
+    app.files.content = Content::History(vec![crate::repository::files::FileCommit {
         id: "a".repeat(40),
         author: "A".into(),
         subject: "subject".into(),
@@ -263,18 +263,17 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
     let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
     app.files.request.mode = Mode::History;
     app.files.path = Some("a".into());
-    app.files.tree.replace(
-        [(b"a".to_vec(), ())],
-        crate::path_tree::Expansion::Collapsed,
-    );
+    app.files
+        .tree
+        .replace([(b"a".to_vec(), ())], crate::paths::Expansion::Collapsed);
     app.files.tree.select_file(b"a");
     app.files.content = Content::History(vec![
-        crate::repository::tracked_file::FileCommit {
+        crate::repository::files::FileCommit {
             id: "a".repeat(40),
             author: "A".into(),
             subject: "new".into(),
         },
-        crate::repository::tracked_file::FileCommit {
+        crate::repository::files::FileCommit {
             id: "b".repeat(40),
             author: "B".into(),
             subject: "old".into(),

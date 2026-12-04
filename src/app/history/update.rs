@@ -14,7 +14,8 @@ use crate::app::{
     operations::{ConfirmAction, Confirmation},
     update::EditTarget,
 };
-use crate::repository::{Command, HistoryCursor, HistoryPage, Mutation};
+use crate::report::error_summary;
+use crate::repository::{Command, HistoryCursor, HistoryPage, Mutation, RepositoryResult};
 use crossterm::event::KeyEvent;
 
 /// Commits moved by PageUp/PageDown in the History list.
@@ -204,11 +205,50 @@ impl App {
         true
     }
 
-    pub(in crate::app) fn append_history_page(
+    /// Applies a reply to `request_history` if it answers the page still loading.
+    pub(in crate::app) fn complete_history_page(
         &mut self,
+        generation: u64,
         cursor: Option<HistoryCursor>,
-        page: HistoryPage,
-    ) {
+        page: RepositoryResult<HistoryPage>,
+    ) -> bool {
+        if generation != self.refresh.generation
+            || self.history.generation != Some(generation)
+            || self.history.page != PageLoad::Loading
+            || cursor != self.history.cursor
+        {
+            return false;
+        }
+        self.history.page = PageLoad::Idle;
+        match page {
+            Ok(page) => self.append_history_page(cursor, page),
+            Err(error) => self.chrome.message = Some(error_summary(&error)),
+        }
+        true
+    }
+
+    /// Applies search matches if they answer the current query.
+    pub(in crate::app) fn complete_history_search(
+        &mut self,
+        generation: u64,
+        query: &str,
+        ids: RepositoryResult<Vec<String>>,
+    ) -> bool {
+        if generation != self.refresh.generation || query != self.history.query {
+            return false;
+        }
+        match ids {
+            Ok(ids) => {
+                self.history.matches = ids;
+                self.history.match_index = 0;
+                self.select_history_match();
+            }
+            Err(error) => self.chrome.message = Some(error_summary(&error)),
+        }
+        true
+    }
+
+    fn append_history_page(&mut self, cursor: Option<HistoryCursor>, page: HistoryPage) {
         let previous_selection = self.history.selected;
         if cursor.is_none() {
             self.history.entries.clear();
@@ -257,6 +297,9 @@ impl App {
         }
     }
 
+    /// Requests the next History page, or the first page of a newer refresh generation.
+    /// Only an admitted first page publishes that generation; a full queue leaves the list
+    /// stale, so the Status reply for the same generation still retries it.
     pub(in crate::app) fn request_history(&mut self) {
         if self.history.generation != Some(self.refresh.generation) {
             self.history.page = PageLoad::Idle;
@@ -269,7 +312,6 @@ impl App {
                     .get(self.history.selected)
                     .map(|entry| entry.id.clone());
             }
-            self.history.generation = Some(self.refresh.generation);
         }
         if self.history.page != PageLoad::Idle {
             return;
@@ -281,6 +323,7 @@ impl App {
             })
             .is_ok()
         {
+            self.history.generation = Some(self.refresh.generation);
             self.history.page = PageLoad::Loading;
         }
     }
@@ -372,21 +415,15 @@ impl App {
             self.chrome.message = Some(format!("{mode} requires an attached local branch"));
             return true;
         };
-        let label = if soft {
-            "Keep changes staged"
-        } else {
-            "Keep changes unstaged"
-        };
-        let prompt = format!(
-            "Reset the current branch to {}? {label}; working files are preserved.",
-            &target[..8]
-        );
+        let short = &target[..8];
+        // `git reset --mixed` replaces the index with the target tree.
         let prompt = if soft {
-            prompt
+            format!(
+                "Reset the current branch to {short}? Keep changes staged; working files are preserved."
+            )
         } else {
             format!(
-                "Reset to {} and unstage? Files stay as-is.\nRequires no staged changes. Soft reset keeps them.",
-                &target[..8]
+                "Reset the current branch and the index to {short}?\nStaged changes become unstaged; changes that are only staged are lost.\nWorking-tree files stay unchanged."
             )
         };
         let mutation = if soft {

@@ -1,5 +1,5 @@
 use super::worker_fixture::{Fixture, mutate};
-use crate::git_fixture::{git, git_command};
+use crate::fixture::{git, git_command};
 use crate::repository::Mutation;
 
 #[test]
@@ -90,6 +90,81 @@ fn creating_plain_branch_does_not_set_upstream() {
         .trim(),
         ""
     );
+}
+
+#[test]
+fn renaming_branch_to_its_own_name_keeps_refs_and_config() {
+    let fixture = Fixture::new();
+    git(&fixture.path, &["branch", "topic"]);
+    git(&fixture.path, &["config", "branch.topic.remote", "origin"]);
+    git(
+        &fixture.path,
+        &["config", "branch.topic.merge", "refs/heads/topic"],
+    );
+    let before = branch_refs(&fixture);
+
+    // `git branch -m <name> <name>` succeeds, for the checked-out branch too. Git also
+    // records a rename reflog entry; whether one is written is Grit's behavior, not the app's.
+    for (reference, name) in [("refs/heads/topic", "topic"), ("refs/heads/main", "main")] {
+        mutate(
+            &fixture.path,
+            Mutation::RenameBranch {
+                reference: reference.into(),
+                name: name.into(),
+            },
+        )
+        .expect("rename branch to its own name");
+    }
+    assert_eq!(branch_refs(&fixture), before);
+}
+
+#[test]
+fn renaming_onto_an_existing_branch_fails_without_changes() {
+    let fixture = Fixture::new();
+    git(&fixture.path, &["branch", "topic"]);
+    git(&fixture.path, &["config", "branch.topic.remote", "origin"]);
+    let before = branch_state(&fixture);
+
+    assert!(
+        mutate(
+            &fixture.path,
+            Mutation::RenameBranch {
+                reference: "refs/heads/topic".into(),
+                name: "main".into(),
+            },
+        )
+        .is_err(),
+        "renaming onto another existing branch must fail"
+    );
+    assert_eq!(branch_state(&fixture), before);
+}
+
+/// Refs, HEAD and branch config, for comparing before and after.
+fn branch_refs(fixture: &Fixture) -> String {
+    let path = &fixture.path;
+    [
+        git(path, &["for-each-ref", "--format=%(refname) %(objectname)"]),
+        git(path, &["symbolic-ref", "HEAD"]),
+        git(path, &["config", "--local", "--get-regexp", "^branch\\."]),
+    ]
+    .join("\n")
+}
+
+/// `branch_refs` plus the branch reflogs, for an operation that must not write at all.
+fn branch_state(fixture: &Fixture) -> String {
+    let path = &fixture.path;
+    [
+        branch_refs(fixture),
+        git(
+            path,
+            &["reflog", "show", "--format=%H %gs", "refs/heads/main"],
+        ),
+        git(
+            path,
+            &["reflog", "show", "--format=%H %gs", "refs/heads/topic"],
+        ),
+    ]
+    .join("\n")
 }
 
 #[test]

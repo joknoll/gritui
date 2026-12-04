@@ -5,6 +5,7 @@ use crate::app::keymap::MenuKey;
 use crate::app::keymap::NoteEditorKey;
 use crate::app::keymap::NoteJump;
 use crate::app::keymap::NoteKey;
+use crate::app::keymap::ReviewKey;
 use crate::app::review;
 use crate::app::{
     App, View,
@@ -14,8 +15,8 @@ use crate::app::{
     review::{Target, line_anchor, source_line},
     status::Focus,
 };
-use crate::error_summary::error_summary;
-use crate::repository::tracked_file::{Content, Mode};
+use crate::report::error_summary;
+use crate::repository::files::{Content, Mode};
 use crossterm::event::KeyEvent;
 
 impl App {
@@ -33,6 +34,26 @@ impl App {
             .collect::<String>();
         editor.insert(&text);
         true
+    }
+
+    /// Note commands shared by the Status diff, the History diff and file history.
+    pub(in crate::app) fn apply_review_key(&mut self, key: ReviewKey) -> bool {
+        match key {
+            ReviewKey::NoteLines => self.open_note(false),
+            ReviewKey::NoteHunk => self.open_note(true),
+            ReviewKey::NoteFile => self.open_file_note(),
+            ReviewKey::ToggleVisual => {
+                self.diff.visual_anchor = self.diff.visual_anchor.xor(Some(self.diff.selected));
+                true
+            }
+            ReviewKey::EditNote => self.edit_selected_note(),
+            ReviewKey::EditNoteExternally => self.edit_note_externally(),
+            ReviewKey::Undo => {
+                self.review.undo();
+                true
+            }
+            ReviewKey::CopyReview => self.copy_review(),
+        }
     }
 
     pub(in crate::app) fn handle_note_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
@@ -442,7 +463,7 @@ impl App {
 
     pub(in crate::app) fn open_note(&mut self, hunk: bool) -> bool {
         if self.view == View::Files
-            && self.files.request.mode != crate::repository::tracked_file::Mode::History
+            && self.files.request.mode != crate::repository::files::Mode::History
         {
             return !hunk && self.open_source_note(false);
         }

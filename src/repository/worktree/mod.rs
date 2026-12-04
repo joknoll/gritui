@@ -1,14 +1,12 @@
-mod bulk_stage;
-mod bulk_unstage;
-mod discard_partial;
-mod file_edit;
+//! Status and the edits it selects: the scan, worktree diffs, exact file edits, bulk scopes,
+//! and partial hunk or line patches.
+mod bulk;
+mod diff;
+mod edit;
+mod patch;
+mod path;
 mod scan;
-mod selected_path;
-mod stage_partial;
-mod unstage_partial;
-mod worktree_diff;
 
-pub(crate) use discard_partial::{DiscardApproval, DiscardDiffSnapshot};
-pub(super) use scan::{StatusDiff, StatusTargets, index_file_action, load_diff, status};
-pub(crate) use scan::{StatusItem, StatusItemType, status_diff_snapshot};
-pub(crate) use stage_partial::StageSnapshot;
+pub(crate) use patch::{DiscardApproval, DiscardDiffSnapshot, StageSnapshot};
+pub(crate) use scan::{StatusDiff, StatusItem, StatusItemType, status_diff_snapshot};
+pub(super) use scan::{StatusTargets, load_diff, status};

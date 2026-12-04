@@ -1,9 +1,9 @@
 use crate::highlight::StyledSpan;
 use crate::{
-    path_tree::Tree,
+    paths::Tree,
     repository::{
         FileDiff,
-        tracked_file::{Content, Mode, Request},
+        files::{Content, Mode, Request},
     },
 };
 use grit_lib::repo_relpath::storage_bytes;

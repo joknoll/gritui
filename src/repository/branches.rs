@@ -252,11 +252,6 @@ pub(in crate::repository) fn rename(
     let old = reference
         .strip_prefix("refs/heads/")
         .ok_or_else(|| fail("can only rename local branches").attach(reference.to_owned()))?;
-    if old == name {
-        return Err(
-            fail("a local branch with that name already exists").attach(reference.to_owned())
-        );
-    }
     let repo = open(root)?;
     repo.branches()
         .rename(&BranchRenameOptions::new(old, name))

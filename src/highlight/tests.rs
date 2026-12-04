@@ -27,8 +27,8 @@ mod highlighter {
 }
 
 #[cfg(unix)]
-mod helix_runtime {
-    use crate::highlight::helix_runtime::*;
+mod helix {
+    use crate::highlight::helix::*;
     use std::path::Path;
     use std::{fs, os::unix::fs::symlink};
 
@@ -107,7 +107,7 @@ mod helix_runtime {
 }
 
 mod languages {
-    use crate::highlight::{helix_runtime::HelixRuntime, languages::*};
+    use crate::highlight::{helix::HelixRuntime, languages::*};
     use std::path::Path;
 
     #[test]

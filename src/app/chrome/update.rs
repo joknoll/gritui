@@ -1,21 +1,16 @@
 use crate::app::{
     App,
     history::HistoryInputKind,
+    input::Modal,
     keymap::{self, HelpKey, Nav},
 };
 use crossterm::event::KeyEvent;
 
 impl App {
+    /// Pastes into the text field of the modal layer on top; other layers ignore it.
     pub(in crate::app) fn handle_paste(&mut self, text: &str) -> bool {
-        if self.operations.confirmation.is_some()
-            || self.notes.chooser.is_some()
-            || self.history.actions.is_some()
-            || self.chrome.help_open
-            || self.diff.discard_confirmation
-        {
-            return false;
-        }
-        if self.notes.editor.is_some() {
+        let modal = self.modal();
+        if modal == Some(Modal::NoteEditor) {
             return self.paste_note(text);
         }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -23,32 +18,36 @@ impl App {
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
             .collect();
-        let blocked = self.operations.busy || self.operations.running();
-        if let Some(editor) = &mut self.operations.commit_editor
-            && !self.operations.commit_editor_hidden
-            && self.history.input.is_none()
-        {
-            if blocked {
-                return false;
-            }
-            editor.message.push_str(&text);
-            return true;
-        }
-        if let Some(input) = &mut self.history.input {
-            input.value.push_str(&text.replace(['\n', '\t'], " "));
-            let kind = input.kind.clone();
-            let value = input.value.clone();
-            match kind {
-                HistoryInputKind::Search => self.update_history_search(value),
-                HistoryInputKind::BranchSearch => {
-                    self.history.branch_query.clone_from(&value);
-                    self.select_branch_query(&value);
+        match modal {
+            Some(Modal::CommitEditor) => {
+                if self.operations.running() {
+                    return false;
                 }
-                _ => {}
+                let Some(editor) = &mut self.operations.commit_editor else {
+                    return false;
+                };
+                editor.message.push_str(&text);
+                true
             }
-            return true;
+            Some(Modal::HistoryInput) => {
+                let Some(input) = &mut self.history.input else {
+                    return false;
+                };
+                input.value.push_str(&text.replace(['\n', '\t'], " "));
+                let kind = input.kind.clone();
+                let value = input.value.clone();
+                match kind {
+                    HistoryInputKind::Search => self.update_history_search(value),
+                    HistoryInputKind::BranchSearch => {
+                        self.history.branch_query.clone_from(&value);
+                        self.select_branch_query(&value);
+                    }
+                    _ => {}
+                }
+                true
+            }
+            _ => false,
         }
-        false
     }
 
     pub(in crate::app) fn handle_help_key(&mut self, key: KeyEvent) -> bool {

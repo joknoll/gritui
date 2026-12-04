@@ -1,10 +1,18 @@
 use crate::app::{
-    App,
+    App, View,
+    diff::HunkDirection,
     keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
-    operations::{ConfirmAction, OperationState},
+    operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
+    status::Focus,
 };
-use crate::repository::{Command, Mutation, OperationKind, RemoteOperation};
+use crate::report::error_summary;
+use crate::repository::{
+    Command, CommitKind, Mutation, OperationKind, RemoteOperation, RepositoryError,
+    RepositoryResult, RevertEvent, RevertStatus, RewordPreview,
+};
 use crossterm::event::KeyEvent;
+use rootcause::Report;
+
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
         let committing =
@@ -19,7 +27,8 @@ impl App {
             }
             return true;
         }
-        if self.operations.busy || self.operations.running() {
+        // The editor is read-only while an operation runs, including its own commit or amend.
+        if self.operations.running() {
             return true;
         }
         match action {
@@ -97,10 +106,11 @@ impl App {
                         self.request_revert(crate::repository::RevertCommand::Approve(id));
                     }
                     ConfirmAction::Reword { preview } => {
-                        self.operations.busy = self
+                        if self
                             .queue_repository(Command::ApplyReword { preview })
-                            .is_ok();
-                        if self.operations.busy {
+                            .is_ok()
+                        {
+                            self.operations.queued_writes += 1;
                             self.chrome.message = None;
                         }
                     }
@@ -138,10 +148,8 @@ impl App {
     }
 
     fn revert_controls_blocked(&self) -> bool {
-        let busy = self.operations.busy;
-        // Refresh is read-only and queued on the same worker. Do not lose a key press to it.
-        let busy = self.operations.revert_request || (busy && !self.refresh.status_in_flight);
-        busy || self.operations.running()
+        // A refresh is read-only and queued on the same worker, so it does not block.
+        self.operations.changing()
     }
 
     pub(in crate::app) fn request_revert(
@@ -173,7 +181,6 @@ impl App {
         if self.operations.revert_request && runs_operation {
             self.start_operation_state(OperationKind::Commit);
         }
-        self.operations.busy = self.operations.revert_request || self.refresh.status_in_flight;
         if self.operations.revert_request {
             self.chrome.message = None;
         }
@@ -196,35 +203,29 @@ impl App {
             }
             crate::repository::RevertStatus::None => (),
         }
-        if self.operations.busy
-            || self.operations.running()
-            || self.status.staged_tree.file_count() == 0 && !amend
-        {
+        // Queued edits can still change what is staged.
+        if self.operations.changing() || self.status.staged_tree.file_count() == 0 && !amend {
             return false;
         }
-        self.operations.busy = true;
-        self.start_operation_state(OperationKind::Commit);
         if self
             .queue_repository(Command::PrepareCommit { amend })
             .is_err()
         {
-            self.operations.busy = false;
-            self.operations.current = None;
             return false;
         }
+        self.start_operation_state(OperationKind::Commit);
+        self.operations.preparing_commit = true;
         true
     }
 
     pub(in crate::app) fn send_mutation(&mut self, mutation: Mutation) {
-        if match &mutation {
-            Mutation::RevertFile {
-                opening_generation, ..
-            } => *opening_generation != self.refresh.generation,
-            Mutation::RevertHunk { approval, .. } | Mutation::RevertLine { approval, .. } => {
-                approval.generation != self.refresh.generation
-            }
-            _ => false,
-        } {
+        // A discard confirmed against an older Status snapshot could hit a different change.
+        if let Mutation::Edit(edit) = &mutation
+            && edit
+                .action
+                .opening_generation()
+                .is_some_and(|opening| opening != self.refresh.generation)
+        {
             self.chrome.message = Some("Status changed; refresh and select the file again".into());
             return;
         }
@@ -238,7 +239,7 @@ impl App {
             })
             .is_ok()
         {
-            self.operations.busy = true;
+            self.operations.queued_writes += 1;
             self.chrome.message = None;
         }
     }
@@ -248,7 +249,6 @@ impl App {
         if self.wait_for_operation() || self.queue_repository(command).is_err() {
             return;
         }
-        self.operations.busy = true;
         self.chrome.message = None;
         // A commit keeps the output of the operation before it; hooks append to it.
         if let Some(operation) = &mut self.operations.current {
@@ -292,7 +292,6 @@ impl App {
         if self.queue_repository(Command::Operate(operation)).is_err() {
             return false;
         }
-        self.operations.busy = true;
         self.chrome.message = None;
         self.start_operation_state(operation.into());
         true
@@ -342,6 +341,155 @@ impl App {
                 .saturating_sub(2),
         )
         .unwrap_or(u16::MAX);
+    }
+
+    pub(in crate::app) fn scroll_output(&mut self, direction: HunkDirection) -> bool {
+        self.operations.current.as_mut().is_some_and(|operation| {
+            operation.scroll = match direction {
+                HunkDirection::Previous => operation.scroll.saturating_sub(1),
+                HunkDirection::Next => operation.scroll.saturating_add(1),
+            };
+            true
+        })
+    }
+
+    /// Opens the commit editor `prepare_commit` asked for.
+    pub(in crate::app) fn complete_prepared_commit(&mut self, kind: CommitKind, message: String) {
+        self.finish_commit_preparation();
+        self.chrome.message = None;
+        self.operations.commit_editor_hidden = false;
+        self.operations.commit_editor = Some(CommitEditor { kind, message });
+    }
+
+    pub(in crate::app) fn fail_commit_preparation(&mut self, error: &Report<RepositoryError>) {
+        let message = error_summary(error);
+        self.operations.commit_editor_hidden = false;
+        self.finish_commit_preparation();
+        self.append_operation_output(format!("{message}\n").as_bytes());
+        self.chrome.message = Some(message);
+    }
+
+    fn finish_commit_preparation(&mut self) {
+        self.operations.preparing_commit = false;
+        if let Some(operation) = &mut self.operations.current
+            && operation.kind == OperationKind::Commit
+        {
+            operation.active = false;
+        }
+    }
+
+    /// Asks to approve the history rewrite the reword preview describes.
+    pub(in crate::app) fn complete_reword_preview(
+        &mut self,
+        result: RepositoryResult<RewordPreview>,
+    ) {
+        match result {
+            Ok(preview) => {
+                self.operations.confirmation = Some(Confirmation {
+                    title: "Rewrite history",
+                    prompt: preview.prompt,
+                    action: ConfirmAction::Reword {
+                        preview: preview.id,
+                    },
+                });
+            }
+            Err(error) => self.chrome.message = Some(error_summary(&error)),
+        }
+    }
+
+    pub(in crate::app) fn complete_mutation(
+        &mut self,
+        result: RepositoryResult<()>,
+        reworded: Option<String>,
+    ) {
+        // The worker answers every accepted `Mutate` and `ApplyReword` in order.
+        self.operations.queued_writes = self.operations.queued_writes.saturating_sub(1);
+        if result.is_ok()
+            && let Some(id) = reworded
+        {
+            self.review.mark_commit_stale(&id);
+            self.history.restore = None;
+            self.history.reword_index = Some(self.history.selected);
+        }
+        self.chrome.message = result.err().as_ref().map(error_summary);
+        self.reload();
+        if self.view == View::History {
+            self.request_history();
+            self.request_branches();
+        }
+    }
+
+    /// Ends a commit, fetch or push in the operation drawer and reloads what it changed.
+    pub(in crate::app) fn complete_operation(
+        &mut self,
+        kind: OperationKind,
+        result: RepositoryResult<()>,
+    ) {
+        if kind == OperationKind::Commit {
+            self.operations.commit_editor_hidden = false;
+        }
+        let refresh_history = kind == OperationKind::Commit && result.is_ok();
+        if let Some(operation) = &mut self.operations.current
+            && operation.kind == kind
+        {
+            operation.active = false;
+            if let Err(error) = &result {
+                if kind != OperationKind::Commit {
+                    operation.drawer_open = true;
+                }
+                self.chrome.message = Some(error_summary(error));
+            }
+            if kind == OperationKind::Commit && result.is_ok() {
+                self.operations.commit_editor = None;
+            }
+        }
+        let summary = match result {
+            Ok(()) => format!("{} finished\n", kind.label()),
+            Err(error) => format!("{} failed: {}\n", kind.label(), error_summary(&error)),
+        };
+        self.append_operation_output(summary.as_bytes());
+        self.reload();
+        if refresh_history {
+            self.request_history();
+        }
+    }
+
+    pub(in crate::app) fn complete_revert(&mut self, event: RevertEvent) {
+        self.operations.revert_request = false;
+        self.finish_commit_preparation();
+        let message = match event {
+            RevertEvent::Preview(Ok(preview)) => {
+                self.operations.confirmation = Some(Confirmation {
+                    title: preview.title,
+                    prompt: preview.prompt,
+                    action: ConfirmAction::ApproveRevert(preview.id),
+                });
+                return;
+            }
+            RevertEvent::Finished(Ok(status)) => {
+                self.operations.revert = status;
+                if matches!(status, RevertStatus::Owned(_)) {
+                    self.view = View::Status;
+                    self.status.focus = Focus::Unstaged;
+                    self.diff.fullscreen = false;
+                    "Revert has conflicts. Resolve and stage each file · c continue · A abort"
+                        .into()
+                } else {
+                    self.request_history();
+                    "Revert committed".into()
+                }
+            }
+            RevertEvent::Aborted(Ok(())) => {
+                self.operations.revert = RevertStatus::None;
+                "Revert aborted".into()
+            }
+            RevertEvent::Preview(Err(error))
+            | RevertEvent::Finished(Err(error))
+            | RevertEvent::Aborted(Err(error)) => error_summary(&error),
+        };
+        self.append_operation_output(format!("{message}\n").as_bytes());
+        self.reload();
+        self.chrome.message = Some(message);
     }
 }
 

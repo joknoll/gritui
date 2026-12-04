@@ -1,4 +1,4 @@
-mod branch_list;
+mod branches;
 mod detail;
 mod graph;
 mod state;

@@ -37,11 +37,18 @@ use crate::repository::{CommitKind, Mutation, OperationKind};
 use std::time::Instant;
 
 /// Repository mutations: the commit editor, confirmations, remote output and revert progress.
+///
+/// What the worker accepted is tracked by what answers it: `queued_writes` counts `Mutate` and
+/// `ApplyReword` commands until their `Completion::Mutation`, `revert_request` covers one
+/// `Revert` command, and an active `current` operation covers a commit, fetch or push.
+/// `preparing_commit` covers one `PrepareCommit`, which only reads but shows as an active commit
+/// so the editor stays read-only and other operations wait until it answers.
 #[derive(Default)]
 pub(in crate::app) struct OperationsState {
-    pub(in crate::app) busy: bool,
+    pub(in crate::app) queued_writes: usize,
     pub(in crate::app) revert: RevertStatus,
     pub(in crate::app) revert_request: bool,
+    pub(in crate::app) preparing_commit: bool,
     pub(in crate::app) commit_editor: Option<CommitEditor>,
     pub(in crate::app) commit_editor_hidden: bool,
     pub(in crate::app) confirmation: Option<Confirmation>,
@@ -54,5 +61,16 @@ impl OperationsState {
         self.current
             .as_ref()
             .is_some_and(|operation| operation.active)
+    }
+
+    /// The worker accepted a command that writes and has not answered it. Quitting stops the
+    /// worker before queued commands run, so only unanswered reads may be abandoned.
+    pub(in crate::app) fn writing(&self) -> bool {
+        self.queued_writes > 0 || self.running() && !self.preparing_commit
+    }
+
+    /// An accepted repository change, or a revert step that can lead to one, is unanswered.
+    pub(in crate::app) fn changing(&self) -> bool {
+        self.queued_writes > 0 || self.revert_request || self.running()
     }
 }

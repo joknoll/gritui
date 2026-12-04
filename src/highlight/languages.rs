@@ -19,7 +19,7 @@ use toml::Value;
 use tree_house::highlighter::Highlight;
 use tree_house::{InjectionLanguageMarker, Language, LanguageConfig, LanguageLoader};
 
-use super::helix_runtime::{HelixRuntime, home_dir};
+use super::helix::{HelixRuntime, home_dir};
 
 #[derive(Deserialize)]
 struct RawConfig {

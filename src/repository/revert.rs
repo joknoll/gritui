@@ -15,7 +15,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{RepositoryError, RepositoryResult, discovery::discover, reword::signing_repository};
+use super::{RepositoryError, RepositoryResult, discovery::discover, signing::signing_repository};
 
 pub(crate) enum RevertCommand {
     PreviewPrepare { source: String },

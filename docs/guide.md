@@ -1,0 +1,158 @@
+# GritUI guide
+
+See [installation and first use](../README.md) for a quick start. This guide covers the three views, review notes, and settings.
+
+## Navigation
+
+| Keys | Action |
+| --- | --- |
+| `1` / `2` / `3` | Status / History / Files |
+| `Tab` / `Shift-Tab` | Change pane focus |
+| `j` / `k` or `↓` / `↑` | Move the selection or scroll |
+| `PgUp` / `PgDn` | Move one page |
+| `gg` / `G` | First / last item in a list |
+| `h` / `l` | Collapse / expand a tree entry, open a pane, or scroll horizontally, depending on focus |
+| `Esc` | Go back, leave fullscreen, or cancel |
+| `?` | Show help; scroll with `j` / `k`, `PgUp` / `PgDn`, or `g` / `G`. Close with `Esc`, `?`, or `q`. |
+| `O` | Toggle operation output |
+| `q` | Quit |
+
+The footer shows shortcuts for the current focus. A status or error message replaces them until the next key press. Confirm with `y` or `Enter`, decline with `n`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
+
+The output drawer opens when fetch or push output arrives or an operation fails. Use `[` and `]` to scroll it from a Status file list. ANSI escapes are stripped and output is capped at 1 MiB.
+
+## Status
+
+The **Unstaged** and **Staged** trees show file counts and status letters: `A` added or untracked, `M` modified, `D` deleted, `R` renamed, `T` type change, `U` conflicted. Conflicts appear in Unstaged. The selected file's unified diff shows hunk headers, syntax colors when available, and word-level changes on paired lines.
+
+- `w` switches lists. `Tab` cycles Unstaged → Staged → diff.
+- `l` expands a directory or opens the selected file's diff. In the diff, `l` goes fullscreen, then `h` / `l` scroll horizontally. `Esc` returns to the list.
+- `<` / `>` resize the file lists in 2-point steps. GritUI remembers the width.
+- `o` opens the working-tree file in the external editor. In a diff, the argument is `path:line` when a line is selected.
+
+### Stage and discard
+
+| Selection | `Enter` | `r` |
+| --- | --- | --- |
+| File in Unstaged / Staged | Stage / unstage the file | Confirm discard of an unstaged change; an untracked file is deleted |
+| Directory in Unstaged / Staged | Stage / unstage the entries listed under it | |
+| Hunk header or changed line in the diff | Stage / unstage that hunk or line | Confirm discard of that unstaged hunk or line |
+
+`a` stages or unstages the focused list. Whole-file staging reads the selected file's current contents; bulk staging limits the edit to the paths listed in Status. Staging a hunk or line requires a tracked regular-file diff that still matches the preview. If a refresh or earlier write is pending, wait for it to finish and press the key again.
+
+Staging a conflicted file marks it resolved. Discard is refused if the displayed change can no longer be matched safely.
+
+The pinned Grit version can reject nested untracked files, including during directory or bulk stage. Use `git add` for paths affected by this limitation.
+
+### Commit
+
+In the Staged list, `c` opens the message editor when changes are staged. It loads a pending Git message if one exists. Type to append text, use `Enter` for a newline and `Backspace` to delete. The editor counts characters on the first line.
+
+- `Ctrl-s` or `Ctrl-d` submits. `Ctrl-a` loads the `HEAD` message and switches to amend. An amend is refused if `HEAD` moved after the editor opened.
+- `Esc` cancels editing. While a commit runs, `Esc` hides the editor and `1` / `2` / `3` switch views.
+- Git commit hooks apply, as do `commit.gpgsign`, `gpg.format`, and `user.signingkey`. A failed hook or signing error keeps the editor open. **Commit output** shows the error and any available hook output. SSH signing keys specified as `~/…` are expanded.
+
+### Fetch and push
+
+- `f` fetches every configured remote and reports the ref-result count per remote. A failed remote does not stop the rest.
+- `p` asks for confirmation, then pushes using Git's configured destination, refspecs, and `push.pushOption` values. It reports each ref as `updated`, `up to date`, `deleted`, `non-fast-forward`, or `fetch first`. Any rejection fails the push. `push.autoSetupRemote` can set the upstream after a successful push.
+
+Use Git for pull, merge, rebase, stash, and force-push.
+
+## History
+
+History shows a commit graph across local and remote-tracking branches, tags, and `HEAD`. It loads pages of 200 as the selection nears the end. Wider terminals show more row metadata; at 100 columns or more a sidebar shows commit details and changed files.
+
+`/` searches commit IDs, subjects, authors, emails, and refs without regard to case. Use `n` / `N` for the next / previous match and `Esc` to clear the search.
+
+### Commit detail
+
+`Enter` or `l` opens a commit. `Tab` cycles three panes; below 100 columns, only the focused pane is shown.
+
+- **Files:** Browse the changed-file tree. `Enter` or `l` on a file opens its diff.
+- **Diff:** Inspect that file's change. `l` goes fullscreen and `o` opens the working-tree file at the selected line when available. Review comments work here.
+- **Commit:** Read the author, date, ID, refs, and full message. Scroll with `j` / `k`, `PgUp` / `PgDn`, `Home` / `End`, or `gg` / `G`.
+
+`Esc` returns from the diff or message to Files and then to the commit list.
+
+### Branches
+
+`b` opens the branch list. `*` marks `HEAD` and `→` shows a local branch's upstream. Use `/`, `n`, and `N` to search names; `Esc` or `b` closes the list.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Check out a local branch if its tip still matches the list. For a remote-tracking branch, offer to create and check out a local branch that tracks it. |
+| `c` | Name a branch at the commit selected in History. Then `y` creates and checks it out, `n` creates it without checkout, and `Esc` cancels. |
+| `r` | Rename a local branch. |
+| `d` | Delete a local branch other than the current one. The confirmation shows a `git branch <name> <id>` recovery command. Merged-branch and worktree checks apply. |
+
+### Commit actions
+
+`a` opens the action menu for the selected commit.
+
+- **Reword** (also `r` in the commit list or detail): Edit the message externally. The confirmation shows how many commits will be rewritten. Reword rewrites the selected commit and its descendants on the current branch without changing the `HEAD` tree. It refuses merges, honors `commit.gpgsign`, skips post-rewrite hooks, and marks review comments on the old commit stale.
+- **Revert:** Confirm a revert of one non-merge commit. A clean revert commits immediately. If it conflicts, resolve and stage the files in Status, then press `c` to continue or `A` to confirm abort. Use `git revert --continue` or `git revert --abort` for a revert started outside GritUI.
+- **Undo last commit:** Soft-reset the branch to the parent of `HEAD`, leaving the index and working tree unchanged.
+- **Uncommit and unstage:** Mixed-reset to the parent of `HEAD`. The index is replaced with `HEAD^`; changes that exist only in the index are lost.
+- **Soft reset to selection** / **Mixed reset to selection:** Move the current branch to the selected commit. Soft reset leaves the index alone; mixed reset replaces it with the target tree.
+
+Resets require an attached local branch and an earlier commit on that branch. The confirmation describes the effect. If the branch moves before confirmation is applied, the reset is refused. No reset here writes working-tree files; there is no hard reset.
+
+## Files
+
+Browse tracked paths in the index. Directories start collapsed. Expand them with `l` or `Enter`; on a file, those keys focus its content. `Tab` switches panes, `h` / `l` scroll horizontally in content, and `Esc` returns to the tree or leaves file history. `R` reloads.
+
+| Key | Mode |
+| --- | --- |
+| `s` | **Source:** working-tree text with syntax highlighting when available. Files over 2 MiB, symlinks, and files containing NUL or invalid UTF-8 cannot be previewed; only file-level comments are available for them. |
+| `b` | **Blame:** attribute lines of the working-tree text to commits starting from `HEAD`. Lines changed since `HEAD` have no commit. |
+| `H` | **File history:** commits reachable from `HEAD` whose content at the exact path differs from their first parent, in date order. No rename following or mode-only changes. Select a commit and press `Enter` or `l` to focus the file diff. |
+
+## Review
+
+Leave comments on Status and History diffs, Files source, or file-history diffs. GritUI keeps one draft for the session, with no persistent draft or posting to a hosting service. `y` exports the draft to the clipboard as Markdown. An asterisk beside `Notes` means the draft has unexported changes.
+
+| Keys | Action |
+| --- | --- |
+| `n` / `N` / `C` | Comment on a line or range / a diff hunk / a file |
+| `v` / `x` | Start or end a range / select the line and extend downward |
+| `map` / `mip` | Select around / inside a paragraph |
+| `[p` / `]p`, `[c` / `]c`, `[n` / `]n` | Previous / next paragraph, hunk, or comment |
+| `gg` / `ge` | First / last line in a preview |
+| `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b` | Move down / up 10 lines, or down / up 20 lines |
+| `;` or `Esc` | Clear the selection |
+| `e` / `E` | Edit inline / in the external editor |
+| `dd` | Delete a comment |
+| `u` / `Ctrl-r` | Undo / redo draft changes (up to 100 steps) |
+| `y` | Copy the draft as Markdown |
+
+- **Selection:** In source, select contiguous lines. In a diff, the range must be contiguous and on one side of one hunk. Deleted lines refer to the old side. Comments appear under their target. When several comments match the cursor, `e`, `E`, and `dd` open a chooser.
+- **Editing:** `Enter` or `Ctrl-s` saves. `Shift-Enter` inserts a newline, `Tab` indents, and arrows and `Home` / `End` move the cursor. Paste works; blank comments are rejected. `Esc` asks before discarding unsaved changes. `E` opens the comment in a temporary Markdown file for the external editor. On an uncommented line, it starts a new comment.
+- **Anchors:** A comment moves when its excerpt and context match a unique location, and follows unambiguous renames. If there is no unique match, the note is kept but marked stale. Reworded commits and source paths no longer tracked also leave stale comments.
+- **Export:** Copy sends a numbered `## Review notes` list with targets such as `` `path:12-14` ``, `` `path:7 (old)` ``, `` `abcd1234:path: hunk` ``, or `` `path:3` (source) ``. Stale notes are labeled `(stale)`. Copy has a five-second timeout; success marks the draft as exported.
+
+## Settings
+
+The optional config file is `$XDG_CONFIG_HOME/gritui/config.toml` (default `~/.config/gritui/config.toml`). Unknown keys prevent startup. The old keys `theme`, `syntax_palette`, and `worktrunk` are accepted but ignored.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `status_pane_percent` | `30` | Status list width, clamped to 20–45. Used until a saved width takes precedence. |
+| `editor` | `$VISUAL`, then `$EDITOR` | Shell command for file editing (`o`), external note editing (`E`), and reword. GritUI passes the file argument after the command and gives the editor the terminal until it exits. Editor failures are reported; `o` triggers a Status refresh after editing. |
+| `clipboard` | `wl-copy` | Executable that takes Markdown on stdin and is called with `--type text/markdown`. This is not a shell command; use a wrapper if different arguments are needed. |
+
+GritUI stores the last view and Status list width in `$XDG_STATE_HOME/gritui/ui.toml` (default `~/.local/state/gritui/ui.toml`).
+
+Git settings include `status.showUntrackedFiles`, `status.renames` / `diff.renames`, signing, remote and push options, and credential helpers. When `status.showUntrackedFiles` is unset, GritUI lists untracked files individually (`all`) instead of collapsing their directories (`normal`).
+
+### Highlighting
+
+From the source checkout, `just runtime` installs the Helix data and native grammars into `$XDG_DATA_HOME/gritui/helix` (default `~/.local/share/gritui/helix`). The recipe downloads a Linux release and requires `just`, `curl`, and `tar` with xz support. No Helix editor is needed.
+
+GritUI searches that installation's `runtime` directory, then `~/.config/helix/runtime`, then `$HELIX_RUNTIME`. Highlighting needs a base `languages.toml` beside a runtime directory. `~/.config/helix/languages.toml` is only an override, not a base registry. Use only trusted runtimes, since GritUI loads native grammar libraries. Diffs and source are still readable without highlighting.
+
+## Repositories
+
+`gritui [PATH]` discovers the repository containing `PATH`, defaulting to `.`. `--help` and `--version` print usage and version information. Bare repositories and repository locations with invalid UTF-8 paths are not supported. Startup also refuses these Git target overrides: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, and `GIT_NAMESPACE`.
+
+Worktree and repository changes trigger a debounced Status refresh; ref changes also reload History. There is a 60-second fallback refresh, `R` reloads Status or Files on demand, and completed repository changes trigger refreshes.

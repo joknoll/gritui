@@ -8,7 +8,7 @@ use crate::app::{
     review::{Anchor, Side, Target, line_anchor, source_line},
     status::Focus,
 };
-use crate::repository::tracked_file::{Content, Mode};
+use crate::repository::files::{Content, Mode};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use crossterm::event::KeyEvent;
 

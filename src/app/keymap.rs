@@ -142,7 +142,8 @@ pub(in crate::app) enum StatusKey {
     PreviousPane,
     Review(ReviewKey),
     Stage,
-    Revert,
+    /// Discard a working-tree change.
+    Discard,
     Commit,
     AbortRevert,
     StageAll,
@@ -425,7 +426,7 @@ pub(in crate::app) fn status(key: KeyEvent) -> Option<StatusKey> {
         KeyCode::Char('G') => StatusKey::Move(Nav::Bottom),
         KeyCode::Char('g') => StatusKey::Move(Nav::GPrefix),
         KeyCode::Enter => StatusKey::Stage,
-        KeyCode::Char('r') => StatusKey::Revert,
+        KeyCode::Char('r') => StatusKey::Discard,
         KeyCode::Char('c') => StatusKey::Commit,
         KeyCode::Char('A') => StatusKey::AbortRevert,
         KeyCode::Char('a') => StatusKey::StageAll,

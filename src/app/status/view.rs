@@ -1,9 +1,6 @@
-use crate::path_tree::{RowKind, Tree};
+use crate::app::{App, RenderState, chrome, status::Focus, view::viewport_start};
+use crate::paths::{RowKind, Tree, byte_path_label};
 use crate::repository::StatusItemType;
-use crate::{
-    app::{App, RenderState, chrome, status::Focus, view::viewport_start},
-    path_label::byte_path_label,
-};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Style};

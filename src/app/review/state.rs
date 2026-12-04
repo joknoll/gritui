@@ -362,7 +362,7 @@ impl Review {
 }
 
 pub(crate) fn display_path(path: &str) -> String {
-    use crate::path_label::stored_path_label;
+    use crate::paths::stored_path_label;
     if let Some((commit, file)) = path.split_once(':')
         && commit.len() == 40
         && commit.bytes().all(|byte| byte.is_ascii_hexdigit())

@@ -5,7 +5,7 @@ use crate::app::{
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
     tests::TestApp,
 };
-use crate::git_fixture::{git, init_repo, stage_and_commit};
+use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{CommitKind, Completion, DiffKey, FileDiff, OperationKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
@@ -37,7 +37,7 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
 #[test]
 fn help_is_modal_and_legacy_view_falls_back_to_status() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    let state: crate::ui_state::UiState = toml::from_str("view = \"worktrees\"").unwrap();
+    let state: crate::preferences::Preferences = toml::from_str("view = \"worktrees\"").unwrap();
     assert_eq!(state.view, View::Status);
     assert_eq!(
         state.status_pane_percent, None,
@@ -69,7 +69,6 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
     app.handle(Event::Paste("q\n2\nf".into()));
     assert!(!app.quit);
     assert_eq!(app.view, View::Status);
-    app.operations.busy = false;
     app.operations.commit_editor = Some(CommitEditor {
         kind: CommitKind::Normal,
         message: String::new(),
@@ -79,7 +78,7 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
         app.operations.commit_editor.as_ref().unwrap().message,
         "subject\n\nbody"
     );
-    assert!(!app.operations.busy);
+    assert!(!app.operations.changing());
 }
 
 #[test]
@@ -145,7 +144,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
 #[test]
 fn failed_amend_preparation_releases_operation_and_preserves_draft() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    while app.operations.busy {
+    while app.refresh.status_in_flight {
         let completion = app
             .runtime
             .repository
@@ -176,7 +175,7 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
             .unwrap();
         app.complete(completion);
     }
-    assert!(!app.operations.busy);
+    assert!(!app.operations.changing());
     assert!(!app.operations.commit_editor_hidden);
     assert_eq!(
         app.operations.commit_editor.as_ref().unwrap().message,
@@ -211,8 +210,6 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
         active: true,
         ansi_escape: false,
     });
-    // A background status completion can clear busy while the operation is active.
-    app.operations.busy = false;
     app.operations.confirmation = Some(Confirmation {
         title: "Revert commit",
         prompt: "Revert?".into(),
@@ -235,7 +232,7 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
             crate::repository::RepositoryError::Operation("hook rejected commit"),
         )),
     });
-    while app.operations.busy {
+    while app.refresh.status_in_flight {
         let completion = app
             .runtime
             .repository
@@ -289,7 +286,7 @@ fn status_file_switch_clears_old_diff_before_completion() {
                 crate::repository::StatusItemType::Modified,
             )
         }),
-        crate::path_tree::Expansion::Expanded,
+        crate::paths::Expansion::Expanded,
     );
     app.status.unstaged_tree.select_file(b"new");
     app.diff.key = Some(DiffKey {

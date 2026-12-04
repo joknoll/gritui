@@ -1,16 +1,19 @@
 use crate::app::App;
-use crate::app::View;
 use crate::app::history::graph::GraphRow;
 use crate::app::history::view::*;
+use crate::app::history::{HistoryAction, PageLoad};
 use crate::app::tests::TestApp;
-use crate::git_fixture::init_repo;
-use crate::repository::HistoryEntry;
+use crate::app::tests::unopened_settings;
+use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
+use crate::fixture::{git, init_repo, stage_and_commit};
+use crate::repository::{Command, Completion, HistoryEntry, HistoryPage, RevertStatus};
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::{Terminal, backend::TestBackend};
+use std::time::{Duration, Instant};
 
 pub(in crate::app::history) fn entry() -> HistoryEntry {
     HistoryEntry {
@@ -73,6 +76,146 @@ pub(in crate::app::history) fn render(app: &App, width: u16, height: u16) -> Str
 
 pub(in crate::app::history) fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// Applies worker replies until `done` holds.
+fn complete_until(app: &mut TestApp, done: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(app) {
+        let completion = app
+            .runtime
+            .repository
+            .completions
+            .recv_deadline(deadline)
+            .expect("repository completion");
+        app.complete(completion);
+    }
+}
+
+#[test]
+fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
+    let temp = tempfile::tempdir().expect("temporary repository");
+    let path = temp.path();
+    init_repo(path);
+    for content in ["base\n", "next\n"] {
+        std::fs::write(path.join("file.txt"), content).expect("write fixture file");
+        stage_and_commit(path, "file.txt", content.trim());
+    }
+    let base = git(path, &["rev-parse", "HEAD^"]).trim().to_owned();
+    // The index alone holds "staged"; `git reset --mixed` drops it and keeps the worktree.
+    std::fs::write(path.join("file.txt"), "staged\n").expect("write staged content");
+    git(path, &["add", "file.txt"]);
+    std::fs::write(path.join("file.txt"), "worktree\n").expect("write worktree content");
+
+    let mut app = TestApp::new(path.to_path_buf(), View::History, 30, None, None);
+    complete_until(&mut app, |app| {
+        !app.refresh.status_in_flight
+            && app.history.page != PageLoad::Loading
+            && !app.history.entries.is_empty()
+            && !app.history.branches.is_empty()
+    });
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.history.entries[app.history.selected].id, base);
+    app.handle_key(key(KeyCode::Char('a')));
+    let actions = app.history.actions.as_ref().expect("action menu");
+    let mixed = actions
+        .0
+        .iter()
+        .position(|action| matches!(action, HistoryAction::MixedReset))
+        .expect("mixed reset action");
+    for _ in 0..mixed {
+        app.handle_key(key(KeyCode::Char('j')));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    let prompt = &app
+        .operations
+        .confirmation
+        .as_ref()
+        .expect("reset confirmation")
+        .prompt;
+    assert!(prompt.contains("the index"), "{prompt}");
+    assert!(prompt.contains("only staged are lost"), "{prompt}");
+    assert!(
+        prompt.contains("Working-tree files stay unchanged"),
+        "{prompt}"
+    );
+
+    app.handle_key(key(KeyCode::Char('y')));
+    complete_until(&mut app, |app| {
+        app.operations.queued_writes == 0 && !app.refresh.status_in_flight
+    });
+    assert_eq!(app.chrome.message, None);
+    assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), base);
+    assert_eq!(git(path, &["show", ":file.txt"]), "base\n");
+    assert_eq!(
+        std::fs::read_to_string(path.join("file.txt")).expect("read worktree file"),
+        "worktree\n"
+    );
+}
+
+#[test]
+fn refused_history_page_is_retried_when_the_status_refresh_completes() {
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+    let mut state = App::new(unopened_settings(), View::History, now);
+    let completed = |completion| Message::Repository(RepositoryMessage::Completed(completion));
+    let status = |generation| {
+        completed(Completion::Status {
+            generation,
+            unstaged: Vec::new(),
+            staged: Vec::new(),
+            renames: Vec::new(),
+            revert: RevertStatus::None,
+        })
+    };
+    let page = |generation, id: &str| {
+        completed(Completion::History {
+            generation,
+            cursor: None,
+            page: Ok(HistoryPage {
+                entries: vec![HistoryEntry {
+                    id: id.into(),
+                    ..entry()
+                }],
+                next: None,
+            }),
+        })
+    };
+    state.update(Message::Start, now, 3, metrics);
+    state.update(status(1), now, 3, metrics);
+    state.update(page(1, "old"), now, 3, metrics);
+    assert_eq!(state.history.generation, Some(1));
+    assert!(state.history.page == PageLoad::Exhausted);
+
+    // The watcher's refresh takes the last slot, so its History page is refused.
+    let changed = state.update(
+        Message::Repository(RepositoryMessage::Changed(RefreshScope::History)),
+        now,
+        1,
+        metrics,
+    );
+    assert!(matches!(
+        changed.effects.as_slice(),
+        [Effect::Repository(Command::Refresh { generation: 2 })]
+    ));
+    assert_eq!(state.history.generation, Some(1));
+
+    // The Status reply for the same generation finds the list stale and retries.
+    let retried = state.update(status(2), now, 3, metrics);
+    assert!(matches!(
+        retried.effects.as_slice(),
+        [Effect::Repository(Command::History {
+            generation: 2,
+            cursor: None
+        })]
+    ));
+    assert_eq!(state.history.generation, Some(2));
+    assert!(state.history.page == PageLoad::Loading);
+    assert_eq!(state.history.entries[0].id, "old");
+
+    state.update(page(2, "new"), now, 3, metrics);
+    assert_eq!(state.history.entries[0].id, "new");
+    assert!(state.history.page == PageLoad::Exhausted);
 }
 
 #[test]

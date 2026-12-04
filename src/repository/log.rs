@@ -13,7 +13,7 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{commit_diff, discovery::discover};
+use super::{diff, discovery::discover};
 use crate::repository::{
     Completion, RepositoryError, RepositoryResult,
     error::{HISTORY_CURSOR_EXPIRED, fail},
@@ -167,7 +167,7 @@ impl HistoryTraversal {
         let parent = parents
             .first()
             .and_then(|id| self.repo.objects().commit_tree(id).ok());
-        let files = commit_diff::changed_files(
+        let files = diff::tree::changed_files(
             &self.repo,
             parent.as_ref().map(ObjectId::as_bytes),
             commit.tree.as_bytes(),
