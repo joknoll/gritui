@@ -1,7 +1,10 @@
 use std::{fs, io::Write as _, path::PathBuf, sync::Arc};
 
 use grit_lib::{
-    diff::structured::{StructuredHunk, StructuredLineKind},
+    diff::{
+        FileChange,
+        structured::{StructuredHunk, StructuredLineKind},
+    },
     index::{Index, worktree_path_from_index_rel},
     objects::{FileMode, ObjectId, ObjectKind},
     repo::Repository,
@@ -10,8 +13,9 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use crate::repository::worktree::diff::{
-    self, WorktreePatch, hunk_start, next_row, selected_hunk, worktree_metadata,
+use crate::repository::worktree::{
+    diff::{self, WorktreePatch, hunk_start, next_row, selected_hunk},
+    path::worktree_metadata,
 };
 use crate::repository::{
     FileDiff, PartialSelection, RepositoryError, RepositoryResult,
@@ -47,7 +51,7 @@ impl WorktreePatch {
         path: &[u8],
         shown: &FileDiff,
     ) -> RepositoryResult<Arc<DiscardDiffSnapshot>> {
-        let text = read_sides(repo, index, path, self)?;
+        let text = read_sides(repo, index, path, &self.change)?;
         Ok(Arc::new(DiscardDiffSnapshot(
             self.fingerprint(repo, shown, &text)?,
         )))
@@ -87,7 +91,7 @@ pub(in crate::repository::worktree) fn reverse(
     let raw_path = storage_bytes(stored_path);
     let (shown, patch) = diff::load_from_index(repo, stored_path, index.clone())?;
     let patch = patch.ok_or_else(selection_changed)?;
-    let text = read_sides(repo, index, &raw_path, &patch)?;
+    let text = read_sides(repo, index, &raw_path, &patch.change)?;
     if patch.fingerprint(repo, &shown, &text)? != approved.0 {
         return Err(selection_changed());
     }
@@ -119,7 +123,7 @@ fn read_sides(
     repo: &Repository,
     index: &Index,
     raw_path: &[u8],
-    patch: &WorktreePatch,
+    change: &FileChange,
 ) -> RepositoryResult<SelectedText> {
     const OPERATION: &str = "reading selected worktree lines";
     let root = repo.work_tree().ok_or_else(selection_changed)?;
@@ -133,11 +137,11 @@ fn read_sides(
     let rules = WorktreeRules::from_repository(repo, index)
         .context(RepositoryError::Operation(OPERATION))?;
     let checkout = convert_to_worktree_eager(
-        &patch.change.old_bytes.data,
+        &change.old_bytes.data,
         &rel,
         rules.conversion(),
         &rules.file_attrs(&rel, false),
-        Some(&patch.change.old_oid.to_string()),
+        Some(&change.old_oid.to_string()),
         None,
         Some(rules.filter_process()),
     )

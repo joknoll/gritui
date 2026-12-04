@@ -1,29 +1,22 @@
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    path::Path,
-    sync::Arc,
-};
+use std::{hash::Hash, path::Path, sync::Arc};
 
 use grit_lib::{
     config::ConfigSet,
     diff::{DiffEntry, DiffStatus},
-    index::{Index, IndexFile, IndexLoadOptions, SparseIndexLoad},
-    porcelain::status::{RenameDetection, StatusOptions, UntrackedMode},
+    index::IndexLoadOptions,
+    porcelain::status::{RenameDetection, StatusOptions},
     progress::{CancelToken, NullProgress},
+    repo_relpath::storage_bytes,
 };
 use rootcause::prelude::ResultExt;
 
-use super::{DiscardDiffSnapshot, StageSnapshot, bulk, diff, edit::FileEditTargets};
+use super::{
+    DiscardDiffSnapshot, StageSnapshot, bulk, diff, edit::FileEditTargets,
+    index::status_untracked_mode,
+};
 use crate::repository::{
     DiffKey, FileDiff, RepositoryError, RepositoryResult, diff::tree, discovery::discover, revert,
 };
-
-pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    diff.hash(&mut hasher);
-    hasher.finish()
-}
 
 /// One Status file diff with the snapshots that partial staging and discarding check.
 pub(crate) struct StatusDiff {
@@ -40,9 +33,33 @@ pub(in crate::repository) fn load_diff(repo: &Path, key: &DiffKey) -> Repository
             discard_snapshot: None,
         })
     } else {
-        diff::load(repo, &key.path)
+        load_worktree(repo, &key.path)
     };
     result.attach_with(|| key.path.clone())
+}
+
+fn load_worktree(root: &Path, stored_path: &str) -> RepositoryResult<StatusDiff> {
+    let repo = discover(root).context(RepositoryError::Operation(
+        "opening worktree diff repository",
+    ))?;
+    let index = repo
+        .index()
+        .load(&IndexLoadOptions::default())
+        .context(RepositoryError::Operation("reading worktree diff index"))?;
+    let path = storage_bytes(stored_path);
+    let (diff, snapshots) =
+        diff::load_from_index_map(&repo, stored_path, index, |index, diff, patch| {
+            let stage = patch.snapshot(&repo, diff)?;
+            let discard = patch.capture(&repo, index, &path, diff).ok();
+            Ok((stage, discard))
+        })?;
+    let (stage_snapshot, discard_snapshot) =
+        snapshots.map_or((None, None), |(stage, discard)| (Some(stage), discard));
+    Ok(StatusDiff {
+        diff,
+        stage_snapshot,
+        discard_snapshot,
+    })
 }
 
 /// The rows one Status snapshot shows.
@@ -57,13 +74,6 @@ pub(in crate::repository) struct StatusRows {
 pub(in crate::repository) struct StatusTargets {
     pub(crate) index: FileEditTargets,
     pub(crate) stage: bulk::BulkStageTargets,
-}
-
-// Index edits load after locking and must preserve sparse directory entries.
-pub(super) fn load_edit_index(index: IndexFile<'_>) -> RepositoryResult<Index> {
-    index
-        .load(&IndexLoadOptions::default().with_sparse(SparseIndexLoad::Preserve))
-        .context(RepositoryError::Operation("loading locked index"))
 }
 
 pub(in crate::repository) fn status(
@@ -122,21 +132,6 @@ pub(in crate::repository) fn status(
         },
         targets,
     ))
-}
-
-pub(super) fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
-    // GritUI defaults to individual files, unlike Git's `normal` default.
-    Ok(
-        match config
-            .get("status.showUntrackedFiles")
-            .context(RepositoryError::Operation("reading untracked file mode"))?
-            .as_deref()
-        {
-            Some("no") => UntrackedMode::No,
-            Some("normal") => UntrackedMode::Normal,
-            _ => UntrackedMode::All,
-        },
-    )
 }
 
 // TODO(grit): Remove once the pinned library exposes rename policy independently of

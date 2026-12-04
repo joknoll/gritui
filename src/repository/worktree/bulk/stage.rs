@@ -19,8 +19,8 @@ use rootcause::{Report, markers::Cloneable, prelude::ResultExt};
 
 use super::unstage::check_sparse_index_enabled;
 use crate::repository::worktree::{
+    index::{load_edit_index, status_untracked_mode},
     path::{self, is_below},
-    scan::{load_edit_index, status_untracked_mode},
 };
 use crate::repository::{
     PathScope, RepositoryError, RepositoryResult,

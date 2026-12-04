@@ -7,9 +7,9 @@ use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
     error::Error as GritError,
-    index::{Index, IndexEntry, sparse_checkout::SparseCheckout},
-    objects::{FileMode, ObjectId, TreeEntry},
-    path_validate::{PathValidationKind, ProtectOptions, validate_path},
+    index::{Index, sparse_checkout::SparseCheckout},
+    objects::FileMode,
+    path_validate::ProtectOptions,
     porcelain::{
         restore::RestoreOptions,
         status::{StatusModel, UntrackedMode},
@@ -18,16 +18,15 @@ use grit_lib::{
     repo_relpath::{
         storage_bytes, stored_directory_marker_parent, stored_path_is_directory_marker,
     },
-    state::HeadState,
 };
 use rootcause::prelude::ResultExt;
 
 use super::{
     bulk::BulkUnstageTargets,
+    index::{FileState, HeadSnapshot, from_head, load_edit_index, status_untracked_mode},
     patch::{self, DiscardApproval, StageSnapshot},
-    path::{self, is_below},
-    scan::{load_edit_index, status_untracked_mode},
-    selection::PartialSelection,
+    path::{self, check_path, is_below},
+    selection::{PartialSelection, PathScope},
 };
 use crate::repository::{
     RepositoryError, RepositoryResult,
@@ -87,10 +86,9 @@ impl EditAction {
 pub(in crate::repository) struct FileEditTargets {
     pub(super) generation: u64,
     untracked_mode: UntrackedMode,
-    head: HeadState,
-    head_tree: Option<ObjectId>,
+    head: HeadSnapshot,
     staged: HashMap<String, Option<FileState>>,
-    pub(super) bulk_unstage: BulkUnstageTargets,
+    bulk_unstage: BulkUnstageTargets,
     worktree: HashMap<String, WorktreeTarget>,
 }
 
@@ -109,23 +107,6 @@ enum SelectedIndex {
 enum WorktreeChange {
     Contents,
     Deleted,
-}
-
-#[derive(PartialEq)]
-pub(super) struct FileState {
-    oid: ObjectId,
-    mode: FileMode,
-    intent_to_add: bool,
-}
-
-impl From<&IndexEntry> for FileState {
-    fn from(entry: &IndexEntry) -> Self {
-        Self {
-            oid: entry.oid,
-            mode: entry.mode,
-            intent_to_add: entry.intent_to_add(),
-        }
-    }
 }
 
 impl FileEditTargets {
@@ -222,8 +203,10 @@ impl FileEditTargets {
         Self {
             generation,
             untracked_mode,
-            head: model.head.clone(),
-            head_tree: model.head_tree,
+            head: HeadSnapshot {
+                head: model.head.clone(),
+                tree: model.head_tree,
+            },
             staged,
             bulk_unstage: BulkUnstageTargets::from_status(model, &conflicts),
             worktree: distinct(unstaged.chain(untracked).chain(unmerged)),
@@ -362,7 +345,7 @@ impl FileEditTargets {
                 selection: PartialSelection::Line(position),
                 snapshot,
             } => {
-                let tree = self.checked_head_tree(&repo)?;
+                let tree = self.head.checked_tree(&repo)?;
                 let Some(current) = current else {
                     return Err(fail("unstaging a line requires an existing index entry"));
                 };
@@ -376,7 +359,7 @@ impl FileEditTargets {
                 selection: PartialSelection::Hunk(_),
                 ..
             } => {
-                let tree = self.checked_head_tree(&repo)?;
+                let tree = self.head.checked_tree(&repo)?;
                 let replacement = if let EditAction::UnstagePart {
                     selection: PartialSelection::Hunk(hash),
                     snapshot,
@@ -488,22 +471,18 @@ impl FileEditTargets {
             .context(RepositoryError::Operation("writing index after file edit"))
     }
 
-    pub(super) fn checked_head_tree(
+    pub(in crate::repository) fn unstage_bulk(
         &self,
-        repo: &grit_lib::repo::Repository,
-    ) -> RepositoryResult<Option<&ObjectId>> {
-        let head = repo
-            .references()
-            .head()
-            .context(RepositoryError::Operation("reading HEAD under index lock"))?;
-        if matches!(head, HeadState::Invalid) || head != self.head {
-            return Err(selection_changed().attach("HEAD changed or is invalid"));
-        }
-        // Use the tree captured with the status snapshot, not another ref resolution.
-        if self.head_tree.is_none() && !head.is_unborn() {
-            return Err(selection_changed().attach("status did not record a HEAD tree"));
-        }
-        Ok(self.head_tree.as_ref())
+        root: &Path,
+        generation: u64,
+        scope: &PathScope,
+    ) -> RepositoryResult<()> {
+        let result = if generation == self.generation {
+            self.bulk_unstage.unstage(root, scope, &self.head)
+        } else {
+            Err(selection_changed().attach("status generation no longer matches"))
+        };
+        result.attach_with(|| scope.label().to_owned())
     }
 }
 
@@ -547,24 +526,4 @@ fn exact_index_state(index: &Index, path: &[u8]) -> RepositoryResult<SelectedInd
     } else {
         Err(selection_changed().attach("the selected index path is both merged and unmerged"))
     }
-}
-
-pub(super) fn check_path(
-    path: &[u8],
-    mode: FileMode,
-    protect: ProtectOptions,
-) -> RepositoryResult<()> {
-    validate_path(path, mode, protect, PathValidationKind::Worktree)
-        .context(RepositoryError::Operation("validating exact index path"))
-}
-
-pub(super) fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {
-    if !matches!(
-        entry.mode,
-        FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
-    ) {
-        return Err(fail("cannot restore an unsupported HEAD file mode"));
-    }
-    // The worktree may hold different content: don't attach its cached stat data.
-    Ok(IndexEntry::new(path, entry.oid, entry.mode))
 }

@@ -1,6 +1,7 @@
 use std::{
+    collections::hash_map::DefaultHasher,
     fs::{self, Metadata},
-    io::ErrorKind,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
 
@@ -9,7 +10,7 @@ use grit_lib::{
         DiffEntry, DiffStatus, DiffTarget, FileChange, RenameDetection, UncommittedDiff,
         structured::{SideBytes, StructuredHunk, structured_file_diff},
     },
-    index::{Index, IndexLoadOptions, worktree_path_from_index_rel},
+    index::{Index, worktree_path_from_index_rel},
     objects::{FileMode, ObjectId},
     path_validate::{PathValidationKind, ProtectOptions, validate_component, validate_path},
     repo::Repository,
@@ -19,13 +20,18 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::scan::StatusDiff;
+use super::path::{metadata_if_present, worktree_metadata};
 use crate::repository::{
     DiffLineType, FileDiff, PartialSelection, RepositoryError, RepositoryResult,
     diff::{append_file, diff_options},
-    discovery::discover,
     error::{fail, selection_changed},
 };
+
+pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    diff.hash(&mut hasher);
+    hasher.finish()
+}
 
 pub(super) struct WorktreePatch {
     pub(super) change: FileChange,
@@ -78,30 +84,6 @@ pub(super) fn selected_hunk(
     }
 }
 
-pub(in crate::repository) fn load(root: &Path, stored_path: &str) -> RepositoryResult<StatusDiff> {
-    let repo = discover(root).context(RepositoryError::Operation(
-        "opening worktree diff repository",
-    ))?;
-    let index = repo
-        .index()
-        .load(&IndexLoadOptions::default())
-        .context(RepositoryError::Operation("reading worktree diff index"))?;
-    let path = storage_bytes(stored_path);
-    let (diff, snapshots) =
-        load_from_index_map(&repo, stored_path, index, |index, diff, patch| {
-            let stage = patch.snapshot(&repo, diff)?;
-            let discard = patch.capture(&repo, index, &path, diff).ok();
-            Ok((stage, discard))
-        })?;
-    let (stage_snapshot, discard_snapshot) =
-        snapshots.map_or((None, None), |(stage, discard)| (Some(stage), discard));
-    Ok(StatusDiff {
-        diff,
-        stage_snapshot,
-        discard_snapshot,
-    })
-}
-
 pub(super) fn load_from_index(
     repo: &Repository,
     stored_path: &str,
@@ -110,7 +92,7 @@ pub(super) fn load_from_index(
     load_from_index_map(repo, stored_path, index, |_, _, patch| Ok(patch))
 }
 
-fn load_from_index_map<T>(
+pub(super) fn load_from_index_map<T>(
     repo: &Repository,
     stored_path: &str,
     index: Index,
@@ -488,26 +470,4 @@ fn split_type_change(mut entry: DiffEntry) -> impl Iterator<Item = DiffEntry> {
     entry.old_mode = FileMode::ABSENT;
     entry.old_oid = ObjectId::zero();
     [Some(removed), Some(entry)].into_iter().flatten()
-}
-
-pub(super) fn worktree_metadata(worktree: &Path, path: &[u8]) -> std::io::Result<Option<Metadata>> {
-    // Treat paths hidden by a replaced parent as absent, never read through its symlink.
-    for (end, _) in path.iter().enumerate().filter(|&(_, b)| *b == b'/') {
-        let parent = worktree_path_from_index_rel(worktree, &path[..end]);
-        if !metadata_if_present(&parent)?.is_some_and(|metadata| metadata.is_dir()) {
-            return Ok(None);
-        }
-    }
-    let metadata = metadata_if_present(&worktree_path_from_index_rel(worktree, path))?;
-    Ok(metadata.filter(|meta| meta.is_file() || meta.is_dir() || meta.file_type().is_symlink()))
-}
-
-fn metadata_if_present(path: &Path) -> std::io::Result<Option<Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            Ok(None)
-        }
-        Err(err) => Err(err),
-    }
 }

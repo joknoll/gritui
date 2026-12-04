@@ -1,5 +1,9 @@
 use crate::repository::error::fail;
-use std::{fs, path::Path};
+use std::{
+    fs::{self, Metadata},
+    io::ErrorKind,
+    path::Path,
+};
 
 use grit_lib::{
     config::ConfigSet,
@@ -13,7 +17,6 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::diff::worktree_metadata;
 use crate::repository::{RepositoryError, RepositoryResult};
 
 // TODO(grit): Remove once stock literal staging matches tracked non-UTF-8 paths encoded
@@ -86,4 +89,35 @@ pub(super) fn remove_untracked(root: &Path, path: &[u8]) -> RepositoryResult<()>
     fs::remove_file(worktree_path_from_index_rel(root, path)).context(RepositoryError::Operation(
         "removing selected untracked file",
     ))
+}
+
+pub(super) fn worktree_metadata(worktree: &Path, path: &[u8]) -> std::io::Result<Option<Metadata>> {
+    // Treat paths hidden by a replaced parent as absent, never read through its symlink.
+    for (end, _) in path.iter().enumerate().filter(|&(_, b)| *b == b'/') {
+        let parent = worktree_path_from_index_rel(worktree, &path[..end]);
+        if !metadata_if_present(&parent)?.is_some_and(|metadata| metadata.is_dir()) {
+            return Ok(None);
+        }
+    }
+    let metadata = metadata_if_present(&worktree_path_from_index_rel(worktree, path))?;
+    Ok(metadata.filter(|meta| meta.is_file() || meta.is_dir() || meta.file_type().is_symlink()))
+}
+
+pub(super) fn metadata_if_present(path: &Path) -> std::io::Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub(super) fn check_path(
+    path: &[u8],
+    mode: FileMode,
+    protect: ProtectOptions,
+) -> RepositoryResult<()> {
+    validate_path(path, mode, protect, PathValidationKind::Worktree)
+        .context(RepositoryError::Operation("validating exact index path"))
 }

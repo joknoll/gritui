@@ -15,9 +15,8 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use crate::repository::worktree::{
-    edit::{FileEditTargets, FileState, check_path, from_head},
-    path::is_below,
-    scan::load_edit_index,
+    index::{FileState, HeadSnapshot, from_head, load_edit_index},
+    path::{check_path, is_below},
 };
 use crate::repository::{
     PathScope, RepositoryError, RepositoryResult,
@@ -95,32 +94,20 @@ impl BulkUnstageTargets {
     }
 }
 
-impl FileEditTargets {
-    pub(in crate::repository) fn unstage_bulk(
+impl BulkUnstageTargets {
+    /// Unstages the scope's staged paths from this Status snapshot; the caller checks
+    /// that the snapshot is still the current one.
+    pub(in crate::repository::worktree) fn unstage(
         &self,
         root: &Path,
-        generation: u64,
         scope: &PathScope,
+        head: &HeadSnapshot,
     ) -> RepositoryResult<()> {
-        self.unstage_scope(root, generation, scope)
-            .attach_with(|| scope.label().to_owned())
-    }
-
-    fn unstage_scope(
-        &self,
-        root: &Path,
-        generation: u64,
-        scope: &PathScope,
-    ) -> RepositoryResult<()> {
-        if generation != self.generation {
-            return Err(selection_changed().attach("status generation no longer matches"));
-        }
         let directory = match scope {
             PathScope::All => None,
             PathScope::Directory(stored_prefix) => Some(storage_bytes(stored_prefix)),
         };
         let selected: HashMap<&[u8], &StagedPath> = self
-            .bulk_unstage
             .by_path
             .iter()
             .filter(|(path, _)| directory.as_deref().is_none_or(|dir| is_below(path, dir)))
@@ -138,7 +125,7 @@ impl FileEditTargets {
         // Reload after locking. Rows staged outside this snapshot are retained, even inside
         // the selected directory. Never expand sparse placeholders to manufacture targets.
         let mut index = load_edit_index(index_file)?;
-        let tree = self.checked_head_tree(&repo)?;
+        let tree = head.checked_tree(&repo)?;
         let config = repo
             .config()
             .snapshot()
@@ -216,7 +203,7 @@ impl FileEditTargets {
             index.version = index.version.max(3);
         }
         index.remove_paths_and_insert(selected.keys().copied(), replacements);
-        self.checked_head_tree(&repo)?;
+        head.checked_tree(&repo)?;
         index_file
             .commit_update(&mut lock, &mut index, false)
             .context(RepositoryError::Operation(
