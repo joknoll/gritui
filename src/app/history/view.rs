@@ -1,16 +1,16 @@
 use super::PageLoad;
-use crate::app::chrome::{fit, panel_border, selection_style};
+use crate::app::widgets::{fit_text, panel_block, selection_style};
 use crate::app::{
     App,
     history::{HistoryFocus, graph::GraphRow},
-    view::viewport_start,
+    widgets::viewport_start,
 };
 use crate::repository::HistoryEntry;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 impl App {
@@ -133,18 +133,8 @@ impl App {
         } else {
             lines
         };
-        frame.render_widget(
-            Paragraph::new(lines).block(history_block(title, true)),
-            area,
-        );
+        frame.render_widget(Paragraph::new(lines).block(panel_block(title, true)), area);
     }
-}
-
-pub(super) fn history_block(title: String, focused: bool) -> Block<'static> {
-    Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(panel_border(focused))
 }
 
 pub(super) fn history_row(
@@ -210,15 +200,6 @@ pub(super) fn history_row(
     } else {
         Style::default()
     })
-}
-
-pub(super) fn fit_text(value: &str, width: usize, pad: bool) -> String {
-    let mut result = fit(value, width);
-    let used = UnicodeWidthStr::width(result.as_str());
-    if pad {
-        result.push_str(&" ".repeat(width.saturating_sub(used)));
-    }
-    result
 }
 
 pub(super) fn relative_age(time: i64, now: u64) -> String {

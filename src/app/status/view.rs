@@ -1,4 +1,5 @@
-use crate::app::{App, RenderState, chrome, status::Focus, view::viewport_start};
+use crate::app::widgets;
+use crate::app::{App, RenderState, status::Focus, widgets::viewport_start};
 use crate::paths::{RowKind, Tree, byte_path_label};
 use crate::repository::StatusItemType;
 use ratatui::Frame;
@@ -77,7 +78,7 @@ impl App {
                     RowKind::Directory { collapsed } => (None, if collapsed { '▸' } else { '▾' }),
                 };
                 let style = if active {
-                    chrome::selection_style(true)
+                    widgets::selection_style(true)
                 } else {
                     Style::default().fg(status.map_or(Color::White, status_color))
                 };
@@ -85,7 +86,7 @@ impl App {
                     || format!("  {indent}{marker}{label}"),
                     |status| format!("{} {indent}{label}", status_marker(status)),
                 );
-                text = chrome::fit(&text, width);
+                text = widgets::fit(&text, width);
                 if active {
                     text.push_str(
                         &" ".repeat(width.saturating_sub(UnicodeWidthStr::width(text.as_str()))),
@@ -112,7 +113,7 @@ impl App {
                 Block::default()
                     .title(title)
                     .borders(Borders::ALL)
-                    .border_style(chrome::panel_border(self.status.focus == focus)),
+                    .border_style(widgets::panel_border(self.status.focus == focus)),
             ),
             area,
         );

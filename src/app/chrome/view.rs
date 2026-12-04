@@ -1,4 +1,7 @@
-use crate::app::{App, View};
+use crate::app::{
+    App, View,
+    widgets::{fit, panel_border},
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -6,48 +9,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-pub(in crate::app) fn panel_border(focused: bool) -> Style {
-    Style::default().fg(if focused {
-        Color::Cyan
-    } else {
-        Color::DarkGray
-    })
-}
-
-pub(in crate::app) fn selection_style(active: bool) -> Style {
-    if active {
-        Style::default().fg(Color::White).bg(Color::Rgb(45, 58, 72))
-    } else {
-        Style::default()
-    }
-}
-
-pub(in crate::app) fn fit(text: &str, width: usize) -> String {
-    let clean: String = text
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
-    if UnicodeWidthStr::width(clean.as_str()) <= width {
-        return clean;
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let mut result = String::new();
-    let mut used = 0;
-    for ch in clean.chars() {
-        let columns = ch.width().unwrap_or(0);
-        if used + columns > width - 1 {
-            break;
-        }
-        used += columns;
-        result.push(ch);
-    }
-    result.push('…');
-    result
-}
+use unicode_width::UnicodeWidthStr;
 
 impl App {
     pub(in crate::app) fn draw_tabs(&self, frame: &mut Frame, area: Rect) {

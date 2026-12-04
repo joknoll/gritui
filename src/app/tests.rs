@@ -3,7 +3,6 @@ use crate::app::history::PageLoad;
 use crate::app::operations::ConfirmAction;
 use crate::app::operations::OperationState;
 use crate::app::status::Focus;
-use crate::app::view::viewport_start;
 use crate::config::DEFAULT_CLIPBOARD;
 use crate::fixture::stage_and_commit;
 use crate::repository::Command;
@@ -410,12 +409,6 @@ fn status_diff_l_opens_fullscreen_and_escape_returns_to_tree() {
     assert!(app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))));
     assert!(!app.diff.fullscreen);
     assert_eq!(app.status.focus, Focus::Unstaged);
-}
-
-#[test]
-fn viewport_projection_stays_bounded() {
-    assert_eq!(viewport_start(500, 1_000, 20), 490);
-    assert_eq!(viewport_start(999, 1_000, 20), 980);
 }
 
 #[test]

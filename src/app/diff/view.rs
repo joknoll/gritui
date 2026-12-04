@@ -1,4 +1,4 @@
-use crate::app::chrome;
+use crate::app::widgets;
 use crate::highlight::{StyledSpan, SyntaxStyle};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use ratatui::{
@@ -90,7 +90,7 @@ fn changed_word_ranges(old: &str, new: &str) -> (WordRanges, WordRanges) {
 
 fn hunk_header_line(content: &str, width: usize, selected: bool) -> Line<'_> {
     let base = Style::default().bg(if selected {
-        chrome::selection_style(true).bg.unwrap_or(DIFF_HUNK_BG)
+        widgets::selection_style(true).bg.unwrap_or(DIFF_HUNK_BG)
     } else {
         DIFF_HUNK_BG
     });
@@ -139,7 +139,7 @@ pub(in crate::app) fn diff_line<'a>(
         .new_lineno
         .map_or(String::new(), |number| number.to_string());
     let background = if selected {
-        chrome::selection_style(true).bg.unwrap_or(Color::DarkGray)
+        widgets::selection_style(true).bg.unwrap_or(Color::DarkGray)
     } else {
         match line.line_type {
             DiffLineType::Add => DIFF_ADD_BG,

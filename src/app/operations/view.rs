@@ -1,7 +1,7 @@
 use crate::app::{
     App,
     operations::{CommitEditor, Confirmation},
-    view::centered_size,
+    widgets::centered_size,
 };
 use crate::repository::{CommitKind, OperationKind};
 use ratatui::Frame;

@@ -1,8 +1,6 @@
 use super::state::NoteEditor;
-use crate::app::{
-    chrome,
-    review::{Side, Target},
-};
+use crate::app::review::{Side, Target};
+use crate::app::widgets;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -147,7 +145,7 @@ fn comment_card_edge(
     let label = if label.is_empty() || inside < 4 {
         String::new()
     } else {
-        format!(" {} ", chrome::fit(label, inside - 2))
+        format!(" {} ", widgets::fit(label, inside - 2))
     };
     let fill = inside.saturating_sub(UnicodeWidthStr::width(label.as_str()));
     spans.push(Span::styled(if top { "╭" } else { "╰" }, frame));
@@ -287,7 +285,7 @@ pub(super) fn note_editor_projection(
         }
     }
     if editor.text.is_empty() {
-        let placeholder = chrome::fit("Write a comment…", content_width.saturating_sub(1));
+        let placeholder = widgets::fit("Write a comment…", content_width.saturating_sub(1));
         if let Some(row) = body.first_mut() {
             row.spans.push(Span::styled(
                 placeholder,
@@ -338,7 +336,7 @@ pub(super) fn note_editor_projection(
     if error_height > 0
         && let Some(error) = &editor.error
     {
-        let error = chrome::fit(
+        let error = widgets::fit(
             &error
                 .chars()
                 .take(content_width.saturating_mul(2))

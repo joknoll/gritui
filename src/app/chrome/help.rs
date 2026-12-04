@@ -1,7 +1,7 @@
-use super::view::panel_border;
+use crate::app::widgets::panel_border;
 use crate::app::{
     App, RenderState, View, history::HistoryFocus, input::Modal, review, status::Focus,
-    view::centered_size,
+    widgets::centered_size,
 };
 use ratatui::{
     Frame,

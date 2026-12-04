@@ -1,7 +1,7 @@
-use crate::app::chrome;
 use crate::app::files::view::*;
 use crate::app::review::Target;
 use crate::app::tests::TestApp;
+use crate::app::widgets;
 use crate::app::{View, review};
 use crate::fixture::init_repo;
 use crate::paths::RowKind;
@@ -334,7 +334,10 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
     assert_eq!(buffer[(1, 3)].fg, Color::Magenta);
     assert_eq!(buffer[(10, 3)].fg, Color::White);
     assert_eq!(buffer[(15, 3)].fg, Color::Green);
-    assert_eq!(buffer[(1, 4)].bg, chrome::selection_style(true).bg.unwrap());
+    assert_eq!(
+        buffer[(1, 4)].bg,
+        widgets::selection_style(true).bg.unwrap()
+    );
     app.handle_files_key(key(KeyCode::Tab));
     assert!(app.files.source_focus);
     app.handle_files_key(key(KeyCode::Esc));

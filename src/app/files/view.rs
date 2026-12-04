@@ -1,12 +1,13 @@
 use crate::app::notes;
+use crate::app::widgets;
 use crate::highlight::StyledSpan;
 use crate::{
     app::{
-        App, chrome,
+        App,
         diff::syntax_style,
         notes::DiffProjection,
         review::{Target, source_line},
-        view::viewport_start,
+        widgets::viewport_start,
     },
     paths::byte_path_label,
 };
@@ -44,7 +45,7 @@ impl App {
                     ),
                     Span::styled(&entry.author, Style::default().fg(Color::Green)),
                 ])
-                .style(chrome::selection_style(
+                .style(widgets::selection_style(
                     index == self.files.history_selected && !self.files.source_focus,
                 ))
             })
@@ -54,7 +55,7 @@ impl App {
         } else if entries.is_empty() {
             rows.push(Line::raw("No commits for this path"));
         }
-        let border = chrome::panel_border;
+        let border = widgets::panel_border;
         frame.render_widget(
             Paragraph::new(rows).block(
                 Block::default()
@@ -131,7 +132,7 @@ impl App {
                         "  ".repeat(row.depth.min(width / 2)),
                         byte_path_label(row.label)
                     ),
-                    chrome::selection_style(row.selected && !self.files.source_focus),
+                    widgets::selection_style(row.selected && !self.files.source_focus),
                 )
             })
             .collect::<Vec<_>>();
@@ -140,7 +141,7 @@ impl App {
                 Block::default()
                     .title("Tracked files")
                     .borders(Borders::ALL)
-                    .border_style(chrome::panel_border(!self.files.source_focus)),
+                    .border_style(widgets::panel_border(!self.files.source_focus)),
             ),
             tree_area,
         );
@@ -152,7 +153,7 @@ impl App {
         let block = Block::default()
             .title(title)
             .borders(Borders::ALL)
-            .border_style(chrome::panel_border(self.files.source_focus));
+            .border_style(widgets::panel_border(self.files.source_focus));
         let inner = block.inner(source_area);
         frame.render_widget(block, source_area);
         let height = inner.height as usize;
@@ -206,7 +207,9 @@ impl App {
                                     index >= v.min(self.files.selected)
                                         && index <= v.max(self.files.selected)
                                 }));
-                    let background = chrome::selection_style(selected).bg.unwrap_or(Color::Reset);
+                    let background = widgets::selection_style(selected)
+                        .bg
+                        .unwrap_or(Color::Reset);
                     let annotated = self.review.notes().iter().any(|note| !note.stale && matches!(&note.target,
                         Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && source_line(index) >= *start && source_line(index) <= *end));
                     let selected_range = !editing && selected && self.files.visual.is_some();
@@ -266,7 +269,7 @@ impl App {
                         |commit| commit.to_string()[..8].to_owned(),
                     );
                     let prefix = format!("{id} {} {:6} ", line.author, index + 1);
-                    let background = chrome::selection_style(
+                    let background = widgets::selection_style(
                         self.files.source_focus && index == self.files.selected,
                     )
                     .bg

@@ -1,4 +1,3 @@
-use super::fit;
 use crate::app::{
     View,
     history::HistoryAction,
@@ -79,13 +78,6 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
         "subject\n\nbody"
     );
     assert!(!app.operations.changing());
-}
-
-#[test]
-fn truncation_respects_display_width_and_sanitizes_controls() {
-    assert_eq!(fit("a界xyz", 4), "a界…");
-    assert_eq!(fit("a\nb", 3), "a b");
-    assert_eq!(fit("hello", 0), "");
 }
 
 #[test]

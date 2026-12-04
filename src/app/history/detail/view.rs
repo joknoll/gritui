@@ -1,6 +1,5 @@
-use crate::app::chrome::{panel_border, selection_style};
-use crate::app::history::view::{fit_text, history_block};
-use crate::app::{App, history::HistoryFocus, view::viewport_start};
+use crate::app::widgets::{fit_text, panel_block, panel_border, selection_style};
+use crate::app::{App, history::HistoryFocus, widgets::viewport_start};
 use crate::paths::{RowKind, byte_path_label};
 use crate::repository::HistoryEntry;
 use grit_lib::repo_relpath::storage_bytes;
@@ -44,7 +43,7 @@ impl App {
             frame.render_widget(
                 Paragraph::new(text)
                     .wrap(Wrap { trim: false })
-                    .block(history_block(
+                    .block(panel_block(
                         "Diff".into(),
                         self.history.focus == HistoryFocus::Diff,
                     )),
@@ -138,7 +137,7 @@ impl App {
             .collect::<Vec<_>>();
         let title = format!("Files · {}", self.history.tree.file_count());
         frame.render_widget(
-            Paragraph::new(lines).block(history_block(
+            Paragraph::new(lines).block(panel_block(
                 title,
                 self.history.detail && self.history.focus == HistoryFocus::Files,
             )),

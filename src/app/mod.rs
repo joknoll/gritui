@@ -15,6 +15,7 @@ mod status;
 mod tests;
 mod update;
 mod view;
+mod widgets;
 
 pub(crate) use chrome::View;
 pub(crate) use refresh::RefreshScope;

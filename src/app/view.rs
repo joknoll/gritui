@@ -1,6 +1,7 @@
 use crate::app::notes;
+use crate::app::widgets;
 use crate::app::{
-    App, RenderState, View, chrome,
+    App, RenderState, View,
     history::{HistoryAction, HistoryFocus},
     notes::{DiffProjection, note_lines},
     review::Target,
@@ -41,7 +42,7 @@ impl App {
             self.draw_editor(frame, editor);
         }
         if let Some(input) = &self.history.input {
-            let area = centered_size(frame.area(), 64, 3);
+            let area = widgets::centered_size(frame.area(), 64, 3);
             frame.render_widget(Clear, area);
             frame.render_widget(
                 Paragraph::new(input.value.as_str())
@@ -50,7 +51,7 @@ impl App {
             );
         }
         if let Some((actions, selected)) = &self.history.actions {
-            let area = centered_size(
+            let area = widgets::centered_size(
                 frame.area(),
                 36,
                 u16::try_from(actions.len())
@@ -117,7 +118,7 @@ impl App {
         let block = Block::default()
             .title(title)
             .borders(Borders::ALL)
-            .border_style(chrome::panel_border(focused));
+            .border_style(widgets::panel_border(focused));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let rows = if let (Some(diff), Some(key)) = (&self.diff.file, &self.diff.key) {
@@ -172,22 +173,4 @@ impl App {
         };
         frame.render_widget(Paragraph::new(rows), inner);
     }
-}
-
-pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize) -> usize {
-    if height == 0 || len <= height {
-        0
-    } else {
-        selected.saturating_sub(height / 2).min(len - height)
-    }
-}
-
-pub(in crate::app) fn centered_size(area: Rect, width: u16, height: u16) -> Rect {
-    let [vertical] = Layout::vertical([Constraint::Length(height.min(area.height))])
-        .flex(ratatui::layout::Flex::Center)
-        .areas(area);
-    let [horizontal] = Layout::horizontal([Constraint::Length(width.min(area.width))])
-        .flex(ratatui::layout::Flex::Center)
-        .areas(vertical);
-    horizontal
 }

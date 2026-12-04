@@ -4,11 +4,12 @@ use super::{
 };
 use crate::app::review::Note;
 use crate::app::review::line_anchor;
+use crate::app::widgets;
 use crate::app::{
-    App, chrome,
+    App,
     diff::diff_line,
     review::Target,
-    view::{centered_size, viewport_start},
+    widgets::{centered_size, viewport_start},
 };
 use crate::highlight::StyledSpan;
 use crate::repository::{DiffLineType, FileDiff};
@@ -55,7 +56,7 @@ impl App {
                             Line::styled(
                                 format!("{} · {preview}", note_scope(&note.target)),
                                 if index == chooser.selected {
-                                    chrome::selection_style(true)
+                                    widgets::selection_style(true)
                                 } else {
                                     Style::default()
                                 },

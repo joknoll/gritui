@@ -1,4 +1,4 @@
-use crate::app::{App, view::viewport_start};
+use crate::app::{App, widgets::viewport_start};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
