@@ -26,6 +26,13 @@ pub(super) fn literal(path: &[u8]) -> String {
     format!(":(top,literal){}", storage_string(path))
 }
 
+/// The stored directories above a path, outermost first.
+pub(super) fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    path.iter()
+        .enumerate()
+        .filter_map(|(i, &byte)| (byte == b'/').then_some(&path[..i]))
+}
+
 pub(super) fn is_below(path: &[u8], dir: &[u8]) -> bool {
     path.strip_prefix(dir)
         .is_some_and(|tail| tail.starts_with(b"/"))

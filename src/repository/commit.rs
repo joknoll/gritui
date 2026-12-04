@@ -10,22 +10,26 @@ use rootcause::{Report, prelude::ResultExt};
 
 use super::{RepositoryError, RepositoryResult, discovery::discover, signing::signing_repository};
 
-pub(in crate::repository) struct PreparedCommit {
-    pub(in crate::repository) expected_amend: Option<ObjectId>,
-    pub(in crate::repository) message: String,
+/// A new commit, or an amend of the HEAD the editor was opened on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CommitKind {
+    Normal,
+    Amend(ObjectId),
 }
 
-pub(in crate::repository) fn prepare(root: &Path, amend: bool) -> RepositoryResult<PreparedCommit> {
+/// The kind of commit and the message the editor starts with.
+pub(in crate::repository) fn prepare(
+    root: &Path,
+    amend: bool,
+) -> RepositoryResult<(CommitKind, String)> {
     let repo = discover(root).context(RepositoryError::Operation("opening commit repository"))?;
     if !amend {
-        return Ok(PreparedCommit {
-            expected_amend: None,
-            message: repo
-                .commits()
-                .pending_message()
-                .context(RepositoryError::Operation("reading pending commit message"))?
-                .unwrap_or_default(),
-        });
+        let message = repo
+            .commits()
+            .pending_message()
+            .context(RepositoryError::Operation("reading pending commit message"))?
+            .unwrap_or_default();
+        return Ok((CommitKind::Normal, message));
     }
     let oid = repo
         .head_commit()
@@ -40,15 +44,12 @@ pub(in crate::repository) fn prepare(root: &Path, amend: bool) -> RepositoryResu
             .as_deref()
             .unwrap_or(commit.message.as_bytes()),
     );
-    Ok(PreparedCommit {
-        expected_amend: Some(oid),
-        message: message.trim().to_owned(),
-    })
+    Ok((CommitKind::Amend(oid), message.trim().to_owned()))
 }
 
 pub(in crate::repository) fn submit(
     root: &Path,
-    expected_amend: Option<ObjectId>,
+    kind: CommitKind,
     message: &str,
 ) -> RepositoryResult<()> {
     let repo = discover(root).context(RepositoryError::Operation("opening commit repository"))?;
@@ -59,8 +60,8 @@ pub(in crate::repository) fn submit(
     let signing = signing_repository(&repo, &config)?;
     let repo = signing.as_ref().unwrap_or(&repo);
     let mut request = CommitRequest::new(message);
-    request.amend = expected_amend.is_some();
-    if let Some(expected) = expected_amend
+    request.amend = matches!(kind, CommitKind::Amend(_));
+    if let CommitKind::Amend(expected) = kind
         && repo
             .head_commit()
             .context(RepositoryError::Operation("checking amend HEAD"))?

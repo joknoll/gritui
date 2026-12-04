@@ -1,5 +1,7 @@
 //! What a Status request names: a diff, a bulk scope, or part of a shown diff.
-use grit_lib::diff::structured::StructuredLine;
+use std::borrow::Cow;
+
+use grit_lib::{diff::structured::StructuredLine, repo_relpath::storage_bytes};
 
 use crate::repository::DiffLinePosition;
 
@@ -22,6 +24,14 @@ impl PathScope {
         match self {
             Self::All => "all Status paths",
             Self::Directory(path) => path,
+        }
+    }
+
+    /// The stored bytes of a directory scope; `None` for every Status path.
+    pub(in crate::repository) fn directory(&self) -> Option<Cow<'_, [u8]>> {
+        match self {
+            Self::All => None,
+            Self::Directory(path) => Some(storage_bytes(path)),
         }
     }
 }

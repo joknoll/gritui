@@ -7,7 +7,9 @@ use grit_lib::{
     state::HeadState,
 };
 use rootcause::prelude::ResultExt;
+use std::collections::HashSet;
 
+use super::path::parents;
 use crate::repository::{
     RepositoryError, RepositoryResult,
     error::{fail, selection_changed},
@@ -50,6 +52,42 @@ impl From<&IndexEntry> for FileState {
             intent_to_add: entry.intent_to_add(),
         }
     }
+}
+
+/// Every index field a bulk edit checks before replacing an entry.
+#[derive(PartialEq)]
+pub(super) struct IndexState {
+    oid: ObjectId,
+    mode: FileMode,
+    skip_worktree: bool,
+    assume_unchanged: bool,
+    intent_to_add: bool,
+}
+
+impl From<&IndexEntry> for IndexState {
+    fn from(entry: &IndexEntry) -> Self {
+        Self {
+            oid: entry.oid,
+            mode: entry.mode,
+            skip_worktree: entry.skip_worktree(),
+            assume_unchanged: entry.assume_unchanged(),
+            intent_to_add: entry.intent_to_add(),
+        }
+    }
+}
+
+/// The directories a sparse index keeps as single placeholder entries.
+pub(super) fn sparse_directories(index: &Index) -> HashSet<&[u8]> {
+    index
+        .entries()
+        .iter()
+        .filter(|entry| entry.is_sparse_directory_placeholder())
+        .map(|entry| entry.path.strip_suffix(b"/").unwrap_or(&entry.path))
+        .collect()
+}
+
+pub(super) fn inside_sparse_directory(path: &[u8], directories: &HashSet<&[u8]>) -> bool {
+    directories.contains(path) || parents(path).any(|parent| directories.contains(parent))
 }
 
 pub(super) fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {

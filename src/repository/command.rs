@@ -1,7 +1,6 @@
-use grit_lib::objects::ObjectId as AmendCommitId;
-
 use super::{
-    CheckoutSelection, DiffKey, FileEdit, HistoryCursor, PathScope, ResetKind, RevertCommand,
+    CheckoutSelection, CommitKind, DiffKey, FileEdit, HistoryCursor, PathScope, ResetKind,
+    RevertCommand,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,12 +34,6 @@ impl OperationKind {
             Self::Push => "push",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum CommitKind {
-    Normal,
-    Amend(AmendCommitId),
 }
 
 pub(crate) enum Mutation {

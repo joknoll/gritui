@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::Path,
 };
@@ -7,8 +7,8 @@ use std::{
 use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
-    index::{Index, IndexEntry, sparse_checkout::SparseCheckout, worktree_path_from_index_rel},
-    objects::{FileMode, ObjectId},
+    index::{Index, sparse_checkout::SparseCheckout, worktree_path_from_index_rel},
+    objects::FileMode,
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
     porcelain::status::{StatusModel, UntrackedMode},
     repo::Repository,
@@ -19,8 +19,11 @@ use rootcause::{Report, markers::Cloneable, prelude::ResultExt};
 
 use super::unstage::check_sparse_index_enabled;
 use crate::repository::worktree::{
-    index::{load_edit_index, status_untracked_mode},
-    path::{self, is_below},
+    index::{
+        IndexState, inside_sparse_directory, load_edit_index, sparse_directories,
+        status_untracked_mode,
+    },
+    path::{self, is_below, parents},
 };
 use crate::repository::{
     PathScope, RepositoryError, RepositoryResult,
@@ -49,27 +52,6 @@ enum Target {
 enum Change {
     Contents(Option<FileMode>),
     Deletion,
-}
-
-#[derive(PartialEq)]
-struct IndexState {
-    oid: ObjectId,
-    mode: FileMode,
-    skip_worktree: bool,
-    assume_unchanged: bool,
-    intent_to_add: bool,
-}
-
-impl From<&IndexEntry> for IndexState {
-    fn from(entry: &IndexEntry) -> Self {
-        Self {
-            oid: entry.oid,
-            mode: entry.mode,
-            skip_worktree: entry.skip_worktree(),
-            assume_unchanged: entry.assume_unchanged(),
-            intent_to_add: entry.intent_to_add(),
-        }
-    }
 }
 
 // TODO(grit): Remove once the untracked walker encodes the trailing slash for raw directories.
@@ -198,10 +180,7 @@ impl BulkStageTargets {
         if generation != self.generation {
             return Err(selection_changed().attach("status generation no longer matches"));
         }
-        let dir = match scope {
-            PathScope::All => None,
-            PathScope::Directory(path) => Some(storage_bytes(path)),
-        };
+        let dir = scope.directory();
         let in_scope = |path: &[u8]| dir.as_deref().is_none_or(|dir| is_below(path, dir));
         let roots: Vec<_> = self
             .collapsed
@@ -265,12 +244,10 @@ impl BulkStageTargets {
             check_directory(worktree, path, &config).attach_with(|| shown(path))?;
         }
         let mut current = HashMap::new();
-        let mut placeholders = HashSet::new();
+        let placeholders = sparse_directories(&index);
         for entry in index.entries() {
             let path = entry.path.as_slice();
-            if entry.is_sparse_directory_placeholder() {
-                placeholders.insert(path.strip_suffix(b"/").unwrap_or(path));
-            } else if selected.contains_key(path) {
+            if !entry.is_sparse_directory_placeholder() && selected.contains_key(path) {
                 let slots = current.entry(path).or_insert([None; 4]);
                 if slots[usize::from(entry.stage())].replace(entry).is_some() {
                     return Err(selection_changed()
@@ -295,8 +272,7 @@ impl BulkStageTargets {
                     .attach("a selected index path is both merged and unmerged")
                     .attach(shown(path)));
             }
-            if placeholders.contains(path)
-                || parents(path).any(|p| placeholders.contains(p))
+            if inside_sparse_directory(path, &placeholders)
                 || sparse
                     .as_ref()
                     .is_some_and(|sparse| !sparse.includes_index_path(path))
@@ -502,12 +478,6 @@ fn check_directory(worktree: &Path, dir: &[u8], config: &ConfigSet) -> Repositor
         }
     }
     Ok(())
-}
-
-fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    path.iter()
-        .enumerate()
-        .filter_map(|(i, &byte)| (byte == b'/').then_some(&path[..i]))
 }
 
 fn shown(path: &[u8]) -> String {

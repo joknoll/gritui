@@ -291,12 +291,7 @@ fn edit_file(
 fn prepare_commit(repo: &Path, amend: bool) -> Completion {
     let result = commit::prepare(repo, amend);
     match result.context(RepositoryError::Operation("opening commit editor failed")) {
-        Ok(prepared) => Completion::PreparedCommit {
-            kind: prepared
-                .expected_amend
-                .map_or(CommitKind::Normal, CommitKind::Amend),
-            message: prepared.message,
-        },
+        Ok((kind, message)) => Completion::PreparedCommit { kind, message },
         Err(error) => Completion::PrepareCommitFailed(error),
     }
 }
@@ -314,10 +309,5 @@ fn operate(repo: &Path, operation: RemoteOperation, completions: &Sender<Complet
 }
 
 pub(super) fn commit(repo: &Path, kind: CommitKind, message: &str) -> RepositoryResult<()> {
-    let expected_amend = match kind {
-        CommitKind::Normal => None,
-        CommitKind::Amend(approved) => Some(approved),
-    };
-    commit::submit(repo, expected_amend, message)
-        .context(RepositoryError::Operation("committing changes"))
+    commit::submit(repo, kind, message).context(RepositoryError::Operation("committing changes"))
 }

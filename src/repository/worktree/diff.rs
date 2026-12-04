@@ -23,7 +23,7 @@ use rootcause::prelude::ResultExt;
 use super::path::{metadata_if_present, worktree_metadata};
 use crate::repository::{
     DiffLineType, FileDiff, PartialSelection, RepositoryError, RepositoryResult,
-    diff::{append_file, diff_options},
+    diff::{append_file, diff_options, split_type_change},
     error::{fail, selection_changed},
 };
 
@@ -448,22 +448,4 @@ fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) {
                 label.map(|line| String::from_utf8_lossy(&line[..line.len().min(80)]).into_owned());
         }
     }
-}
-
-fn split_type_change(mut entry: DiffEntry) -> impl Iterator<Item = DiffEntry> {
-    // A type change has separate deletion and addition hunks, in that order. The last
-    // delta also supplies the displayed sizes, just like the old single-path reader.
-    if entry.status != DiffStatus::TypeChanged {
-        return [Some(entry), None].into_iter().flatten();
-    }
-    let mut removed = entry.clone();
-    removed.status = DiffStatus::Deleted;
-    removed.new_path = None;
-    removed.new_mode = FileMode::ABSENT;
-    removed.new_oid = ObjectId::zero();
-    entry.status = DiffStatus::Added;
-    entry.old_path = None;
-    entry.old_mode = FileMode::ABSENT;
-    entry.old_oid = ObjectId::zero();
-    [Some(removed), Some(entry)].into_iter().flatten()
 }

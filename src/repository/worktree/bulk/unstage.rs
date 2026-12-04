@@ -6,7 +6,7 @@ use std::{
 use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
-    index::{Index, IndexEntry, sparse_checkout::SparseCheckout},
+    index::{IndexEntry, sparse_checkout::SparseCheckout},
     objects::FileMode,
     path_validate::ProtectOptions,
     porcelain::status::StatusModel,
@@ -15,8 +15,11 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use crate::repository::worktree::{
-    index::{FileState, HeadSnapshot, from_head, load_edit_index},
-    path::{check_path, is_below},
+    index::{
+        HeadSnapshot, IndexState, from_head, inside_sparse_directory, load_edit_index,
+        sparse_directories,
+    },
+    path::{check_path, is_below, parents},
 };
 use crate::repository::{
     PathScope, RepositoryError, RepositoryResult,
@@ -30,11 +33,7 @@ pub(in crate::repository::worktree) struct BulkUnstageTargets {
 
 #[derive(PartialEq)]
 enum StagedPath {
-    Present {
-        file: FileState,
-        skip_worktree: bool,
-        assume_unchanged: bool,
-    },
+    Present(IndexState),
     Deleted,
     Unavailable,
 }
@@ -42,11 +41,7 @@ enum StagedPath {
 impl From<Option<&IndexEntry>> for StagedPath {
     fn from(entry: Option<&IndexEntry>) -> Self {
         match entry {
-            Some(entry) => Self::Present {
-                file: FileState::from(entry),
-                skip_worktree: entry.skip_worktree(),
-                assume_unchanged: entry.assume_unchanged(),
-            },
+            Some(entry) => Self::Present(IndexState::from(entry)),
             None => Self::Deleted,
         }
     }
@@ -103,10 +98,7 @@ impl BulkUnstageTargets {
         scope: &PathScope,
         head: &HeadSnapshot,
     ) -> RepositoryResult<()> {
-        let directory = match scope {
-            PathScope::All => None,
-            PathScope::Directory(stored_prefix) => Some(storage_bytes(stored_prefix)),
-        };
+        let directory = scope.directory();
         let selected: HashMap<&[u8], &StagedPath> = self
             .by_path
             .iter()
@@ -233,19 +225,6 @@ pub(super) fn check_sparse_index_enabled(
     Ok(())
 }
 
-fn sparse_directories(index: &Index) -> HashSet<&[u8]> {
-    index
-        .entries()
-        .iter()
-        .filter(|entry| entry.is_sparse_directory_placeholder())
-        .map(|entry| entry.path.strip_suffix(b"/").unwrap_or(&entry.path))
-        .collect()
-}
-
-fn inside_sparse_directory(path: &[u8], directories: &HashSet<&[u8]>) -> bool {
-    directories.contains(path) || parents(path).any(|parent| directories.contains(parent))
-}
-
 fn collides_with_retained_path(path: &[u8], retained: &BTreeSet<&[u8]>) -> bool {
     let mut prefix = path.to_vec();
     prefix.push(b'/');
@@ -255,10 +234,4 @@ fn collides_with_retained_path(path: &[u8], retained: &BTreeSet<&[u8]>) -> bool 
             .range(prefix.as_slice()..)
             .next()
             .is_some_and(|p| p.starts_with(&prefix))
-}
-
-fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    path.iter()
-        .enumerate()
-        .filter_map(|(i, &byte)| (byte == b'/').then_some(&path[..i]))
 }

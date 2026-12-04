@@ -12,7 +12,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{append_file, diff_options};
+use super::{append_file, diff_options, split_type_change};
 use crate::repository::{FileDiff, RepositoryError, RepositoryResult, discovery::discover};
 
 #[derive(Clone, Debug)]
@@ -48,23 +48,7 @@ pub(in crate::repository) fn staged_structured(
     let Some(entry) = staged_entry(repo, index, tree, path)? else {
         return Ok(Vec::new());
     };
-    // The legacy single-file diff displays type changes as a deletion and an addition.
-    let entries = if entry.status == DiffStatus::TypeChanged {
-        let mut deleted = entry.clone();
-        deleted.status = DiffStatus::Deleted;
-        deleted.new_path = None;
-        deleted.new_mode = FileMode::ABSENT;
-        deleted.new_oid = ObjectId::zero();
-        let mut added = entry;
-        added.status = DiffStatus::Added;
-        added.old_path = None;
-        added.old_mode = FileMode::ABSENT;
-        added.old_oid = ObjectId::zero();
-        vec![deleted, added]
-    } else {
-        vec![entry]
-    };
-    diff.structured(entries, &diff_options())
+    diff.structured(split_type_change(entry).collect(), &diff_options())
         .context(RepositoryError::Operation("loading staged diff"))
 }
 

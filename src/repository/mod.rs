@@ -18,9 +18,8 @@ mod worktree;
 pub(crate) mod tests;
 
 pub(crate) use branches::{BranchEntry, CheckoutSelection, ResetKind};
-pub(crate) use command::{
-    Command, CommitKind, DiffOrigin, Mutation, OperationKind, RemoteOperation,
-};
+pub(crate) use command::{Command, DiffOrigin, Mutation, OperationKind, RemoteOperation};
+pub(crate) use commit::CommitKind;
 pub(crate) use completion::Completion;
 // The app reaches hunks through `FileDiff`; tests build them.
 #[cfg(test)]

@@ -4,9 +4,12 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use grit_lib::diff::{
-    DiffOptions, RenameDetection,
-    structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
+use grit_lib::{
+    diff::{
+        DiffEntry, DiffOptions, DiffStatus, RenameDetection,
+        structured::{StructuredHunk, StructuredLineKind, format_hunk_range},
+    },
+    objects::{FileMode, ObjectId},
 };
 use rootcause::prelude::ResultExt;
 
@@ -69,6 +72,26 @@ impl FileDiff {
             .enumerate()
             .flat_map(|(index, hunk)| hunk.lines.iter().map(move |line| (line, index)))
     }
+}
+
+/// Git shows a type change as a deletion followed by an addition.
+pub(in crate::repository) fn split_type_change(
+    mut entry: DiffEntry,
+) -> impl Iterator<Item = DiffEntry> {
+    // The last delta also supplies the displayed sizes, like the old single-path reader.
+    if entry.status != DiffStatus::TypeChanged {
+        return [Some(entry), None].into_iter().flatten();
+    }
+    let mut removed = entry.clone();
+    removed.status = DiffStatus::Deleted;
+    removed.new_path = None;
+    removed.new_mode = FileMode::ABSENT;
+    removed.new_oid = ObjectId::zero();
+    entry.status = DiffStatus::Added;
+    entry.old_path = None;
+    entry.old_mode = FileMode::ABSENT;
+    entry.old_oid = ObjectId::zero();
+    [Some(removed), Some(entry)].into_iter().flatten()
 }
 
 pub(super) fn diff_options() -> DiffOptions {
