@@ -89,7 +89,7 @@ impl App {
             );
         }
         if let Some(confirmation) = &self.operations.confirmation {
-            Self::draw_confirmation(frame, confirmation);
+            Self::draw_confirmation_prompt(frame, confirmation.title, &confirmation.prompt);
         } else if self.chrome.quit_confirmation {
             Self::draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
         }

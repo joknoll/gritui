@@ -1,5 +1,5 @@
 use super::card::note_editor_projection;
-use super::state::NoteEditor;
+use super::state::{NoteAction, NoteEditor};
 use super::view::RowProjection;
 use crate::app::history::HistoryFocus;
 use crate::app::keymap::TextEdit;
@@ -126,35 +126,30 @@ fn cancelling_changed_comment_requires_confirmation() {
 #[test]
 fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
     let (_dir, mut app) = app();
+    app.review.add(
+        "old note".into(),
+        Target::Lines {
+            path: "a".into(),
+            side: Side::Old,
+            start: 1,
+            end: 1,
+        },
+        None,
+    );
+    app.review.add(
+        "new note".into(),
+        Target::Lines {
+            path: "a".into(),
+            side: Side::New,
+            start: 1,
+            end: 1,
+        },
+        None,
+    );
     app.review
-        .add(
-            "old note".into(),
-            Target::Lines {
-                path: "a".into(),
-                side: Side::Old,
-                start: 1,
-                end: 1,
-            },
-            None,
-        )
-        .unwrap();
-    app.review
-        .add(
-            "new note".into(),
-            Target::Lines {
-                path: "a".into(),
-                side: Side::New,
-                start: 1,
-                end: 1,
-            },
-            None,
-        )
-        .unwrap();
-    app.review
-        .add("file note".into(), Target::File { path: "a".into() }, None)
-        .unwrap();
+        .add("file note".into(), Target::File { path: "a".into() }, None);
     assert_eq!(app.matching_note_ids(), vec![1, 2]);
-    app.edit_selected_note();
+    app.choose_note(NoteAction::Edit);
     assert_eq!(app.notes.chooser.as_ref().unwrap().ids, vec![1, 2]);
     app.handle_note_chooser_key(key(KeyCode::Enter));
     assert_eq!(app.notes.editor.as_ref().unwrap().text, "new note");
@@ -164,20 +159,17 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
 fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     let (_dir, mut app) = app();
     app.review
-        .add("one".into(), Target::File { path: "a".into() }, None)
-        .unwrap();
-    app.review
-        .add(
-            "two".into(),
-            Target::Lines {
-                path: "a".into(),
-                side: Side::New,
-                start: 1,
-                end: 1,
-            },
-            None,
-        )
-        .unwrap();
+        .add("one".into(), Target::File { path: "a".into() }, None);
+    app.review.add(
+        "two".into(),
+        Target::Lines {
+            path: "a".into(),
+            side: Side::New,
+            start: 1,
+            end: 1,
+        },
+        None,
+    );
     app.diff.selected = 0;
     for id in [0, 1] {
         app.handle_key(key(KeyCode::Char(']')));
@@ -197,16 +189,14 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.view = View::Files;
     app.files.path = Some("a".into());
     app.files.source_focus = true;
-    app.review
-        .add(
-            "source".into(),
-            Target::Source {
-                path: "a".into(),
-                range: None,
-            },
-            None,
-        )
-        .unwrap();
+    app.review.add(
+        "source".into(),
+        Target::Source {
+            path: "a".into(),
+            range: None,
+        },
+        None,
+    );
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
@@ -220,7 +210,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.files.selected = 1;
     assert!(app.open_note());
     let target = app.notes.editor.take().unwrap().target;
-    app.review.add("history".into(), target, None).unwrap();
+    app.review.add("history".into(), target, None);
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
@@ -245,7 +235,7 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
             range: None,
         },
     ] {
-        app.review.add("note".into(), target, None).unwrap();
+        app.review.add("note".into(), target, None);
     }
     assert_eq!(app.note_positions(), [(2, 0), (1, 1), (0, 2)]);
     app.diff.file = None;
@@ -363,16 +353,14 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
         text: "remaining".into(),
         snapshot: 1,
     });
-    app.review
-        .add(
-            "stale comment".into(),
-            Target::Source {
-                path: "a".into(),
-                range: Some((90, 100)),
-            },
-            None,
-        )
-        .unwrap();
+    app.review.add(
+        "stale comment".into(),
+        Target::Source {
+            path: "a".into(),
+            range: Some((90, 100)),
+        },
+        None,
+    );
     app.review.mark_untracked_sources(|_| false);
     app.handle_key(key(KeyCode::Char(']')));
     app.handle_key(key(KeyCode::Char('n')));

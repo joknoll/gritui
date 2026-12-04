@@ -156,7 +156,6 @@ impl App {
             self.diff.visual_anchor = None;
             self.files.visual = None;
             self.chrome.pending_g = false;
-            self.files.pending_g = false;
             self.notes.active = None;
             self.notes.pending_delete = false;
             self.notes.pending_navigation = None;

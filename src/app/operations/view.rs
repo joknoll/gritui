@@ -1,8 +1,4 @@
-use crate::app::{
-    App,
-    operations::{CommitEditor, Confirmation},
-    widgets::centered_size,
-};
+use crate::app::{App, operations::CommitEditor, widgets::centered_size};
 use crate::repository::{CommitKind, OperationKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -126,10 +122,6 @@ impl App {
             ),
             area,
         );
-    }
-
-    pub(in crate::app) fn draw_confirmation(frame: &mut Frame, confirmation: &Confirmation) {
-        Self::draw_confirmation_prompt(frame, confirmation.title, &confirmation.prompt);
     }
 
     pub(in crate::app) fn draw_confirmation_prompt(frame: &mut Frame, title: &str, prompt: &str) {

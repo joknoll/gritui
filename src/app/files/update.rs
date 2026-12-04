@@ -47,7 +47,7 @@ impl App {
                     && request.mode == Mode::Source
                 {
                     let source = match &content {
-                        Content::Source(source) => Some((source.lines.as_slice(), source.snapshot)),
+                        Content::Source(source) => Some(source.lines.as_slice()),
                         _ => None,
                     };
                     self.review.reconcile_source(&storage_string(path), source);
@@ -101,7 +101,7 @@ impl App {
         if self.files.request.mode == Mode::History {
             return self.handle_file_history_key(key);
         }
-        let g = std::mem::take(&mut self.files.pending_g);
+        let g = std::mem::take(&mut self.chrome.pending_g);
         let Some(action) = keymap::files(key) else {
             return false;
         };
@@ -126,7 +126,9 @@ impl App {
             FilesKey::Review(ReviewKey::ToggleVisual) if self.files.source_focus => {
                 self.files.visual = self.files.visual.xor(Some(self.files.selected));
             }
-            FilesKey::Review(ReviewKey::EditNote) => return self.edit_selected_note(),
+            FilesKey::Review(ReviewKey::EditNote) => {
+                return self.apply_review_key(ReviewKey::EditNote);
+            }
             FilesKey::Review(ReviewKey::EditNoteExternally) => return self.edit_note_externally(),
             FilesKey::Review(ReviewKey::CopyReview) => return self.copy_review(),
             FilesKey::Move(_) | FilesKey::Open if !self.files.source_focus => {
@@ -141,7 +143,7 @@ impl App {
                     Nav::PageUp => self.files.selected = selected.saturating_sub(PAGE_ROWS),
                     Nav::Bottom => self.files.selected = self.files.len().saturating_sub(1),
                     Nav::GPrefix if g => self.files.selected = 0,
-                    Nav::GPrefix => self.files.pending_g = true,
+                    Nav::GPrefix => self.chrome.pending_g = true,
                     Nav::Left => {
                         self.files.horizontal =
                             self.files.horizontal.saturating_sub(HORIZONTAL_COLUMNS);
@@ -174,7 +176,7 @@ impl App {
             FilesKey::Move(Nav::Bottom) => MoveSelection::End,
             FilesKey::Move(Nav::GPrefix) if g => MoveSelection::Top,
             FilesKey::Move(Nav::GPrefix) => {
-                self.files.pending_g = true;
+                self.chrome.pending_g = true;
                 return true;
             }
             FilesKey::Move(Nav::Down) => MoveSelection::Down,
@@ -279,7 +281,7 @@ impl App {
     }
 
     fn handle_file_history_key(&mut self, key: KeyEvent) -> bool {
-        let g = std::mem::take(&mut self.files.pending_g);
+        let g = std::mem::take(&mut self.chrome.pending_g);
         let action = keymap::files(key);
         let source_focus = self.files.source_focus;
         match action {
@@ -342,7 +344,7 @@ impl App {
             Some(FilesKey::Move(Nav::Bottom)) => *selection = len.saturating_sub(1),
             Some(FilesKey::Move(Nav::GPrefix)) if g => *selection = 0,
             Some(FilesKey::Move(Nav::GPrefix)) => {
-                self.files.pending_g = true;
+                self.chrome.pending_g = true;
                 return true;
             }
             _ => return false,
@@ -392,7 +394,6 @@ impl App {
                     .and_then(|i| source.lines.get(i))
                     .cloned(),
                 context_after: source.lines.get(end + 1).cloned(),
-                snapshot: source.snapshot,
                 stale: false,
             };
             (Some((anchor.start, anchor.end)), Some(anchor))

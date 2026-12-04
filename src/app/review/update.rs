@@ -35,7 +35,6 @@ pub(in crate::app) fn diff_note(
     path: String,
     selected: usize,
     visual: Option<usize>,
-    snapshot: u64,
 ) -> Result<(Target, Option<Anchor>), NoteRejection> {
     let lines = diff.lines_with_hunk().collect::<Vec<_>>();
     let (line, hunk) = *lines.get(selected).ok_or(NoteRejection::NoLine)?;
@@ -78,7 +77,6 @@ pub(in crate::app) fn diff_note(
             .get(selected + 1)
             .filter(|(line, _)| line.line_type != DiffLineType::Header)
             .map(|(line, _)| line.content.to_string()),
-        snapshot,
         stale: false,
     };
     Ok((

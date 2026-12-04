@@ -170,8 +170,7 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
         Some(command.to_string_lossy().into_owned()),
     );
     app.review
-        .add("feedback".into(), Target::File { path: "a".into() }, None)
-        .unwrap();
+        .add("feedback".into(), Target::File { path: "a".into() }, None);
     app.handle_files_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     app.complete_clipboard();
     assert!(!app.review.dirty());
@@ -180,8 +179,7 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
         review::markdown(app.review.draft()).unwrap()
     );
     app.review
-        .add("more".into(), Target::File { path: "b".into() }, None)
-        .unwrap();
+        .add("more".into(), Target::File { path: "b".into() }, None);
     app.settings.clipboard = "/bin/false".into();
     app.copy_review();
     assert!(app.review.dirty());
@@ -199,16 +197,14 @@ fn source_range_notes_mark_every_line_and_render_multiline_text() {
         text: "one\ntwo\nthree".into(),
         snapshot: 1,
     });
-    app.review
-        .add(
-            "first comment line\nsecond comment line".into(),
-            Target::Source {
-                path: "a".into(),
-                range: Some((1, 2)),
-            },
-            None,
-        )
-        .unwrap();
+    app.review.add(
+        "first comment line\nsecond comment line".into(),
+        Target::Source {
+            path: "a".into(),
+            range: Some((1, 2)),
+        },
+        None,
+    );
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
     terminal
         .draw(|frame| {

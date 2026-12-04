@@ -45,7 +45,7 @@ impl App {
                 self.request_selected_diff();
                 true
             }
-            StatusKey::Move(Nav::Left) if !diff_focus => self.move_tree_left(),
+            StatusKey::Move(Nav::Left) if !diff_focus => self.move_tree(MoveSelection::Left),
             StatusKey::Move(Nav::Right) if !diff_focus => {
                 self.move_tree_right() || self.enter_diff(self.status.focus == Focus::Staged)
             }
@@ -228,7 +228,7 @@ impl App {
         if anchors.is_empty() {
             self.review.mark_content_unavailable(&key.path);
         } else {
-            self.review.reconcile(&key.path, generation, &anchors);
+            self.review.reconcile(&key.path, &anchors);
         }
         self.diff.key = Some(key);
     }
@@ -260,10 +260,6 @@ impl App {
             self.request_selected_diff();
         }
         true
-    }
-
-    pub(in crate::app) fn move_tree_left(&mut self) -> bool {
-        self.move_tree(MoveSelection::Left)
     }
 
     /// Opens a directory or steps into it; on a file the caller opens the diff instead.

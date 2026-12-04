@@ -15,7 +15,6 @@ use crate::app::{
     review::{Target, line_anchor, source_line},
     status::Focus,
 };
-use crate::report::error_summary;
 use crate::repository::FileDiff;
 use crate::repository::files::Mode;
 use crossterm::event::KeyEvent;
@@ -46,7 +45,7 @@ impl App {
                 self.diff.visual_anchor = self.diff.visual_anchor.xor(Some(self.diff.selected));
                 true
             }
-            ReviewKey::EditNote => self.edit_selected_note(),
+            ReviewKey::EditNote => self.choose_note(NoteAction::Edit),
             ReviewKey::EditNoteExternally => self.edit_note_externally(),
             ReviewKey::CopyReview => self.copy_review(),
         }
@@ -405,14 +404,11 @@ impl App {
             self.notes.editor = Some(editor);
             return true;
         }
-        let result = match editor.id {
+        match editor.id {
             Some(id) => self.review.edit(id, editor.text),
             None => self.review.add(editor.text, editor.target, editor.anchor),
-        };
-        self.chrome.message = Some(result.err().map_or_else(
-            || "Comment saved · y copy review".into(),
-            |error| error_summary(&error),
-        ));
+        }
+        self.chrome.message = Some("Comment saved · y copy review".into());
         true
     }
 
@@ -444,7 +440,7 @@ impl App {
         } else {
             (self.diff.selected, self.diff.visual_anchor)
         };
-        match review::diff_note(diff, path, selected, visual, self.refresh.generation) {
+        match review::diff_note(diff, path, selected, visual) {
             Ok((target, anchor)) => {
                 self.diff.visual_anchor = None;
                 self.files.visual = None;
@@ -453,10 +449,6 @@ impl App {
             Err(rejection) => self.chrome.message = Some(rejection.message().into()),
         }
         true
-    }
-
-    pub(in crate::app) fn edit_selected_note(&mut self) -> bool {
-        self.choose_note(NoteAction::Edit)
     }
 
     pub(in crate::app) fn edit_note_externally(&mut self) -> bool {

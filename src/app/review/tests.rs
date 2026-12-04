@@ -3,33 +3,27 @@ mod state {
     #[test]
     fn source_ranges_require_the_entire_excerpt_and_ignore_diff_refresh() {
         let mut review = Review::default();
-        review
-            .add(
-                "note".into(),
-                Target::Source {
-                    path: "a".into(),
-                    range: Some((1, 2)),
-                },
-                Some(Anchor {
-                    path: "a".into(),
-                    side: Side::New,
-                    start: 1,
-                    end: 2,
-                    excerpt: "one\ntwo".into(),
-                    excerpt_offset: 0,
-                    context_before: None,
-                    context_after: None,
-                    snapshot: 1,
-                    stale: false,
-                }),
-            )
-            .unwrap();
-        review.reconcile("a", 2, &[]);
-        assert!(!review.notes()[0].anchor.as_ref().unwrap().stale);
-        review.reconcile_source(
-            "a",
-            Some((&["prefix".into(), "one".into(), "two".into()], 3)),
+        review.add(
+            "note".into(),
+            Target::Source {
+                path: "a".into(),
+                range: Some((1, 2)),
+            },
+            Some(Anchor {
+                path: "a".into(),
+                side: Side::New,
+                start: 1,
+                end: 2,
+                excerpt: "one\ntwo".into(),
+                excerpt_offset: 0,
+                context_before: None,
+                context_after: None,
+                stale: false,
+            }),
         );
+        review.reconcile("a", &[]);
+        assert!(!review.notes()[0].anchor.as_ref().unwrap().stale);
+        review.reconcile_source("a", Some(&["prefix".into(), "one".into(), "two".into()]));
         assert!(matches!(
             review.notes()[0].target,
             Target::Source {
@@ -37,7 +31,7 @@ mod state {
                 ..
             }
         ));
-        review.reconcile_source("a", Some((&["one".into(), "edited".into()], 4)));
+        review.reconcile_source("a", Some(&["one".into(), "edited".into()]));
         assert!(review.notes()[0].stale);
         assert_eq!(
             review.notes()[0].anchor.as_ref().unwrap().excerpt,
@@ -63,30 +57,27 @@ mod state {
     #[test]
     fn reconciliation_preserves_only_unique_excerpt() {
         let mut review = Review::default();
-        review
-            .add(
-                "note".into(),
-                Target::Lines {
-                    path: "a".into(),
-                    side: Side::New,
-                    start: 2,
-                    end: 2,
-                },
-                Some(Anchor {
-                    path: "a".into(),
-                    side: Side::New,
-                    start: 2,
-                    end: 2,
-                    excerpt: "x".into(),
-                    excerpt_offset: 0,
-                    context_before: None,
-                    context_after: None,
-                    snapshot: 1,
-                    stale: false,
-                }),
-            )
-            .unwrap();
-        review.reconcile("a", 2, &[(Side::New, 4, "x".into())]);
+        review.add(
+            "note".into(),
+            Target::Lines {
+                path: "a".into(),
+                side: Side::New,
+                start: 2,
+                end: 2,
+            },
+            Some(Anchor {
+                path: "a".into(),
+                side: Side::New,
+                start: 2,
+                end: 2,
+                excerpt: "x".into(),
+                excerpt_offset: 0,
+                context_before: None,
+                context_after: None,
+                stale: false,
+            }),
+        );
+        review.reconcile("a", &[(Side::New, 4, "x".into())]);
         assert!(matches!(
             review.notes()[0].target,
             Target::Lines {
@@ -97,7 +88,6 @@ mod state {
         ));
         review.reconcile(
             "a",
-            3,
             &[(Side::New, 4, "x".into()), (Side::New, 5, "x".into())],
         );
         assert!(review.notes()[0].anchor.as_ref().unwrap().stale);
@@ -106,21 +96,17 @@ mod state {
     #[test]
     fn unavailable_content_stales_non_file_notes_only() {
         let mut review = Review::default();
-        review
-            .add("file".into(), Target::File { path: "a".into() }, None)
-            .unwrap();
-        review
-            .add(
-                "lines".into(),
-                Target::Lines {
-                    path: "a".into(),
-                    side: Side::New,
-                    start: 1,
-                    end: 1,
-                },
-                None,
-            )
-            .unwrap();
+        review.add("file".into(), Target::File { path: "a".into() }, None);
+        review.add(
+            "lines".into(),
+            Target::Lines {
+                path: "a".into(),
+                side: Side::New,
+                start: 1,
+                end: 1,
+            },
+            None,
+        );
         review.mark_content_unavailable("a");
         assert!(!review.notes()[0].stale);
         assert!(review.notes()[1].stale);

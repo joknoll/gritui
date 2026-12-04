@@ -34,8 +34,8 @@ pub(super) fn note_scope(target: &Target) -> String {
 }
 
 pub(super) const COMMENT_CARD_MAX_WIDTH: usize = 96;
-const COMMENT_EDITOR_BG: Color = Color::Reset;
-const COMMENT_SAVED_BG: Color = Color::Reset;
+/// Cards keep the terminal background, even over a highlighted row.
+const CARD_BG: Color = Color::Reset;
 const COMMENT_TEXT: Color = Color::Rgb(225, 232, 240);
 const COMMENT_MUTED: Color = Color::Rgb(151, 169, 189);
 pub(super) const COMMENT_SAVED_BORDER: Color = Color::Rgb(74, 90, 108);
@@ -130,10 +130,9 @@ fn comment_card_edge(
     width: usize,
     top: bool,
     border: Color,
-    background: Color,
     label_color: Color,
 ) -> Line<'static> {
-    let frame = Style::default().fg(border).bg(background);
+    let frame = Style::default().fg(border).bg(CARD_BG);
     let mut spans = vec![Span::raw(" ".repeat(indent))];
     if width < 2 {
         spans.push(Span::styled("─".repeat(width), frame));
@@ -150,7 +149,7 @@ fn comment_card_edge(
     if !label.is_empty() {
         spans.push(Span::styled(
             label,
-            Style::default().fg(label_color).bg(background),
+            Style::default().fg(label_color).bg(CARD_BG),
         ));
     }
     spans.push(Span::styled("─".repeat(fill), frame));
@@ -163,12 +162,11 @@ fn comment_card_row(
     indent: usize,
     width: usize,
     border: Color,
-    background: Color,
 ) -> Line<'static> {
-    let frame = Style::default().fg(border).bg(background);
+    let frame = Style::default().fg(border).bg(CARD_BG);
     let text_style = Style::default()
         .fg(COMMENT_TEXT)
-        .bg(background)
+        .bg(CARD_BG)
         .patch(body.style);
     let padding = usize::from(width >= 6);
     let content_width = match width {
@@ -317,19 +315,12 @@ pub(super) fn note_editor_projection(
             card_width,
             true,
             Color::Cyan,
-            COMMENT_EDITOR_BG,
             COMMENT_TEXT,
         ));
     }
     let cursor_row = rows.len() + visible_cursor;
     for row in visible {
-        rows.push(comment_card_row(
-            row,
-            indent,
-            card_width,
-            Color::Cyan,
-            COMMENT_EDITOR_BG,
-        ));
+        rows.push(comment_card_row(row, indent, card_width, Color::Cyan));
     }
     if error_height > 0
         && let Some(error) = &editor.error
@@ -346,7 +337,6 @@ pub(super) fn note_editor_projection(
             indent,
             card_width,
             Color::Cyan,
-            COMMENT_EDITOR_BG,
         ));
     }
     if framed {
@@ -364,7 +354,6 @@ pub(super) fn note_editor_projection(
             card_width,
             false,
             Color::Cyan,
-            COMMENT_EDITOR_BG,
             if editor.error.is_some() && error_height == 0 {
                 Color::LightRed
             } else {
@@ -407,7 +396,6 @@ pub(in crate::app) fn note_lines(
             card_width,
             true,
             COMMENT_SAVED_BORDER,
-            COMMENT_SAVED_BG,
             if stale { Color::Yellow } else { COMMENT_MUTED },
         ));
     }
@@ -417,7 +405,6 @@ pub(in crate::app) fn note_lines(
             indent,
             card_width,
             COMMENT_SAVED_BORDER,
-            COMMENT_SAVED_BG,
         ));
     }
     if framed {
@@ -427,7 +414,6 @@ pub(in crate::app) fn note_lines(
             card_width,
             false,
             COMMENT_SAVED_BORDER,
-            COMMENT_SAVED_BG,
             COMMENT_MUTED,
         ));
     }

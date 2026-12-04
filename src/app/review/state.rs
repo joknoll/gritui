@@ -7,8 +7,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub(crate) enum ReviewError {
-    #[error("note cannot be blank")]
-    BlankNote,
     #[error("review is empty")]
     EmptyReview,
 }
@@ -84,7 +82,6 @@ pub(in crate::app) struct Anchor {
     pub(in crate::app) excerpt_offset: u32,
     pub(in crate::app) context_before: Option<String>,
     pub(in crate::app) context_after: Option<String>,
-    pub(in crate::app) snapshot: u64,
     pub(in crate::app) stale: bool,
 }
 
@@ -122,15 +119,7 @@ impl Review {
         self.draft != self.exported
     }
 
-    pub(in crate::app) fn add(
-        &mut self,
-        text: String,
-        target: Target,
-        anchor: Option<Anchor>,
-    ) -> ReviewResult<()> {
-        if text.trim().is_empty() {
-            return Err(Report::new(ReviewError::BlankNote));
-        }
+    pub(in crate::app) fn add(&mut self, text: String, target: Target, anchor: Option<Anchor>) {
         let id = self.next_id;
         self.next_id += 1;
         self.draft.notes.push(Note {
@@ -140,17 +129,12 @@ impl Review {
             anchor,
             stale: false,
         });
-        Ok(())
     }
 
-    pub(in crate::app) fn edit(&mut self, id: u64, text: String) -> ReviewResult<()> {
-        if text.trim().is_empty() {
-            return Err(Report::new(ReviewError::BlankNote));
-        }
+    pub(in crate::app) fn edit(&mut self, id: u64, text: String) {
         if let Some(note) = self.draft.notes.iter_mut().find(|note| note.id == id) {
             note.text = text;
         }
-        Ok(())
     }
 
     pub(in crate::app) fn delete(&mut self, id: u64) {
@@ -206,11 +190,7 @@ impl Review {
         }
     }
 
-    pub(in crate::app) fn reconcile_source(
-        &mut self,
-        path: &str,
-        source: Option<(&[String], u64)>,
-    ) {
+    pub(in crate::app) fn reconcile_source(&mut self, path: &str, source: Option<&[String]>) {
         for note in &mut self.draft.notes {
             let Target::Source {
                 path: target_path,
@@ -226,7 +206,7 @@ impl Review {
                 continue;
             };
             let mut matched = None;
-            if let Some((lines, snapshot)) = source {
+            if let Some(lines) = source {
                 let excerpt = anchor.excerpt.split('\n').collect::<Vec<_>>();
                 for (start, window) in lines.windows(excerpt.len()).enumerate() {
                     if window
@@ -245,15 +225,14 @@ impl Review {
                             matched = None;
                             break;
                         }
-                        matched = Some((start, snapshot));
+                        matched = Some(start);
                     }
                 }
             }
-            if let Some((start, snapshot)) = matched {
+            if let Some(start) = matched {
                 let width = anchor.end - anchor.start;
                 anchor.start = u32::try_from(start.saturating_add(1)).unwrap_or(u32::MAX);
                 anchor.end = anchor.start.saturating_add(width);
-                anchor.snapshot = snapshot;
                 *range = Some((anchor.start, anchor.end));
             }
             anchor.stale = matched.is_none();
@@ -261,12 +240,7 @@ impl Review {
         }
     }
 
-    pub(in crate::app) fn reconcile(
-        &mut self,
-        path: &str,
-        snapshot: u64,
-        lines: &[(Side, u32, String)],
-    ) {
+    pub(in crate::app) fn reconcile(&mut self, path: &str, lines: &[(Side, u32, String)]) {
         for note in &mut self.draft.notes {
             if matches!(note.target, Target::Source { .. }) {
                 continue;
@@ -302,7 +276,6 @@ impl Review {
                 let width = anchor.end - anchor.start;
                 anchor.start = number.saturating_sub(anchor.excerpt_offset);
                 anchor.end = anchor.start.saturating_add(width);
-                anchor.snapshot = snapshot;
                 anchor.stale = false;
                 note.stale = false;
                 if let Target::Lines { start, end, .. } = &mut note.target {

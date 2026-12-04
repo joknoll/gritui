@@ -7,7 +7,7 @@ use std::{
 
 use grit_lib::{
     diff::{
-        DiffEntry, DiffStatus, DiffTarget, FileChange, RenameDetection, UncommittedDiff,
+        DiffEntry, DiffStatus, DiffTarget, FileChange, UncommittedDiff,
         structured::{SideBytes, StructuredHunk, structured_file_diff},
     },
     index::{Index, worktree_path_from_index_rel},
@@ -186,16 +186,12 @@ pub(super) fn load_from_index_map<T>(
         let pathspec = repo
             .pathspec(&[super::path::literal(&path)], &PathspecOptions::default())
             .context(RepositoryError::Operation(OPERATION))?;
-        work.entries(
-            &DiffTarget::WorktreeVsIndex,
-            &pathspec,
-            &diff_options().with_renames(RenameDetection::Off),
-        )
-        .context(RepositoryError::Operation(OPERATION))?
-        .entries
-        .into_iter()
-        .filter(|entry| storage_bytes(entry.path()) == path)
-        .collect()
+        work.entries(&DiffTarget::WorktreeVsIndex, &pathspec, &diff_options())
+            .context(RepositoryError::Operation(OPERATION))?
+            .entries
+            .into_iter()
+            .filter(|entry| storage_bytes(entry.path()) == path)
+            .collect()
     };
     let entries = entries
         .into_iter()

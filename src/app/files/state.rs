@@ -19,7 +19,6 @@ pub(in crate::app) struct State {
     pub(in crate::app) horizontal: usize,
     pub(in crate::app) source_focus: bool,
     pub(in crate::app) visual: Option<usize>,
-    pub(in crate::app) pending_g: bool,
     pub(in crate::app) history_selected: usize,
     pub(in crate::app) history_diff: Option<FileDiff>,
     pub(in crate::app) history_syntax: Vec<Vec<StyledSpan>>,
@@ -48,7 +47,6 @@ impl State {
             horizontal: 0,
             source_focus: false,
             visual: None,
-            pending_g: false,
         }
     }
 
