@@ -201,11 +201,7 @@ impl App {
             rows.push_editor(editor, width, height);
             editor_projected = true;
         }
-        let lines = diff
-            .hunks
-            .iter()
-            .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)));
-        for (index, (_, line)) in lines.enumerate().take(end).skip(start) {
+        for (index, line) in diff.diff_lines().enumerate().take(end).skip(start) {
             if index == selected && editor.is_none() && self.notes.active.is_none() {
                 rows.focus_here(0);
             }
@@ -226,9 +222,11 @@ impl App {
                 horizontal,
                 active,
             );
-            let annotated = self.review.notes().iter().any(|note| {
-                !note.stale && matches!(note.target, Target::Lines { .. }) && covers(&note.target)
-            });
+            let annotated = self
+                .review
+                .notes()
+                .iter()
+                .any(|note| !note.stale && covers(&note.target));
             if (annotated || marked)
                 && let Some(gutter) = row.spans.first_mut()
             {

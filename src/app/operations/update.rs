@@ -81,7 +81,7 @@ impl App {
                     .confirmation
                     .as_ref()
                     .is_some_and(|confirmation| confirmation.action.is_revert())
-                    && self.revert_controls_blocked()
+                    && self.operations.changing()
                 {
                     self.chrome.message = Some(
                         "Wait for the current operation before changing the repository".into(),
@@ -93,7 +93,7 @@ impl App {
                 };
                 match confirmation.action {
                     ConfirmAction::ApprovePush => {
-                        if self.revert_controls_blocked() {
+                        if self.operations.changing() {
                             self.chrome.message =
                                 Some("Wait for the current operation before pushing".into());
                             self.operations.confirmation = Some(confirmation);
@@ -147,11 +147,6 @@ impl App {
         }
     }
 
-    fn revert_controls_blocked(&self) -> bool {
-        // A refresh is read-only and queued on the same worker, so it does not block.
-        self.operations.changing()
-    }
-
     pub(in crate::app) fn request_revert(
         &mut self,
         command: crate::repository::RevertCommand,
@@ -160,7 +155,7 @@ impl App {
             self.chrome.message = Some(crate::repository::REVERT_IN_PROGRESS.into());
             return true;
         }
-        if self.revert_controls_blocked() {
+        if self.operations.changing() {
             return false;
         }
         if matches!(
@@ -254,7 +249,7 @@ impl App {
     }
 
     pub(in crate::app) fn start_operation(&mut self, operation: RemoteOperation) -> bool {
-        if self.revert_controls_blocked() {
+        if self.operations.changing() {
             let action = match operation {
                 RemoteOperation::Fetch => "fetching",
                 RemoteOperation::Push => "pushing",
@@ -445,7 +440,7 @@ impl App {
         let message = match event {
             RevertEvent::Preview(Ok(preview)) => {
                 self.operations.confirmation = Some(Confirmation {
-                    title: preview.title,
+                    title: "Revert commit",
                     prompt: preview.prompt,
                     action: ConfirmAction::ApproveRevert(preview.id),
                 });

@@ -118,10 +118,8 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn selected_review_line(&self) -> Option<(&DiffLine, usize)> {
-        self.review_diff()?
-            .lines_with_hunk()
-            .nth(self.preview_cursor())
+    pub(in crate::app) fn selected_review_line(&self) -> Option<&DiffLine> {
+        self.review_diff()?.diff_lines().nth(self.preview_cursor())
     }
 
     pub(in crate::app) fn preview_focused(&self) -> bool {
@@ -132,10 +130,7 @@ impl App {
                     && !self.history.branches_open
                     && self.history.focus == HistoryFocus::Diff
             }
-            View::Files => {
-                self.files.source_focus
-                    && matches!(self.files.request.mode, Mode::Source | Mode::History)
-            }
+            View::Files => self.files.source_focus,
         }
     }
 

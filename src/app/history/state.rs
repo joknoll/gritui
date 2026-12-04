@@ -38,7 +38,8 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) branch_query: String,
     pub(in crate::app) matches: Vec<String>,
     pub(in crate::app) match_index: usize,
-    pub(in crate::app) actions: Option<(Vec<HistoryAction>, usize)>,
+    /// The selected row of the open action menu, which lists `HistoryAction::ALL`.
+    pub(in crate::app) action_menu: Option<usize>,
 }
 
 /// The commit file diff the worker accepted for the History detail. Only the reply carrying

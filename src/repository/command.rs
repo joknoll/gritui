@@ -1,6 +1,8 @@
 use grit_lib::objects::ObjectId as AmendCommitId;
 
-use super::{CheckoutSelection, DiffKey, FileEdit, HistoryCursor, PathScope, RevertCommand};
+use super::{
+    CheckoutSelection, DiffKey, FileEdit, HistoryCursor, PathScope, ResetKind, RevertCommand,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum OperationKind {
@@ -62,12 +64,8 @@ pub(crate) enum Mutation {
         reference: String,
         observed_tip: String,
     },
-    SoftReset {
-        target: String,
-        branch: String,
-        observed_tip: String,
-    },
-    MixedReset {
+    Reset {
+        kind: ResetKind,
         target: String,
         branch: String,
         observed_tip: String,

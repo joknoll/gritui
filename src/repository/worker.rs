@@ -263,16 +263,12 @@ pub(super) fn mutate(
             reference,
             observed_tip,
         } => branches::delete(repo, &reference, &observed_tip),
-        Mutation::SoftReset {
+        Mutation::Reset {
+            kind,
             target,
             branch,
             observed_tip,
-        } => branches::soft_reset(repo, &branch, &observed_tip, &target),
-        Mutation::MixedReset {
-            target,
-            branch,
-            observed_tip,
-        } => branches::mixed_reset(repo, &branch, &observed_tip, &target),
+        } => branches::reset(repo, &branch, &observed_tip, &target, kind),
     }
 }
 

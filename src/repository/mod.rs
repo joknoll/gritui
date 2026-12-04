@@ -17,7 +17,7 @@ mod worktree;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use branches::{BranchEntry, CheckoutSelection};
+pub(crate) use branches::{BranchEntry, CheckoutSelection, ResetKind};
 pub(crate) use command::{
     Command, CommitKind, DiffOrigin, Mutation, OperationKind, RemoteOperation,
 };

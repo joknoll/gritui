@@ -36,7 +36,7 @@ impl App {
             && self.notes.editor.is_none()
             && self.notes.chooser.is_none()
             && self.history.input.is_none()
-            && self.history.actions.is_none()
+            && self.history.action_menu.is_none()
             && !self.chrome.help_open
         {
             self.draw_editor(frame, editor);
@@ -50,15 +50,15 @@ impl App {
                 area,
             );
         }
-        if let Some((actions, selected)) = &self.history.actions {
+        if let Some(selected) = self.history.action_menu {
             let area = widgets::centered_size(
                 frame.area(),
                 36,
-                u16::try_from(actions.len())
+                u16::try_from(HistoryAction::ALL.len())
                     .unwrap_or(u16::MAX)
                     .saturating_add(2),
             );
-            let lines = actions
+            let lines = HistoryAction::ALL
                 .iter()
                 .enumerate()
                 .map(|(index, action)| {
@@ -70,7 +70,7 @@ impl App {
                     };
                     Line::styled(
                         label,
-                        if index == *selected {
+                        if index == selected {
                             Style::default().bg(Color::DarkGray).fg(Color::White)
                         } else {
                             Style::default()

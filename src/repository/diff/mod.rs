@@ -41,7 +41,7 @@ pub(crate) struct DiffLinePosition {
 
 #[derive(Clone, Hash, Debug)]
 pub(crate) struct Hunk {
-    /// Header identity used by both partial edits and review anchors.
+    /// Header identity that ties a partial edit to the hunk that was shown.
     pub(crate) header_hash: u64,
     pub(crate) lines: Vec<DiffLine>,
 }
@@ -100,7 +100,7 @@ fn display_hunk(hunk: &StructuredHunk) -> RepositoryResult<Hunk> {
     let number = |value: usize| {
         u32::try_from(value).context(RepositoryError::Operation("reading diff coordinates"))
     };
-    // Review anchors use the existing hash of the four unified hunk coordinates.
+    // Partial edits identify a hunk by the hash of its four unified coordinates.
     let mut hasher = DefaultHasher::new();
     (
         number(hunk.old_start)?,

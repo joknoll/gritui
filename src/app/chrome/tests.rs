@@ -1,6 +1,5 @@
 use crate::app::{
     View,
-    history::HistoryAction,
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
     tests::TestApp,
 };
@@ -217,7 +216,7 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
             .contains("Wait for the current operation")
     );
     app.operations.confirmation = None;
-    app.history.actions = Some((vec![HistoryAction::Revert], 0));
+    app.history.action_menu = Some(0);
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
         result: Err(rootcause::Report::new(

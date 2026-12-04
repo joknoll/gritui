@@ -105,7 +105,6 @@ impl App {
         let Some(action) = keymap::files(key) else {
             return false;
         };
-        let source = self.files.request.mode == Mode::Source;
         match action {
             FilesKey::SwitchPane => self.files.source_focus = !self.files.source_focus,
             FilesKey::Back => {
@@ -124,13 +123,11 @@ impl App {
             FilesKey::ShowSource => self.show_files_mode(Mode::Source),
             FilesKey::Review(ReviewKey::NoteFile) => return self.open_source_note(true),
             FilesKey::Review(ReviewKey::NoteLines) => return self.open_source_note(false),
-            FilesKey::Review(ReviewKey::ToggleVisual) if self.files.source_focus && source => {
+            FilesKey::Review(ReviewKey::ToggleVisual) if self.files.source_focus => {
                 self.files.visual = self.files.visual.xor(Some(self.files.selected));
             }
             FilesKey::Review(ReviewKey::EditNote) => return self.edit_selected_note(),
-            FilesKey::Review(ReviewKey::EditNoteExternally) if source => {
-                return self.edit_note_externally();
-            }
+            FilesKey::Review(ReviewKey::EditNoteExternally) => return self.edit_note_externally(),
             FilesKey::Review(ReviewKey::CopyReview) => return self.copy_review(),
             FilesKey::Move(_) | FilesKey::Open if !self.files.source_focus => {
                 return self.move_files_tree(action, g);
@@ -357,10 +354,8 @@ impl App {
         true
     }
 
+    /// Opens a note on the Files source; callers have checked that Source is shown.
     pub(in crate::app) fn open_source_note(&mut self, file: bool) -> bool {
-        if self.files.request.mode != Mode::Source {
-            return false;
-        }
         let Some(path) = self.files.path.clone() else {
             return false;
         };

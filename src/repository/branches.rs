@@ -138,32 +138,27 @@ fn checkout_exact(repo: &Repository, reference: &str, tip: ObjectId) -> Reposito
     Ok(())
 }
 
-pub(in crate::repository) fn soft_reset(
-    root: &Path,
-    branch: &str,
-    observed_tip: &str,
-    target: &str,
-) -> RepositoryResult<()> {
-    reset(root, branch, observed_tip, target, ResetMode::Soft)
+/// The resets History offers; both keep working files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetKind {
+    /// Keep the index, so changes stay staged.
+    Soft,
+    /// Replace the index with the target tree.
+    Mixed,
 }
 
-pub(in crate::repository) fn mixed_reset(
+pub(in crate::repository) fn reset(
     root: &Path,
     branch: &str,
     observed_tip: &str,
     target: &str,
-) -> RepositoryResult<()> {
-    reset(root, branch, observed_tip, target, ResetMode::Mixed)
-}
-
-fn reset(
-    root: &Path,
-    branch: &str,
-    observed_tip: &str,
-    target: &str,
-    mode: ResetMode,
+    kind: ResetKind,
 ) -> RepositoryResult<()> {
     const OPERATION: &str = "resetting current branch";
+    let mode = match kind {
+        ResetKind::Soft => ResetMode::Soft,
+        ResetKind::Mixed => ResetMode::Mixed,
+    };
     let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
     let observed_tip = observed_tip
         .parse::<ObjectId>()

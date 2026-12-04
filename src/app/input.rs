@@ -33,7 +33,7 @@ impl App {
             Some(Modal::NoteChooser)
         } else if self.history.input.is_some() {
             Some(Modal::HistoryInput)
-        } else if self.history.actions.is_some() {
+        } else if self.history.action_menu.is_some() {
             Some(Modal::HistoryActions)
         } else if self.notes.editor.is_some() {
             Some(Modal::NoteEditor)

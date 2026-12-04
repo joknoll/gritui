@@ -1,20 +1,18 @@
+use std::path::Path;
+
+use arborium::advanced::Span;
+
+use super::{
+    languages::{grammar_store, language_for, theme_scope},
+    theme::{SyntaxStyle, Theme},
+};
+
 #[derive(Clone)]
 pub(crate) struct StyledSpan {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) style: SyntaxStyle,
 }
-
-use std::path::Path;
-
-use arborium::advanced::Span;
-use rootcause::{Report, handlers, prelude::ResultExt};
-
-use super::{
-    HighlightError, HighlightResult,
-    languages::{grammar_store, language_for, theme_scope},
-    theme::{SyntaxStyle, Theme},
-};
 
 /// Tree-sitter highlighting with the grammars arborium compiles into the binary.
 pub(crate) struct SyntaxHighlighter {
@@ -30,26 +28,16 @@ impl SyntaxHighlighter {
         }
     }
 
-    /// Styled spans per line, or `None` for a file in no known language.
+    /// Styled spans per line, or `None` when no compiled-in grammar reads the file. A file
+    /// that fails to highlight shows as plain text, so the failure is not reported.
     pub(crate) fn highlight_file(
         &mut self,
         path: &Path,
         source: &str,
-    ) -> HighlightResult<Option<Vec<Vec<StyledSpan>>>> {
-        let Some(language) = language_for(path, source) else {
-            return Ok(None);
-        };
-        let spans = match self.highlighter.highlight_spans(language, source) {
-            Ok(spans) => spans,
-            Err(arborium::Error::UnsupportedLanguage { .. }) => return Ok(None),
-            Err(error) => {
-                // arborium's error implements only `Display` for this report.
-                return Err(Report::<_>::new_custom::<handlers::Display>(error))
-                    .context(HighlightError::Parse)
-                    .attach_with(|| path.display().to_string());
-            }
-        };
-        Ok(Some(to_lines(source, self.flatten(source.len(), spans))))
+    ) -> Option<Vec<Vec<StyledSpan>>> {
+        let language = language_for(path, source)?;
+        let spans = self.highlighter.highlight_spans(language, source).ok()?;
+        Some(to_lines(source, self.flatten(source.len(), spans)))
     }
 
     /// Splits nested spans into ranges styled by every span that covers them, outermost

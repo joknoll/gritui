@@ -56,8 +56,6 @@ fn highlight_jobs(jobs: &Receiver<SyntaxJob>, replies: &Sender<Highlighted>) {
         } else {
             let syntax = highlighter
                 .highlight_file(&job.path, &job.text)
-                .ok()
-                .flatten()
                 .unwrap_or_default();
             if cache.len() >= CACHED_SOURCES {
                 cache.clear();

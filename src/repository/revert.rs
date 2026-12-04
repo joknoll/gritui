@@ -41,7 +41,6 @@ pub(crate) enum RevertEvent {
 
 pub(crate) struct RevertPreview {
     pub(crate) id: u64,
-    pub(crate) title: &'static str,
     pub(crate) prompt: String,
 }
 
@@ -109,7 +108,6 @@ impl RevertWorker {
         self.approval = Some((self.serial, Approval { head, source: oid }));
         Ok(RevertPreview {
             id: self.serial,
-            title: "Revert commit",
             prompt,
         })
     }

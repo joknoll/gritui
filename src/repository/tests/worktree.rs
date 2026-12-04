@@ -130,7 +130,7 @@ fn line_stage_unstage_and_discard() {
     );
 }
 
-// The worker routes the directory to bulk staging (see the revert test below), but pinned
+// The worker routes the directory to bulk staging, but pinned
 // grit-lib's `stage_on` rejects the literal pathspec of a file below an untracked directory,
 // which `git add` accepts.
 #[test]

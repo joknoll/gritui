@@ -146,8 +146,7 @@ impl App {
             tree_area,
         );
         let title = format!(
-            "{:?}  {}",
-            self.files.request.mode,
+            "Source  {}",
             self.files.path.as_deref().map_or_default(stored_path_label)
         );
         let block = Block::default()
@@ -160,12 +159,10 @@ impl App {
         let start = self.files.selected.saturating_sub(height);
         let mut rows = notes::RowProjection::new(height);
         let editing = self.notes.editor.is_some();
-        if self.files.request.mode == Mode::Source {
-            for note in self.review.notes() {
-                if matches!(&note.target, Target::Source { path, range: None } if Some(path) == self.files.path.as_ref())
-                {
-                    self.project_note(&mut rows, note, inner.width as usize, height);
-                }
+        for note in self.review.notes() {
+            if matches!(&note.target, Target::Source { path, range: None } if Some(path) == self.files.path.as_ref())
+            {
+                self.project_note(&mut rows, note, inner.width as usize, height);
             }
         }
         if let Some(editor) = &self.notes.editor

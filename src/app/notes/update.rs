@@ -16,7 +16,8 @@ use crate::app::{
     status::Focus,
 };
 use crate::report::error_summary;
-use crate::repository::files::{Content, Mode};
+use crate::repository::FileDiff;
+use crate::repository::files::Mode;
 use crossterm::event::KeyEvent;
 
 impl App {
@@ -59,10 +60,7 @@ impl App {
                     && !self.history.branches_open
                     && self.history.focus == HistoryFocus::Diff
             }
-            View::Files => {
-                self.files.request.mode == Mode::Source
-                    || self.files.request.mode == Mode::History && self.files.source_focus
-            }
+            View::Files => self.files.request.mode == Mode::Source || self.files.source_focus,
         };
         let delete = std::mem::take(&mut self.notes.pending_delete);
         if delete && self.chrome.message.as_deref() == Some("d again to delete comment") {
@@ -116,7 +114,7 @@ impl App {
                     if Some(path) == self.files.path.as_ref() && range.is_none_or(|(start, end)|
                         self.files.source_focus && (source_line(self.files.selected)) >= start && (source_line(self.files.selected)) <= end));
             }
-            if self.files.request.mode != Mode::History || !self.files.source_focus {
+            if !self.files.source_focus {
                 return false;
             }
         }
@@ -127,7 +125,7 @@ impl App {
             return false;
         }
         matches!(note.target, Target::File { .. })
-            || self.selected_review_line().is_some_and(|(line, _)| {
+            || self.selected_review_line().is_some_and(|line| {
                 let (side, number) = line_anchor(line);
                 note.target.covers(side, number)
             })
@@ -262,31 +260,14 @@ impl App {
                 })
                 .collect();
         }
-        let (path, diff) = if self.view == View::Files {
-            let Content::History(entries) = &self.files.content else {
-                return Vec::new();
-            };
-            let Some(entry) = entries.get(self.files.history_selected) else {
-                return Vec::new();
-            };
-            let Some(path) = &self.files.path else {
-                return Vec::new();
-            };
-            (
-                format!("{}:{path}", entry.id),
-                self.files.history_diff.as_ref(),
-            )
-        } else {
-            let Some(key) = &self.diff.key else {
-                return Vec::new();
-            };
-            (key.path.clone(), self.diff.file.as_ref())
+        let Some(path) = self.review_diff_path() else {
+            return Vec::new();
         };
-        // A note whose line or hunk is not in the shown diff sits at the top.
-        let lines: Vec<_> = diff
+        // A note whose line is not in the shown diff sits at the top.
+        let lines: Vec<_> = self
+            .review_diff()
             .into_iter()
-            .flat_map(|diff| &diff.hunks)
-            .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)))
+            .flat_map(FileDiff::diff_lines)
             .collect();
         self.review
             .notes()
@@ -295,7 +276,7 @@ impl App {
                 if note.target.diff_path() != Some(path.as_str()) {
                     return None;
                 }
-                let index = lines.iter().position(|(_, line)| match &note.target {
+                let index = lines.iter().position(|line| match &note.target {
                     Target::Lines { side, end, .. } => line_anchor(line) == (*side, Some(*end)),
                     Target::File { .. } | Target::Source { .. } => true,
                 });
@@ -449,9 +430,7 @@ impl App {
     }
 
     pub(in crate::app) fn open_note(&mut self) -> bool {
-        if self.view == View::Files
-            && self.files.request.mode != crate::repository::files::Mode::History
-        {
+        if self.view == View::Files && self.files.request.mode == Mode::Source {
             return self.open_source_note(false);
         }
         let Some(path) = self.review_diff_path() else {

@@ -92,7 +92,6 @@ mod highlighting {
         let source = "fn main() {\n    let answer = 42;\n    if answer > 1 { return; }\n}\n";
         let lines = SyntaxHighlighter::new()
             .highlight_file(Path::new("main.rs"), source)
-            .unwrap()
             .unwrap();
         let theme = Theme::embedded_dark_plus();
         let color = |line: usize, text: &str| {
@@ -113,7 +112,6 @@ mod highlighting {
         assert!(
             SyntaxHighlighter::new()
                 .highlight_file(Path::new("notes.txt"), "plain")
-                .unwrap()
                 .is_none()
         );
     }

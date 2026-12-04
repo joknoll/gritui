@@ -14,7 +14,9 @@ use crate::app::{
     operations::{ConfirmAction, Confirmation},
 };
 use crate::report::error_summary;
-use crate::repository::{Command, HistoryCursor, HistoryPage, Mutation, RepositoryResult};
+use crate::repository::{
+    Command, HistoryCursor, HistoryPage, Mutation, RepositoryResult, ResetKind,
+};
 use crossterm::event::KeyEvent;
 
 /// Commits moved by PageUp/PageDown in the History list.
@@ -62,7 +64,7 @@ impl App {
                 return true;
             }
             Some(HistoryKey::Actions) => {
-                self.history.actions = Some((HistoryAction::ALL.to_vec(), 0));
+                self.history.action_menu = Some(0);
                 return true;
             }
             Some(HistoryKey::Move(Nav::Down)) => {
@@ -180,23 +182,21 @@ impl App {
     }
 
     pub(in crate::app) fn handle_history_action_key(&mut self, key: KeyEvent) -> bool {
-        let Some((actions, selected)) = &mut self.history.actions else {
+        let Some(selected) = &mut self.history.action_menu else {
             return false;
         };
         match keymap::menu(key) {
             Some(MenuKey::Close) => {
-                self.history.actions = None;
+                self.history.action_menu = None;
                 return true;
             }
             Some(MenuKey::Down) => {
-                *selected = selected
-                    .saturating_add(1)
-                    .min(actions.len().saturating_sub(1));
+                *selected = selected.saturating_add(1).min(HistoryAction::ALL.len() - 1);
             }
             Some(MenuKey::Up) => *selected = selected.saturating_sub(1),
             Some(MenuKey::Choose) => {
-                let action = actions[*selected];
-                self.history.actions = None;
+                let action = HistoryAction::ALL[*selected];
+                self.history.action_menu = None;
                 return self.run_history_action(action);
             }
             None => return false,
@@ -407,18 +407,15 @@ impl App {
                 "Reset the current branch and the index to {short}?\nStaged changes become unstaged; changes that are only staged are lost.\nWorking-tree files stay unchanged."
             )
         };
-        let mutation = if soft {
-            Mutation::SoftReset {
-                target,
-                branch: head.reference.clone(),
-                observed_tip: head.id.clone(),
-            }
-        } else {
-            Mutation::MixedReset {
-                target,
-                branch: head.reference.clone(),
-                observed_tip: head.id.clone(),
-            }
+        let mutation = Mutation::Reset {
+            kind: if soft {
+                ResetKind::Soft
+            } else {
+                ResetKind::Mixed
+            },
+            target,
+            branch: head.reference.clone(),
+            observed_tip: head.id.clone(),
         };
         self.operations.confirmation = Some(Confirmation {
             title: "Reset branch",
