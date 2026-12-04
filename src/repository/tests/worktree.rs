@@ -130,8 +130,7 @@ fn line_stage_unstage_and_discard() {
     );
 }
 
-// The worker routes the directory to bulk staging. Pinned grit-lib matches no pathspec with
-// magic to a file below an untracked directory, so paths without glob characters go plain.
+// The worker routes the directory to bulk staging.
 #[test]
 fn staging_a_collapsed_untracked_directory_stages_its_files() {
     let fixture = Fixture::new();
@@ -155,8 +154,8 @@ fn staging_nested_untracked_paths_and_glob_names_stays_exact() {
     for name in [
         "work/pixel-heart.html",
         "work/other.html",
-        "x*.txt",
-        "xa.txt",
+        "work/a*.txt",
+        "work/aX.txt",
     ] {
         fs::write(fixture.path.join(name), name).expect("write untracked file");
     }
@@ -166,7 +165,10 @@ fn staging_nested_untracked_paths_and_glob_names_stays_exact() {
     )
     .expect("stage nested untracked file");
     assert_eq!(fixture.staged_paths(), "work/pixel-heart.html\n");
-    // A glob character keeps the literal pathspec, so `x*.txt` does not stage `xa.txt`.
-    mutate(&fixture.path, edit("x*.txt", EditAction::Stage)).expect("stage glob-like name");
-    assert_eq!(fixture.staged_paths(), "work/pixel-heart.html\nx*.txt\n");
+    // The pathspec is literal, so `a*.txt` does not stage `aX.txt`.
+    mutate(&fixture.path, edit("work/a*.txt", EditAction::Stage)).expect("stage glob-like name");
+    assert_eq!(
+        fixture.staged_paths(),
+        "work/a*.txt\nwork/pixel-heart.html\n"
+    );
 }

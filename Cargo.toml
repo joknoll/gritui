@@ -14,7 +14,7 @@ clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
 crossterm = "0.29"
 dirs = "6"
-grit-lib = { git = "https://github.com/gitbutlerapp/grit.git", rev = "aeddf5e561b49aea802bf0155aae60eb53e5134b", features = ["http-ureq"] }
+grit-lib = { git = "https://github.com/gitbutlerapp/grit.git", rev = "e5f096b935037cd5089ecb0ca4d0bed8039fcfe7", features = ["http-ureq"] }
 notify = "8"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1"

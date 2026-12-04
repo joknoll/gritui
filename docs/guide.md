@@ -42,8 +42,6 @@ The **Unstaged** and **Staged** trees show file counts and status letters: `A` a
 
 Staging a conflicted file marks it resolved. Discard is refused if the displayed change can no longer be matched safely.
 
-The pinned Grit version rejects an untracked file below a directory when its path contains `*`, `?`, `[` or `\`, including during directory or bulk stage. Use `git add` for such paths.
-
 ### Commit
 
 In the Staged list, `c` opens the message editor at the bottom of the screen when changes are staged. It loads a pending Git message if one exists. Type to append text, use `Enter` for a newline and `Backspace` to delete. The footer counts the subject's characters and flags subjects over 50; they are still accepted.
