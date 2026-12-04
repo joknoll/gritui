@@ -1,4 +1,5 @@
 mod clipboard;
+mod error;
 mod input;
 mod session;
 mod syntax;

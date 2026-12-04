@@ -13,7 +13,7 @@ use std::{
 
 use thiserror::Error;
 
-use super::session::{RuntimeError, RuntimeResult};
+use super::error::{RuntimeError, RuntimeResult};
 use crate::app::{Draft, ExternalError, ExternalReply};
 
 #[derive(Debug, Error)]

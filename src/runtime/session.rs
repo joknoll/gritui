@@ -6,11 +6,11 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use thiserror::Error;
 
 use super::{
     clipboard::ClipboardWorker,
-    input::{InputGate, InputPump, PumpEvent, input_message},
+    error::{RuntimeError, RuntimeResult},
+    input::{InputGate, InputPump, POLL_INTERVAL, PumpEvent, input_message},
     syntax::SyntaxWorker,
     terminal::{self, AlternateScreen, TerminalError, TerminalResult},
     watch::{RepositoryWatcher, WatchEvent},
@@ -25,26 +25,6 @@ use crate::{
 
 const INPUT_BATCH: usize = 32;
 const COMPLETION_BATCH: usize = 32;
-pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Failures that end the session; recoverable ones reach the app as replies instead.
-#[derive(Debug, Error)]
-pub(crate) enum RuntimeError {
-    #[error("{0}")]
-    Terminal(&'static str),
-    #[error("terminal input pump stopped unexpectedly")]
-    InputDisconnected,
-    #[error("terminal input lock is poisoned")]
-    InputLock,
-    /// A worker hung up while the session still holds its queue, so it panicked.
-    #[error("{0} worker stopped unexpectedly")]
-    WorkerStopped(&'static str),
-    /// CONTRACT: the app only queues commands into slots `available_repository_slots` reported.
-    #[error("repository queue overflowed its reserved slots")]
-    RepositoryQueueFull,
-}
-
-pub(crate) type RuntimeResult<T> = Result<T, Report<RuntimeError>>;
 
 pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     let mut runtime = Runtime::start(root);

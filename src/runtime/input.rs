@@ -7,12 +7,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
-use super::session::{POLL_INTERVAL, RuntimeError};
+use super::error::RuntimeError;
 use crate::app::{Input, Message};
 
 const INPUT_CAPACITY: usize = 256;
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) fn input_message(event: Event) -> Option<Message> {
     let input = match event {
