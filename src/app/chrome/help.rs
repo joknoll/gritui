@@ -216,7 +216,6 @@ impl App {
                     crate::repository::files::Mode::Source => hints.extend([
                         shortcut("n", "Comment"),
                         shortcut("C", "File note"),
-                        shortcut("b", "Blame"),
                         shortcut("H", "File history"),
                     ]),
                     crate::repository::files::Mode::History => {
@@ -226,9 +225,6 @@ impl App {
                             hints.push(shortcut("Enter", "Open diff"));
                         }
                         hints.push(shortcut("s", "Source"));
-                    }
-                    crate::repository::files::Mode::Blame => {
-                        hints.extend([shortcut("s", "Source"), shortcut("H", "File history")]);
                     }
                 }
                 hints.extend([

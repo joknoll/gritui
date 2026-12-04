@@ -121,7 +121,6 @@ impl App {
                 self.files.history_selected = 0;
                 self.show_files_mode(Mode::History);
             }
-            FilesKey::ShowBlame => self.show_files_mode(Mode::Blame),
             FilesKey::ShowSource => self.show_files_mode(Mode::Source),
             FilesKey::Review(ReviewKey::NoteFile) => return self.open_source_note(true),
             FilesKey::Review(ReviewKey::NoteLines) => return self.open_source_note(false),
@@ -297,19 +296,9 @@ impl App {
                 self.files.source_focus = false;
                 return true;
             }
-            Some(
-                mode @ (FilesKey::Back
-                | FilesKey::ShowHistory
-                | FilesKey::ShowSource
-                | FilesKey::ShowBlame),
-            ) => {
+            Some(FilesKey::Back | FilesKey::ShowHistory | FilesKey::ShowSource) => {
                 self.files.source_focus = false;
-                let mode = if matches!(mode, FilesKey::ShowBlame) {
-                    Mode::Blame
-                } else {
-                    Mode::Source
-                };
-                self.show_files_mode(mode);
+                self.show_files_mode(Mode::Source);
                 return true;
             }
             Some(FilesKey::SwitchPane) => {

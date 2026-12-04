@@ -191,7 +191,6 @@ pub(in crate::app) enum FilesKey {
     Back,
     Reload,
     ShowHistory,
-    ShowBlame,
     ShowSource,
     Open,
     Move(Nav),
@@ -475,14 +474,13 @@ pub(in crate::app) fn branches(key: KeyEvent) -> Option<BranchKey> {
     Some(action)
 }
 
-/// The Files view, in source, blame and file-history modes.
+/// The Files view, in source and file-history modes.
 pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
     let action = match key.code {
         KeyCode::Tab | KeyCode::BackTab => FilesKey::SwitchPane,
         KeyCode::Esc => FilesKey::Back,
         KeyCode::Char('R') => FilesKey::Reload,
         KeyCode::Char('H') => FilesKey::ShowHistory,
-        KeyCode::Char('b') => FilesKey::ShowBlame,
         KeyCode::Char('s') => FilesKey::ShowSource,
         KeyCode::Enter => FilesKey::Open,
         KeyCode::Down | KeyCode::Char('j') => FilesKey::Move(Nav::Down),

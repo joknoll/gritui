@@ -1,9 +1,7 @@
 use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{
     discovery::discover,
-    files::{
-        Content, LoadedFiles, Mode, Request, SOURCE_LIMIT, blame, file_history, load, read_source,
-    },
+    files::{Content, LoadedFiles, Mode, Request, SOURCE_LIMIT, file_history, load, read_source},
 };
 
 #[test]
@@ -41,7 +39,7 @@ fn tracked_membership_and_dirty_source_are_independent() {
 
 #[cfg(unix)]
 #[test]
-fn files_source_history_and_blame_use_the_exact_index_path() {
+fn files_source_and_history_use_the_exact_index_path() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     let dir = tempfile::tempdir().expect("fixture directory");
@@ -68,26 +66,17 @@ fn files_source_history_and_blame_use_the_exact_index_path() {
         matches!(load(root, &request).expect("load exact history").content,
         Content::History(rows) if rows.len() == 1 && rows.first().is_some_and(|row| row.subject == "initial"))
     );
-    request.mode = Mode::Blame;
-    assert!(
-        matches!(load(root, &request).expect("load exact blame").content,
-        Content::Blame(lines) if lines.first().is_some_and(|line| line.text == "raw source" && line.commit.is_some()))
-    );
 }
 
 #[test]
-fn history_and_blame_preserve_worktree_edits() {
+fn history_preserves_worktree_edits() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
     std::fs::write(dir.path().join("a"), "old\n").unwrap();
     stage_and_commit(dir.path(), "a", "initial");
     let repo = discover(dir.path()).expect("discover fixture repository");
-    assert_eq!(file_history(&repo, b"a").unwrap().len(), 1);
-    assert!(blame(&repo, dir.path(), b"a").unwrap()[0].commit.is_some());
     std::fs::write(dir.path().join("a"), "edited\n").unwrap();
-    let lines = blame(&repo, dir.path(), b"a").unwrap();
-    assert!(lines[0].commit.is_none());
-    assert_eq!(lines[0].text, "edited");
+    assert_eq!(file_history(&repo, b"a").unwrap().len(), 1);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("a")).unwrap(),
         "edited\n"

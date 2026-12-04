@@ -78,7 +78,6 @@ impl State {
         match &self.content {
             Content::Source(source) => source.lines.len(),
             Content::History(rows) => rows.len(),
-            Content::Blame(rows) => rows.len(),
             Content::Unavailable(_) => 0,
         }
     }

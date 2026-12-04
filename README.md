@@ -26,7 +26,7 @@ Run it from inside the repository or pass a path with `gritui /path/to/repo`. Gr
 
 - **Stage a change:** Press `1` for Status, select a modified file in **Unstaged**, and press `Enter`. To commit, wait for it to appear in **Staged**, then press `w` → `c`, type a message, and press `Ctrl-s`.
 - **Inspect a commit:** Press `2` for History, select a commit, and press `Enter`. Select a changed file and press `Enter` again to open its diff.
-- **See who changed a line:** Press `3` for Files, select a tracked file, and press `b` to show blame.
+- **See how a file changed:** Press `3` for Files, select a tracked file, and press `H` to list the commits that changed it.
 - **Copy a review note:** From a diff, press `C`, type a file comment, and press `Enter` to save it. Press `y` to copy the draft as Markdown. This uses `wl-copy` by default. GritUI doesn't keep a persistent draft or post it to a hosting service.
 
 GritUI can fetch and push. Use Git for pull, merge, or rebase. If the pinned [Grit](https://github.com/gitbutlerapp/grit) library rejects a nested untracked file, stage it with `git add`.

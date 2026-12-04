@@ -254,37 +254,6 @@ impl App {
                     }
                 }
             }
-            Content::Blame(lines) => {
-                for (index, line) in lines
-                    .iter()
-                    .enumerate()
-                    .skip(start)
-                    .take(height.saturating_mul(2).saturating_add(1))
-                {
-                    if index == self.files.selected {
-                        rows.focus_here(0);
-                    }
-                    let id = line.commit.map_or_else(
-                        || "worktree".to_owned(),
-                        |commit| commit.to_string()[..8].to_owned(),
-                    );
-                    let prefix = format!("{id} {} {:6} ", line.author, index + 1);
-                    let background = widgets::selection_style(
-                        self.files.source_focus && index == self.files.selected,
-                    )
-                    .bg
-                    .unwrap_or(Color::Reset);
-                    let mut spans = vec![Span::raw(prefix)];
-                    spans.extend(source_spans(
-                        &line.text,
-                        &[],
-                        self.files.horizontal,
-                        inner.width.saturating_sub(24) as usize,
-                        background,
-                    ));
-                    rows.push(Line::from(spans));
-                }
-            }
             Content::History(_) => {}
         }
         let rows = rows.finish();

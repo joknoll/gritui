@@ -38,7 +38,6 @@ pub(crate) enum Mode {
     #[default]
     Source,
     History,
-    Blame,
 }
 
 #[derive(Clone, PartialEq)]
@@ -54,12 +53,6 @@ pub(crate) struct Source {
     pub(crate) snapshot: u64,
 }
 
-pub(crate) struct BlameLine {
-    pub(crate) commit: Option<ObjectId>,
-    pub(crate) author: String,
-    pub(crate) text: String,
-}
-
 pub(crate) struct FileCommit {
     pub(crate) id: String,
     pub(crate) author: String,
@@ -69,7 +62,6 @@ pub(crate) struct FileCommit {
 pub(crate) enum Content {
     Source(Source),
     History(Vec<FileCommit>),
-    Blame(Vec<BlameLine>),
     Unavailable(String),
 }
 
@@ -235,7 +227,6 @@ pub(super) fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
     let content = match request.mode {
         Mode::Source => read_source(root, selected).map(Content::Source),
         Mode::History => file_history(&repo, selected).map(Content::History),
-        Mode::Blame => blame(&repo, root, selected).map(Content::Blame),
     }
     .attach_with(|| stored_path_label(&storage_string(selected)).into_owned())
     .unwrap_or_else(|error| Content::Unavailable(error_summary(&error)));
@@ -300,74 +291,4 @@ pub(super) fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<Fi
         }
     }
     Ok(rows)
-}
-
-pub(super) fn blame(repo: &Repository, root: &Path, path: &[u8]) -> FilesResult<Vec<BlameLine>> {
-    use grit_lib::{
-        blame::{BlameDiffAlgorithm, BlameOptions, build_line_map},
-        ident::parse_signature,
-        progress::{CancelToken, NullProgress},
-        revwalk::ResolveOptions,
-    };
-
-    let source = read_source(root, path)?;
-    let walk = repo.revwalk();
-    let start = walk
-        .resolve("HEAD", &ResolveOptions::default())
-        .context(FilesError::Operation("finding blame HEAD"))?;
-    let tree = repo
-        .objects()
-        .commit_tree(&start)
-        .context(FilesError::Operation("finding committed blame source"))?;
-    let blob = repo
-        .odb()
-        .tree_entry_at_path(&tree, path)
-        .context(FilesError::Operation("finding committed blame source"))?
-        .ok_or_else(|| Report::new(FilesError::Operation("finding committed blame source")))?
-        .oid;
-    let committed = repo
-        .objects()
-        .read(&blob)
-        .context(FilesError::Operation("reading committed blame source"))?;
-    let base = repo
-        .diff()
-        .blame(
-            &storage_string(path),
-            &BlameOptions::default().with_start(Some(start)),
-            &mut NullProgress,
-            &CancelToken::never(),
-        )
-        .context(FilesError::Operation("reading file blame"))?;
-    // Blame exactly the bytes the source pane shows. Grit's Worktree and Contents
-    // modes run clean filters and can change the number or identity of visible lines.
-    let before: Vec<_> = committed
-        .data
-        .split_inclusive(|&byte| byte == b'\n')
-        // Source rejects NUL; an invalid UTF-8 line cannot match any source line.
-        .map(|bytes| std::str::from_utf8(bytes).unwrap_or("\0"))
-        .collect();
-    let after: Vec<_> = source.text.split_inclusive('\n').collect();
-    let origins = build_line_map(&before, &after, BlameDiffAlgorithm::Myers, false);
-    Ok(source
-        .lines
-        .into_iter()
-        .zip(origins)
-        .map(|(text, origin)| {
-            let commit = origin
-                .and_then(|index| base.lines.get(index))
-                .map(|line| line.commit);
-            let author =
-                commit
-                    .and_then(|oid| base.commits.get(&oid))
-                    .map_or_else(String::new, |info| {
-                        parse_signature(&info.author)
-                            .map_or_else(|| "?".into(), |author| author.name)
-                    });
-            BlameLine {
-                commit,
-                author,
-                text,
-            }
-        })
-        .collect())
 }

@@ -135,8 +135,6 @@ git_client() (
     capture git-06-tree 'tracked.txt'
     keys j
     capture git-07-source 'Source  tracked.txt'
-    keys b
-    capture git-08-blame 'Blame  tracked.txt'
     keys shift+h
     capture git-09-file-history '@@ -1 +1,2 @@'
     keys shift+/

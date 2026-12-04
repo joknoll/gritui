@@ -103,7 +103,6 @@ Browse tracked paths in the index. Directories start collapsed. Expand them with
 | Key | Mode |
 | --- | --- |
 | `s` | **Source:** working-tree text with syntax highlighting when available. Files over 2 MiB, symlinks, and files containing NUL or invalid UTF-8 cannot be previewed; only file-level comments are available for them. |
-| `b` | **Blame:** attribute lines of the working-tree text to commits starting from `HEAD`. Lines changed since `HEAD` have no commit. |
 | `H` | **File history:** commits reachable from `HEAD` whose content at the exact path differs from their first parent, in date order. No rename following or mode-only changes. Select a commit and press `Enter` or `l` to focus the file diff. |
 
 ## Review
