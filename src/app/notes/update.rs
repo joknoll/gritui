@@ -10,16 +10,15 @@ use crate::app::review;
 use crate::app::{
     App, View,
     diff::HunkDirection,
-    history::HistoryFocus,
     notes::NoteEditor,
     review::{Target, line_anchor, source_line},
-    status::Focus,
 };
-use crate::repository::FileDiff;
 use crate::repository::files::Mode;
+use crate::repository::{DiffLineType, FileDiff};
 use crossterm::event::KeyEvent;
 
 impl App {
+    /// Inserts pasted text that `handle_paste` has already normalized.
     pub(in crate::app) fn paste_note(&mut self, text: &str) -> bool {
         let Some(editor) = &mut self.notes.editor else {
             return false;
@@ -27,12 +26,7 @@ impl App {
         if editor.discard_confirmation {
             return false;
         }
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let text = text
-            .chars()
-            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-            .collect::<String>();
-        editor.insert(&text);
+        editor.insert(text);
         true
     }
 
@@ -41,10 +35,7 @@ impl App {
         match key {
             ReviewKey::NoteLines => self.open_note(),
             ReviewKey::NoteFile => self.open_file_note(),
-            ReviewKey::ToggleVisual => {
-                self.diff.visual_anchor = self.diff.visual_anchor.xor(Some(self.diff.selected));
-                true
-            }
+            ReviewKey::ToggleVisual => self.toggle_preview_range(),
             ReviewKey::EditNote => self.choose_note(NoteAction::Edit),
             ReviewKey::EditNoteExternally => self.edit_note_externally(),
             ReviewKey::CopyReview => self.copy_review(),
@@ -52,15 +43,10 @@ impl App {
     }
 
     pub(in crate::app) fn handle_note_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
-        let note_context = match self.view {
-            View::Status => true,
-            View::History => {
-                self.history.detail
-                    && !self.history.branches_open
-                    && self.history.focus == HistoryFocus::Diff
-            }
-            View::Files => self.files.request.mode == Mode::Source || self.files.source_focus,
-        };
+        // Status and Files source take note keys from either pane; History only from its diff.
+        let note_context = self.preview_focused()
+            || self.view == View::Status
+            || self.view == View::Files && self.files.request.mode == Mode::Source;
         let delete = std::mem::take(&mut self.notes.pending_delete);
         if delete && self.chrome.message.as_deref() == Some("d again to delete comment") {
             self.chrome.message = None;
@@ -91,11 +77,8 @@ impl App {
             self.chrome.message = Some("d again to delete comment".into());
             return Some(true);
         }
-        let content_focus = self.view == View::Status && self.status.focus == Focus::Diff
-            || self.view == View::History
-            || self.view == View::Files && self.files.source_focus;
         if let Some(NoteKey::Navigate(direction)) = action
-            && content_focus
+            && self.preview_focused()
         {
             self.notes.pending_navigation = Some(direction);
             return Some(true);
@@ -189,11 +172,7 @@ impl App {
             .into_iter()
             .find(|(_, note)| *note == id)
         {
-            if self.view == View::Files {
-                self.files.selected = index;
-            } else {
-                self.diff.selected = index;
-            }
+            *self.preview_rows_mut().0 = index;
         }
         if matches!(action, NoteAction::External) {
             self.run_note_external_editor();
@@ -287,11 +266,7 @@ impl App {
     fn navigate_note(&mut self, direction: HunkDirection) -> bool {
         let mut positions = self.note_positions();
         positions.sort_unstable();
-        let selected = if self.view == View::Files {
-            self.files.selected
-        } else {
-            self.diff.selected
-        };
+        let selected = self.preview_cursor();
         let target = if let Some(active) = self
             .notes
             .active
@@ -315,50 +290,36 @@ impl App {
             self.chrome.message = Some("No more comments in this file".into());
             return true;
         };
-        if self.view == View::Files {
-            self.files.selected = index;
-        } else {
-            self.diff.selected = index;
-        }
+        *self.preview_rows_mut().0 = index;
         self.notes.active = Some(id);
         self.chrome.message = Some("Comment selected · e edit · E editor · dd delete".into());
         true
     }
 
+    /// Moves to the previous or next hunk header of the focused diff.
     fn navigate_note_hunk(&mut self, direction: HunkDirection) -> bool {
-        if self.view != View::Files {
-            return self.move_to_hunk(direction);
-        }
-        if self.files.request.mode != Mode::History {
+        if self.view == View::Files && self.files.request.mode != Mode::History {
             return false;
         }
-        let Some(diff) = &self.files.history_diff else {
+        let selected = self.preview_cursor();
+        let Some(diff) = self.review_diff() else {
             return false;
         };
-        let mut offset = 0;
-        let starts = diff
-            .hunks
-            .iter()
-            .map(|hunk| {
-                let start = offset;
-                offset += hunk.lines.len();
-                start
-            })
-            .collect::<Vec<_>>();
-        let next = match direction {
-            HunkDirection::Next => starts
-                .into_iter()
-                .find(|index| *index > self.files.selected),
-            HunkDirection::Previous => starts
-                .into_iter()
-                .rev()
-                .find(|index| *index < self.files.selected),
+        // The opaque line iterator keeps `self` borrowed until it is dropped.
+        let target = {
+            let mut headers = diff.diff_lines().enumerate().filter_map(|(index, line)| {
+                (line.line_type == DiffLineType::Header).then_some(index)
+            });
+            match direction {
+                HunkDirection::Previous => headers.filter(|&index| index < selected).last(),
+                HunkDirection::Next => headers.find(|&index| index > selected),
+            }
         };
-        if let Some(index) = next {
-            self.files.selected = index;
-            return true;
-        }
-        false
+        let Some(target) = target else {
+            return false;
+        };
+        *self.preview_rows_mut().0 = target;
+        true
     }
 }
 
@@ -413,6 +374,9 @@ impl App {
     }
 
     pub(in crate::app) fn open_file_note(&mut self) -> bool {
+        if self.view == View::Files && self.files.request.mode == Mode::Source {
+            return self.open_source_note(true);
+        }
         let Some(path) = self.review_diff_path() else {
             return false;
         };
@@ -435,11 +399,7 @@ impl App {
         let Some(diff) = self.review_diff() else {
             return false;
         };
-        let (selected, visual) = if self.view == View::Files {
-            (self.files.selected, self.files.visual)
-        } else {
-            (self.diff.selected, self.diff.visual_anchor)
-        };
+        let (selected, visual) = self.preview_rows();
         match review::diff_note(diff, path, selected, visual) {
             Ok((target, anchor)) => {
                 self.diff.visual_anchor = None;

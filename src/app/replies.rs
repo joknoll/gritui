@@ -97,12 +97,7 @@ impl App {
                 generation,
                 id,
                 path,
-            } if self.files.request.mode == crate::repository::files::Mode::History
-                && generation == self.files.history_diff_revision
-                && self.files.path.as_deref() == Some(path.as_str())
-                && matches!(&self.files.content, crate::repository::files::Content::History(entries)
-                        if entries.get(self.files.history_selected).is_some_and(|entry| entry.id == id)) =>
-            {
+            } if self.file_history_is_current(generation, &id, &path) => {
                 self.files.history_syntax = syntax;
             }
             SyntaxTarget::Source {

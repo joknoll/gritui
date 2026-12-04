@@ -1,7 +1,7 @@
 use crate::app::{
     App, Effect, SyntaxTarget, View,
     diff::{self, DiffRow},
-    keymap::{self, Nav, ReviewKey, StatusKey},
+    keymap::{self, Nav, StatusKey},
     operations::{ConfirmAction, Confirmation},
     review::line_anchor,
     status::Focus,
@@ -81,17 +81,16 @@ impl App {
             StatusKey::Move(Nav::Up) => self.move_selection(-1),
             StatusKey::Move(Nav::PageDown) => self.move_selection(PAGE_ROWS),
             StatusKey::Move(Nav::PageUp) => self.move_selection(-PAGE_ROWS),
-            StatusKey::Move(Nav::Bottom) => self.move_to_end(),
+            StatusKey::Move(Nav::Bottom) => self.move_to_edge(true),
             StatusKey::Move(Nav::GPrefix) => {
                 if self.chrome.pending_g {
-                    self.move_to_start();
+                    self.move_to_edge(false);
                     self.chrome.pending_g = false;
                 } else {
                     self.chrome.pending_g = true;
                 }
                 true
             }
-            StatusKey::Review(ReviewKey::ToggleVisual) if !diff_focus => false,
             StatusKey::Review(review) => self.apply_review_key(review),
             StatusKey::Stage => self.stage_selected(),
             StatusKey::Discard => self.confirm_discard(),
@@ -320,34 +319,26 @@ impl App {
         changed
     }
 
-    pub(in crate::app) fn move_to_start(&mut self) {
+    /// Moves the focused list or diff to its first or last row.
+    fn move_to_edge(&mut self, end: bool) -> bool {
+        let movement = if end {
+            MoveSelection::End
+        } else {
+            MoveSelection::Top
+        };
         match self.status.focus {
-            Focus::Unstaged => {
-                self.status.unstaged_tree.move_selection(MoveSelection::Top);
+            Focus::Unstaged => self.status.unstaged_tree.move_selection(movement),
+            Focus::Staged => self.status.staged_tree.move_selection(movement),
+            Focus::Diff => {
+                self.diff.selected = if end {
+                    self.diff_len().saturating_sub(1)
+                } else {
+                    0
+                };
+                return true;
             }
-            Focus::Staged => {
-                self.status.staged_tree.move_selection(MoveSelection::Top);
-            }
-            Focus::Diff => self.diff.selected = 0,
-        }
-        if self.status.focus != Focus::Diff {
-            self.request_selected_diff();
-        }
-    }
-
-    pub(in crate::app) fn move_to_end(&mut self) -> bool {
-        match self.status.focus {
-            Focus::Unstaged => {
-                self.status.unstaged_tree.move_selection(MoveSelection::End);
-            }
-            Focus::Staged => {
-                self.status.staged_tree.move_selection(MoveSelection::End);
-            }
-            Focus::Diff => self.diff.selected = self.diff_len().saturating_sub(1),
-        }
-        if self.status.focus != Focus::Diff {
-            self.request_selected_diff();
-        }
+        };
+        self.request_selected_diff();
         true
     }
 

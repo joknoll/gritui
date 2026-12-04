@@ -1,5 +1,5 @@
 use crate::app::{App, Effect, SyntaxJob, SyntaxTarget, View, status::Focus};
-use crate::repository::{DiffLine, DiffLineType, FileDiff};
+use crate::repository::FileDiff;
 use grit_lib::repo_relpath::worktree_abs;
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
@@ -25,8 +25,8 @@ impl App {
         };
         let (path, relative) = crate::paths::worktree_file(&self.settings.root, worktree_path);
         let line = if self.view == View::History || self.status.focus == Focus::Diff {
-            self.selected_line_with_hunk()
-                .and_then(|(line, _)| line.position.new_lineno)
+            self.selected_review_line()
+                .and_then(|line| line.position.new_lineno)
         } else {
             None
         };
@@ -50,42 +50,6 @@ impl App {
             .saturating_add_signed(amount)
             .min(self.diff_len().saturating_sub(1));
         old != self.diff.selected
-    }
-
-    pub(in crate::app) fn move_to_hunk(&mut self, direction: HunkDirection) -> bool {
-        let Some(diff) = &self.diff.file else {
-            return false;
-        };
-        let mut headers = diff
-            .diff_lines()
-            .enumerate()
-            .filter_map(|(index, line)| (line.line_type == DiffLineType::Header).then_some(index));
-        let target = match direction {
-            HunkDirection::Previous => headers.filter(|&index| index < self.diff.selected).last(),
-            HunkDirection::Next => headers.find(|&index| index > self.diff.selected),
-        };
-        let Some(target) = target else {
-            return false;
-        };
-        self.diff.selected = target;
-        true
-    }
-
-    pub(in crate::app) fn selected_line_with_hunk(&self) -> Option<(&DiffLine, usize)> {
-        self.line_at(self.diff.selected)
-    }
-
-    pub(in crate::app) fn line_at(&self, index: usize) -> Option<(&DiffLine, usize)> {
-        let mut current = 0;
-        for (hunk, h) in self.diff.file.as_ref()?.hunks.iter().enumerate() {
-            for line in &h.lines {
-                if current == index {
-                    return Some((line, hunk));
-                }
-                current += 1;
-            }
-        }
-        None
     }
 
     pub(in crate::app) fn diff_len(&self) -> usize {

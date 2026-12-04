@@ -121,16 +121,7 @@ impl App {
                 self.show_files_mode(Mode::History);
             }
             FilesKey::ShowSource => self.show_files_mode(Mode::Source),
-            FilesKey::Review(ReviewKey::NoteFile) => return self.open_source_note(true),
-            FilesKey::Review(ReviewKey::NoteLines) => return self.open_source_note(false),
-            FilesKey::Review(ReviewKey::ToggleVisual) if self.files.source_focus => {
-                self.files.visual = self.files.visual.xor(Some(self.files.selected));
-            }
-            FilesKey::Review(ReviewKey::EditNote) => {
-                return self.apply_review_key(ReviewKey::EditNote);
-            }
-            FilesKey::Review(ReviewKey::EditNoteExternally) => return self.edit_note_externally(),
-            FilesKey::Review(ReviewKey::CopyReview) => return self.copy_review(),
+            FilesKey::Review(review) => return self.apply_review_key(review),
             FilesKey::Move(_) | FilesKey::Open if !self.files.source_focus => {
                 return self.move_files_tree(action, g);
             }
@@ -155,7 +146,7 @@ impl App {
                     Nav::Top => return false,
                 }
             }
-            FilesKey::Review(_) | FilesKey::Open => return false,
+            FilesKey::Open => return false,
         }
         self.clamp_files_selection();
         true
@@ -240,6 +231,21 @@ impl App {
         }
     }
 
+    /// Whether a file-history diff reply, or its highlighting, belongs to the commit and
+    /// path that file history still shows.
+    pub(in crate::app) fn file_history_is_current(
+        &self,
+        revision: u64,
+        id: &str,
+        path: &str,
+    ) -> bool {
+        self.files.request.mode == Mode::History
+            && revision == self.files.history_diff_revision
+            && self.files.path.as_deref() == Some(path)
+            && matches!(&self.files.content, Content::History(entries)
+                if entries.get(self.files.history_selected).is_some_and(|entry| entry.id == id))
+    }
+
     pub(in crate::app) fn complete_file_history_diff(
         &mut self,
         revision: u64,
@@ -247,19 +253,7 @@ impl App {
         path: &str,
         result: crate::repository::RepositoryResult<FileDiff>,
     ) -> bool {
-        if self.files.request.mode != Mode::History
-            || revision != self.files.history_diff_revision
-            || self.files.path.as_deref() != Some(path)
-        {
-            return false;
-        }
-        let Content::History(entries) = &self.files.content else {
-            return false;
-        };
-        if entries
-            .get(self.files.history_selected)
-            .is_none_or(|entry| entry.id != id)
-        {
+        if !self.file_history_is_current(revision, id, path) {
             return false;
         }
         match result {
@@ -286,10 +280,6 @@ impl App {
         let source_focus = self.files.source_focus;
         match action {
             Some(FilesKey::Review(ReviewKey::CopyReview)) => return self.copy_review(),
-            Some(FilesKey::Review(ReviewKey::ToggleVisual)) if source_focus => {
-                self.files.visual = self.files.visual.xor(Some(self.files.selected));
-                return true;
-            }
             Some(FilesKey::Review(review)) if source_focus => return self.apply_review_key(review),
             Some(FilesKey::Back) if source_focus => {
                 self.files.source_focus = false;

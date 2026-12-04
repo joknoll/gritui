@@ -1,6 +1,5 @@
 use crate::app::{
     App,
-    history::HistoryInputKind,
     input::Modal,
     keymap::{self, HelpKey, Nav},
 };
@@ -9,16 +8,13 @@ use crossterm::event::KeyEvent;
 impl App {
     /// Pastes into the text field of the modal layer on top; other layers ignore it.
     pub(in crate::app) fn handle_paste(&mut self, text: &str) -> bool {
-        let modal = self.modal();
-        if modal == Some(Modal::NoteEditor) {
-            return self.paste_note(text);
-        }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let text: String = normalized
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
             .collect();
-        match modal {
+        match self.modal() {
+            Some(Modal::NoteEditor) => self.paste_note(&text),
             Some(Modal::CommitEditor) => {
                 if self.operations.running() {
                     return false;
@@ -34,16 +30,8 @@ impl App {
                     return false;
                 };
                 input.value.push_str(&text.replace(['\n', '\t'], " "));
-                let kind = input.kind.clone();
-                let value = input.value.clone();
-                match kind {
-                    HistoryInputKind::Search => self.update_history_search(value),
-                    HistoryInputKind::BranchSearch => {
-                        self.history.branch_query.clone_from(&value);
-                        self.select_branch_query(&value);
-                    }
-                    _ => {}
-                }
+                let (kind, value) = (input.kind.clone(), input.value.clone());
+                self.apply_history_query(&kind, value);
                 true
             }
             _ => false,

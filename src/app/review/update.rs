@@ -145,55 +145,56 @@ impl App {
                 .files
                 .history_diff
                 .as_ref()
-                .map_or(0, |diff| diff.lines_with_hunk().count());
+                .map_or(0, |diff| diff.lines);
         }
-        self.diff
-            .file
-            .as_ref()
-            .map_or(0, |diff| diff.lines_with_hunk().count())
+        self.diff_len()
     }
 
-    fn preview_cursor(&self) -> usize {
+    /// The cursor row and range anchor of the source or diff that takes review keys: Files
+    /// keeps its own, Status and History share the diff's.
+    pub(in crate::app) fn preview_rows(&self) -> (usize, Option<usize>) {
         if self.view == View::Files {
-            self.files.selected
+            (self.files.selected, self.files.visual)
         } else {
-            self.diff.selected
+            (self.diff.selected, self.diff.visual_anchor)
         }
+    }
+
+    pub(in crate::app) fn preview_rows_mut(&mut self) -> (&mut usize, &mut Option<usize>) {
+        if self.view == View::Files {
+            (&mut self.files.selected, &mut self.files.visual)
+        } else {
+            (&mut self.diff.selected, &mut self.diff.visual_anchor)
+        }
+    }
+
+    pub(in crate::app) fn preview_cursor(&self) -> usize {
+        self.preview_rows().0
     }
 
     pub(in crate::app) fn preview_selection(&self) -> Option<(usize, usize)> {
         if !self.preview_focused() {
             return None;
         }
-        let anchor = if self.view == View::Files {
-            self.files.visual
-        } else {
-            self.diff.visual_anchor
-        }?;
-        Some((
-            anchor.min(self.preview_cursor()),
-            anchor.max(self.preview_cursor()),
-        ))
+        let (cursor, anchor) = self.preview_rows();
+        let anchor = anchor?;
+        Some((anchor.min(cursor), anchor.max(cursor)))
     }
 
     fn set_preview_selection(&mut self, cursor: usize, anchor: Option<usize>) {
-        if self.view == View::Files {
-            self.files.selected = cursor;
-            self.files.visual = anchor;
-        } else {
-            self.diff.selected = cursor;
-            self.diff.visual_anchor = anchor;
-        }
+        let (selected, visual) = self.preview_rows_mut();
+        *selected = cursor;
+        *visual = anchor;
         self.notes.active = None;
     }
 
-    fn move_preview(&mut self, cursor: usize) -> bool {
-        let anchor = if self.view == View::Files {
-            self.files.visual
-        } else {
-            self.diff.visual_anchor
-        };
-        self.set_preview_selection(cursor, anchor);
+    /// Toggles the line range of the focused source or diff.
+    pub(in crate::app) fn toggle_preview_range(&mut self) -> bool {
+        if !self.preview_focused() {
+            return false;
+        }
+        let (selected, visual) = self.preview_rows_mut();
+        *visual = visual.xor(Some(*selected));
         true
     }
 
@@ -215,7 +216,9 @@ impl App {
                     .saturating_add_signed(amount)
                     .min(self.preview_len().saturating_sub(1));
                 self.notes.pending_delete = false;
-                return Some(self.move_preview(cursor));
+                *self.preview_rows_mut().0 = cursor;
+                self.notes.active = None;
+                return Some(true);
             }
         }
         self.notes.pending_delete = false;

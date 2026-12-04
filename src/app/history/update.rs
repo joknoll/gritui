@@ -132,10 +132,8 @@ impl App {
             };
             let value = input.value.trim().to_owned();
             match input.kind {
-                HistoryInputKind::Search => self.update_history_search(value),
-                HistoryInputKind::BranchSearch => {
-                    self.history.branch_query.clone_from(&value);
-                    self.select_branch_query(&value);
+                kind @ (HistoryInputKind::Search | HistoryInputKind::BranchSearch) => {
+                    self.apply_history_query(&kind, value);
                 }
                 HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
                     self.operations.confirmation = Some(Confirmation {
@@ -166,19 +164,21 @@ impl App {
             }
             _ => return false,
         }
-        match &input.kind {
-            HistoryInputKind::Search => {
-                let query = input.value.clone();
-                self.update_history_search(query);
-            }
-            HistoryInputKind::BranchSearch => {
-                let query = input.value.clone();
-                self.history.branch_query.clone_from(&query);
-                self.select_branch_query(&query);
-            }
-            _ => {}
-        }
+        let (kind, value) = (input.kind.clone(), input.value.clone());
+        self.apply_history_query(&kind, value);
         true
+    }
+
+    /// Runs a commit or branch search as its query is typed, pasted or submitted.
+    pub(in crate::app) fn apply_history_query(&mut self, kind: &HistoryInputKind, query: String) {
+        match kind {
+            HistoryInputKind::Search => self.update_history_search(query),
+            HistoryInputKind::BranchSearch => {
+                self.select_branch_query(&query);
+                self.history.branch_query = query;
+            }
+            HistoryInputKind::CreateBranch { .. } | HistoryInputKind::RenameBranch { .. } => {}
+        }
     }
 
     pub(in crate::app) fn handle_history_action_key(&mut self, key: KeyEvent) -> bool {
