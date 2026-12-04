@@ -1,15 +1,12 @@
-use crate::app::widgets::panel_border;
 use crate::app::{
-    App, RenderState, View, history::HistoryFocus, input::Modal, status::Focus, style,
-    widgets::centered_size,
+    App, RenderState, View, history::HistoryFocus, input::Modal, status::Focus, style, widgets,
 };
 use ratatui::{
     Frame,
-    style::Modifier,
-    text::Line,
-    widgets::{Block, Borders, Clear, Paragraph},
+    style::{Modifier, Style},
+    text::{Line, Span},
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
 
 pub(super) struct Shortcut {
     pub(super) keys: &'static str,
@@ -223,53 +220,45 @@ impl App {
         }
     }
 
+    /// Every key of the current view, then the keys that work everywhere and in comments, in the
+    /// full-screen pager.
     pub(in crate::app) fn draw_help(&self, frame: &mut Frame, render: &mut RenderState) {
-        let area = centered_size(
-            frame.area(),
-            76,
-            frame.area().height.saturating_sub(4).max(3),
-        );
-        let block = Block::default()
-            .title(format!(" Help · {} ", self.view.title()))
-            .title_bottom(" Esc close · j/k scroll ")
-            .borders(Borders::ALL)
-            .border_style(panel_border(true));
-        let inner = block.inner(area);
-        let mut rows = Vec::new();
+        let width = usize::from(frame.area().width);
+        let mut rows = vec![Line::raw("")];
         let mut section = |title: &str, shortcuts: &[Shortcut]| {
             rows.push(Line::styled(
-                title.to_owned(),
-                style::accent().add_modifier(Modifier::BOLD),
+                format!("  {title}"),
+                Style::default().add_modifier(Modifier::BOLD),
             ));
             for hint in shortcuts {
-                let text = format!("{:<18} {}", hint.keys, hint.label);
-                let mut row = String::new();
-                let mut width = 0;
-                for ch in text.chars() {
-                    let columns = ch.width().unwrap_or(0);
-                    if width + columns > inner.width.max(1) as usize && !row.is_empty() {
-                        rows.push(Line::raw(std::mem::take(&mut row)));
-                        width = 0;
-                    }
-                    row.push(ch);
-                    width += columns;
+                let keys = format!("    {:<18} ", hint.keys);
+                let indent = UnicodeWidthStr::width(keys.as_str());
+                for (index, label) in widgets::wrap(hint.label, width.saturating_sub(indent))
+                    .into_iter()
+                    .enumerate()
+                {
+                    rows.push(Line::from(vec![
+                        if index == 0 {
+                            Span::styled(keys.clone(), style::accent())
+                        } else {
+                            Span::raw(" ".repeat(indent))
+                        },
+                        Span::raw(label),
+                    ]));
                 }
-                rows.push(Line::raw(row));
             }
             rows.push(Line::raw(""));
         };
-        section("Current view", &self.view_shortcuts());
-        section("Navigation", GLOBAL);
-        section("Comments · source and diffs", NOTES);
-        let maximum =
-            u16::try_from(rows.len().saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX);
-        render.metrics.pager_max_scroll = maximum;
-        render.metrics.pager_page_height = inner.height.max(1);
-        frame.render_widget(Clear, area);
-        frame.render_widget(block, area);
-        frame.render_widget(
-            Paragraph::new(rows).scroll((self.chrome.help_scroll.min(maximum), 0)),
-            inner,
+        section(self.view.title(), &self.view_shortcuts());
+        section("Everywhere", GLOBAL);
+        section("Comments in source and diffs", NOTES);
+        super::view::draw_pager(
+            frame,
+            frame.area(),
+            "keys",
+            rows,
+            self.chrome.help_scroll,
+            render,
         );
     }
 }

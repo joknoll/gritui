@@ -2,7 +2,7 @@
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Flex, Layout, Rect},
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
@@ -17,14 +17,6 @@ const GUTTER: &str = "  ";
 
 #[cfg(test)]
 mod tests;
-
-pub(in crate::app) fn panel_border(focused: bool) -> Style {
-    if focused {
-        style::accent()
-    } else {
-        style::faint()
-    }
-}
 
 pub(in crate::app) fn selection_style(active: bool) -> Style {
     if active {
@@ -354,14 +346,4 @@ pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize)
     } else {
         selected.saturating_sub(height / 2).min(len - height)
     }
-}
-
-pub(in crate::app) fn centered_size(area: Rect, width: u16, height: u16) -> Rect {
-    let [vertical] = Layout::vertical([Constraint::Length(height.min(area.height))])
-        .flex(Flex::Center)
-        .areas(area);
-    let [horizontal] = Layout::horizontal([Constraint::Length(width.min(area.width))])
-        .flex(Flex::Center)
-        .areas(vertical);
-    horizontal
 }

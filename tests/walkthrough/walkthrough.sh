@@ -138,7 +138,7 @@ git_client() (
     keys shift+h
     capture git-09-file-history '@@ -1 +1,2 @@'
     keys shift+/
-    capture git-10-help 'Navigation'
+    capture git-10-help 'Everywhere'
     keys esc
     keys 1 w c
     capture git-11-commit 'subject, a blank line'

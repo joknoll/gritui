@@ -13,7 +13,7 @@ See [installation and first use](../README.md) for a quick start. This guide cov
 | `gg` / `G` | First / last item in a list |
 | `h` / `l` | Collapse / expand a tree entry, open a pane, or scroll horizontally, depending on focus |
 | `Esc` | Go back, leave fullscreen, or cancel |
-| `?` | Show help; scroll with `j` / `k`, `PgUp` / `PgDn`, or `g` / `G`. Close with `Esc`, `?`, or `q`. |
+| `?` | Show every key of the current view, then the keys that work everywhere and in comments, full screen; scroll with `j` / `k`, `PgUp` / `PgDn`, or `g` / `G`. Close with `Esc`, `?`, or `q`. |
 | `O` | Show the log of the last commit, fetch or push; scroll and close it like help |
 | `q` | Quit |
 
