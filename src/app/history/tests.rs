@@ -224,14 +224,13 @@ fn history_rows_prioritize_subject_and_fit_unicode_at_each_width() {
         lane: 0,
     };
     for width in [1usize, 2, 10, 38, 58, 78, 118, 158] {
-        let row = history_row(
+        let row = Line::from(history_row(
             &entry,
             Some(&graph),
             3.min(width.saturating_sub(2)),
             width,
             200,
-            true,
-        );
+        ));
         assert_eq!(row.width(), width, "width {width}");
         let text = row.to_string();
         if width >= 78 {
@@ -277,8 +276,8 @@ fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
         let rendered = render(&app, width, height);
         if width >= 80 {
             assert!(rendered.contains("Readable subject"));
-            assert_eq!(rendered.contains("Author:"), width >= 100);
-            assert_eq!(rendered.contains("Files · 30"), width >= 100);
+            assert_eq!(rendered.contains("author@example.com"), width >= 100);
+            assert_eq!(rendered.contains("Files 30"), width >= 100);
         }
         if width >= 100 {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -297,17 +296,21 @@ fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            assert!(right.contains("Author:"));
+            assert!(right.contains("author@example.com"));
             assert!(right.contains("file-00.rs"));
-            assert_eq!(buffer[(0, 1)].fg, crate::app::style::palette().accent);
-            assert_eq!(
-                buffer[(sidebar_x, 1)].fg,
-                crate::app::style::palette().faint
-            );
-            assert_eq!(
-                buffer[(sidebar_x, height / 2 + 1)].fg,
-                crate::app::style::palette().faint
-            );
+            assert_eq!(buffer[(0, 0)].symbol(), "›");
+            assert_eq!(buffer[(0, 0)].fg, crate::app::style::palette().accent);
+            let [list, _] = ratatui::layout::Layout::horizontal([
+                ratatui::layout::Constraint::Percentage(60),
+                ratatui::layout::Constraint::Percentage(40),
+            ])
+            .spacing(3)
+            .areas(ratatui::layout::Rect::new(0, 0, width, height));
+            let rule = list.right() + 1;
+            for y in [1, height / 2 + 1] {
+                assert_eq!(buffer[(rule, y)].symbol(), "│");
+                assert_eq!(buffer[(rule, y)].fg, crate::app::style::palette().faint);
+            }
         }
     }
     app.history.graph = vec![GraphRow {

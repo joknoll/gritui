@@ -12,7 +12,10 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
+use ratatui::text::Span;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use widgets::Pane;
+
 impl App {
     pub(crate) fn draw(&self, frame: &mut Frame, render: &mut RenderState) {
         let [header, body, activity, footer] = Layout::vertical([
@@ -115,15 +118,29 @@ impl App {
                 .as_ref()
                 .map(|key| crate::paths::stored_path_label(&key.path))
         };
-        let title = path
-            .as_deref()
-            .map_or_else(|| " Diff ".into(), |path| format!(" Diff · {path} "));
-        let block = Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(widgets::panel_border(focused));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let mut pane = Pane::new(path.as_deref().unwrap_or("Diff"), focused);
+        let mut position = Vec::new();
+        if self.view == View::Status
+            && let Some(key) = &self.diff.key
+        {
+            position.push(if key.staged { "staged" } else { "unstaged" }.to_owned());
+        } else if let Some((id, _)) = &self.history.diff
+            && self.view == View::History
+        {
+            position.push(id.chars().take(8).collect());
+        }
+        if let Some(diff) = &self.diff.file {
+            pane = pane.detail_spans(change_counts(diff));
+            let hunks = diff.hunks.len();
+            if hunks > 1 {
+                let current = diff
+                    .lines_with_hunk()
+                    .nth(self.diff.selected)
+                    .map_or(0, |(_, hunk)| hunk);
+                position.push(format!("hunk {} of {hunks}", current + 1));
+            }
+        }
+        let inner = pane.right(position.join(" · ")).render(frame, area);
         let rows = if let (Some(diff), Some(key)) = (&self.diff.file, &self.diff.key) {
             self.annotated_diff_rows(DiffProjection {
                 diff,
@@ -163,17 +180,44 @@ impl App {
                 }
             }
             if rows.is_empty() {
-                rows.push(Line::styled(
-                    if path.is_some() {
-                        "Loading diff…"
-                    } else {
-                        "Select a file to inspect its changes"
-                    },
-                    style::muted(),
-                ));
+                rows.push(widgets::empty_row(if path.is_some() {
+                    "Loading diff…"
+                } else {
+                    "Select a file to inspect its changes"
+                }));
             }
             rows.finish()
         };
         frame.render_widget(Paragraph::new(rows), inner);
     }
+}
+
+/// `+added −deleted` for a diff pane title.
+fn change_counts(diff: &crate::repository::FileDiff) -> Vec<Span<'static>> {
+    let (mut added, mut deleted) = (0, 0);
+    for line in diff.diff_lines() {
+        match line.line_type {
+            crate::repository::DiffLineType::Add => added += 1,
+            crate::repository::DiffLineType::Delete => deleted += 1,
+            crate::repository::DiffLineType::None | crate::repository::DiffLineType::Header => {}
+        }
+    }
+    let palette = style::palette();
+    let mut spans = Vec::new();
+    if added > 0 {
+        spans.push(Span::styled(
+            format!("+{added}"),
+            Style::default().fg(palette.added),
+        ));
+    }
+    if deleted > 0 {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            format!("−{deleted}"),
+            Style::default().fg(palette.deleted),
+        ));
+    }
+    spans
 }

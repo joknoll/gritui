@@ -1,16 +1,15 @@
 use super::PageLoad;
-use crate::app::widgets::{fit_text, panel_block, selection_style};
+use crate::app::widgets::{self, Pane, fit_text, viewport_start};
 use crate::app::{
     App,
     history::{HistoryFocus, graph::GraphRow},
     style,
-    widgets::viewport_start,
 };
 use crate::repository::HistoryEntry;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
@@ -35,18 +34,22 @@ impl App {
                     HistoryFocus::Commit => self.draw_history_commit(frame, area, render),
                 }
             } else {
-                let [sidebar, diff] =
-                    Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
-                        .areas(area);
+                let [sidebar, diff] = widgets::columns(
+                    frame,
+                    area,
+                    [Constraint::Percentage(40), Constraint::Percentage(60)],
+                );
                 self.draw_history_sidebar(frame, sidebar, render);
                 self.draw_history_diff(frame, diff);
             }
             return;
         }
         if area.width >= 100 {
-            let [list, sidebar] =
-                Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-                    .areas(area);
+            let [list, sidebar] = widgets::columns(
+                frame,
+                area,
+                [Constraint::Percentage(60), Constraint::Percentage(40)],
+            );
             self.draw_history_list(frame, list, render.unix_seconds);
             self.draw_history_sidebar(frame, sidebar, render);
         } else {
@@ -60,17 +63,41 @@ impl App {
         area: Rect,
         render: &mut crate::app::RenderState,
     ) {
-        let [commit, files] =
-            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area);
+        let [commit, files] = widgets::stack(
+            area,
+            [Constraint::Percentage(50), Constraint::Percentage(50)],
+        );
         self.draw_history_commit(frame, commit, render);
         self.draw_history_files(frame, files, render);
     }
 
     fn draw_history_list(&self, frame: &mut Frame, area: Rect, now: u64) {
-        let height = area.height.saturating_sub(2) as usize;
-        let width = area.width.saturating_sub(2) as usize;
-        let start = viewport_start(self.history.selected, self.history.entries.len(), height);
-        let visible = height.min(self.history.entries.len().saturating_sub(start));
+        let count = self.history.entries.len();
+        let detail = if self.history.page == PageLoad::Loading {
+            format!("{count} loaded · loading…")
+        } else if self.history.query.is_empty() {
+            format!(
+                "{} of {count}",
+                self.history.selected.saturating_add(1).min(count)
+            )
+        } else {
+            format!(
+                "search {} of {}",
+                self.history
+                    .match_index
+                    .saturating_add(1)
+                    .min(self.history.matches.len()),
+                self.history.matches.len()
+            )
+        };
+        let body = Pane::new("Commits", true)
+            .detail(detail)
+            .render(frame, area);
+        let height = usize::from(body.height);
+        let width = usize::from(body.width);
+        let text_width = width.saturating_sub(2);
+        let start = viewport_start(self.history.selected, count, height);
+        let visible = height.min(count.saturating_sub(start));
         let graph_width = self
             .history
             .graph
@@ -81,71 +108,50 @@ impl App {
             .max()
             .unwrap_or(1)
             .min(9)
-            .min(width.saturating_sub(2));
-
-        let lines = self
-            .history
-            .entries
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
-            .map(|(index, entry)| {
-                history_row(
-                    entry,
-                    self.history.graph.get(index),
-                    graph_width,
-                    width,
-                    now,
-                    index == self.history.selected,
-                )
-            })
-            .collect::<Vec<_>>();
-        let title = if self.history.page == PageLoad::Loading {
-            format!("Commits · {} loaded · loading…", self.history.entries.len())
-        } else if self.history.query.is_empty() {
-            format!(
-                "Commits · {}/{}",
-                self.history
-                    .selected
-                    .saturating_add(1)
-                    .min(self.history.entries.len()),
-                self.history.entries.len()
-            )
-        } else {
-            format!(
-                "Commits · search {}/{}",
-                self.history
-                    .match_index
-                    .saturating_add(1)
-                    .min(self.history.matches.len()),
-                self.history.matches.len()
-            )
-        };
+            .min(text_width.saturating_sub(2));
         let lines = if self.history.entries.is_empty() {
-            vec![Line::styled(
+            vec![widgets::empty_row(
                 if self.history.page == PageLoad::Loading {
                     "Loading commits…"
                 } else {
                     "No commits"
                 },
-                style::muted(),
             )]
         } else {
-            lines
+            self.history
+                .entries
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(height)
+                .map(|(index, entry)| {
+                    widgets::list_row(
+                        history_row(
+                            entry,
+                            self.history.graph.get(index),
+                            graph_width,
+                            text_width,
+                            now,
+                        ),
+                        width,
+                        index == self.history.selected,
+                    )
+                })
+                .collect()
         };
-        frame.render_widget(Paragraph::new(lines).block(panel_block(title, true)), area);
+        frame.render_widget(Paragraph::new(lines), body);
     }
 }
 
+/// A commit row `width` columns wide: graph, subject, refs, then as much of author, age and id
+/// as fits.
 pub(super) fn history_row(
     entry: &HistoryEntry,
     graph: Option<&GraphRow>,
     graph_width: usize,
     width: usize,
     now: u64,
-    selected: bool,
-) -> Line<'static> {
+) -> Vec<Span<'static>> {
     let author_width = if width >= 118 { 16 } else { 0 };
     let age_width = if width >= 58 { 8 } else { 0 };
     let hash_width = if width >= 38 { 8 } else { 0 };
@@ -156,28 +162,27 @@ pub(super) fn history_row(
         .sum::<usize>();
     let graph_space = graph_width + usize::from(graph_width > 0);
     let message_width = width.saturating_sub(metadata_width + graph_space);
-    let refs = if entry.decorations.is_empty() {
-        String::new()
-    } else {
-        format!("[{}]", entry.decorations.join(", "))
-    };
+    let refs = entry.decorations.join(" ");
     let refs_width = UnicodeWidthStr::width(refs.as_str())
         .min(20)
         .min(message_width.saturating_sub(25));
     let refs_width = if refs_width < 3 { 0 } else { refs_width };
-    let subject_width = message_width.saturating_sub(refs_width + usize::from(refs_width > 0));
+    let subject_width = message_width.saturating_sub(refs_width + 2 * usize::from(refs_width > 0));
     let mut spans = graph_spans(graph, graph_width);
     if graph_width > 0 {
         spans.push(Span::raw(" "));
     }
-    spans.push(Span::raw(fit_text(&entry.subject, subject_width, true)));
+    let subject = fit_text(&entry.subject, subject_width, false);
+    let subject_used = UnicodeWidthStr::width(subject.as_str());
+    spans.push(Span::raw(subject));
+    let mut gap = subject_width - subject_used;
     if refs_width > 0 {
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            fit_text(&refs, refs_width, true),
-            style::accent(),
-        ));
+        spans.push(Span::raw("  "));
+        let refs = fit_text(&refs, refs_width, false);
+        gap += refs_width - UnicodeWidthStr::width(refs.as_str());
+        spans.push(Span::styled(refs, style::accent()));
     }
+    spans.push(Span::raw(" ".repeat(gap)));
     let muted = style::muted();
     for (value, columns) in [
         (entry.author.clone(), author_width),
@@ -189,11 +194,7 @@ pub(super) fn history_row(
             spans.push(Span::styled(fit_text(&value, columns, true), muted));
         }
     }
-    Line::from(spans).style(if selected {
-        selection_style(true)
-    } else {
-        Style::default()
-    })
+    spans
 }
 
 pub(super) fn relative_age(time: i64, now: u64) -> String {

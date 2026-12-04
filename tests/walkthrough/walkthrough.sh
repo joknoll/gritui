@@ -108,7 +108,7 @@ git_client() (
     mkdir -p "$XDG_CONFIG_HOME/gritui"
     printf 'clipboard = "%s"\n' "$clipboard" > "$XDG_CONFIG_HOME/gritui/config.toml"
     start "$PWD" gritui
-    capture git-01-status 'Staged · 1'
+    capture git-01-status 'Staged 1'
     keys j
     capture git-02-diff 'println!("change");'
     keys shift+c
@@ -128,13 +128,13 @@ git_client() (
     keys 2
     capture git-03-history 'Second fixture'
     keys b
-    capture git-04-branches '┌Branches'
+    capture git-04-branches '› Branches'
     keys esc a
     capture git-05-actions '┌Commit action'
     keys esc 3
     capture git-06-tree 'tracked.txt'
     keys j
-    capture git-07-source 'Source  tracked.txt'
+    capture git-07-source 'tracked.txt source ·'
     keys shift+h
     capture git-09-file-history '@@ -1 +1,2 @@'
     keys shift+/
@@ -143,12 +143,12 @@ git_client() (
     keys 1 w c
     capture git-11-commit 'type commit message...'
     keys esc
-    capture git-12-return 'Staged · 1'
+    capture git-12-return 'Staged 1'
     keys c
     capture git-13-commit-reopened 'type commit message...'
     type_text 'Walkthrough commit'
     keys ctrl+s
-    capture git-14-committed 'Staged · 0'
+    capture git-14-committed 'Staged 0'
     [[ $(git log -1 --format=%s) == 'Walkthrough commit' ]]
     finish
 )

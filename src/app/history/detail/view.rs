@@ -1,20 +1,23 @@
-use crate::app::widgets::{fit_text, panel_block, panel_border, selection_style};
-use crate::app::{App, history::HistoryFocus, style, widgets::viewport_start};
-use crate::paths::{RowKind, byte_path_label};
+use crate::app::widgets::{self, Pane};
+use crate::app::{App, history::HistoryFocus, style};
 use crate::repository::HistoryEntry;
 use grit_lib::repo_relpath::storage_bytes;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthChar;
 
+/// A commit's subject, metadata and message, wrapped to a width; rows index into one text so
+/// scrolling needs no re-layout.
 pub(in crate::app) struct CommitLayout {
     id: String,
     decorations: Vec<String>,
     width: usize,
     text: String,
+    /// Styled byte ranges that cover `text` in order.
+    segments: Vec<(std::ops::Range<usize>, Style)>,
     pub(super) rows: Vec<std::ops::Range<usize>>,
 }
 
@@ -40,14 +43,11 @@ impl App {
             } else {
                 "Select a file to view its diff"
             };
+            let body =
+                Pane::new("Diff", self.history.focus == HistoryFocus::Diff).render(frame, area);
             frame.render_widget(
-                Paragraph::new(text)
-                    .wrap(Wrap { trim: false })
-                    .block(panel_block(
-                        "Diff".into(),
-                        self.history.focus == HistoryFocus::Diff,
-                    )),
-                area,
+                Paragraph::new(widgets::empty_row(text)).wrap(Wrap { trim: false }),
+                body,
             );
         }
     }
@@ -58,21 +58,23 @@ impl App {
         area: Rect,
         render: &mut crate::app::RenderState,
     ) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(panel_border(
-                self.history.detail && self.history.focus == HistoryFocus::Commit,
-            ));
-        let inner = block.inner(area);
+        let focused = self.history.detail && self.history.focus == HistoryFocus::Commit;
         let Some(entry) = self.history.entries.get(self.history.selected) else {
+            let body = Pane::new("Commit", focused).render(frame, area);
             frame.render_widget(
-                Paragraph::new("No commit selected").block(block.title("Commit")),
-                area,
+                Paragraph::new(widgets::empty_row("No commit selected")),
+                body,
             );
             return;
         };
+        // The pane is drawn after the layout so that its title can show the scroll position.
+        let inner = Rect {
+            y: area.y.saturating_add(1),
+            height: area.height.saturating_sub(1),
+            ..area
+        };
         let cached = &mut render.history_commit_layout;
-        let width = inner.width as usize;
+        let width = usize::from(inner.width);
         if cached
             .as_ref()
             .is_some_and(|layout| layout.id != entry.id || layout.decorations != entry.decorations)
@@ -83,19 +85,19 @@ impl App {
         if layout.width != width {
             layout.wrap(width);
         }
-        let height = inner.height as usize;
+        let height = usize::from(inner.height);
         let max_scroll = layout.rows.len().saturating_sub(height);
         render.metrics.history_commit_viewport = (height, max_scroll);
         let scroll = self.history.commit_scroll.min(max_scroll);
-        let title = if max_scroll > 0 {
-            format!("Commit · {}/{}", scroll + 1, max_scroll + 1)
+        let position = if max_scroll > 0 {
+            format!("{} of {}", scroll + 1, max_scroll + 1)
         } else {
-            "Commit".into()
+            String::new()
         };
-        frame.render_widget(
-            Paragraph::new(layout.visible_lines(scroll, height)).block(block.title(title)),
-            area,
-        );
+        let body = Pane::new("Commit", focused)
+            .right(position)
+            .render(frame, area);
+        frame.render_widget(Paragraph::new(layout.visible_lines(scroll, height)), body);
     }
 
     pub(in crate::app::history) fn draw_history_files(
@@ -104,81 +106,81 @@ impl App {
         area: Rect,
         render: &mut crate::app::RenderState,
     ) {
-        let height = area.height.saturating_sub(2) as usize;
-        let width = area.width.saturating_sub(2) as usize;
+        let focused = self.history.detail && self.history.focus == HistoryFocus::Files;
+        let body = Pane::new("Files", focused)
+            .detail(self.history.tree.file_count().to_string())
+            .render(frame, area);
+        let height = usize::from(body.height);
         render.metrics.history_tree_height = Some(height);
-        let (index, count) = self.history.tree.selection();
-        let start = viewport_start(index, count, height);
-        let lines = self
-            .history
-            .tree
-            .rows(start, height)
-            .map(|row| {
-                let indent = "  ".repeat(row.depth.min(width / 2));
-                let label = byte_path_label(row.label);
-                let text = match row.kind {
-                    RowKind::File(status) => format!("{status} {indent}{label}"),
-                    RowKind::Directory { collapsed } => {
-                        let marker = if collapsed { '▸' } else { '▾' };
-                        format!("  {indent}{marker}{label}")
-                    }
-                };
-                let is_file = matches!(row.kind, RowKind::File(_));
-                let style = if row.selected
-                    && self.history.detail
-                    && self.history.focus == HistoryFocus::Files
-                {
-                    selection_style(true)
-                } else if is_file {
-                    Style::default()
-                } else {
-                    style::muted()
-                };
-                Line::styled(fit_text(&text, width, false), style)
-            })
-            .collect::<Vec<_>>();
-        let title = format!("Files · {}", self.history.tree.file_count());
-        frame.render_widget(
-            Paragraph::new(lines).block(panel_block(
-                title,
-                self.history.detail && self.history.focus == HistoryFocus::Files,
-            )),
-            area,
+        let lines = widgets::tree_lines(
+            &self.history.tree,
+            height,
+            usize::from(body.width),
+            focused,
+            |&status| widgets::change_letter(status),
         );
+        frame.render_widget(Paragraph::new(lines), body);
     }
+}
+
+/// Replaces control characters, which would move the cursor, with spaces.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_control() && ch != '\n' {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 impl CommitLayout {
     pub(super) fn new(entry: &HistoryEntry, width: usize) -> Self {
-        let refs = if entry.decorations.is_empty() {
-            String::new()
+        let message = entry.message.trim_end();
+        let (subject, body) = message
+            .split_once('\n')
+            .map_or((message, ""), |(subject, body)| {
+                (subject, body.trim_start_matches('\n'))
+            });
+        let subject = if subject.is_empty() {
+            entry.subject.as_str()
         } else {
-            format!("\nRefs: {}", entry.decorations.join(", "))
+            subject
         };
-        let text = format!(
-            "Author: {} <{}>\nDate: {}\nCommit: {}{}\n\n{}",
-            entry.author,
-            entry.email,
-            format_commit_date(entry.time, entry.time_offset_minutes),
-            entry.id,
-            refs,
-            entry.message
+        let muted = style::muted();
+        let mut text = String::new();
+        let mut segments = Vec::new();
+        let mut push = |piece: &str, style: Style| {
+            let start = text.len();
+            text.push_str(&clean(piece));
+            segments.push((start..text.len(), style));
+        };
+        push(subject, Style::default().add_modifier(Modifier::BOLD));
+        push(
+            &format!(
+                "\n{} <{}> · {}\n{}",
+                entry.author,
+                entry.email,
+                format_commit_date(entry.time, entry.time_offset_minutes),
+                entry.id
+            ),
+            muted,
         );
-        let text = text
-            .chars()
-            .map(|ch| {
-                if ch.is_control() && ch != '\n' {
-                    ' '
-                } else {
-                    ch
-                }
-            })
-            .collect();
+        if !entry.decorations.is_empty() {
+            push(" · ", muted);
+            push(&entry.decorations.join(" "), style::accent());
+        }
+        if !body.is_empty() {
+            push(&format!("\n\n{body}"), Style::default());
+        }
         let mut layout = Self {
             id: entry.id.clone(),
             decorations: entry.decorations.clone(),
             width,
             text,
+            segments,
             rows: Vec::new(),
         };
         layout.wrap(width);
@@ -213,7 +215,18 @@ impl CommitLayout {
             .iter()
             .skip(start)
             .take(height)
-            .map(|range| Line::raw(&self.text[range.clone()]))
+            .map(|row| {
+                let spans = self
+                    .segments
+                    .iter()
+                    .filter_map(|(segment, style)| {
+                        let from = segment.start.max(row.start);
+                        let to = segment.end.min(row.end);
+                        (from < to).then(|| Span::styled(&self.text[from..to], *style))
+                    })
+                    .collect::<Vec<_>>();
+                Line::from(spans)
+            })
             .collect()
     }
 }

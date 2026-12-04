@@ -17,7 +17,7 @@ See [installation and first use](../README.md) for a quick start. This guide cov
 | `O` | Show the log of the last commit, fetch or push; scroll and close it like help |
 | `q` | Quit |
 
-The header shows the views, the repository's directory name and the checked-out branch. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Confirm with `y` or `Enter`, decline with `n`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
+The header shows the views, the repository's directory name and the checked-out branch. A `›` marks the focused pane's title. A diff's title shows its path, the lines added and removed, whether it is the staged or unstaged change, and which hunk the cursor is in when there are several. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Confirm with `y` or `Enter`, decline with `n`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
 
 The line above the footer shows the latest status or error message. While a commit, fetch or push runs it shows a spinner, what is running and for how long; afterwards it shows whether it finished or failed, with the error. The log behind `O` keeps the operation's output, with ANSI escapes stripped and capped at 1 MiB.
 

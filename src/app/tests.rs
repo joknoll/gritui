@@ -243,8 +243,8 @@ fn empty_status_renders_without_workers() {
         .map(ratatui::buffer::Cell::symbol)
         .collect();
     assert!(text.contains("Status   History   Files"));
-    assert!(text.contains("Unstaged · 0"));
-    assert!(text.contains("Staged · 0"));
+    assert!(text.contains("Unstaged 0"));
+    assert!(text.contains("Staged 0"));
     assert!(rendered.metrics.staged_height.is_some());
     assert!(app.context.metrics.staged_height.is_none());
 }

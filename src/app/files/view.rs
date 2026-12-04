@@ -1,6 +1,7 @@
 use crate::app::notes;
-use crate::app::widgets;
+use crate::app::widgets::{self, Pane};
 use crate::highlight::StyledSpan;
+use crate::repository::files::{Content, Mode};
 use crate::{
     app::{
         App,
@@ -10,27 +11,26 @@ use crate::{
         style,
         widgets::viewport_start,
     },
-    paths::byte_path_label,
-};
-use crate::{
-    paths::RowKind,
     paths::stored_path_label,
-    repository::files::{Content, Mode},
 };
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthChar;
 
 impl App {
     fn draw_file_history(&self, frame: &mut Frame, list_area: Rect, diff_area: Rect) {
-        let height = list_area.height.saturating_sub(2) as usize;
         let entries = match &self.files.content {
             Content::History(entries) => entries.as_slice(),
             _ => &[],
         };
+        let list = Pane::new("File history", !self.files.source_focus)
+            .detail(entries.len().to_string())
+            .render(frame, list_area);
+        let height = usize::from(list.height);
+        let width = usize::from(list.width);
         let start = viewport_start(self.files.history_selected, entries.len(), height);
         let mut rows = entries
             .iter()
@@ -38,45 +38,33 @@ impl App {
             .skip(start)
             .take(height)
             .map(|(index, entry)| {
-                Line::from(vec![
-                    Span::styled(&entry.id[..8], style::muted()),
-                    Span::raw(format!(" {}  ", entry.subject)),
-                    Span::styled(&entry.author, style::muted()),
-                ])
-                .style(widgets::selection_style(
+                widgets::list_row(
+                    vec![
+                        Span::styled(entry.id[..8].to_owned(), style::muted()),
+                        Span::raw(format!(" {}  ", entry.subject)),
+                        Span::styled(entry.author.clone(), style::muted()),
+                    ],
+                    width,
                     index == self.files.history_selected && !self.files.source_focus,
-                ))
+                )
             })
             .collect::<Vec<_>>();
         if let Content::Unavailable(error) = &self.files.content {
-            rows.push(Line::raw(error));
+            rows.push(widgets::empty_row(error));
         } else if entries.is_empty() {
-            rows.push(Line::raw("No commits for this path"));
+            rows.push(widgets::empty_row("No commits for this path"));
         }
-        let border = widgets::panel_border;
-        frame.render_widget(
-            Paragraph::new(rows).block(
-                Block::default()
-                    .title("File history")
-                    .borders(Borders::ALL)
-                    .border_style(border(!self.files.source_focus)),
-            ),
-            list_area,
-        );
+        frame.render_widget(Paragraph::new(rows), list);
         let id = entries
             .get(self.files.history_selected)
             .map_or("", |entry| &entry.id[..8]);
         let path = self.files.path.as_deref().map_or_default(stored_path_label);
-        let title = format!("Diff  {id}  {path}");
-        let block = Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(border(self.files.source_focus));
-        let inner = block.inner(diff_area);
-        frame.render_widget(block, diff_area);
+        let inner = Pane::new(&path, self.files.source_focus)
+            .detail(id)
+            .render(frame, diff_area);
         let mut rows = Vec::new();
         if let Some(error) = &self.files.history_error {
-            rows.push(Line::raw(error));
+            rows.push(widgets::empty_row(error));
         } else if let Some(diff) = &self.files.history_diff {
             let path = entries
                 .get(self.files.history_selected)
@@ -96,63 +84,52 @@ impl App {
                 height: inner.height as usize,
             });
         } else if !entries.is_empty() {
-            rows.push(Line::raw("Loading diff"));
+            rows.push(widgets::empty_row("Loading diff…"));
         }
         frame.render_widget(Paragraph::new(rows), inner);
     }
 
     pub(in crate::app) fn draw_source_view(&self, frame: &mut Frame, area: Rect) {
-        let [tree_area, source_area] = Layout::horizontal([
-            Constraint::Percentage(self.settings.status_pane_percent),
-            Constraint::Min(1),
-        ])
-        .areas(area);
+        let [tree_area, source_area] = widgets::columns(
+            frame,
+            area,
+            [
+                Constraint::Percentage(self.settings.status_pane_percent),
+                Constraint::Min(1),
+            ],
+        );
         if self.files.request.mode == Mode::History {
             self.draw_file_history(frame, tree_area, source_area);
             return;
         }
-        let height = tree_area.height.saturating_sub(2) as usize;
-        let (index, count) = self.files.tree.selection();
-        let width = usize::from(tree_area.width.saturating_sub(2));
-        let rows = self
-            .files
-            .tree
-            .rows(viewport_start(index, count, height), height)
-            .map(|row| {
-                let marker = match row.kind {
-                    RowKind::Directory { collapsed: true } => "▸ ",
-                    RowKind::Directory { collapsed: false } => "▾ ",
-                    RowKind::File(()) => "  ",
-                };
-                Line::styled(
-                    format!(
-                        "{}{marker}{}",
-                        "  ".repeat(row.depth.min(width / 2)),
-                        byte_path_label(row.label)
-                    ),
-                    widgets::selection_style(row.selected && !self.files.source_focus),
+        let tree = Pane::new("Tracked files", !self.files.source_focus)
+            .detail(self.files.tree.file_count().to_string())
+            .render(frame, tree_area);
+        let rows = widgets::tree_lines(
+            &self.files.tree,
+            usize::from(tree.height),
+            usize::from(tree.width),
+            !self.files.source_focus,
+            |()| Span::raw(" "),
+        );
+        frame.render_widget(Paragraph::new(rows), tree);
+        let path = self.files.path.as_deref().map_or_default(stored_path_label);
+        let lines = match &self.files.content {
+            Content::Source(source) => {
+                let count = source.lines.len();
+                format!(
+                    "source · {count} {}",
+                    if count == 1 { "line" } else { "lines" }
                 )
-            })
-            .collect::<Vec<_>>();
-        frame.render_widget(
-            Paragraph::new(rows).block(
-                Block::default()
-                    .title("Tracked files")
-                    .borders(Borders::ALL)
-                    .border_style(widgets::panel_border(!self.files.source_focus)),
-            ),
-            tree_area,
-        );
-        let title = format!(
-            "Source  {}",
-            self.files.path.as_deref().map_or_default(stored_path_label)
-        );
-        let block = Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(widgets::panel_border(self.files.source_focus));
-        let inner = block.inner(source_area);
-        frame.render_widget(block, source_area);
+            }
+            _ => String::new(),
+        };
+        let inner = Pane::new(
+            if path.is_empty() { "Source" } else { &path },
+            self.files.source_focus,
+        )
+        .detail(lines)
+        .render(frame, source_area);
         let height = inner.height as usize;
         let start = self.files.selected.saturating_sub(height);
         let mut rows = notes::RowProjection::new(height);
@@ -170,7 +147,7 @@ impl App {
         }
         match &self.files.content {
             Content::Unavailable(message) => {
-                rows.push(Line::styled(message.as_str(), style::muted()));
+                rows.push(widgets::empty_row(message));
                 if let Some(editor) = &self.notes.editor
                     && matches!(editor.target, Target::Source { range: Some(_), .. })
                 {

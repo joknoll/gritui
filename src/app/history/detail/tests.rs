@@ -21,7 +21,7 @@ fn history_details_focus_scroll_and_file_selection_survive_reentry() {
     assert_eq!(app.history.focus, HistoryFocus::Files);
     let rendered = render(&app, 80, 24);
     assert!(rendered.contains("file-20.rs"));
-    assert!(!rendered.contains("Author:"));
+    assert!(!rendered.contains("author@example.com"));
     assert!(app.handle_history_key(key(KeyCode::Tab)));
     assert_eq!(app.history.focus, HistoryFocus::Diff);
     assert!(app.handle_history_key(key(KeyCode::Tab)));
