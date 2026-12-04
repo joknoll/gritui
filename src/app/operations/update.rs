@@ -156,8 +156,8 @@ impl App {
         &mut self,
         command: crate::repository::RevertCommand,
     ) -> bool {
-        if self.operations.revert == crate::repository::RevertStatus::Unmanaged {
-            self.chrome.message = Some(crate::repository::UNMANAGED_REVERT.into());
+        if self.operations.revert == crate::repository::RevertStatus::InProgress {
+            self.chrome.message = Some(crate::repository::REVERT_IN_PROGRESS.into());
             return true;
         }
         if self.revert_controls_blocked() {
@@ -172,11 +172,7 @@ impl App {
                 Some("Close the existing commit editor before preparing a revert".into());
             return true;
         }
-        let runs_operation = matches!(
-            command,
-            crate::repository::RevertCommand::Approve(_)
-                | crate::repository::RevertCommand::Continue { .. }
-        );
+        let runs_operation = matches!(command, crate::repository::RevertCommand::Approve(_));
         self.operations.revert_request = self.queue_repository(Command::Revert(command)).is_ok();
         if self.operations.revert_request && runs_operation {
             self.start_operation_state(OperationKind::Commit);
@@ -188,20 +184,9 @@ impl App {
     }
 
     pub(in crate::app) fn prepare_commit(&mut self, amend: bool) -> bool {
-        match self.operations.revert {
-            crate::repository::RevertStatus::Owned(operation) => {
-                if amend {
-                    self.chrome.message = Some("Finish or abort the revert before amending".into());
-                    return true;
-                }
-                return self
-                    .request_revert(crate::repository::RevertCommand::Continue { operation });
-            }
-            crate::repository::RevertStatus::Unmanaged => {
-                self.chrome.message = Some(crate::repository::UNMANAGED_REVERT.into());
-                return true;
-            }
-            crate::repository::RevertStatus::None => (),
+        if self.operations.revert == crate::repository::RevertStatus::InProgress {
+            self.chrome.message = Some(crate::repository::REVERT_IN_PROGRESS.into());
+            return true;
         }
         // Queued edits can still change what is staged.
         if self.operations.changing() || self.status.staged_tree.file_count() == 0 && !amend {
@@ -468,24 +453,20 @@ impl App {
             }
             RevertEvent::Finished(Ok(status)) => {
                 self.operations.revert = status;
-                if matches!(status, RevertStatus::Owned(_)) {
+                if status == RevertStatus::InProgress {
                     self.view = View::Status;
                     self.status.focus = Focus::Unstaged;
                     self.diff.fullscreen = false;
-                    "Revert has conflicts. Resolve and stage each file · c continue · A abort"
+                    "Revert has conflicts. Resolve them, then run git revert --continue or --abort."
                         .into()
                 } else {
                     self.request_history();
                     "Revert committed".into()
                 }
             }
-            RevertEvent::Aborted(Ok(())) => {
-                self.operations.revert = RevertStatus::None;
-                "Revert aborted".into()
+            RevertEvent::Preview(Err(error)) | RevertEvent::Finished(Err(error)) => {
+                error_summary(&error)
             }
-            RevertEvent::Preview(Err(error))
-            | RevertEvent::Finished(Err(error))
-            | RevertEvent::Aborted(Err(error)) => error_summary(&error),
         };
         self.append_operation_output(format!("{message}\n").as_bytes());
         self.reload();

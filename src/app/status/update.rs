@@ -11,8 +11,8 @@ use crate::paths::{MoveSelection, stored_path_label};
 use crate::report::error_summary;
 use crate::repository::{
     Command, DiffKey, DiffLineType, DiscardApproval, EditAction, FileEdit, Mutation,
-    PartialSelection, PathScope, RemoteOperation, RepositoryResult, RevertCommand, RevertStatus,
-    StatusDiff, StatusItemType, UNMANAGED_REVERT, status_diff_snapshot,
+    PartialSelection, PathScope, RemoteOperation, RepositoryResult, RevertStatus, StatusDiff,
+    StatusItemType, status_diff_snapshot,
 };
 use crossterm::event::KeyEvent;
 use grit_lib::repo_relpath::storage_string;
@@ -101,16 +101,6 @@ impl App {
             {
                 self.prepare_commit(false)
             }
-            StatusKey::AbortRevert => match self.operations.revert {
-                RevertStatus::Owned(operation) => {
-                    self.request_revert(RevertCommand::PreviewAbort { operation })
-                }
-                RevertStatus::Unmanaged => {
-                    self.chrome.message = Some(UNMANAGED_REVERT.into());
-                    true
-                }
-                RevertStatus::None => false,
-            },
             StatusKey::StageAll => self.stage_all(),
             StatusKey::Fetch => self.start_operation(RemoteOperation::Fetch),
             StatusKey::Push => self.start_operation(RemoteOperation::Push),

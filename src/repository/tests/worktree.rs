@@ -1,9 +1,6 @@
-use super::worker_fixture::{Fixture, changed_line, edit, mutate, mutate_during_revert};
+use super::worker_fixture::{Fixture, changed_line, edit, mutate};
 use crate::fixture::git;
-use crate::repository::{
-    DiscardApproval, EditAction, PartialSelection, error::REVERT_ALLOWS_EXACT_EDITS,
-    status_diff_snapshot,
-};
+use crate::repository::{DiscardApproval, EditAction, PartialSelection, status_diff_snapshot};
 use std::fs;
 
 #[test]
@@ -151,46 +148,4 @@ fn staging_a_collapsed_untracked_directory_stages_its_files() {
 
     mutate(&fixture.path, edit("dir", EditAction::Stage)).expect("stage collapsed directory");
     assert_eq!(fixture.staged_paths(), "dir/a.txt\ndir/b.txt\n");
-}
-
-/// A collapsed directory and an exact file both arrive as `EditAction::Stage`; only the
-/// directory, routed to bulk staging, is refused during a revert.
-#[test]
-fn an_active_revert_allows_only_exact_staging_and_unstaging() {
-    let fixture = Fixture::new();
-    git(
-        &fixture.path,
-        &["config", "--local", "status.showUntrackedFiles", "normal"],
-    );
-    fs::create_dir(fixture.path.join("dir")).expect("create untracked directory");
-    fs::write(fixture.path.join("dir/a.txt"), "a").expect("write untracked file");
-    fixture.write("changed\ntwo\nthree\n");
-
-    for blocked in [
-        edit("dir", EditAction::Stage),
-        edit(
-            "file.txt",
-            EditAction::Discard {
-                opening_generation: 0,
-            },
-        ),
-    ] {
-        let error = mutate_during_revert(&fixture.path, blocked, true)
-            .expect_err("blocked during a revert");
-        assert_eq!(
-            error.format_current_context().to_string(),
-            REVERT_ALLOWS_EXACT_EDITS
-        );
-    }
-    assert_eq!(fixture.staged_paths(), "");
-    assert_eq!(
-        fs::read_to_string(fixture.path.join("file.txt")).expect("read kept edit"),
-        "changed\ntwo\nthree\n",
-    );
-
-    mutate_during_revert(&fixture.path, edit("file.txt", EditAction::Stage), true)
-        .expect("exact stage during a revert");
-    mutate_during_revert(&fixture.path, edit("file.txt", EditAction::Unstage), true)
-        .expect("exact unstage during a revert");
-    assert_eq!(fixture.staged_paths(), "");
 }

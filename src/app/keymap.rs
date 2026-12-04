@@ -145,7 +145,6 @@ pub(in crate::app) enum StatusKey {
     /// Discard a working-tree change.
     Discard,
     Commit,
-    AbortRevert,
     StageAll,
     Fetch,
     Push,
@@ -428,7 +427,6 @@ pub(in crate::app) fn status(key: KeyEvent) -> Option<StatusKey> {
         KeyCode::Enter => StatusKey::Stage,
         KeyCode::Char('r') => StatusKey::Discard,
         KeyCode::Char('c') => StatusKey::Commit,
-        KeyCode::Char('A') => StatusKey::AbortRevert,
         KeyCode::Char('a') => StatusKey::StageAll,
         KeyCode::Char('f') => StatusKey::Fetch,
         KeyCode::Char('p') => StatusKey::Push,

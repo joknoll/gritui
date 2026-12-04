@@ -8,7 +8,7 @@ use rootcause::Report;
 use crate::app::{App, View, history::PageLoad};
 use crate::paths::Expansion;
 use crate::report::error_summary;
-use crate::repository::{Command, RepositoryError, RevertStatus, StatusItem, UNMANAGED_REVERT};
+use crate::repository::{Command, REVERT_IN_PROGRESS, RepositoryError, RevertStatus, StatusItem};
 
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -143,8 +143,8 @@ impl App {
             .staged_tree
             .replace(entries(staged), Expansion::Expanded);
         self.operations.revert = revert;
-        if revert != RevertStatus::Unmanaged
-            && self.chrome.message.as_deref() == Some(UNMANAGED_REVERT)
+        if revert != RevertStatus::InProgress
+            && self.chrome.message.as_deref() == Some(REVERT_IN_PROGRESS)
         {
             self.chrome.message = None;
         }

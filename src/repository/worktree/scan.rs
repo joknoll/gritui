@@ -79,7 +79,6 @@ pub(in crate::repository) struct StatusTargets {
 pub(in crate::repository) fn status(
     path: &Path,
     generation: u64,
-    revert: &mut revert::RevertWorker,
 ) -> RepositoryResult<(StatusRows, StatusTargets)> {
     // Reopen on refresh so config edits made outside GritUI are visible.
     let repo = discover(path).context(RepositoryError::Operation("opening status repository"))?;
@@ -128,7 +127,11 @@ pub(in crate::repository) fn status(
             unstaged,
             staged,
             renames,
-            revert: revert.status(&repo, model.state.revert_in_progress),
+            revert: if model.state.revert_in_progress {
+                revert::RevertStatus::InProgress
+            } else {
+                revert::RevertStatus::None
+            },
         },
         targets,
     ))

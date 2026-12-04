@@ -3,7 +3,7 @@ use crate::{
     fixture::{git, init_repo, stage_and_commit},
     repository::{
         DiffKey, DiffLinePosition, DiffLineType, EditAction, FileDiff, FileEdit, Mutation,
-        RepositoryResult, revert, worker,
+        RepositoryResult, worker,
         worktree::{self as status_ops, StatusDiff, load_diff},
     },
 };
@@ -76,17 +76,8 @@ impl Fixture {
 }
 
 pub(super) fn mutate(repo: &Path, mutation: Mutation) -> RepositoryResult<()> {
-    mutate_during_revert(repo, mutation, false)
-}
-
-/// The worker's dispatch with `reverting` standing in for this session's active revert.
-pub(super) fn mutate_during_revert(
-    repo: &Path,
-    mutation: Mutation,
-    reverting: bool,
-) -> RepositoryResult<()> {
-    let (_, targets) = status_ops::status(repo, 0, &mut revert::RevertWorker::default())?;
-    worker::mutate(repo, mutation, Some((0, &targets)), reverting)
+    let (_, targets) = status_ops::status(repo, 0)?;
+    worker::mutate(repo, mutation, Some((0, &targets)))
 }
 
 /// An exact edit of `path` as Status sends it.

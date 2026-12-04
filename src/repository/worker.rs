@@ -14,10 +14,7 @@ use rootcause::prelude::ResultExt;
 use super::{
     Command, CommitKind, Completion, EditAction, FileEdit, Mutation, OperationKind, PathScope,
     RemoteOperation, RepositoryError, RepositoryResult, branches, commit, diff,
-    error::{
-        HISTORY_CURSOR_EXPIRED, REVERT_ALLOWS_EXACT_EDITS, REWORD_PREVIEW_EXPIRED, fail,
-        selection_changed,
-    },
+    error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
     log::{self, HistoryTraversal},
     remote, revert,
     reword::{PendingReword, RewordPreview},
@@ -94,7 +91,7 @@ fn run_worker(
         let completion = match command {
             Command::Refresh { generation } => {
                 history = None;
-                refresh(repo, generation, &mut status_targets, &mut revert)
+                refresh(repo, generation, &mut status_targets)
             }
             Command::History { generation, cursor } => {
                 let page = (|| {
@@ -133,10 +130,6 @@ fn run_worker(
                 });
                 Completion::RewordPrepared(result)
             }
-            Command::ApplyReword { .. } if revert.active() => Completion::Mutation {
-                result: Err(fail("finish the revert before rewriting history")),
-                reworded: None,
-            },
             Command::ApplyReword { preview } => {
                 let outcome = pending_reword
                     .take_if(|(id, _)| *id == preview)
@@ -179,11 +172,7 @@ fn run_worker(
             }
             Command::Commit { kind, message } => Completion::OperationFinished {
                 kind: OperationKind::Commit,
-                result: if revert.active() {
-                    Err(fail("finish or abort the active revert before committing"))
-                } else {
-                    commit(repo, kind, &message)
-                },
+                result: commit(repo, kind, &message),
             },
             Command::Mutate {
                 generation,
@@ -193,18 +182,10 @@ fn run_worker(
                     repo,
                     mutation,
                     status_targets.as_ref().map(|targets| (generation, targets)),
-                    revert.active(),
                 ),
                 reworded: None,
             },
-            Command::PrepareCommit { .. } if revert.active() => Completion::PrepareCommitFailed(
-                fail("finish or abort the active revert before committing"),
-            ),
             Command::PrepareCommit { amend } => prepare_commit(repo, amend),
-            Command::Operate(operation) if revert.active() => Completion::OperationFinished {
-                kind: operation.into(),
-                result: Err(fail("finish or abort the active revert first")),
-            },
             Command::Operate(operation) => {
                 operate(repo, operation, completions);
                 continue;
@@ -221,11 +202,10 @@ fn refresh(
     repo: &Path,
     generation: u64,
     status_targets: &mut Option<status::StatusTargets>,
-    revert: &mut revert::RevertWorker,
 ) -> Completion {
     let result = {
         *status_targets = None;
-        status::status(repo, generation, revert).map(|(rows, targets)| {
+        status::status(repo, generation).map(|(rows, targets)| {
             *status_targets = Some(targets);
             let status::StatusRows {
                 unstaged,
@@ -255,17 +235,14 @@ fn load_branches(repo: &Path, generation: u64) -> Completion {
     }
 }
 
-/// Applies one mutation against the Status snapshot of `generation`. While a revert is
-/// active, only exact staging and unstaging are allowed.
+/// Applies one mutation against the Status snapshot of `generation`.
 pub(super) fn mutate(
     repo: &Path,
     mutation: Mutation,
     status_targets: Option<(u64, &status::StatusTargets)>,
-    reverting: bool,
 ) -> RepositoryResult<()> {
     match mutation {
-        Mutation::Edit(edit) => edit_file(repo, &edit, status_targets, reverting),
-        _ if reverting => Err(fail(REVERT_ALLOWS_EXACT_EDITS)),
+        Mutation::Edit(edit) => edit_file(repo, &edit, status_targets),
         Mutation::UnstageBulk(scope) => {
             let (generation, targets) = status_targets
                 .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
@@ -302,27 +279,15 @@ pub(super) fn mutate(
 }
 
 /// A collapsed untracked directory in Status has no exact entry: staging it stages the files
-/// below it, which a revert does not allow.
+/// below it.
 fn edit_file(
     repo: &Path,
     edit: &FileEdit,
     status_targets: Option<(u64, &status::StatusTargets)>,
-    reverting: bool,
 ) -> RepositoryResult<()> {
-    if reverting
-        && matches!(
-            edit.action,
-            EditAction::Discard { .. } | EditAction::DiscardPart { .. }
-        )
-    {
-        return Err(fail(REVERT_ALLOWS_EXACT_EDITS));
-    }
     let (generation, targets) =
         status_targets.ok_or_else(|| selection_changed().attach(edit.path.clone()))?;
     if matches!(edit.action, EditAction::Stage) && targets.stage.is_collapsed(&edit.path) {
-        if reverting {
-            return Err(fail(REVERT_ALLOWS_EXACT_EDITS));
-        }
         let scope = PathScope::Directory(edit.path.clone());
         return targets.stage.apply(repo, generation, &scope);
     }

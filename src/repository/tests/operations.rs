@@ -2,61 +2,9 @@ use super::worker_fixture::{Fixture, install_hook};
 use crate::fixture::git;
 use crate::repository::RemoteOperation;
 use crate::repository::{
-    Command, CommitKind, Completion, OperationKind, RepositoryWorker, RevertCommand, RevertEvent,
-    remote, worker::commit,
+    Command, CommitKind, Completion, OperationKind, RepositoryWorker, remote, worker::commit,
 };
 use std::{fs, time::Duration};
-
-#[test]
-fn abort_revert_rejects_clean_state_without_discarding_edits() {
-    let fixture = Fixture::new();
-    let head = fixture.head();
-    fixture.write("preserve this edit\n");
-
-    let worker = RepositoryWorker::start(fixture.path.clone());
-    worker
-        .commands
-        .send(Command::Revert(RevertCommand::PreviewAbort {
-            operation: 1,
-        }))
-        .expect("request abort without a prepared revert");
-    let Completion::Revert(RevertEvent::Preview(result)) = worker
-        .completions
-        .recv_timeout(Duration::from_secs(10))
-        .expect("abort refusal")
-    else {
-        panic!("expected a revert preview result");
-    };
-    let Err(error) = result else {
-        panic!("abort preview accepted without a session-owned revert");
-    };
-    assert_eq!(
-        error.format_current_context().to_string(),
-        "revert operation expired; only this session's active revert can be continued or aborted"
-    );
-    drop(worker);
-
-    assert_eq!(fixture.head(), head);
-    assert_eq!(fixture.staged_paths(), "");
-    assert_eq!(
-        git(&fixture.path, &["show", ":file.txt"]),
-        "one\ntwo\nthree\n"
-    );
-    assert_eq!(
-        fs::read(fixture.path.join("file.txt")).expect("read preserved edit"),
-        b"preserve this edit\n"
-    );
-    for marker in ["REVERT_HEAD", "MERGE_MSG"] {
-        assert!(
-            !fixture
-                .path
-                .join(".git")
-                .join(marker)
-                .try_exists()
-                .expect("check revert marker")
-        );
-    }
-}
 
 #[test]
 fn fetch_and_push_use_configured_remote() {

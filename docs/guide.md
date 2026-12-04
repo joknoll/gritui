@@ -91,7 +91,7 @@ History shows a commit graph across local and remote-tracking branches, tags, an
 `a` opens the action menu for the selected commit.
 
 - **Reword** (also `r` in the commit list or detail): Edit the message externally. The confirmation shows how many commits will be rewritten. Reword rewrites the selected commit and its descendants on the current branch without changing the `HEAD` tree. It refuses merges, honors `commit.gpgsign`, skips post-rewrite hooks, and marks review comments on the old commit stale.
-- **Revert:** Confirm a revert of one non-merge commit. A clean revert commits immediately. If it conflicts, resolve and stage the files in Status, then press `c` to continue or `A` to confirm abort. Use `git revert --continue` or `git revert --abort` for a revert started outside GritUI.
+- **Revert:** Confirm a revert of one non-merge commit. A clean revert commits immediately. If it conflicts or would be empty, GritUI leaves Git's revert in progress: resolve and stage the files in Status, then finish with `git revert --continue` or `git revert --abort`. GritUI refuses to commit or start another revert until then.
 - **Soft reset to selection** / **Mixed reset to selection:** Move the current branch to the selected commit. Soft reset leaves the index alone; mixed reset replaces it with the target tree. To undo the last commit, select its parent.
 
 Resets require an attached local branch and an earlier commit on that branch. The confirmation describes the effect. If the branch moves before confirmation is applied, the reset is refused. No reset here writes working-tree files; there is no hard reset.

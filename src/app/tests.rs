@@ -1,16 +1,13 @@
 use super::*;
 use crate::app::history::PageLoad;
-use crate::app::operations::ConfirmAction;
-use crate::app::operations::OperationState;
 use crate::app::status::Focus;
 use crate::config::DEFAULT_CLIPBOARD;
 use crate::fixture::stage_and_commit;
 use crate::repository::Command;
 use crate::repository::Completion;
 use crate::repository::DiffKey;
-use crate::repository::OperationKind;
 use crate::repository::StatusItemType;
-use crate::repository::{RevertCommand, RevertEvent, RevertStatus};
+use crate::repository::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertStatus};
 use crate::{
     fixture::{git, history_commit, init_repo},
     runtime::{Runtime, input_message},
@@ -534,7 +531,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
         panic!("expected revert result");
     };
     let status = result.expect("start conflicted revert");
-    assert!(matches!(status, RevertStatus::Owned(_)));
+    assert_eq!(status, RevertStatus::InProgress);
     app.complete(Completion::Revert(RevertEvent::Finished(Ok(status))));
     finish_revert_status_refresh(&mut app);
     assert!(app.operations.commit_editor.is_none());
@@ -542,92 +539,22 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     (temp, app, head)
 }
 
-fn preview_revert_abort(app: &mut TestApp) {
-    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE)));
-    let RevertEvent::Preview(result) = receive_revert_event(app) else {
-        panic!("expected an abort preview");
-    };
-    app.complete(Completion::Revert(RevertEvent::Preview(Ok(
-        result.expect("preview abort")
-    ))));
-    let confirmation = app
-        .operations
-        .confirmation
-        .as_ref()
-        .expect("abort confirmation");
-    assert!(matches!(
-        confirmation.action,
-        ConfirmAction::ApproveRevert(_)
-    ));
-    assert_eq!(confirmation.title, "Abort revert");
-    assert!(!app.operations.changing());
-}
-
 #[test]
-fn revert_abort_cancellation_preserves_conflict_and_edits() {
-    for cancel in [KeyCode::Esc, KeyCode::Char('n')] {
-        let (temp, mut app, head) = conflicted_revert_app();
-        let path = temp.path();
-        let before = git(path, &["ls-files", "--unmerged"]);
-        assert_ne!(before, "");
-        std::fs::write(path.join("file.txt"), "additional edit\n").expect("edit revert path");
-        preview_revert_abort(&mut app);
-        assert!(app.handle_key(KeyEvent::new(cancel, KeyModifiers::NONE)));
-        assert!(app.operations.confirmation.is_none());
-        assert!(!app.operations.revert_request);
-        assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), head);
-        assert_eq!(git(path, &["ls-files", "--unmerged"]), before);
-        assert_eq!(
-            std::fs::read(path.join("file.txt")).unwrap(),
-            b"additional edit\n"
-        );
-    }
-}
-
-#[test]
-fn revert_confirmed_abort_restores_head_and_clears_state() {
+fn conflicted_revert_is_left_for_git() {
     let (temp, mut app, head) = conflicted_revert_app();
     let path = temp.path();
-    preview_revert_abort(&mut app);
-    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
-    let RevertEvent::Aborted(result) = receive_revert_event(&mut app) else {
-        panic!("expected an abort completion");
-    };
-    result.expect("abort revert");
-    app.complete(Completion::Revert(RevertEvent::Aborted(Ok(()))));
-    finish_revert_status_refresh(&mut app);
-    assert!(!app.operations.changing());
-    assert!(app.operations.revert == RevertStatus::None);
+    assert_eq!(app.operations.revert, RevertStatus::InProgress);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), head);
-    assert_eq!(git(path, &["status", "--porcelain"]), "");
-    assert_eq!(std::fs::read(path.join("file.txt")).unwrap(), b"conflict\n");
-    assert!(!path.join(".git/REVERT_HEAD").exists());
-}
-
-#[test]
-fn revert_cannot_abort_while_mutation_or_operation_is_active() {
-    let (_temp, mut app, _) = conflicted_revert_app();
-    let abort = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE);
-    app.operations.queued_writes = 1;
-    assert!(!app.handle_key(abort));
-    assert!(!app.operations.revert_request);
-    app.operations.queued_writes = 0;
-    app.operations.current = Some(OperationState {
-        kind: OperationKind::Commit,
-        started: Instant::now(),
-        output: Vec::new(),
-        drawer_open: false,
-        scroll: 0,
-        active: true,
-        ansi_escape: false,
-    });
-    assert!(!app.handle_key(abort));
-    assert!(app.operations.confirmation.is_none());
-    app.operations.current = None;
-    preview_revert_abort(&mut app);
-    app.operations.queued_writes = 1;
-    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
-    assert!(app.operations.confirmation.is_some());
+    assert!(path.join(".git/REVERT_HEAD").exists());
+    assert_ne!(git(path, &["ls-files", "--unmerged"]), "");
+    app.status.focus = Focus::Staged;
+    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)));
+    assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
+    assert!(app.operations.commit_editor.is_none());
+    assert!(!app.operations.changing());
+    app.chrome.message = None;
+    assert!(app.request_revert(RevertCommand::PreviewPrepare { source: head }));
+    assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
     assert!(!app.operations.revert_request);
 }
 

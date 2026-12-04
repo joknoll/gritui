@@ -75,14 +75,14 @@ impl App {
                     .as_secs()
             ));
         }
-        if self.operations.revert == crate::repository::RevertStatus::Unmanaged
+        if self.operations.revert == crate::repository::RevertStatus::InProgress
             && self
                 .chrome
                 .message
                 .as_deref()
-                .is_some_and(|text| text != crate::repository::UNMANAGED_REVERT)
+                .is_some_and(|text| text != crate::repository::REVERT_IN_PROGRESS)
         {
-            indicators.push("Revert: finish outside GritUI".to_owned());
+            indicators.push("Revert: finish with git".to_owned());
         }
         if !self.review.notes().is_empty() || self.review.dirty() {
             indicators.push(format!(
@@ -98,8 +98,8 @@ impl App {
         let mut used = 0;
         let message = self.chrome.message.as_deref();
         let message = message.or_else(|| {
-            (self.operations.revert == crate::repository::RevertStatus::Unmanaged)
-                .then_some(crate::repository::UNMANAGED_REVERT)
+            (self.operations.revert == crate::repository::RevertStatus::InProgress)
+                .then_some(crate::repository::REVERT_IN_PROGRESS)
         });
         if let Some(message) = message {
             let message = fit(message, available.saturating_sub(help_width));

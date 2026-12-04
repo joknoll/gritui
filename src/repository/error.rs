@@ -15,8 +15,6 @@ pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
 
 pub(crate) const STATUS_SELECTION_CHANGED: &str =
     "status selection changed; refresh and select the file again";
-pub(crate) const REVERT_ALLOWS_EXACT_EDITS: &str =
-    "finish the revert first; only exact staging and unstaging are available";
 pub(crate) const HISTORY_CURSOR_EXPIRED: &str = "history cursor expired";
 pub(crate) const REWORD_PREVIEW_EXPIRED: &str = "reword preview expired; prepare it again";
 pub(crate) const REWORD_TARGET_CHANGED: &str =

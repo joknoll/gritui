@@ -182,16 +182,6 @@ impl App {
                     ),
                     shortcut("l", "Open diff"),
                 ];
-                if matches!(
-                    self.operations.revert,
-                    crate::repository::RevertStatus::Owned(_)
-                ) {
-                    hints.extend([
-                        shortcut("c", "Continue revert"),
-                        shortcut("A", "Abort revert"),
-                    ]);
-                    return hints;
-                }
                 if self.status.focus == Focus::Staged {
                     hints.push(shortcut("c", "Commit"));
                 }
