@@ -6,13 +6,12 @@ use crate::app::keymap::MenuKey;
 use crate::app::keymap::Nav;
 use crate::app::keymap::TextEdit;
 use crate::app::{
-    App, Effect,
+    App,
     history::{
         HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind,
         graph::{Graph, GraphCommit},
     },
     operations::{ConfirmAction, Confirmation},
-    update::EditTarget,
 };
 use crate::report::error_summary;
 use crate::repository::{Command, HistoryCursor, HistoryPage, Mutation, RepositoryResult};
@@ -443,29 +442,6 @@ impl App {
             title: "Reset branch",
             prompt,
             action: ConfirmAction::Mutation(mutation),
-        });
-        true
-    }
-
-    pub(super) fn edit_history_message(&mut self) -> bool {
-        let Some(entry) = self.history.entries.get(self.history.selected) else {
-            return false;
-        };
-        if entry.parents.len() > 1 {
-            self.chrome.message = Some("git history cannot reword merge commits".into());
-            return true;
-        }
-        let (id, message) = (entry.id.clone(), entry.message.clone());
-        let Some(command) = self.editor_command() else {
-            return true;
-        };
-        self.context.effects.push(Effect::EditText {
-            command,
-            text: message.clone(),
-            target: EditTarget::Commit {
-                id,
-                previous_message: message,
-            },
         });
         true
     }

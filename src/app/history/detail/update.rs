@@ -5,6 +5,7 @@ use crate::app::keymap::Nav;
 use crate::app::{
     App, Effect, SyntaxTarget, View, diff,
     history::{HistoryFocus, state::DiffRequest},
+    update::EditTarget,
 };
 use crate::paths::{Expansion, MoveSelection};
 use crate::report::error_summary;
@@ -317,5 +318,28 @@ impl App {
         }
         self.history.diff = None;
         self.history.diff_request = None;
+    }
+
+    pub(in crate::app::history) fn edit_history_message(&mut self) -> bool {
+        let Some(entry) = self.history.entries.get(self.history.selected) else {
+            return false;
+        };
+        if entry.parents.len() > 1 {
+            self.chrome.message = Some("git history cannot reword merge commits".into());
+            return true;
+        }
+        let (id, message) = (entry.id.clone(), entry.message.clone());
+        let Some(command) = self.editor_command() else {
+            return true;
+        };
+        self.context.effects.push(Effect::EditText {
+            command,
+            text: message.clone(),
+            target: EditTarget::Commit {
+                id,
+                previous_message: message,
+            },
+        });
+        true
     }
 }
