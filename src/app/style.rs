@@ -2,9 +2,12 @@
 //! terminal's own foreground and background and from the syntax theme, so the interface
 //! follows the terminal and matches the code it shows. No other module picks a colour.
 
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Duration};
 
-use ratatui::style::{Color, Style};
+use ratatui::{
+    style::{Color, Modifier, Style},
+    text::Span,
+};
 
 use crate::highlight::{Rgb, ThemeColors, theme_colors};
 
@@ -162,6 +165,69 @@ pub(crate) fn selected() -> Style {
 
 pub(crate) fn surface() -> Style {
     Style::default().bg(palette().surface)
+}
+
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+/// One pass of the shimmer band across a label, as in Codex.
+const SHIMMER_PERIOD_MS: u128 = 2000;
+const SHIMMER_PADDING: usize = 10;
+const SHIMMER_HALF_WIDTH: f32 = 5.0;
+
+/// The spinner frame for work that has run for `elapsed`.
+pub(crate) fn spinner(elapsed: Duration) -> Span<'static> {
+    let frame = (elapsed.as_millis() / 80) % SPINNER.len() as u128;
+    Span::styled(
+        SPINNER[usize::try_from(frame).unwrap_or(0)].to_string(),
+        accent(),
+    )
+}
+
+/// A bold label with a band that sweeps across it every two seconds while work runs. The band
+/// fades the text toward the background; without truecolour it steps through dim and bold.
+pub(crate) fn shimmer(text: &str, elapsed: Duration) -> Vec<Span<'static>> {
+    let palette = palette();
+    let chars: Vec<char> = text.chars().collect();
+    let period = chars.len() + SHIMMER_PADDING * 2;
+    let phase = elapsed.as_millis() % SHIMMER_PERIOD_MS;
+    let position = usize::try_from(phase * period as u128 / SHIMMER_PERIOD_MS).unwrap_or(0);
+    chars
+        .iter()
+        .enumerate()
+        .map(|(index, ch)| {
+            let distance = (index + SHIMMER_PADDING).abs_diff(position);
+            let band = u16::try_from(distance).map_or(0.0, |distance| {
+                let distance = f32::from(distance);
+                if distance <= SHIMMER_HALF_WIDTH {
+                    f32::midpoint(
+                        1.0,
+                        (std::f32::consts::PI * distance / SHIMMER_HALF_WIDTH).cos(),
+                    )
+                } else {
+                    0.0
+                }
+            });
+            let style = if palette.level == ColorLevel::TrueColor {
+                // Up to 90% of the way to the background at the band's centre.
+                let fade = (0..=9u16)
+                    .rev()
+                    .find(|step| f32::from(*step) <= band * 9.0)
+                    .map_or(0, |step| u32::from(step) * 100);
+                Style::default()
+                    .fg(reduce(
+                        blend(palette.background, palette.foreground, fade),
+                        palette.level,
+                    ))
+                    .add_modifier(Modifier::BOLD)
+            } else if band < 0.2 {
+                Style::default().add_modifier(Modifier::DIM)
+            } else if band < 0.6 {
+                Style::default()
+            } else {
+                Style::default().add_modifier(Modifier::BOLD)
+            };
+            Span::styled(ch.to_string(), style)
+        })
+        .collect()
 }
 
 /// Mixes `alpha` permille of `color` into `base`.

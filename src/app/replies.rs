@@ -14,10 +14,17 @@ impl App {
         match completion {
             Completion::Status {
                 generation,
+                head,
                 unstaged,
                 staged,
                 revert,
-            } => return self.complete_refresh(generation, unstaged, staged, revert),
+            } => {
+                let applied = self.complete_refresh(generation, unstaged, staged, revert);
+                if applied {
+                    self.status.head = head;
+                }
+                return applied;
+            }
             Completion::RefreshFailed { generation, error } => {
                 return self.fail_refresh(generation, &error);
             }

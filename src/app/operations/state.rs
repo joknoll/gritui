@@ -3,9 +3,11 @@ pub(in crate::app) struct OperationState {
     pub(in crate::app) kind: OperationKind,
     pub(in crate::app) started: Instant,
     pub(in crate::app) output: Vec<u8>,
-    pub(in crate::app) drawer_open: bool,
-    pub(in crate::app) scroll: u16,
     pub(in crate::app) active: bool,
+    /// When it ended, for the duration on the activity line.
+    pub(in crate::app) finished: Option<Instant>,
+    /// The error summary of a failed run.
+    pub(in crate::app) failure: Option<String>,
     pub(in crate::app) ansi_escape: bool,
 }
 

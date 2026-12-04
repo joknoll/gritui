@@ -199,6 +199,7 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
 
         let reply = if succeeds {
             Completion::Status {
+                head: "main".into(),
                 generation: 1,
                 unstaged: Vec::new(),
                 staged: Vec::new(),
@@ -241,7 +242,7 @@ fn empty_status_renders_without_workers() {
         .iter()
         .map(ratatui::buffer::Cell::symbol)
         .collect();
-    assert!(text.contains("Status [1]"));
+    assert!(text.contains("Status   History   Files"));
     assert!(text.contains("Unstaged · 0"));
     assert!(text.contains("Staged · 0"));
     assert!(rendered.metrics.staged_height.is_some());
@@ -424,6 +425,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
     app.refresh.generation = 5;
     app.complete(Completion::Status {
+        head: "main".into(),
         generation: 5,
         unstaged: vec![status("alpha"), status("beta")],
         staged: Vec::new(),
@@ -432,6 +434,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     app.status.unstaged_tree.select_file(b"beta");
 
     app.complete(Completion::Status {
+        head: "main".into(),
         generation: 4,
         unstaged: vec![status("stale")],
         staged: Vec::new(),
@@ -448,6 +451,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     );
 
     app.complete(Completion::Status {
+        head: "main".into(),
         generation: 5,
         unstaged: vec![status("gamma"), status("beta")],
         staged: Vec::new(),

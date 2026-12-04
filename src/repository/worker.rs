@@ -208,12 +208,14 @@ fn refresh(
         status::status(repo, generation).map(|(rows, targets)| {
             *status_targets = Some(targets);
             let status::StatusRows {
+                head,
                 unstaged,
                 staged,
                 revert,
             } = rows;
             Completion::Status {
                 generation,
+                head,
                 unstaged,
                 staged,
                 revert,

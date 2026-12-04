@@ -1,7 +1,7 @@
 use crate::app::{
-    App,
+    App, RenderMetrics,
     input::Modal,
-    keymap::{self, HelpKey, Nav},
+    keymap::{self, Nav, PagerKey},
 };
 use crossterm::event::KeyEvent;
 
@@ -39,28 +39,44 @@ impl App {
     }
 
     pub(in crate::app) fn handle_help_key(&mut self, key: KeyEvent) -> bool {
-        self.chrome.help_scroll = self
-            .chrome
-            .help_scroll
-            .min(self.context.metrics.help_max_scroll);
-        let max_scroll = self.context.metrics.help_max_scroll;
-        let page = self.context.metrics.help_page_height;
-        let scroll = self.chrome.help_scroll;
-        match keymap::help(key) {
-            Some(HelpKey::Close) => self.chrome.help_open = false,
-            Some(HelpKey::Move(nav)) => {
-                self.chrome.help_scroll = match nav {
-                    Nav::Down => scroll.saturating_add(1).min(max_scroll),
-                    Nav::Up => scroll.saturating_sub(1),
-                    Nav::PageDown => scroll.saturating_add(page).min(max_scroll),
-                    Nav::PageUp => scroll.saturating_sub(page),
-                    Nav::Top => 0,
-                    Nav::Bottom => max_scroll,
-                    Nav::GPrefix | Nav::Left | Nav::Right => return false,
-                };
-            }
+        let metrics = self.context.metrics;
+        match page(&mut self.chrome.help_scroll, key, metrics) {
+            Some(true) => {}
+            Some(false) => self.chrome.help_open = false,
             None => return false,
         }
         true
+    }
+
+    pub(in crate::app) fn handle_log_key(&mut self, key: KeyEvent) -> bool {
+        let metrics = self.context.metrics;
+        match page(&mut self.chrome.log_scroll, key, metrics) {
+            Some(true) => {}
+            Some(false) => self.chrome.log_open = false,
+            None => return false,
+        }
+        true
+    }
+}
+
+/// Scrolls a pager for `key`: `Some(true)` when it moved, `Some(false)` when it asks to close.
+fn page(scroll: &mut u16, key: KeyEvent, metrics: RenderMetrics) -> Option<bool> {
+    let max_scroll = metrics.pager_max_scroll;
+    let page = metrics.pager_page_height;
+    let current = (*scroll).min(max_scroll);
+    match keymap::pager(key)? {
+        PagerKey::Close => Some(false),
+        PagerKey::Move(nav) => {
+            *scroll = match nav {
+                Nav::Down => current.saturating_add(1).min(max_scroll),
+                Nav::Up => current.saturating_sub(1),
+                Nav::PageDown => current.saturating_add(page).min(max_scroll),
+                Nav::PageUp => current.saturating_sub(page),
+                Nav::Top => 0,
+                Nav::Bottom => max_scroll,
+                Nav::GPrefix | Nav::Left | Nav::Right => return None,
+            };
+            Some(true)
+        }
     }
 }

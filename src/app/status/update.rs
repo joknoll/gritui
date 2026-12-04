@@ -104,7 +104,6 @@ impl App {
             StatusKey::Fetch => self.start_operation(RemoteOperation::Fetch),
             StatusKey::Push => self.start_operation(RemoteOperation::Push),
             StatusKey::OpenFile => self.open_selected_file(),
-            StatusKey::ScrollOutput(direction) => self.scroll_output(direction),
             StatusKey::Back if diff_focus => {
                 self.diff.fullscreen = false;
                 self.status.focus = if self.diff.staged {

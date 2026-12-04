@@ -15,20 +15,21 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 impl App {
     pub(crate) fn draw(&self, frame: &mut Frame, render: &mut RenderState) {
-        let [tabs, body, footer] = Layout::vertical([
+        let [header, body, activity, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(1),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .areas(frame.area());
-        self.draw_tabs(frame, tabs);
+        self.draw_header(frame, header);
         match self.view {
             View::Status => self.draw_status(frame, body, render),
             View::History => self.draw_history(frame, body, render),
             View::Files => self.draw_source_view(frame, body),
         }
+        self.draw_activity(frame, activity);
         self.draw_footer(frame, footer);
-        self.draw_operation_drawer(frame);
         if self.chrome.help_open {
             self.draw_help(frame, render);
         }
@@ -95,6 +96,9 @@ impl App {
             Self::draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
         }
         self.draw_note_overlays(frame);
+        if self.chrome.log_open {
+            self.draw_operation_log(frame, render);
+        }
     }
 
     pub(super) fn draw_diff(&self, frame: &mut Frame, area: Rect) {

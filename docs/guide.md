@@ -14,12 +14,12 @@ See [installation and first use](../README.md) for a quick start. This guide cov
 | `h` / `l` | Collapse / expand a tree entry, open a pane, or scroll horizontally, depending on focus |
 | `Esc` | Go back, leave fullscreen, or cancel |
 | `?` | Show help; scroll with `j` / `k`, `PgUp` / `PgDn`, or `g` / `G`. Close with `Esc`, `?`, or `q`. |
-| `O` | Toggle operation output |
+| `O` | Show the log of the last commit, fetch or push; scroll and close it like help |
 | `q` | Quit |
 
-The footer shows shortcuts for the current focus. A status or error message replaces them until the next key press. Confirm with `y` or `Enter`, decline with `n`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
+The header shows the views, the repository's directory name and the checked-out branch. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Confirm with `y` or `Enter`, decline with `n`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
 
-The output drawer opens when fetch or push output arrives or an operation fails. Use `[` and `]` to scroll it from a Status file list. ANSI escapes are stripped and output is capped at 1 MiB.
+The line above the footer shows the latest status or error message. While a commit, fetch or push runs it shows a spinner, what is running and for how long; afterwards it shows whether it finished or failed, with the error. The log behind `O` keeps the operation's output, with ANSI escapes stripped and capped at 1 MiB.
 
 ## Status
 

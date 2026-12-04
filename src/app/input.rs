@@ -12,6 +12,8 @@ use crate::app::{
 /// overlays separately.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Modal {
+    /// The operation log fills the screen.
+    OperationLog,
     Confirmation,
     NoteChooser,
     HistoryInput,
@@ -27,7 +29,9 @@ pub(in crate::app) enum Modal {
 impl App {
     /// The modal layer on top, derived from which overlays are open.
     pub(in crate::app) fn modal(&self) -> Option<Modal> {
-        if self.operations.confirmation.is_some() {
+        if self.chrome.log_open {
+            Some(Modal::OperationLog)
+        } else if self.operations.confirmation.is_some() {
             Some(Modal::Confirmation)
         } else if self.notes.chooser.is_some() {
             Some(Modal::NoteChooser)
@@ -53,6 +57,7 @@ impl App {
 
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) -> bool {
         match self.modal() {
+            Some(Modal::OperationLog) => return self.handle_log_key(key),
             Some(Modal::Confirmation) => return self.handle_confirmation_key(key),
             Some(Modal::NoteChooser) => return self.handle_note_chooser_key(key),
             Some(Modal::HistoryInput) => return self.handle_history_input_key(key),
@@ -94,24 +99,17 @@ impl App {
             return handled;
         }
         match global {
-            Some(GlobalKey::ToggleOutput) => {
-                return self.operations.current.as_mut().is_some_and(|operation| {
-                    operation.drawer_open = !operation.drawer_open;
-                    true
-                });
-            }
-            Some(GlobalKey::ScrollOutput(direction))
-                if self
-                    .operations
-                    .current
-                    .as_ref()
-                    .is_some_and(|operation| operation.drawer_open) =>
-            {
-                return self.scroll_output(direction);
+            Some(GlobalKey::OperationLog) => {
+                if self.operations.current.is_none() {
+                    return false;
+                }
+                self.chrome.log_open = true;
+                self.chrome.log_scroll = u16::MAX;
+                return true;
             }
             Some(GlobalKey::Quit) => return self.request_quit(),
             Some(GlobalKey::ShowView(view)) => return self.show_view(view),
-            Some(GlobalKey::Help | GlobalKey::ScrollOutput(_)) | None => {}
+            Some(GlobalKey::Help) | None => {}
         }
         match self.view {
             View::History => self.handle_history_key(key),

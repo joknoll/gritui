@@ -7,38 +7,6 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 impl App {
-    pub(in crate::app) fn draw_operation_drawer(&self, frame: &mut Frame) {
-        let Some(operation) = &self.operations.current else {
-            return;
-        };
-        if !operation.drawer_open {
-            return;
-        }
-        let full = frame.area();
-        let height = (full.height / 3).max(5).min(full.height);
-        let area = Rect::new(
-            full.x,
-            full.bottom().saturating_sub(height + 1),
-            full.width,
-            height,
-        );
-        let output = String::from_utf8_lossy(&operation.output);
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(output.as_ref())
-                .scroll((operation.scroll, 0))
-                .block(
-                    Block::default()
-                        .title(format!(
-                            "{} output  [/] scroll  O close",
-                            operation.kind.label()
-                        ))
-                        .borders(Borders::TOP),
-                ),
-            area,
-        );
-    }
-
     pub(in crate::app) fn draw_editor(&self, frame: &mut Frame, editor: &CommitEditor) {
         let area = centered(frame.area(), 60, 20);
         frame.render_widget(Clear, area);
@@ -99,22 +67,21 @@ impl App {
             height,
         );
         let indicator = if operation.active {
-            const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
-            SPINNER[(self
-                .context
-                .now
-                .saturating_duration_since(operation.started)
-                .as_millis()
-                / 80) as usize
-                % SPINNER.len()]
+            style::spinner(
+                self.context
+                    .now
+                    .saturating_duration_since(operation.started),
+            )
+        } else if operation.failure.is_some() {
+            Span::styled("✗", Style::default().fg(style::palette().deleted))
         } else {
-            '×'
+            Span::styled("✓", Style::default().fg(style::palette().added))
         };
         frame.render_widget(Clear, area);
         frame.render_widget(
             Paragraph::new(output.as_ref()).scroll((scroll, 0)).block(
                 Block::default()
-                    .title(format!("Commit output  {indicator}"))
+                    .title(Line::from(vec![Span::raw("Commit output "), indicator]))
                     .borders(Borders::ALL),
             ),
             area,

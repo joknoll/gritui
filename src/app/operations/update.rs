@@ -1,6 +1,5 @@
 use crate::app::{
     App, View,
-    diff::HunkDirection,
     keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
     status::Focus,
@@ -235,6 +234,8 @@ impl App {
             operation.kind = OperationKind::Commit;
             operation.started = self.context.now;
             operation.active = true;
+            operation.finished = None;
+            operation.failure = None;
         } else {
             self.start_operation_state(OperationKind::Commit);
         }
@@ -282,9 +283,9 @@ impl App {
             kind,
             started: self.context.now,
             output: Vec::new(),
-            drawer_open: false,
-            scroll: 0,
             active: true,
+            finished: None,
+            failure: None,
             ansi_escape: false,
         });
     }
@@ -293,9 +294,6 @@ impl App {
         let Some(operation) = &mut self.operations.current else {
             return;
         };
-        if operation.kind != OperationKind::Commit {
-            operation.drawer_open = true;
-        }
         for &byte in bytes {
             if operation.ansi_escape {
                 if byte.is_ascii_alphabetic() {
@@ -313,24 +311,10 @@ impl App {
             let excess = operation.output.len() - OPERATION_OUTPUT_LIMIT;
             operation.output.drain(..excess);
         }
-        operation.scroll = u16::try_from(
-            operation
-                .output
-                .split(|&byte| byte == b'\n')
-                .count()
-                .saturating_sub(2),
-        )
-        .unwrap_or(u16::MAX);
-    }
-
-    pub(in crate::app) fn scroll_output(&mut self, direction: HunkDirection) -> bool {
-        self.operations.current.as_mut().is_some_and(|operation| {
-            operation.scroll = match direction {
-                HunkDirection::Previous => operation.scroll.saturating_sub(1),
-                HunkDirection::Next => operation.scroll.saturating_add(1),
-            };
-            true
-        })
+        // An open log at its end keeps following new output.
+        if self.chrome.log_scroll >= self.context.metrics.pager_max_scroll {
+            self.chrome.log_scroll = u16::MAX;
+        }
     }
 
     /// Opens the commit editor `prepare_commit` asked for.
@@ -413,11 +397,11 @@ impl App {
             && operation.kind == kind
         {
             operation.active = false;
+            operation.finished = Some(self.context.now);
             if let Err(error) = &result {
-                if kind != OperationKind::Commit {
-                    operation.drawer_open = true;
-                }
-                self.chrome.message = Some(error_summary(error));
+                let summary = error_summary(error);
+                operation.failure = Some(summary.clone());
+                self.chrome.message = Some(summary);
             }
             if kind == OperationKind::Commit && result.is_ok() {
                 self.operations.commit_editor = None;

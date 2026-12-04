@@ -26,8 +26,8 @@ fn operation_output_is_sanitized_and_bounded() {
         kind: OperationKind::Fetch,
         started: Instant::now(),
         output: Vec::new(),
-        drawer_open: false,
-        scroll: 0,
+        finished: None,
+        failure: None,
         active: true,
         ansi_escape: false,
     });
@@ -88,6 +88,7 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
     send(
         &mut app,
         completed(Completion::Status {
+            head: "main".into(),
             generation: 1,
             unstaged: vec![StatusItem {
                 path: "file.txt".into(),
@@ -155,6 +156,7 @@ fn app_with_review_draft() -> App {
     send(
         &mut app,
         completed(Completion::Status {
+            head: "main".into(),
             generation: 1,
             unstaged: Vec::new(),
             staged: vec![StatusItem {

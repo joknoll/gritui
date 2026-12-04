@@ -26,8 +26,8 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
         assert!(!text.contains("Worktrees"));
         assert!(!text.contains(&app.settings.root.display().to_string()));
         if width >= 80 {
-            assert!(text.contains("Status [1]"));
-            assert!(text.contains("? Help"));
+            assert!(text.contains("Status   History   Files"));
+            assert!(text.contains("? all keys"));
         }
     }
 }
@@ -90,8 +90,8 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
         kind: OperationKind::Commit,
         started: Instant::now(),
         output: Vec::new(),
-        drawer_open: false,
-        scroll: 0,
+        finished: None,
+        failure: None,
         active: true,
         ansi_escape: false,
     });
@@ -196,8 +196,8 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
         kind: OperationKind::Commit,
         started: Instant::now(),
         output: Vec::new(),
-        drawer_open: false,
-        scroll: 0,
+        finished: None,
+        failure: None,
         active: true,
         ansi_escape: false,
     });
@@ -244,7 +244,7 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     app.chrome.help_open = true;
     app.chrome.help_scroll = 50;
-    app.context.metrics.help_max_scroll = 5;
+    app.context.metrics.pager_max_scroll = 5;
     app.handle_help_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.chrome.help_scroll, 4);
     app.chrome.help_open = false;
@@ -263,8 +263,8 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
         .iter()
         .map(ratatui::buffer::Cell::symbol)
         .collect();
-    assert!(text.contains("Ctrl-s Commit"));
-    assert!(!text.contains("? Help"));
+    assert!(text.contains("ctrl-s commit"));
+    assert!(!text.contains("? all keys"));
 }
 
 #[test]
@@ -328,4 +328,45 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
         app.complete(completion);
     }
     assert_eq!(git(temp.path(), &["show", ":file.txt"]), "after\n");
+}
+
+#[test]
+fn activity_line_reports_running_finished_and_failed_work() {
+    let (_temp, mut app) = super::super::tests::history_app(0);
+    let started = app.context.now;
+    app.operations.current = Some(OperationState {
+        kind: OperationKind::Push,
+        started,
+        output: Vec::new(),
+        finished: None,
+        failure: None,
+        active: true,
+        ansi_escape: false,
+    });
+    app.context.now = started + Duration::from_secs(3);
+    let line = |app: &crate::app::App| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+        terminal
+            .draw(|frame| app.draw_activity(frame, frame.area()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>()
+    };
+    assert!(line(&app).contains("Pushing (3s · O log)"));
+    let operation = app.operations.current.as_mut().unwrap();
+    operation.active = false;
+    operation.finished = Some(started + Duration::from_secs(2));
+    assert!(line(&app).contains("✓ Push finished (2s · O log)"));
+    let operation = app.operations.current.as_mut().unwrap();
+    operation.failure = Some("remote rejected main".into());
+    app.chrome.message = Some("remote rejected main".into());
+    assert!(line(&app).contains("✗ Push failed · remote rejected main (O log)"));
+    app.chrome.message = Some("Comment saved".into());
+    assert!(line(&app).contains("Comment saved"));
+    assert!(!line(&app).contains("failed"));
 }

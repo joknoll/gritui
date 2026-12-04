@@ -21,38 +21,43 @@ const fn shortcut(keys: &'static str, label: &'static str) -> Shortcut {
 }
 
 const GLOBAL: &[Shortcut] = &[
-    shortcut("1 / 2 / 3", "Status / History / Files"),
-    shortcut("Tab / Shift-Tab", "Change pane focus"),
-    shortcut("j/k / arrows", "Move selection"),
-    shortcut("PgUp / PgDn", "Move one page"),
-    shortcut("gg / G", "First / last item"),
-    shortcut("O", "Toggle operation output"),
-    shortcut("?", "Help"),
-    shortcut("q", "Quit"),
+    shortcut("1 / 2 / 3", "status / history / files"),
+    shortcut("tab / shift-tab", "change pane focus"),
+    shortcut("j/k / arrows", "move selection"),
+    shortcut("pgup / pgdn", "move one page"),
+    shortcut("gg / G", "first / last item"),
+    shortcut("O", "operation log"),
+    shortcut("?", "all keys"),
+    shortcut("q", "quit"),
 ];
 const NOTES: &[Shortcut] = &[
-    shortcut("n", "Comment on line or selected range"),
-    shortcut("C", "Comment on file"),
-    shortcut("v", "Start or end a line range"),
-    shortcut("; / Esc", "Clear code selection"),
-    shortcut("e / E", "Edit comment / use external editor"),
-    shortcut("dd", "Delete comment"),
-    shortcut("[n / ]n", "Previous / next comment"),
-    shortcut("[c / ]c", "Previous / next diff hunk"),
-    shortcut("y", "Copy review Markdown"),
-    shortcut("Enter", "Save comment while editing"),
-    shortcut("Shift-Enter", "Insert newline while editing"),
-    shortcut("Ctrl-s", "Save comment while editing"),
-    shortcut("Esc", "Close comment editor"),
+    shortcut("n", "comment on line or selected range"),
+    shortcut("C", "comment on file"),
+    shortcut("v", "start or end a line range"),
+    shortcut("; / esc", "clear code selection"),
+    shortcut("e / E", "edit comment / use external editor"),
+    shortcut("dd", "delete comment"),
+    shortcut("[n / ]n", "previous / next comment"),
+    shortcut("[c / ]c", "previous / next diff hunk"),
+    shortcut("y", "copy review Markdown"),
+    shortcut("enter / ctrl-s", "save comment while editing"),
+    shortcut("shift-enter", "insert newline while editing"),
+    shortcut("esc", "close comment editor"),
 ];
 
 impl App {
-    /// The keys of the modal layer that takes them, else of the focused view.
+    /// The keys of the modal layer that takes them, else of the focused view, most useful first.
     pub(super) fn context_shortcuts(&self) -> Vec<Shortcut> {
+        let confirm = || vec![shortcut("y/enter", "confirm"), shortcut("n/esc", "cancel")];
         match self.modal() {
-            Some(Modal::Confirmation | Modal::QuitConfirmation) => {
-                return vec![shortcut("y/Enter", "Confirm"), shortcut("n/Esc", "Cancel")];
+            Some(Modal::OperationLog | Modal::Help) => {
+                return vec![
+                    shortcut("j/k", "scroll"),
+                    shortcut("pgup/pgdn", "page"),
+                    shortcut("esc", "close"),
+                ];
             }
+            Some(Modal::Confirmation | Modal::QuitConfirmation) => return confirm(),
             Some(Modal::NoteEditor)
                 if self
                     .notes
@@ -60,58 +65,52 @@ impl App {
                     .as_ref()
                     .is_some_and(|editor| editor.discard_confirmation) =>
             {
-                return vec![shortcut("y/Enter", "Confirm"), shortcut("n/Esc", "Cancel")];
+                return confirm();
             }
             Some(Modal::NoteChooser | Modal::HistoryActions) => {
                 return vec![
-                    shortcut("Enter", "Choose"),
-                    shortcut("j/k", "Select"),
-                    shortcut("Esc", "Cancel"),
+                    shortcut("enter", "choose"),
+                    shortcut("j/k", "select"),
+                    shortcut("esc", "cancel"),
                 ];
             }
             Some(Modal::HistoryInput) => {
-                return vec![shortcut("Enter", "Apply"), shortcut("Esc", "Cancel")];
-            }
-            Some(Modal::Help) => {
-                return vec![
-                    shortcut("j/k", "Scroll"),
-                    shortcut("PgUp/PgDn", "Page"),
-                    shortcut("Esc", "Close help"),
-                ];
+                return vec![shortcut("enter", "apply"), shortcut("esc", "cancel")];
             }
             Some(Modal::NoteEditor) => {
                 return vec![
-                    shortcut("←/→/↑/↓", "Move cursor"),
-                    shortcut("Home/End", "Line boundaries"),
+                    shortcut("enter", "save"),
+                    shortcut("shift-enter", "newline"),
+                    shortcut("esc", "cancel"),
                 ];
             }
             Some(Modal::CommitEditor) if self.operations.running() => {
                 return vec![
-                    shortcut("Esc", "Browse while running"),
-                    shortcut("1/2/3", "Switch view"),
+                    shortcut("esc", "browse while running"),
+                    shortcut("1/2/3", "switch view"),
                 ];
             }
             Some(Modal::CommitEditor) => {
                 return vec![
-                    shortcut("Ctrl-s", "Commit"),
-                    shortcut("Ctrl-a", "Amend"),
-                    shortcut("Esc", "Cancel"),
+                    shortcut("ctrl-s", "commit"),
+                    shortcut("ctrl-a", "amend"),
+                    shortcut("esc", "cancel"),
                 ];
             }
             None => {}
         }
         if self.notes.pending_navigation.is_some() && self.preview_focused() {
             return vec![
-                shortcut("n", "Comment"),
-                shortcut("c", "Hunk"),
-                shortcut("Esc", "Cancel"),
+                shortcut("n", "comment"),
+                shortcut("c", "hunk"),
+                shortcut("esc", "cancel"),
             ];
         }
         if self.preview_selection().is_some() {
             return vec![
-                shortcut("n", "Comment on selection"),
-                shortcut("j/k", "Extend range"),
-                shortcut(";/Esc", "Clear"),
+                shortcut("n", "comment on selection"),
+                shortcut("j/k", "extend range"),
+                shortcut(";/esc", "clear"),
             ];
         }
         self.view_shortcuts()
@@ -120,117 +119,104 @@ impl App {
     fn view_shortcuts(&self) -> Vec<Shortcut> {
         match self.view {
             View::Status if self.status.focus == Focus::Diff => vec![
-                shortcut("n", "Comment"),
                 shortcut(
-                    "Enter",
+                    "enter",
                     if self.diff.staged {
-                        "Unstage line/hunk"
+                        "unstage line/hunk"
                     } else {
-                        "Stage line/hunk"
+                        "stage line/hunk"
                     },
                 ),
-                shortcut("v", "Range"),
+                shortcut("n", "comment"),
+                shortcut("v", "range"),
                 shortcut(
                     "l",
                     if self.diff.fullscreen {
-                        "Scroll right"
+                        "scroll right"
                     } else {
-                        "Fullscreen"
+                        "fullscreen"
                     },
                 ),
-                shortcut("o", "Open file"),
-                shortcut("y", "Copy review"),
-                shortcut("Esc", "Files"),
+                shortcut("o", "open file"),
+                shortcut("esc", "files"),
+                shortcut("y", "copy review"),
             ],
             View::Status => {
+                let staged = self.status.focus == Focus::Staged;
                 let mut hints = vec![
-                    shortcut(
-                        "Enter",
-                        if self.status.focus == Focus::Staged {
-                            "Unstage"
-                        } else {
-                            "Stage"
-                        },
-                    ),
-                    shortcut("l", "Open diff"),
+                    shortcut("enter", if staged { "unstage" } else { "stage" }),
+                    shortcut("l", "open diff"),
                 ];
-                if self.status.focus == Focus::Staged {
-                    hints.push(shortcut("c", "Commit"));
+                if staged {
+                    hints.push(shortcut("c", "commit"));
                 }
                 hints.extend([
-                    shortcut(
-                        "a",
-                        if self.status.focus == Focus::Staged {
-                            "Unstage all"
-                        } else {
-                            "Stage all"
-                        },
-                    ),
-                    shortcut("r", "Discard"),
-                    shortcut("w", "Switch list"),
-                    shortcut("f/p", "Fetch/push"),
-                    shortcut("R", "Refresh"),
-                    shortcut("</>", "Resize lists"),
+                    shortcut("r", "discard"),
+                    shortcut("f/p", "fetch/push"),
+                    shortcut("a", if staged { "unstage all" } else { "stage all" }),
+                    shortcut("w", "switch list"),
+                    shortcut("R", "refresh"),
+                    shortcut("</>", "resize lists"),
                 ]);
                 hints
             }
             View::History if self.history.branches_open => vec![
-                shortcut("Enter", "Checkout"),
-                shortcut("c", "Create"),
-                shortcut("r", "Rename"),
-                shortcut("d", "Delete"),
-                shortcut("/", "Search"),
-                shortcut("n/N", "Search match"),
-                shortcut("Esc", "History"),
+                shortcut("enter", "checkout"),
+                shortcut("c", "create"),
+                shortcut("r", "rename"),
+                shortcut("d", "delete"),
+                shortcut("/", "search"),
+                shortcut("esc", "history"),
+                shortcut("n/N", "search match"),
             ],
             View::History if self.history.detail => {
-                let mut hints = vec![
-                    shortcut("Tab", "Change pane"),
-                    shortcut("j/k", "Move/scroll"),
-                    shortcut("Esc", "Back"),
-                ];
+                let mut hints = vec![shortcut("tab", "change pane")];
                 if self.history.focus == HistoryFocus::Diff {
                     hints.extend([
-                        shortcut("n", "Comment"),
-                        shortcut("l", "Fullscreen"),
-                        shortcut("y", "Copy review"),
-                        shortcut("o", "Open file"),
+                        shortcut("n", "comment"),
+                        shortcut("l", "fullscreen"),
+                        shortcut("o", "open file"),
+                        shortcut("y", "copy review"),
                     ]);
                 } else if self.history.focus == HistoryFocus::Files {
-                    hints.push(shortcut("Enter/l", "Open diff"));
+                    hints.push(shortcut("enter/l", "open diff"));
                 }
-                hints.push(shortcut("r", "Reword"));
+                hints.extend([
+                    shortcut("esc", "back"),
+                    shortcut("j/k", "move/scroll"),
+                    shortcut("r", "reword"),
+                ]);
                 hints
             }
             View::History => vec![
-                shortcut("Enter", "Details"),
-                shortcut("/", "Search"),
-                shortcut("n/N", "Search match"),
-                shortcut("b", "Branches"),
-                shortcut("a", "Actions"),
-                shortcut("r", "Reword"),
+                shortcut("enter", "details"),
+                shortcut("/", "search"),
+                shortcut("b", "branches"),
+                shortcut("a", "actions"),
+                shortcut("r", "reword"),
+                shortcut("n/N", "search match"),
             ],
             View::Files => {
-                let mut hints = vec![shortcut("Tab", "Change pane")];
+                let mut hints = vec![shortcut("tab", "change pane")];
                 match self.files.request.mode {
                     crate::repository::files::Mode::Source => hints.extend([
-                        shortcut("n", "Comment"),
-                        shortcut("C", "File note"),
-                        shortcut("H", "File history"),
+                        shortcut("n", "comment"),
+                        shortcut("C", "file comment"),
+                        shortcut("H", "file history"),
                     ]),
                     crate::repository::files::Mode::History => {
                         if self.files.source_focus {
-                            hints.push(shortcut("n", "Comment"));
+                            hints.push(shortcut("n", "comment"));
                         } else {
-                            hints.push(shortcut("Enter", "Open diff"));
+                            hints.push(shortcut("enter", "open diff"));
                         }
-                        hints.push(shortcut("s", "Source"));
+                        hints.push(shortcut("s", "source"));
                     }
                 }
                 hints.extend([
-                    shortcut("y", "Copy review"),
-                    shortcut("R", "Refresh"),
-                    shortcut("Esc", "Back"),
+                    shortcut("y", "copy review"),
+                    shortcut("esc", "back"),
+                    shortcut("R", "refresh"),
                 ]);
                 hints
             }
@@ -274,18 +260,11 @@ impl App {
         };
         section("Current view", &self.view_shortcuts());
         section("Navigation", GLOBAL);
-        section("Review notes · source and diffs", NOTES);
-        section(
-            "Operation output · outside source/diff focus",
-            &[
-                shortcut("[ / ]", "Scroll output"),
-                shortcut("O", "Close output drawer"),
-            ],
-        );
+        section("Comments · source and diffs", NOTES);
         let maximum =
             u16::try_from(rows.len().saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX);
-        render.metrics.help_max_scroll = maximum;
-        render.metrics.help_page_height = inner.height.max(1);
+        render.metrics.pager_max_scroll = maximum;
+        render.metrics.pager_page_height = inner.height.max(1);
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);
         frame.render_widget(

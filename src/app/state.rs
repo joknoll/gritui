@@ -19,8 +19,8 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) struct RenderMetrics {
     pub(in crate::app) history_commit_viewport: (usize, usize),
-    pub(in crate::app) help_max_scroll: u16,
-    pub(in crate::app) help_page_height: u16,
+    pub(in crate::app) pager_max_scroll: u16,
+    pub(in crate::app) pager_page_height: u16,
     pub(in crate::app) history_tree_height: Option<usize>,
     pub(in crate::app) unstaged_height: Option<usize>,
     pub(in crate::app) staged_height: Option<usize>,
@@ -30,8 +30,8 @@ impl Default for RenderMetrics {
     fn default() -> Self {
         Self {
             history_commit_viewport: (0, 0),
-            help_max_scroll: 0,
-            help_page_height: 1,
+            pager_max_scroll: 0,
+            pager_page_height: 1,
             history_tree_height: None,
             unstaged_height: None,
             staged_height: None,

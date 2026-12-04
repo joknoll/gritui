@@ -159,6 +159,7 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     let completed = |completion| Message::Repository(RepositoryMessage::Completed(completion));
     let status = |generation| {
         completed(Completion::Status {
+            head: "main".into(),
             generation,
             unstaged: Vec::new(),
             staged: Vec::new(),

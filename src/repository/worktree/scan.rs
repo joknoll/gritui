@@ -7,6 +7,7 @@ use grit_lib::{
     porcelain::status::{RenameDetection, StatusOptions},
     progress::{CancelToken, NullProgress},
     repo_relpath::storage_bytes,
+    state::HeadState,
 };
 use rootcause::prelude::ResultExt;
 
@@ -64,6 +65,8 @@ fn load_worktree(root: &Path, stored_path: &str) -> RepositoryResult<StatusDiff>
 
 /// The rows one Status snapshot shows.
 pub(in crate::repository) struct StatusRows {
+    /// The checked-out branch, `detached at` a short id, or empty when HEAD is unreadable.
+    pub(in crate::repository) head: String,
     pub(in crate::repository) unstaged: Vec<StatusItem>,
     pub(in crate::repository) staged: Vec<StatusItem>,
     pub(in crate::repository) revert: revert::RevertStatus,
@@ -118,8 +121,14 @@ pub(in crate::repository) fn status(
         index: index_targets,
         stage,
     };
+    let head = match &model.head {
+        HeadState::Branch { short_name, .. } => short_name.clone(),
+        HeadState::Detached { oid } => format!("detached at {}", &oid.to_hex()[..8]),
+        HeadState::Invalid => String::new(),
+    };
     Ok((
         StatusRows {
+            head,
             unstaged,
             staged,
             revert: if model.state.revert_in_progress {

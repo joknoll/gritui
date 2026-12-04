@@ -10,6 +10,8 @@ use rootcause::Report;
 pub(crate) enum Completion {
     Status {
         generation: u64,
+        /// The checked-out branch for the header.
+        head: String,
         unstaged: Vec<StatusItem>,
         staged: Vec<StatusItem>,
         revert: RevertStatus,

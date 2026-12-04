@@ -37,7 +37,8 @@ pub(in crate::app) enum ConfirmKey {
     Dismiss,
 }
 
-pub(in crate::app) enum HelpKey {
+/// A full-screen pager: help and the operation log.
+pub(in crate::app) enum PagerKey {
     Close,
     Move(Nav),
 }
@@ -92,8 +93,7 @@ pub(in crate::app) enum NoteEditorKey {
 /// Keys that work in every view when no overlay is open.
 pub(in crate::app) enum GlobalKey {
     Help,
-    ToggleOutput,
-    ScrollOutput(HunkDirection),
+    OperationLog,
     Quit,
     ShowView(View),
 }
@@ -134,7 +134,6 @@ pub(in crate::app) enum StatusKey {
     Fetch,
     Push,
     OpenFile,
-    ScrollOutput(HunkDirection),
     Back,
     Reload,
     ShrinkPane,
@@ -206,9 +205,9 @@ pub(in crate::app) fn confirm(key: KeyEvent) -> Option<ConfirmKey> {
     }
 }
 
-pub(in crate::app) fn help(key: KeyEvent) -> Option<HelpKey> {
+pub(in crate::app) fn pager(key: KeyEvent) -> Option<PagerKey> {
     let nav = match key.code {
-        KeyCode::Esc | KeyCode::Char('?' | 'q') => return Some(HelpKey::Close),
+        KeyCode::Esc | KeyCode::Char('?' | 'q' | 'O') => return Some(PagerKey::Close),
         KeyCode::Down | KeyCode::Char('j') => Nav::Down,
         KeyCode::Up | KeyCode::Char('k') => Nav::Up,
         KeyCode::PageDown => Nav::PageDown,
@@ -217,7 +216,7 @@ pub(in crate::app) fn help(key: KeyEvent) -> Option<HelpKey> {
         KeyCode::End | KeyCode::Char('G') => Nav::Bottom,
         _ => return None,
     };
-    Some(HelpKey::Move(nav))
+    Some(PagerKey::Move(nav))
 }
 
 pub(in crate::app) fn menu(key: KeyEvent) -> Option<MenuKey> {
@@ -300,9 +299,7 @@ pub(in crate::app) fn note_editor(key: KeyEvent) -> Option<NoteEditorKey> {
 pub(in crate::app) fn global(key: KeyEvent) -> Option<GlobalKey> {
     match key.code {
         KeyCode::Char('?') => Some(GlobalKey::Help),
-        KeyCode::Char('O') => Some(GlobalKey::ToggleOutput),
-        KeyCode::Char('[') => Some(GlobalKey::ScrollOutput(HunkDirection::Previous)),
-        KeyCode::Char(']') => Some(GlobalKey::ScrollOutput(HunkDirection::Next)),
+        KeyCode::Char('O') => Some(GlobalKey::OperationLog),
         KeyCode::Char('q') => Some(GlobalKey::Quit),
         KeyCode::Char(number @ '1'..='3') => view_for_number(number).map(GlobalKey::ShowView),
         _ => None,
@@ -389,8 +386,6 @@ pub(in crate::app) fn status(key: KeyEvent) -> Option<StatusKey> {
         KeyCode::Char('f') => StatusKey::Fetch,
         KeyCode::Char('p') => StatusKey::Push,
         KeyCode::Char('o') => StatusKey::OpenFile,
-        KeyCode::Char('[') => StatusKey::ScrollOutput(HunkDirection::Previous),
-        KeyCode::Char(']') => StatusKey::ScrollOutput(HunkDirection::Next),
         KeyCode::Esc => StatusKey::Back,
         KeyCode::Char('R') => StatusKey::Reload,
         KeyCode::Char('<') => StatusKey::ShrinkPane,

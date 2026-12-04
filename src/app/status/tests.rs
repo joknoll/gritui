@@ -57,6 +57,7 @@ fn tree_moves_with_h_and_l_keep_the_preview_on_the_file_enter_stages() {
     send(
         &mut app,
         Message::Repository(RepositoryMessage::Completed(Completion::Status {
+            head: "main".into(),
             generation: 1,
             unstaged: unstaged_items,
             staged: Vec::new(),

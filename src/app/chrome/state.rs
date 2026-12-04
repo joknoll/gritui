@@ -36,6 +36,9 @@ pub(in crate::app) struct ChromeState {
     pub(in crate::app) message: Option<String>,
     pub(in crate::app) help_open: bool,
     pub(in crate::app) help_scroll: u16,
+    /// The operation log fills the screen; it scrolls like help and follows new output at its end.
+    pub(in crate::app) log_open: bool,
+    pub(in crate::app) log_scroll: u16,
     pub(in crate::app) pending_g: bool,
     pub(in crate::app) quit_confirmation: bool,
 }
