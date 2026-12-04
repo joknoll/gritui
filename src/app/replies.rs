@@ -16,9 +16,8 @@ impl App {
                 generation,
                 unstaged,
                 staged,
-                renames,
                 revert,
-            } => return self.complete_refresh(generation, unstaged, staged, &renames, revert),
+            } => return self.complete_refresh(generation, unstaged, staged, revert),
             Completion::RefreshFailed { generation, error } => {
                 return self.fail_refresh(generation, &error);
             }

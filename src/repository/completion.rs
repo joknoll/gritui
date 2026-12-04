@@ -12,7 +12,6 @@ pub(crate) enum Completion {
         generation: u64,
         unstaged: Vec<StatusItem>,
         staged: Vec<StatusItem>,
-        renames: Vec<(String, String)>,
         revert: RevertStatus,
     },
     History {

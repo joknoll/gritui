@@ -210,14 +210,12 @@ fn refresh(
             let status::StatusRows {
                 unstaged,
                 staged,
-                renames,
                 revert,
             } = rows;
             Completion::Status {
                 generation,
                 unstaged,
                 staged,
-                renames,
                 revert,
             }
         })

@@ -112,22 +112,19 @@ Leave comments on Status and History diffs, Files source, or file-history diffs.
 
 | Keys | Action |
 | --- | --- |
-| `n` / `N` / `C` | Comment on a line or range / a diff hunk / a file |
-| `v` / `x` | Start or end a range / select the line and extend downward |
-| `map` / `mip` | Select around / inside a paragraph |
-| `[p` / `]p`, `[c` / `]c`, `[n` / `]n` | Previous / next paragraph, hunk, or comment |
-| `gg` / `ge` | First / last line in a preview |
+| `n` / `C` | Comment on a line or range / a file |
+| `v` | Start or end a range; move with `j` / `k` to extend it |
+| `[c` / `]c`, `[n` / `]n` | Previous / next hunk or comment |
 | `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b` | Move down / up 10 lines, or down / up 20 lines |
 | `;` or `Esc` | Clear the selection |
 | `e` / `E` | Edit inline / in the external editor |
 | `dd` | Delete a comment |
-| `u` / `Ctrl-r` | Undo / redo draft changes (up to 100 steps) |
 | `y` | Copy the draft as Markdown |
 
 - **Selection:** In source, select contiguous lines. In a diff, the range must be contiguous and on one side of one hunk. Deleted lines refer to the old side. Comments appear under their target. When several comments match the cursor, `e`, `E`, and `dd` open a chooser.
 - **Editing:** `Enter` or `Ctrl-s` saves. `Shift-Enter` inserts a newline, `Tab` indents, and arrows and `Home` / `End` move the cursor. Paste works; blank comments are rejected. `Esc` asks before discarding unsaved changes. `E` opens the comment in a temporary Markdown file for the external editor. On an uncommented line, it starts a new comment.
-- **Anchors:** A comment moves when its excerpt and context match a unique location, and follows unambiguous renames. If there is no unique match, the note is kept but marked stale. Reworded commits and source paths no longer tracked also leave stale comments.
-- **Export:** Copy sends a numbered `## Review notes` list with targets such as `` `path:12-14` ``, `` `path:7 (old)` ``, `` `abcd1234:path: hunk` ``, or `` `path:3` (source) ``. Stale notes are labeled `(stale)`. Copy has a five-second timeout; success marks the draft as exported.
+- **Anchors:** A comment moves when its excerpt and context match a unique location. If there is no unique match, the note is kept but marked stale. Renamed paths, reworded commits, and source paths no longer tracked also leave stale comments.
+- **Export:** Copy sends a numbered `## Review notes` list with targets such as `` `path:12-14` ``, `` `path:7 (old)` ``, `` `abcd1234:path:3` ``, or `` `path:3` (source) ``. Stale notes are labeled `(stale)`. Copy has a five-second timeout; success marks the draft as exported.
 
 ## Settings
 

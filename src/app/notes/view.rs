@@ -12,7 +12,7 @@ use crate::app::{
     widgets::{centered_size, viewport_start},
 };
 use crate::highlight::StyledSpan;
-use crate::repository::{DiffLineType, FileDiff};
+use crate::repository::FileDiff;
 use ratatui::Frame;
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
@@ -205,13 +205,12 @@ impl App {
             .hunks
             .iter()
             .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)));
-        for (index, (hunk, line)) in lines.enumerate().take(end).skip(start) {
+        for (index, (_, line)) in lines.enumerate().take(end).skip(start) {
             if index == selected && editor.is_none() && self.notes.active.is_none() {
                 rows.focus_here(0);
             }
             let (side, number) = line_anchor(line);
-            let covers =
-                |target: &Target| in_diff(target) && target.covers(side, number, hunk.header_hash);
+            let covers = |target: &Target| in_diff(target) && target.covers(side, number);
             let editor_targeted = editor.is_some_and(|editor| covers(&editor.target));
             let in_visual = visual.is_some_and(|anchor| {
                 (anchor.min(selected)..=anchor.max(selected)).contains(&index)
@@ -248,12 +247,8 @@ impl App {
             }
             rows.push(row);
             for note in self.review.notes() {
-                // A card follows its range's last line, or its hunk's first shown line.
+                // A card follows its range's last line.
                 let placed = match &note.target {
-                    Target::Hunk { header, .. } => {
-                        *header == hunk.header_hash
-                            && (line.line_type == DiffLineType::Header || index == start)
-                    }
                     Target::Lines {
                         side: end_side,
                         end,

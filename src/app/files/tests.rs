@@ -6,6 +6,7 @@ use crate::app::{View, review};
 use crate::fixture::init_repo;
 use crate::paths::RowKind;
 use crate::repository::DiffKey;
+use crate::repository::DiffLinePosition;
 use crate::repository::DiffLineType;
 use crate::repository::FileDiff;
 use crate::repository::files::Content;
@@ -73,7 +74,7 @@ fn refresh_loads_the_leaf_at_the_previous_visual_position() {
 }
 
 #[test]
-fn hunk_notes_work_from_body_lines_in_every_diff_view() {
+fn line_notes_work_in_every_diff_view() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
     let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
@@ -89,7 +90,10 @@ fn hunk_notes_work_from_body_lines_in_every_diff_view() {
                 DiffLine {
                     line_type: DiffLineType::Add,
                     content: "new".into(),
-                    ..Default::default()
+                    position: DiffLinePosition {
+                        old_lineno: None,
+                        new_lineno: Some(1),
+                    },
                 },
             ],
         }],
@@ -104,10 +108,14 @@ fn hunk_notes_work_from_body_lines_in_every_diff_view() {
     app.diff.selected = 1;
     for view in [View::Status, View::History] {
         app.view = view;
-        assert!(app.open_note(true));
+        assert!(app.open_note());
         assert!(matches!(
             app.notes.editor.take().unwrap().target,
-            Target::Hunk { header: 42, .. }
+            Target::Lines {
+                start: 1,
+                end: 1,
+                ..
+            }
         ));
     }
     app.view = View::Files;
@@ -121,12 +129,12 @@ fn hunk_notes_work_from_body_lines_in_every_diff_view() {
         subject: "subject".into(),
     }]);
     app.files.history_diff = Some(diff);
-    app.handle_files_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::NONE));
+    app.handle_files_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
     let editor = app.notes.editor.as_mut().unwrap();
     assert!(
-        matches!(&editor.target, Target::Hunk { path, header: 42 } if path == &format!("{}:a", "a".repeat(40)))
+        matches!(&editor.target, Target::Lines { path, start: 1, .. } if path == &format!("{}:a", "a".repeat(40)))
     );
-    editor.text = "hunk feedback".into();
+    editor.text = "line feedback".into();
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_ne!(app.matching_note_ids().len(), 0);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
@@ -142,8 +150,8 @@ fn hunk_notes_work_from_body_lines_in_every_diff_view() {
         .iter()
         .map(ratatui::buffer::Cell::symbol)
         .collect::<String>();
-    assert!(text.contains("Comment on this hunk"));
-    assert!(text.contains("hunk feedback"));
+    assert!(text.contains("Comment on line 1"));
+    assert!(text.contains("line feedback"));
 }
 
 #[test]

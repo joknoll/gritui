@@ -132,7 +132,6 @@ impl App {
             FilesKey::Review(ReviewKey::EditNoteExternally) if source => {
                 return self.edit_note_externally();
             }
-            FilesKey::Review(ReviewKey::Undo) => self.review.undo(),
             FilesKey::Review(ReviewKey::CopyReview) => return self.copy_review(),
             FilesKey::Move(_) | FilesKey::Open if !self.files.source_focus => {
                 return self.move_files_tree(action, g);
@@ -289,10 +288,6 @@ impl App {
         let source_focus = self.files.source_focus;
         match action {
             Some(FilesKey::Review(ReviewKey::CopyReview)) => return self.copy_review(),
-            Some(FilesKey::Review(ReviewKey::Undo)) => {
-                self.review.undo();
-                return true;
-            }
             Some(FilesKey::Review(ReviewKey::ToggleVisual)) if source_focus => {
                 self.files.visual = self.files.visual.xor(Some(self.files.selected));
                 return true;

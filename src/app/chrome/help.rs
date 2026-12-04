@@ -1,6 +1,6 @@
 use crate::app::widgets::panel_border;
 use crate::app::{
-    App, RenderState, View, history::HistoryFocus, input::Modal, review, status::Focus,
+    App, RenderState, View, history::HistoryFocus, input::Modal, status::Focus,
     widgets::centered_size,
 };
 use ratatui::{
@@ -32,19 +32,13 @@ const GLOBAL: &[Shortcut] = &[
 ];
 const NOTES: &[Shortcut] = &[
     shortcut("n", "Comment on line or selected range"),
-    shortcut("N", "Comment on whole diff hunk"),
     shortcut("C", "Comment on file"),
     shortcut("v", "Start or end a line range"),
-    shortcut("map / mip", "Select around / inside a paragraph"),
-    shortcut("[p / ]p", "Previous / next paragraph start"),
-    shortcut("x", "Select line, then extend downward"),
     shortcut("; / Esc", "Clear code selection"),
-    shortcut("gg / ge", "First / last preview line"),
     shortcut("e / E", "Edit comment / use external editor"),
     shortcut("dd", "Delete comment"),
     shortcut("[n / ]n", "Previous / next comment"),
     shortcut("[c / ]c", "Previous / next diff hunk"),
-    shortcut("u / Ctrl-r", "Undo / redo review changes"),
     shortcut("y", "Copy review Markdown"),
     shortcut("Enter", "Save comment while editing"),
     shortcut("Shift-Enter", "Insert newline while editing"),
@@ -106,27 +100,8 @@ impl App {
             }
             None => {}
         }
-        if let Some(prefix) = self.notes.preview_prefix {
-            return match prefix {
-                review::Prefix::Match => vec![
-                    shortcut("a", "Around"),
-                    shortcut("i", "Inside"),
-                    shortcut("Esc", "Cancel selection command"),
-                ],
-                review::Prefix::Around | review::Prefix::Inside => vec![
-                    shortcut("p", "Paragraph"),
-                    shortcut("Esc", "Cancel selection command"),
-                ],
-                review::Prefix::Goto => vec![
-                    shortcut("g", "First line"),
-                    shortcut("e", "Last line"),
-                    shortcut("Esc", "Cancel"),
-                ],
-            };
-        }
         if self.notes.pending_navigation.is_some() && self.preview_focused() {
             return vec![
-                shortcut("p", "Paragraph"),
                 shortcut("n", "Comment"),
                 shortcut("c", "Hunk"),
                 shortcut("Esc", "Cancel"),
@@ -135,7 +110,6 @@ impl App {
         if self.preview_selection().is_some() {
             return vec![
                 shortcut("n", "Comment on selection"),
-                shortcut("x", "Extend line"),
                 shortcut("j/k", "Extend range"),
                 shortcut(";/Esc", "Clear"),
             ];
@@ -156,8 +130,6 @@ impl App {
                     },
                 ),
                 shortcut("v", "Range"),
-                shortcut("map", "Paragraph"),
-                shortcut("N", "Hunk note"),
                 shortcut(
                     "l",
                     if self.diff.fullscreen {
@@ -220,7 +192,6 @@ impl App {
                 if self.history.focus == HistoryFocus::Diff {
                     hints.extend([
                         shortcut("n", "Comment"),
-                        shortcut("map", "Paragraph"),
                         shortcut("l", "Fullscreen"),
                         shortcut("y", "Copy review"),
                         shortcut("o", "Open file"),
@@ -244,7 +215,6 @@ impl App {
                 match self.files.request.mode {
                     crate::repository::files::Mode::Source => hints.extend([
                         shortcut("n", "Comment"),
-                        shortcut("map", "Paragraph"),
                         shortcut("C", "File note"),
                         shortcut("b", "Blame"),
                         shortcut("H", "File history"),
@@ -252,8 +222,6 @@ impl App {
                     crate::repository::files::Mode::History => {
                         if self.files.source_focus {
                             hints.push(shortcut("n", "Comment"));
-                            hints.push(shortcut("map", "Paragraph"));
-                            hints.push(shortcut("N", "Hunk note"));
                         } else {
                             hints.push(shortcut("Enter", "Open diff"));
                         }

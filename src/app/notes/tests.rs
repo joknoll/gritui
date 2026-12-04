@@ -95,7 +95,7 @@ fn note_cursor_edits_unicode_and_moves_across_lines() {
 #[test]
 fn note_paste_and_shift_enter_do_not_save_and_invalid_save_keeps_editor() {
     let (_dir, mut app) = app();
-    app.open_note(false);
+    app.open_note();
     app.handle_note_editor_key(key(KeyCode::Enter));
     assert!(app.notes.editor.as_ref().unwrap().error.is_some());
     assert_eq!(app.review.notes().len(), 0);
@@ -112,7 +112,7 @@ fn note_paste_and_shift_enter_do_not_save_and_invalid_save_keeps_editor() {
 #[test]
 fn cancelling_changed_comment_requires_confirmation() {
     let (_dir, mut app) = app();
-    app.open_note(false);
+    app.open_note();
     app.paste_note("keep me");
     app.handle_note_editor_key(key(KeyCode::Esc));
     assert!(app.notes.editor.as_ref().unwrap().discard_confirmation);
@@ -169,9 +169,11 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.review
         .add(
             "two".into(),
-            Target::Hunk {
+            Target::Lines {
                 path: "a".into(),
-                header: 42,
+                side: Side::New,
+                start: 1,
+                end: 1,
             },
             None,
         )
@@ -215,7 +217,8 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
         author: "A".into(),
         subject: "s".into(),
     }]);
-    assert!(app.open_note(true));
+    app.files.selected = 1;
+    assert!(app.open_note());
     let target = app.notes.editor.take().unwrap().target;
     app.review.add("history".into(), target, None).unwrap();
     app.handle_key(key(KeyCode::Char('d')));
@@ -232,15 +235,9 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
         start: line,
         end: line,
     };
-    let hunk = |header| Target::Hunk {
-        path: "a".into(),
-        header,
-    };
     for target in [
         lines(Side::New, 1),
         lines(Side::Old, 1),
-        hunk(42),
-        hunk(7),
         lines(Side::New, 9),
         Target::File { path: "b".into() },
         Target::Source {
@@ -250,21 +247,15 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
     ] {
         app.review.add("note".into(), target, None).unwrap();
     }
-    assert_eq!(
-        app.note_positions(),
-        [(2, 0), (1, 1), (0, 2), (0, 3), (0, 4)]
-    );
+    assert_eq!(app.note_positions(), [(2, 0), (1, 1), (0, 2)]);
     app.diff.file = None;
-    assert_eq!(
-        app.note_positions(),
-        [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)]
-    );
+    assert_eq!(app.note_positions(), [(0, 0), (0, 1), (0, 2)]);
 }
 
 #[test]
 fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
     let (_dir, mut app) = app();
-    app.open_note(false);
+    app.open_note();
     app.paste_note(&"long line words\n".repeat(20_000));
     for (width, height) in [(32, 8), (100, 20), (12, 4)] {
         let editor = app.notes.editor.as_ref().unwrap();
@@ -335,7 +326,7 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     });
     app.diff.selected = 2;
     app.diff.visual_anchor = Some(80);
-    assert!(app.open_note(false));
+    assert!(app.open_note());
     app.paste_note("range comment");
     let render = |app: &App| {
         let mut terminal =

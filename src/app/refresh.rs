@@ -124,13 +124,11 @@ impl App {
         generation: u64,
         unstaged: Vec<StatusItem>,
         staged: Vec<StatusItem>,
-        renames: &[(String, String)],
         revert: RevertStatus,
     ) -> bool {
         if generation != self.refresh.generation {
             return false;
         }
-        self.review.reconcile_renames(renames);
         let entries = |items: Vec<StatusItem>| {
             items
                 .into_iter()

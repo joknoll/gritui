@@ -66,7 +66,6 @@ fn load_worktree(root: &Path, stored_path: &str) -> RepositoryResult<StatusDiff>
 pub(in crate::repository) struct StatusRows {
     pub(in crate::repository) unstaged: Vec<StatusItem>,
     pub(in crate::repository) staged: Vec<StatusItem>,
-    pub(in crate::repository) renames: Vec<(String, String)>,
     pub(in crate::repository) revert: revert::RevertStatus,
 }
 
@@ -101,9 +100,8 @@ pub(in crate::repository) fn status(
     let index_targets =
         FileEditTargets::from_status(generation, &model, repo.work_tree(), &config, untracked);
     let stage = bulk::BulkStageTargets::capture(generation, &repo, &mut model, &config, untracked);
-    let mut renames = Vec::new();
-    let mut staged = status_rows(&model.staged, true, &mut renames);
-    let mut unstaged = status_rows(&model.unstaged, false, &mut renames);
+    let mut staged = status_rows(&model.staged, true);
+    let mut unstaged = status_rows(&model.unstaged, false);
     // Grit lists conflicts on the staged side; GritUI acts on them from the worktree pane.
     unstaged.extend(model.conflicts.into_iter().map(|path| StatusItem {
         path,
@@ -116,8 +114,6 @@ pub(in crate::repository) fn status(
     for rows in [&mut staged, &mut unstaged] {
         rows.sort_by(|a, b| Path::new(&a.path).cmp(Path::new(&b.path)));
     }
-    renames.sort_unstable();
-    renames.dedup();
     let targets = StatusTargets {
         index: index_targets,
         stage,
@@ -126,7 +122,6 @@ pub(in crate::repository) fn status(
         StatusRows {
             unstaged,
             staged,
-            renames,
             revert: if model.state.revert_in_progress {
                 revert::RevertStatus::InProgress
             } else {
@@ -160,19 +155,10 @@ fn status_renames_from_config(config: &ConfigSet) -> Option<RenameDetection> {
     Some(RenameDetection::default().with_copies(copies))
 }
 
-fn status_rows(
-    entries: &[DiffEntry],
-    staged: bool,
-    renames: &mut Vec<(String, String)>,
-) -> Vec<StatusItem> {
+fn status_rows(entries: &[DiffEntry], staged: bool) -> Vec<StatusItem> {
     entries
         .iter()
         .filter_map(|entry| {
-            if entry.status == DiffStatus::Renamed
-                && let (Some(old), Some(new)) = (&entry.old_path, &entry.new_path)
-            {
-                renames.push((old.clone(), new.clone()));
-            }
             let status = match entry.status {
                 DiffStatus::Deleted => StatusItemType::Deleted,
                 DiffStatus::Modified => StatusItemType::Modified,

@@ -5,8 +5,6 @@ use std::fmt::Write as _;
 use rootcause::Report;
 use thiserror::Error;
 
-const UNDO_LIMIT: usize = 100;
-
 #[derive(Debug, Error)]
 pub(crate) enum ReviewError {
     #[error("note cannot be blank")]
@@ -42,10 +40,6 @@ pub(in crate::app) enum Target {
         path: String,
         range: Option<(u32, u32)>,
     },
-    Hunk {
-        path: String,
-        header: u64,
-    },
     Lines {
         path: String,
         side: Side,
@@ -58,13 +52,13 @@ impl Target {
     /// The path of the diff the target is in; worktree source targets are in none.
     pub(in crate::app) fn diff_path(&self) -> Option<&str> {
         match self {
-            Self::File { path } | Self::Hunk { path, .. } | Self::Lines { path, .. } => Some(path),
+            Self::File { path } | Self::Lines { path, .. } => Some(path),
             Self::Source { .. } => None,
         }
     }
 
-    /// Whether the target spans a diff line: a line range holding it, or its hunk.
-    pub(in crate::app) fn covers(&self, side: Side, number: Option<u32>, hunk: u64) -> bool {
+    /// Whether the target is a line range holding the diff line.
+    pub(in crate::app) fn covers(&self, side: Side, number: Option<u32>) -> bool {
         match self {
             Self::Lines {
                 side: target_side,
@@ -75,7 +69,6 @@ impl Target {
                 *target_side == side
                     && number.is_some_and(|number| (*start..=*end).contains(&number))
             }
-            Self::Hunk { header, .. } => *header == hunk,
             Self::File { .. } | Self::Source { .. } => false,
         }
     }
@@ -113,8 +106,6 @@ pub(crate) struct Draft {
 pub(in crate::app) struct Review {
     draft: Draft,
     exported: Draft,
-    undo: Vec<Draft>,
-    redo: Vec<Draft>,
     next_id: u64,
 }
 
@@ -131,18 +122,6 @@ impl Review {
         self.draft != self.exported
     }
 
-    fn mutate(&mut self, change: impl FnOnce(&mut Draft)) {
-        let before = self.draft.clone();
-        change(&mut self.draft);
-        if self.draft != before {
-            self.undo.push(before);
-            if self.undo.len() > UNDO_LIMIT {
-                self.undo.remove(0);
-            }
-            self.redo.clear();
-        }
-    }
-
     pub(in crate::app) fn add(
         &mut self,
         text: String,
@@ -154,14 +133,12 @@ impl Review {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.mutate(|draft| {
-            draft.notes.push(Note {
-                id,
-                text,
-                target,
-                anchor,
-                stale: false,
-            });
+        self.draft.notes.push(Note {
+            id,
+            text,
+            target,
+            anchor,
+            stale: false,
         });
         Ok(())
     }
@@ -170,28 +147,14 @@ impl Review {
         if text.trim().is_empty() {
             return Err(Report::new(ReviewError::BlankNote));
         }
-        self.mutate(|draft| {
-            if let Some(note) = draft.notes.iter_mut().find(|note| note.id == id) {
-                note.text = text;
-            }
-        });
+        if let Some(note) = self.draft.notes.iter_mut().find(|note| note.id == id) {
+            note.text = text;
+        }
         Ok(())
     }
 
     pub(in crate::app) fn delete(&mut self, id: u64) {
-        self.mutate(|draft| draft.notes.retain(|note| note.id != id));
-    }
-    pub(in crate::app) fn undo(&mut self) {
-        if let Some(draft) = self.undo.pop() {
-            self.redo.push(self.draft.clone());
-            self.draft = draft;
-        }
-    }
-    pub(in crate::app) fn redo(&mut self) {
-        if let Some(draft) = self.redo.pop() {
-            self.undo.push(self.draft.clone());
-            self.draft = draft;
-        }
+        self.draft.notes.retain(|note| note.id != id);
     }
     pub(in crate::app) fn mark_exported(&mut self, draft: Draft) {
         self.exported = draft;
@@ -199,43 +162,13 @@ impl Review {
 
     pub(in crate::app) fn mark_commit_stale(&mut self, commit: &str) {
         let prefix = format!("{commit}:");
-        self.mutate(|draft| {
-            for note in &mut draft.notes {
-                let path = match &note.target {
-                    Target::Source { path, .. }
-                    | Target::File { path }
-                    | Target::Hunk { path, .. }
-                    | Target::Lines { path, .. } => path,
-                };
-                if path.starts_with(&prefix) {
-                    note.stale = true;
-                    if let Some(anchor) = &mut note.anchor {
-                        anchor.stale = true;
-                    }
-                }
-            }
-        });
-    }
-
-    pub(in crate::app) fn reconcile_renames(&mut self, renames: &[(String, String)]) {
         for note in &mut self.draft.notes {
-            let path = match &mut note.target {
+            let path = match &note.target {
                 Target::Source { path, .. }
                 | Target::File { path }
-                | Target::Hunk { path, .. }
                 | Target::Lines { path, .. } => path,
             };
-            let matches = renames
-                .iter()
-                .filter(|(old, _)| old == path)
-                .collect::<Vec<_>>();
-            if matches.len() == 1 {
-                let new_path = &matches[0].1;
-                *path = new_path.clone();
-                if let Some(anchor) = &mut note.anchor {
-                    anchor.path.clone_from(new_path);
-                }
-            } else if matches.len() > 1 {
+            if path.starts_with(&prefix) {
                 note.stale = true;
                 if let Some(anchor) = &mut note.anchor {
                     anchor.stale = true;
@@ -248,7 +181,7 @@ impl Review {
         for note in &mut self.draft.notes {
             let note_path = match &note.target {
                 Target::Source { .. } | Target::File { .. } => continue,
-                Target::Hunk { path, .. } | Target::Lines { path, .. } => path,
+                Target::Lines { path, .. } => path,
             };
             if note_path == path {
                 note.stale = true;
@@ -409,7 +342,6 @@ pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
                 None => format!("`{path}` (source)"),
             },
             Target::File { path } => format!("`{}`", display_path(path)),
-            Target::Hunk { path, .. } => format!("`{}: hunk`", display_path(path)),
             Target::Lines {
                 path,
                 side,

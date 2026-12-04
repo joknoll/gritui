@@ -94,7 +94,6 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
                 status: StatusItemType::Modified,
             }],
             staged: Vec::new(),
-            renames: Vec::new(),
             revert: RevertStatus::None,
         }),
     );
@@ -162,7 +161,6 @@ fn app_with_review_draft() -> App {
                 path: "file.txt".into(),
                 status: StatusItemType::Modified,
             }],
-            renames: Vec::new(),
             revert: RevertStatus::None,
         }),
     );

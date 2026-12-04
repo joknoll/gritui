@@ -39,8 +39,7 @@ impl App {
     /// Note commands shared by the Status diff, the History diff and file history.
     pub(in crate::app) fn apply_review_key(&mut self, key: ReviewKey) -> bool {
         match key {
-            ReviewKey::NoteLines => self.open_note(false),
-            ReviewKey::NoteHunk => self.open_note(true),
+            ReviewKey::NoteLines => self.open_note(),
             ReviewKey::NoteFile => self.open_file_note(),
             ReviewKey::ToggleVisual => {
                 self.diff.visual_anchor = self.diff.visual_anchor.xor(Some(self.diff.selected));
@@ -48,10 +47,6 @@ impl App {
             }
             ReviewKey::EditNote => self.edit_selected_note(),
             ReviewKey::EditNoteExternally => self.edit_note_externally(),
-            ReviewKey::Undo => {
-                self.review.undo();
-                true
-            }
             ReviewKey::CopyReview => self.copy_review(),
         }
     }
@@ -87,7 +82,6 @@ impl App {
             return Some(match keymap::note_jump(key) {
                 Some(NoteJump::Note) => self.navigate_note(direction),
                 Some(NoteJump::Hunk) => self.navigate_note_hunk(direction),
-                Some(NoteJump::Paragraph) => self.navigate_paragraph(direction),
                 None => true,
             });
         }
@@ -133,12 +127,9 @@ impl App {
             return false;
         }
         matches!(note.target, Target::File { .. })
-            || self.selected_review_line().is_some_and(|(line, index)| {
+            || self.selected_review_line().is_some_and(|(line, _)| {
                 let (side, number) = line_anchor(line);
-                self.review_diff().is_some_and(|diff| {
-                    note.target
-                        .covers(side, number, diff.hunks[index].header_hash)
-                })
+                note.target.covers(side, number)
             })
     }
 
@@ -184,7 +175,7 @@ impl App {
         if matches!(action, NoteAction::Delete) {
             self.review.delete(id);
             self.notes.active = None;
-            self.chrome.message = Some("Comment deleted · u undo".into());
+            self.chrome.message = Some("Comment deleted".into());
             return true;
         }
         let Some(note) = self.review.notes().iter().find(|note| note.id == id) else {
@@ -304,8 +295,7 @@ impl App {
                 if note.target.diff_path() != Some(path.as_str()) {
                     return None;
                 }
-                let index = lines.iter().position(|(hunk, line)| match &note.target {
-                    Target::Hunk { header, .. } => *header == hunk.header_hash,
+                let index = lines.iter().position(|(_, line)| match &note.target {
                     Target::Lines { side, end, .. } => line_anchor(line) == (*side, Some(*end)),
                     Target::File { .. } | Target::Source { .. } => true,
                 });
@@ -458,11 +448,11 @@ impl App {
         true
     }
 
-    pub(in crate::app) fn open_note(&mut self, hunk: bool) -> bool {
+    pub(in crate::app) fn open_note(&mut self) -> bool {
         if self.view == View::Files
             && self.files.request.mode != crate::repository::files::Mode::History
         {
-            return !hunk && self.open_source_note(false);
+            return self.open_source_note(false);
         }
         let Some(path) = self.review_diff_path() else {
             return false;
@@ -475,7 +465,7 @@ impl App {
         } else {
             (self.diff.selected, self.diff.visual_anchor)
         };
-        match review::diff_note(diff, path, selected, visual, self.refresh.generation, hunk) {
+        match review::diff_note(diff, path, selected, visual, self.refresh.generation) {
             Ok((target, anchor)) => {
                 self.diff.visual_anchor = None;
                 self.files.visual = None;
@@ -497,7 +487,7 @@ impl App {
         if self.choose_note(NoteAction::External) {
             return true;
         }
-        if !self.open_note(false) {
+        if !self.open_note() {
             return false;
         }
         self.run_note_external_editor();

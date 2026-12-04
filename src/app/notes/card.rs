@@ -10,7 +10,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(super) fn note_scope(target: &Target) -> String {
     match target {
         Target::File { .. } | Target::Source { range: None, .. } => "File".into(),
-        Target::Hunk { .. } => "Whole hunk".into(),
         Target::Lines {
             start, end, side, ..
         } => {
@@ -44,7 +43,6 @@ pub(super) const COMMENT_SAVED_BORDER: Color = Color::Rgb(74, 90, 108);
 fn comment_heading(target: &Target) -> String {
     match target {
         Target::File { .. } | Target::Source { range: None, .. } => "Comment on this file".into(),
-        Target::Hunk { .. } => "Comment on this hunk".into(),
         Target::Lines {
             start, end, side, ..
         } => {

@@ -3,7 +3,7 @@
 //! key missing from a table is unbound in that context.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{View, diff::HunkDirection, review::Prefix};
+use crate::app::{View, diff::HunkDirection};
 
 /// Cursor movement. Which keys produce which movement differs per context.
 #[derive(Clone, Copy)]
@@ -24,12 +24,10 @@ pub(in crate::app) enum Nav {
 #[derive(Clone, Copy)]
 pub(in crate::app) enum ReviewKey {
     NoteLines,
-    NoteHunk,
     NoteFile,
     ToggleVisual,
     EditNote,
     EditNoteExternally,
-    Undo,
     CopyReview,
 }
 
@@ -94,29 +92,17 @@ pub(in crate::app) enum NoteEditorKey {
 /// Keys that work in every view when no overlay is open.
 pub(in crate::app) enum GlobalKey {
     Help,
-    Redo,
     ToggleOutput,
     ScrollOutput(HunkDirection),
     Quit,
     ShowView(View),
 }
 
-/// Helix-style selection keys in a focused diff or source pane.
+/// Selection keys in a focused diff or source pane.
 pub(in crate::app) enum PreviewKey {
-    Prefix(Prefix),
     Collapse,
     ClearSelection,
-    ExtendLine,
     Scroll(isize),
-}
-
-/// The key after a selection prefix (`m`, `ma`, `mi`, `g`).
-pub(in crate::app) enum PreviewSuffix {
-    Cancel,
-    Prefix(Prefix),
-    Paragraph,
-    Top,
-    Bottom,
 }
 
 pub(in crate::app) enum NoteKey {
@@ -131,7 +117,6 @@ pub(in crate::app) enum NoteKey {
 pub(in crate::app) enum NoteJump {
     Note,
     Hunk,
-    Paragraph,
 }
 
 #[derive(Clone, Copy)]
@@ -316,9 +301,6 @@ pub(in crate::app) fn note_editor(key: KeyEvent) -> Option<NoteEditorKey> {
 pub(in crate::app) fn global(key: KeyEvent) -> Option<GlobalKey> {
     match key.code {
         KeyCode::Char('?') => Some(GlobalKey::Help),
-        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(GlobalKey::Redo)
-        }
         KeyCode::Char('O') => Some(GlobalKey::ToggleOutput),
         KeyCode::Char('[') => Some(GlobalKey::ScrollOutput(HunkDirection::Previous)),
         KeyCode::Char(']') => Some(GlobalKey::ScrollOutput(HunkDirection::Next)),
@@ -335,11 +317,8 @@ fn view_for_number(number: char) -> Option<View> {
 pub(in crate::app) fn preview(key: KeyEvent) -> Option<PreviewKey> {
     if key.modifiers.is_empty() {
         return match key.code {
-            KeyCode::Char('m') => Some(PreviewKey::Prefix(Prefix::Match)),
-            KeyCode::Char('g') => Some(PreviewKey::Prefix(Prefix::Goto)),
             KeyCode::Char(';') => Some(PreviewKey::Collapse),
             KeyCode::Esc => Some(PreviewKey::ClearSelection),
-            KeyCode::Char('x') => Some(PreviewKey::ExtendLine),
             _ => None,
         };
     }
@@ -351,23 +330,6 @@ pub(in crate::app) fn preview(key: KeyEvent) -> Option<PreviewKey> {
         KeyCode::Char('u') => Some(PreviewKey::Scroll(-10)),
         KeyCode::Char('f') => Some(PreviewKey::Scroll(20)),
         KeyCode::Char('b') => Some(PreviewKey::Scroll(-20)),
-        _ => None,
-    }
-}
-
-pub(in crate::app) fn preview_suffix(prefix: Prefix, key: KeyEvent) -> Option<PreviewSuffix> {
-    if key.code == KeyCode::Esc {
-        return Some(PreviewSuffix::Cancel);
-    }
-    if !key.modifiers.is_empty() {
-        return None;
-    }
-    match (prefix, key.code) {
-        (Prefix::Match, KeyCode::Char('a')) => Some(PreviewSuffix::Prefix(Prefix::Around)),
-        (Prefix::Match, KeyCode::Char('i')) => Some(PreviewSuffix::Prefix(Prefix::Inside)),
-        (Prefix::Around | Prefix::Inside, KeyCode::Char('p')) => Some(PreviewSuffix::Paragraph),
-        (Prefix::Goto, KeyCode::Char('g')) => Some(PreviewSuffix::Top),
-        (Prefix::Goto, KeyCode::Char('e')) => Some(PreviewSuffix::Bottom),
         _ => None,
     }
 }
@@ -389,7 +351,6 @@ pub(in crate::app) fn note_jump(key: KeyEvent) -> Option<NoteJump> {
     match key.code {
         KeyCode::Char('n') => Some(NoteJump::Note),
         KeyCode::Char('c') => Some(NoteJump::Hunk),
-        KeyCode::Char('p') => Some(NoteJump::Paragraph),
         _ => None,
     }
 }
@@ -397,12 +358,10 @@ pub(in crate::app) fn note_jump(key: KeyEvent) -> Option<NoteJump> {
 fn review(key: KeyEvent) -> Option<ReviewKey> {
     match key.code {
         KeyCode::Char('n') => Some(ReviewKey::NoteLines),
-        KeyCode::Char('N') => Some(ReviewKey::NoteHunk),
         KeyCode::Char('C') => Some(ReviewKey::NoteFile),
         KeyCode::Char('v') => Some(ReviewKey::ToggleVisual),
         KeyCode::Char('e') => Some(ReviewKey::EditNote),
         KeyCode::Char('E') => Some(ReviewKey::EditNoteExternally),
-        KeyCode::Char('u') => Some(ReviewKey::Undo),
         KeyCode::Char('y') => Some(ReviewKey::CopyReview),
         _ => None,
     }

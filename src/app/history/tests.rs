@@ -164,7 +164,6 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
             generation,
             unstaged: Vec::new(),
             staged: Vec::new(),
-            renames: Vec::new(),
             revert: RevertStatus::None,
         })
     };

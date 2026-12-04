@@ -82,7 +82,6 @@ impl App {
         }
         let global = keymap::global(key);
         if matches!(global, Some(GlobalKey::Help)) {
-            self.notes.preview_prefix = None;
             self.notes.pending_navigation = None;
             self.chrome.help_open = true;
             self.chrome.help_scroll = 0;
@@ -95,10 +94,6 @@ impl App {
             return handled;
         }
         match global {
-            Some(GlobalKey::Redo) => {
-                self.review.redo();
-                return true;
-            }
             Some(GlobalKey::ToggleOutput) => {
                 return self.operations.current.as_mut().is_some_and(|operation| {
                     operation.drawer_open = !operation.drawer_open;
@@ -165,7 +160,6 @@ impl App {
             self.notes.active = None;
             self.notes.pending_delete = false;
             self.notes.pending_navigation = None;
-            self.notes.preview_prefix = None;
             match view {
                 View::Files => self.reload_files(),
                 View::Status => self.request_selected_diff(),

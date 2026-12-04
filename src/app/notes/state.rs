@@ -1,6 +1,6 @@
+use crate::app::diff::HunkDirection;
 use crate::app::keymap::TextEdit;
 use crate::app::review::{Anchor, Target};
-use crate::app::{diff::HunkDirection, review::Prefix};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Tab in a note inserts spaces, so the exported Markdown keeps its layout.
@@ -149,6 +149,5 @@ pub(in crate::app) struct NotesState {
     pub(in crate::app) chooser: Option<NoteChooser>,
     pub(in crate::app) pending_delete: bool,
     pub(in crate::app) pending_navigation: Option<HunkDirection>,
-    pub(in crate::app) preview_prefix: Option<Prefix>,
     pub(in crate::app) active: Option<u64>,
 }

@@ -60,7 +60,6 @@ fn tree_moves_with_h_and_l_keep_the_preview_on_the_file_enter_stages() {
             generation: 1,
             unstaged: unstaged_items,
             staged: Vec::new(),
-            renames: Vec::new(),
             revert: RevertStatus::None,
         })),
     );

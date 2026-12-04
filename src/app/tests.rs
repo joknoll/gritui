@@ -202,7 +202,6 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
                 generation: 1,
                 unstaged: Vec::new(),
                 staged: Vec::new(),
-                renames: Vec::new(),
                 revert: RevertStatus::None,
             }
         } else {
@@ -428,7 +427,6 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 5,
         unstaged: vec![status("alpha"), status("beta")],
         staged: Vec::new(),
-        renames: Vec::new(),
         revert: crate::repository::RevertStatus::None,
     });
     app.status.unstaged_tree.select_file(b"beta");
@@ -437,7 +435,6 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 4,
         unstaged: vec![status("stale")],
         staged: Vec::new(),
-        renames: Vec::new(),
         revert: crate::repository::RevertStatus::None,
     });
     assert_eq!(
@@ -454,7 +451,6 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 5,
         unstaged: vec![status("gamma"), status("beta")],
         staged: Vec::new(),
-        renames: Vec::new(),
         revert: crate::repository::RevertStatus::None,
     });
     assert_eq!(
