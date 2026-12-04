@@ -130,11 +130,9 @@ fn line_stage_unstage_and_discard() {
     );
 }
 
-// The worker routes the directory to bulk staging, but pinned
-// grit-lib's `stage_on` rejects the literal pathspec of a file below an untracked directory,
-// which `git add` accepts.
+// The worker routes the directory to bulk staging. Pinned grit-lib matches no pathspec with
+// magic to a file below an untracked directory, so paths without glob characters go plain.
 #[test]
-#[ignore = "pinned grit-lib does not match literal pathspecs below an untracked directory"]
 fn staging_a_collapsed_untracked_directory_stages_its_files() {
     let fixture = Fixture::new();
     git(
@@ -148,4 +146,27 @@ fn staging_a_collapsed_untracked_directory_stages_its_files() {
 
     mutate(&fixture.path, edit("dir", EditAction::Stage)).expect("stage collapsed directory");
     assert_eq!(fixture.staged_paths(), "dir/a.txt\ndir/b.txt\n");
+}
+
+#[test]
+fn staging_nested_untracked_paths_and_glob_names_stays_exact() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.path.join("work")).expect("create untracked directory");
+    for name in [
+        "work/pixel-heart.html",
+        "work/other.html",
+        "x*.txt",
+        "xa.txt",
+    ] {
+        fs::write(fixture.path.join(name), name).expect("write untracked file");
+    }
+    mutate(
+        &fixture.path,
+        edit("work/pixel-heart.html", EditAction::Stage),
+    )
+    .expect("stage nested untracked file");
+    assert_eq!(fixture.staged_paths(), "work/pixel-heart.html\n");
+    // A glob character keeps the literal pathspec, so `x*.txt` does not stage `xa.txt`.
+    mutate(&fixture.path, edit("x*.txt", EditAction::Stage)).expect("stage glob-like name");
+    assert_eq!(fixture.staged_paths(), "work/pixel-heart.html\nx*.txt\n");
 }

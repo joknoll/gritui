@@ -19,11 +19,22 @@ use rootcause::{Report, prelude::ResultExt};
 
 use crate::repository::{RepositoryError, RepositoryResult};
 
-// TODO(grit): Remove once stock literal staging matches tracked non-UTF-8 paths encoded
-// with storage_string. Also recheck nested untracked literal paths in the ignored test
-// staging_a_collapsed_untracked_directory_stages_its_files.
+/// A pathspec that matches exactly `path` from the repository root. Grit's options take
+/// root-relative pathspecs, so a path with no glob characters and no leading `:` already
+/// means itself; only the others need `:(top,literal)`.
+// TODO(grit): Always use `:(top,literal)` once stock Grit matches magic pathspecs to
+// untracked files below a directory, as `git add` does (staging_nested_untracked_paths
+// covers it), and literal staging matches tracked non-UTF-8 paths encoded with
+// storage_string. Until then, an untracked file below a directory whose name has glob
+// characters cannot be staged.
 pub(super) fn literal(path: &[u8]) -> String {
-    format!(":(top,literal){}", storage_string(path))
+    let path = storage_string(path);
+    // Git's glob metacharacters (`simple_length` in Git and Grit).
+    if path.starts_with(':') || path.contains(['*', '?', '[', '\\']) {
+        format!(":(top,literal){path}")
+    } else {
+        path
+    }
 }
 
 /// The stored directories above a path, outermost first.

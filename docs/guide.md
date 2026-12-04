@@ -42,7 +42,7 @@ The **Unstaged** and **Staged** trees show file counts and status letters: `A` a
 
 Staging a conflicted file marks it resolved. Discard is refused if the displayed change can no longer be matched safely.
 
-The pinned Grit version can reject nested untracked files, including during directory or bulk stage. Use `git add` for paths affected by this limitation.
+The pinned Grit version rejects an untracked file below a directory when its path contains `*`, `?`, `[` or `\`, including during directory or bulk stage. Use `git add` for such paths.
 
 ### Commit
 
