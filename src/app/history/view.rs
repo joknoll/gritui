@@ -64,6 +64,7 @@ impl App {
         render: &mut crate::app::RenderState,
     ) {
         let [commit, files] = widgets::stack(
+            frame,
             area,
             [Constraint::Percentage(50), Constraint::Percentage(50)],
         );

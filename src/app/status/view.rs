@@ -31,6 +31,7 @@ impl App {
             Focus::Diff => (50, 50),
         };
         let [unstaged, staged] = widgets::stack(
+            frame,
             files,
             [
                 Constraint::Percentage(unstaged_height),

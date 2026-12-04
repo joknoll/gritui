@@ -226,9 +226,36 @@ pub(in crate::app) fn columns(frame: &mut Frame, area: Rect, split: [Constraint;
     [left, right]
 }
 
-/// Splits `area` into stacked panes with a blank row between them.
-pub(in crate::app) fn stack(area: Rect, split: [Constraint; 2]) -> [Rect; 2] {
-    Layout::vertical(split).spacing(1).areas(area)
+/// Splits `area` into stacked panes with a faint rule between them. Call it after [`columns`]:
+/// the rule reaches across the gap to a neighbouring column rule and joins it with `┤` or `├`.
+pub(in crate::app) fn stack(frame: &mut Frame, area: Rect, split: [Constraint; 2]) -> [Rect; 2] {
+    let [top, bottom] = Layout::vertical(split).spacing(1).areas(area);
+    if top.height == 0 || bottom.height == 0 || area.width == 0 {
+        return [top, bottom];
+    }
+    let y = top.bottom();
+    let faint = style::faint();
+    let buffer = frame.buffer_mut();
+    for x in area.left()..area.right() {
+        buffer[(x, y)].set_symbol("─").set_style(faint);
+    }
+    // A column rule sits two cells past the pane, across one blank cell.
+    let screen = buffer.area;
+    if area.right() + 1 < screen.right() && buffer[(area.right() + 1, y)].symbol() == "│" {
+        buffer[(area.right(), y)].set_symbol("─").set_style(faint);
+        buffer[(area.right() + 1, y)]
+            .set_symbol("┤")
+            .set_style(faint);
+    }
+    if area.left() >= screen.left() + 2 && buffer[(area.left() - 2, y)].symbol() == "│" {
+        buffer[(area.left() - 1, y)]
+            .set_symbol("─")
+            .set_style(faint);
+        buffer[(area.left() - 2, y)]
+            .set_symbol("├")
+            .set_style(faint);
+    }
+    [top, bottom]
 }
 
 /// A list row: the gutter, then `spans`, filled to `width` with the selection colour when

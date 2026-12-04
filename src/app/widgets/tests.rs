@@ -52,3 +52,24 @@ fn selected_rows_fill_their_width_and_trees_nest_under_directories() {
         .collect::<Vec<_>>();
     assert_eq!(rows, ["  ▾ src/", "    M main.rs", "  A top.txt"]);
 }
+
+#[test]
+fn stacked_panes_are_ruled_and_join_the_column_rule() {
+    use ratatui::layout::Constraint;
+    let mut terminal = Terminal::new(TestBackend::new(12, 5)).unwrap();
+    let mut panes = [Rect::default(); 2];
+    terminal
+        .draw(|frame| {
+            let [left, _] = super::columns(
+                frame,
+                frame.area(),
+                [Constraint::Length(5), Constraint::Min(1)],
+            );
+            panes = super::stack(frame, left, [Constraint::Length(2), Constraint::Min(1)]);
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let row: String = (0..12).map(|x| buffer[(x, 2)].symbol()).collect();
+    assert_eq!(row, "──────┤     ");
+    assert_eq!(panes, [Rect::new(0, 0, 5, 2), Rect::new(0, 3, 5, 2)]);
+}
