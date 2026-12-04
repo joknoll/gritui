@@ -5,15 +5,6 @@ pub(crate) struct StyledSpan {
     pub(crate) style: SyntaxStyle,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct SyntaxStyle {
-    pub(crate) foreground: Option<(u8, u8, u8)>,
-    pub(crate) bold: bool,
-    pub(crate) italic: bool,
-    pub(crate) underline: bool,
-    pub(crate) crossed_out: bool,
-    pub(crate) dim: bool,
-}
 use std::path::Path;
 
 use arborium::advanced::Span;
@@ -22,7 +13,7 @@ use rootcause::{Report, handlers, prelude::ResultExt};
 use super::{
     HighlightError, HighlightResult,
     languages::{grammar_store, language_for, theme_scope},
-    theme::Theme,
+    theme::{SyntaxStyle, Theme},
 };
 
 /// Tree-sitter highlighting with the grammars arborium compiles into the binary.

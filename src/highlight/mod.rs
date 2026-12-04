@@ -6,4 +6,5 @@ mod tests;
 mod theme;
 
 pub(crate) use error::{HighlightError, HighlightResult};
-pub(crate) use highlighter::{StyledSpan, SyntaxHighlighter, SyntaxStyle};
+pub(crate) use highlighter::{StyledSpan, SyntaxHighlighter};
+pub(crate) use theme::SyntaxStyle;

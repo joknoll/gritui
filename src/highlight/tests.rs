@@ -1,5 +1,5 @@
 mod highlighter {
-    use crate::highlight::highlighter::*;
+    use crate::highlight::{SyntaxStyle, highlighter::*};
 
     #[test]
     fn converts_byte_ranges_to_lines() {

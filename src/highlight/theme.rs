@@ -2,7 +2,15 @@ use std::collections::HashMap;
 
 use toml::{Value, value::Table};
 
-use super::SyntaxStyle;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SyntaxStyle {
+    pub(crate) foreground: Option<(u8, u8, u8)>,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) underline: bool,
+    pub(crate) crossed_out: bool,
+    pub(crate) dim: bool,
+}
 
 pub(super) struct Theme {
     scopes: HashMap<String, SyntaxStyle>,
