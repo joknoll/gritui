@@ -7,6 +7,7 @@ use crate::{
         diff::syntax_style,
         notes::DiffProjection,
         review::{Target, source_line},
+        style,
         widgets::viewport_start,
     },
     paths::byte_path_label,
@@ -38,12 +39,9 @@ impl App {
             .take(height)
             .map(|(index, entry)| {
                 Line::from(vec![
-                    Span::styled(&entry.id[..8], Style::default().fg(Color::Magenta)),
-                    Span::styled(
-                        format!(" {}  ", entry.subject),
-                        Style::default().fg(Color::White),
-                    ),
-                    Span::styled(&entry.author, Style::default().fg(Color::Green)),
+                    Span::styled(&entry.id[..8], style::muted()),
+                    Span::raw(format!(" {}  ", entry.subject)),
+                    Span::styled(&entry.author, style::muted()),
                 ])
                 .style(widgets::selection_style(
                     index == self.files.history_selected && !self.files.source_focus,
@@ -172,10 +170,7 @@ impl App {
         }
         match &self.files.content {
             Content::Unavailable(message) => {
-                rows.push(Line::styled(
-                    message.as_str(),
-                    Style::default().fg(Color::DarkGray),
-                ));
+                rows.push(Line::styled(message.as_str(), style::muted()));
                 if let Some(editor) = &self.notes.editor
                     && matches!(editor.target, Target::Source { range: Some(_), .. })
                 {
@@ -221,11 +216,11 @@ impl App {
                         format!("{:6}{marker}", index + 1),
                         Style::default()
                             .fg(if editor_targeted || selected_range {
-                                Color::Cyan
+                                style::palette().accent
                             } else if annotated {
-                                Color::Yellow
+                                style::palette().comment
                             } else {
-                                Color::DarkGray
+                                style::palette().muted
                             })
                             .bg(background),
                     )];

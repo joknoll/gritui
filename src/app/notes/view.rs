@@ -4,17 +4,17 @@ use super::{
 };
 use crate::app::review::Note;
 use crate::app::review::line_anchor;
-use crate::app::widgets;
 use crate::app::{
     App,
     diff::diff_line,
     review::Target,
     widgets::{centered_size, viewport_start},
 };
+use crate::app::{style, widgets};
 use crate::highlight::StyledSpan;
 use crate::repository::FileDiff;
 use ratatui::Frame;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
@@ -31,7 +31,7 @@ impl App {
             let block = Block::default()
                 .title(" Choose comment · Enter select · Esc cancel ")
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan));
+                .border_style(style::accent());
             let height = block.inner(area).height as usize;
             let start = viewport_start(chooser.selected, chooser.ids.len(), height);
             let rows = chooser
@@ -231,9 +231,9 @@ impl App {
                 && let Some(gutter) = row.spans.first_mut()
             {
                 let (mark, color) = if marked {
-                    ('▌', Color::Cyan)
+                    ('▌', style::palette().accent)
                 } else {
-                    ('│', Color::Yellow)
+                    ('│', style::palette().comment)
                 };
                 let mut text = gutter.content.to_string();
                 if text.ends_with(' ') {
@@ -278,7 +278,7 @@ impl App {
         if rows.is_empty() {
             rows.push(Line::styled(
                 "No textual diff · C add file comment",
-                Style::default().fg(Color::DarkGray),
+                style::muted(),
             ));
         }
         rows.finish()

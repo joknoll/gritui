@@ -10,11 +10,21 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rootcause::{Report, prelude::ResultExt};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+};
 use std::{
-    fs,
-    io::{self, Stdout, Write},
+    env, fs,
+    io::{self, IsTerminal, Stdout, Write},
     path::Path,
     process::{Command, ExitStatus},
+    time::{Duration, Instant},
+};
+
+use crate::{
+    app::style::{ColorLevel, TerminalColors},
+    highlight::Rgb,
 };
 use thiserror::Error;
 
@@ -68,6 +78,97 @@ impl Drop for AlternateScreen {
     fn drop(&mut self) {
         restore();
     }
+}
+
+/// How long a terminal may take to report its colours before they count as unknown.
+const COLOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// OSC 10 and 11 ask for the default foreground and background; the device-attributes
+/// request after them is answered by every terminal, so its reply ends the wait early.
+const COLOR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
+
+/// Asks the terminal for its default colours. Call it in raw mode before input polling starts,
+/// so the replies are not read as keys. A terminal that does not answer leaves them unknown.
+pub(crate) fn probe_colors() -> TerminalColors {
+    let level = ColorLevel::detect(
+        env::var("COLORTERM").ok().as_deref(),
+        env::var("TERM").ok().as_deref(),
+    );
+    let reply = query_colors().unwrap_or_default();
+    TerminalColors {
+        foreground: osc_color(&reply, b"10"),
+        background: osc_color(&reply, b"11"),
+        level,
+    }
+}
+
+fn query_colors() -> io::Result<Vec<u8>> {
+    let stdin = io::stdin();
+    if !stdin.is_terminal() || !io::stdout().is_terminal() {
+        return Ok(Vec::new());
+    }
+    let mut stdout = io::stdout();
+    stdout.write_all(COLOR_QUERY)?;
+    stdout.flush()?;
+    let deadline = Instant::now() + COLOR_PROBE_TIMEOUT;
+    let mut reply = Vec::new();
+    let mut buffer = [0; 256];
+    while !answered_device_attributes(&reply) && reply.len() < 4096 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let timeout = Timespec::try_from(left).map_err(io::Error::other)?;
+        let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => break,
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+        match rustix::io::read(&stdin, &mut buffer) {
+            Ok(0) => break,
+            Ok(read) => reply.extend_from_slice(&buffer[..read]),
+            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(reply)
+}
+
+/// A primary device-attributes reply: `ESC [ ? … c`.
+fn answered_device_attributes(reply: &[u8]) -> bool {
+    reply.windows(3).enumerate().any(|(start, window)| {
+        window == b"\x1b[?"
+            && reply[start + 3..]
+                .iter()
+                .find(|byte| !(byte.is_ascii_digit() || **byte == b';'))
+                == Some(&b'c')
+    })
+}
+
+/// Parses `ESC ] <code> ; rgb:RRRR/GGGG/BBBB` from a reply, with one to four hex digits each.
+pub(super) fn osc_color(reply: &[u8], code: &[u8]) -> Option<Rgb> {
+    let prefix = [b"\x1b]".as_slice(), code, b";"].concat();
+    let start = reply
+        .windows(prefix.len())
+        .position(|window| window == prefix)?
+        + prefix.len();
+    let body = &reply[start..];
+    let end = body
+        .iter()
+        .position(|byte| *byte == 0x07 || *byte == 0x1b)
+        .unwrap_or(body.len());
+    let body = std::str::from_utf8(&body[..end]).ok()?;
+    let channels = body
+        .strip_prefix("rgb:")
+        .or_else(|| body.strip_prefix("rgba:"))?;
+    let mut parts = channels.split('/').map(|hex| {
+        let digits = u32::try_from(hex.len())
+            .ok()
+            .filter(|len| (1..=4).contains(len))?;
+        let value = u32::from_str_radix(hex, 16).ok()?;
+        u8::try_from(value * 255 / (16u32.pow(digits) - 1)).ok()
+    });
+    Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
 /// Leaves the alternate screen; also runs from the panic hook, so it ignores failures.

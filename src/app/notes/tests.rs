@@ -436,14 +436,14 @@ mod card {
         for y in 0..5 {
             for x in 2..80 {
                 if buffer[(x, y)].symbol() == "▏" {
-                    assert_eq!(buffer[(x, y)].bg, Color::Cyan);
+                    assert_eq!(buffer[(x, y)].bg, crate::app::style::palette().accent);
                 } else {
                     assert_eq!(buffer[(x, y)].bg, Color::Reset);
                 }
             }
         }
-        assert_eq!(buffer[(2, 0)].fg, Color::Cyan);
-        assert_eq!(buffer[(79, 4)].fg, Color::Cyan);
+        assert_eq!(buffer[(2, 0)].fg, crate::app::style::palette().accent);
+        assert_eq!(buffer[(79, 4)].fg, crate::app::style::palette().accent);
     }
 
     #[test]
@@ -495,12 +495,8 @@ mod card {
                         .iter()
                         .any(|span| span.content.contains('▏'))
                 );
-                assert!(
-                    rows[cursor_row]
-                        .spans
-                        .iter()
-                        .any(|span| span.content == "▏" && span.style.bg == Some(Color::Cyan))
-                );
+                assert!(rows[cursor_row].spans.iter().any(|span| span.content == "▏"
+                    && span.style.bg == Some(crate::app::style::palette().accent)));
                 assert!(text(&rows).len() <= width * height * 4);
             }
         }
@@ -523,12 +519,13 @@ mod card {
         assert!(contents.contains("second line should remain visible"));
         assert!(!contents.contains("do/not/repeat"));
         assert!(rows.iter().all(|row| row.width() == 80));
-        assert_eq!(rows[0].spans[1].style.fg, Some(COMMENT_SAVED_BORDER));
+        assert_eq!(rows[0].spans[1].style.fg, Some(super::card::saved_border()));
         assert!(
             rows[0]
                 .spans
                 .iter()
-                .any(|span| span.content.contains("Stale") && span.style.fg == Some(Color::Yellow))
+                .any(|span| span.content.contains("Stale")
+                    && span.style.fg == Some(crate::app::style::palette().attention))
         );
         note.text = "long line ".repeat(100_000);
         let rows = note_lines(&note, 80, 20);
@@ -548,7 +545,7 @@ mod card {
             rows.iter()
                 .flat_map(|row| &row.spans)
                 .any(|span| span.content.contains("cannot be blank")
-                    && span.style.fg == Some(Color::LightRed))
+                    && span.style.fg == Some(crate::app::style::palette().deleted))
         );
         assert!(text(&rows).lines().last().unwrap().starts_with("  ╰"));
     }

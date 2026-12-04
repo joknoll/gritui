@@ -1,6 +1,6 @@
 use super::state::NoteEditor;
 use crate::app::review::{Side, Target};
-use crate::app::widgets;
+use crate::app::{style, widgets};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -36,9 +36,15 @@ pub(super) fn note_scope(target: &Target) -> String {
 pub(super) const COMMENT_CARD_MAX_WIDTH: usize = 96;
 /// Cards keep the terminal background, even over a highlighted row.
 const CARD_BG: Color = Color::Reset;
-const COMMENT_TEXT: Color = Color::Rgb(225, 232, 240);
-const COMMENT_MUTED: Color = Color::Rgb(151, 169, 189);
-pub(super) const COMMENT_SAVED_BORDER: Color = Color::Rgb(74, 90, 108);
+const COMMENT_TEXT: Color = Color::Reset;
+
+fn comment_muted() -> Color {
+    style::palette().muted
+}
+
+pub(super) fn saved_border() -> Color {
+    style::palette().faint
+}
 
 fn comment_heading(target: &Target) -> String {
     match target {
@@ -272,8 +278,8 @@ pub(super) fn note_editor_projection(
                 Span::styled(
                     "▏",
                     Style::default()
-                        .fg(Color::Rgb(10, 24, 34))
-                        .bg(Color::Cyan)
+                        .fg(style::palette().on_accent())
+                        .bg(style::palette().accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(text[cursor_byte + '▏'.len_utf8()..].to_owned()),
@@ -286,7 +292,7 @@ pub(super) fn note_editor_projection(
             row.spans.push(Span::styled(
                 placeholder,
                 Style::default()
-                    .fg(COMMENT_MUTED)
+                    .fg(comment_muted())
                     .add_modifier(Modifier::ITALIC),
             ));
         }
@@ -314,13 +320,18 @@ pub(super) fn note_editor_projection(
             indent,
             card_width,
             true,
-            Color::Cyan,
+            style::palette().accent,
             COMMENT_TEXT,
         ));
     }
     let cursor_row = rows.len() + visible_cursor;
     for row in visible {
-        rows.push(comment_card_row(row, indent, card_width, Color::Cyan));
+        rows.push(comment_card_row(
+            row,
+            indent,
+            card_width,
+            style::palette().accent,
+        ));
     }
     if error_height > 0
         && let Some(error) = &editor.error
@@ -333,10 +344,10 @@ pub(super) fn note_editor_projection(
             content_width,
         );
         rows.push(comment_card_row(
-            Line::styled(error, Style::default().fg(Color::LightRed)),
+            Line::styled(error, Style::default().fg(style::palette().deleted)),
             indent,
             card_width,
-            Color::Cyan,
+            style::palette().accent,
         ));
     }
     if framed {
@@ -353,11 +364,11 @@ pub(super) fn note_editor_projection(
             indent,
             card_width,
             false,
-            Color::Cyan,
+            style::palette().accent,
             if editor.error.is_some() && error_height == 0 {
-                Color::LightRed
+                style::palette().deleted
             } else {
-                COMMENT_MUTED
+                comment_muted()
             },
         ));
     }
@@ -395,17 +406,16 @@ pub(in crate::app) fn note_lines(
             indent,
             card_width,
             true,
-            COMMENT_SAVED_BORDER,
-            if stale { Color::Yellow } else { COMMENT_MUTED },
+            saved_border(),
+            if stale {
+                style::palette().attention
+            } else {
+                comment_muted()
+            },
         ));
     }
     for row in body {
-        rows.push(comment_card_row(
-            row,
-            indent,
-            card_width,
-            COMMENT_SAVED_BORDER,
-        ));
+        rows.push(comment_card_row(row, indent, card_width, saved_border()));
     }
     if framed {
         rows.push(comment_card_edge(
@@ -413,8 +423,8 @@ pub(in crate::app) fn note_lines(
             indent,
             card_width,
             false,
-            COMMENT_SAVED_BORDER,
-            COMMENT_MUTED,
+            saved_border(),
+            comment_muted(),
         ));
     }
     rows

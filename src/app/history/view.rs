@@ -3,6 +3,7 @@ use crate::app::widgets::{fit_text, panel_block, selection_style};
 use crate::app::{
     App,
     history::{HistoryFocus, graph::GraphRow},
+    style,
     widgets::viewport_start,
 };
 use crate::repository::HistoryEntry;
@@ -128,7 +129,7 @@ impl App {
                 } else {
                     "No commits"
                 },
-                Style::default().fg(Color::DarkGray),
+                style::muted(),
             )]
         } else {
             lines
@@ -169,22 +170,15 @@ pub(super) fn history_row(
     if graph_width > 0 {
         spans.push(Span::raw(" "));
     }
-    spans.push(Span::styled(
-        fit_text(&entry.subject, subject_width, true),
-        Style::default().fg(Color::White),
-    ));
+    spans.push(Span::raw(fit_text(&entry.subject, subject_width, true)));
     if refs_width > 0 {
         spans.push(Span::raw(" "));
         spans.push(Span::styled(
             fit_text(&refs, refs_width, true),
-            Style::default().fg(Color::Cyan),
+            style::accent(),
         ));
     }
-    let muted = Style::default().fg(if selected {
-        Color::Gray
-    } else {
-        Color::DarkGray
-    });
+    let muted = style::muted();
     for (value, columns) in [
         (entry.author.clone(), author_width),
         (relative_age(entry.time, now), age_width),
@@ -252,7 +246,7 @@ pub(super) fn graph_spans(row: Option<&GraphRow>, width: usize) -> Vec<Span<'sta
         })
         .collect::<Vec<_>>();
     if overflow {
-        spans.push(Span::styled("…", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled("…", style::muted()));
         spans.push(Span::styled(
             if row.lane * 2 >= visible { node } else { ' ' }.to_string(),
             Style::default().fg(lane_color(row.lane)),
@@ -264,13 +258,6 @@ pub(super) fn graph_spans(row: Option<&GraphRow>, width: usize) -> Vec<Span<'sta
 }
 
 fn lane_color(lane: usize) -> Color {
-    const COLORS: [Color; 6] = [
-        Color::Cyan,
-        Color::Yellow,
-        Color::Green,
-        Color::Magenta,
-        Color::Blue,
-        Color::Red,
-    ];
-    COLORS[lane % COLORS.len()]
+    let lanes = &style::palette().lanes;
+    lanes[lane % lanes.len()]
 }

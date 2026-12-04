@@ -1,7 +1,7 @@
-use crate::app::{App, widgets::viewport_start};
+use crate::app::{App, style, widgets::viewport_start};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
@@ -31,13 +31,11 @@ impl App {
                     .as_ref()
                     .map_or_default(|value| format!(" → {value}"));
                 let style = if index == self.history.branch_selected {
-                    Style::default().bg(Color::DarkGray).fg(Color::White)
+                    style::selected()
+                } else if branch.is_local {
+                    Style::default()
                 } else {
-                    Style::default().fg(if branch.is_local {
-                        Color::White
-                    } else {
-                        Color::Blue
-                    })
+                    style::muted()
                 };
                 Line::styled(format!("{head} {kind:6} {}{upstream}", branch.name), style)
             })

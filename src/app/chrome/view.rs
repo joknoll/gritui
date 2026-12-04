@@ -1,11 +1,11 @@
 use crate::app::{
-    App, View,
+    App, View, style,
     widgets::{fit, panel_border},
 };
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
@@ -19,11 +19,9 @@ impl App {
                 spans.push(Span::styled("  |  ", panel_border(false)));
             }
             let style = if *view == self.view {
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             } else {
-                Style::default().fg(Color::Gray)
+                style::muted()
             };
             spans.push(Span::styled(
                 format!("{} [{}]", view.title(), view.number()),
@@ -104,7 +102,7 @@ impl App {
         if let Some(message) = message {
             let message = fit(message, available.saturating_sub(help_width));
             used = UnicodeWidthStr::width(message.as_str());
-            spans.push(Span::styled(message, Style::default().fg(Color::Yellow)));
+            spans.push(Span::styled(message, style::accent()));
         } else {
             for hint in self.context_shortcuts() {
                 let label = format!("{} {}", hint.keys, hint.label);
@@ -118,26 +116,21 @@ impl App {
                 }
                 spans.push(Span::styled(
                     hint.keys,
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    style::accent().add_modifier(Modifier::BOLD),
                 ));
-                spans.push(Span::styled(
-                    format!(" {}", hint.label),
-                    Style::default().fg(Color::Gray),
-                ));
+                spans.push(Span::styled(format!(" {}", hint.label), style::muted()));
                 used += gap + size;
             }
         }
         if help_available && available >= used + 8 {
-            spans.push(Span::styled("  ? Help", Style::default().fg(Color::Gray)));
+            spans.push(Span::styled("  ? Help", style::muted()));
             used += 8;
         }
         if !status.is_empty() {
             spans.push(Span::raw(
                 " ".repeat(width.saturating_sub(used + status_width)),
             ));
-            spans.push(Span::styled(status, Style::default().fg(Color::Cyan)));
+            spans.push(Span::styled(status, style::accent()));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }

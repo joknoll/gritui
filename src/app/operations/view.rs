@@ -1,9 +1,9 @@
-use crate::app::{App, operations::CommitEditor, widgets::centered_size};
+use crate::app::{App, operations::CommitEditor, style, widgets::centered_size};
 use crate::repository::{CommitKind, OperationKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 impl App {
@@ -47,10 +47,7 @@ impl App {
             CommitKind::Amend(_) => "Amend",
         };
         let message = if editor.message.is_empty() {
-            Text::from(Line::styled(
-                "type commit message...",
-                Style::default().fg(Color::DarkGray),
-            ))
+            Text::from(Line::styled("type commit message...", style::muted()))
         } else {
             Text::from(editor.message.as_str())
         };
@@ -127,13 +124,10 @@ impl App {
     pub(in crate::app) fn draw_confirmation_prompt(frame: &mut Frame, title: &str, prompt: &str) {
         let area = centered_size(frame.area(), 64, 10);
         let block = Block::default()
-            .title(Span::styled(
-                format!(" {title} "),
-                Style::default().fg(Color::Cyan),
-            ))
+            .title(Span::styled(format!(" {title} "), style::accent()))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan))
-            .style(Style::default().bg(Color::Rgb(30, 30, 30)));
+            .border_style(style::accent())
+            .style(style::surface());
         let inner = block.inner(area);
         let [message, buttons] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
@@ -147,10 +141,10 @@ impl App {
             Paragraph::new(prompt)
                 .wrap(Wrap { trim: true })
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(Color::White).bg(Color::Rgb(30, 30, 30))),
+                .style(style::surface()),
             message,
         );
-        let button_style = Style::default().fg(Color::Gray).bg(Color::Rgb(30, 30, 30));
+        let button_style = style::muted().patch(style::surface());
         let shortcut_style = button_style.add_modifier(Modifier::BOLD);
         frame.render_widget(
             Paragraph::new(Line::from(vec![

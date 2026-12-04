@@ -141,7 +141,7 @@ Git settings include `status.showUntrackedFiles`, `status.renames` / `diff.renam
 
 ### Highlighting
 
-Syntax highlighting is built in and uses the Dark+ colors. GritUI picks the language from the file extension, from names such as `Makefile`, `justfile`, and `Dockerfile`, or from a shebang line. Other files show plain text.
+Syntax highlighting is built in and uses the Dark+ colors. At startup GritUI asks the terminal for its foreground and background colors and derives the interface colors from them, so muted text, selections and diff backgrounds suit light and dark terminals alike; accents come from the Dark+ theme, and syntax colors that would be hard to read on the terminal's background are brightened or darkened. Terminals that don't answer are treated as dark. `COLORTERM=truecolor` enables exact colors; otherwise colors are reduced to the 256-color palette, or to the 16 ANSI colors when `TERM` doesn't mention 256. GritUI picks the language from the file extension, from names such as `Makefile`, `justfile`, and `Dockerfile`, or from a shebang line. Other files show plain text.
 
 The default build includes Bash, C, C++, CMake, CSS, diff, Dockerfile, Elixir, Erlang, fish, `.gitattributes`, Go, GraphQL, HCL, HTML, INI, Java, JavaScript, JSON, just, KDL, Lua, Make, Markdown, Meson, Nix, PHP, Protocol Buffers, Python, R, RON, Ruby, Rust, SCSS, SSH config, TOML, TSX, TypeScript, Vim script, XML, YAML, Zig, and Zsh. `cargo install --features extra-languages` adds C#, Haskell, Julia, Kotlin, OCaml, Perl, Scala, SQL, and Swift, which add about 35 MB to the binary. Markdown highlights headings and code blocks, not inline formatting.
 

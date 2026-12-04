@@ -11,6 +11,7 @@ mod replies;
 mod review;
 mod state;
 mod status;
+pub(crate) mod style;
 #[cfg(test)]
 mod tests;
 mod update;

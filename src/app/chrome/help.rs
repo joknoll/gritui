@@ -1,11 +1,11 @@
 use crate::app::widgets::panel_border;
 use crate::app::{
-    App, RenderState, View, history::HistoryFocus, input::Modal, status::Focus,
+    App, RenderState, View, history::HistoryFocus, input::Modal, status::Focus, style,
     widgets::centered_size,
 };
 use ratatui::{
     Frame,
-    style::{Color, Modifier, Style},
+    style::Modifier,
     text::Line,
     widgets::{Block, Borders, Clear, Paragraph},
 };
@@ -253,9 +253,7 @@ impl App {
         let mut section = |title: &str, shortcuts: &[Shortcut]| {
             rows.push(Line::styled(
                 title.to_owned(),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                style::accent().add_modifier(Modifier::BOLD),
             ));
             for hint in shortcuts {
                 let text = format!("{:<18} {}", hint.keys, hint.label);

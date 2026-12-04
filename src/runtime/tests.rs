@@ -175,3 +175,14 @@ fn read_when_written(path: &Path) -> String {
     }
     std::fs::read_to_string(path).unwrap()
 }
+
+/// Terminals answer OSC 10/11 with two or four hex digits per channel, ended by BEL or ST.
+#[test]
+fn terminal_colour_replies_parse() {
+    use super::terminal::osc_color;
+    let reply = b"\x1b]10;rgb:d4d4/d4d4/d4d4\x07\x1b]11;rgb:1e/1e/1e\x1b\\\x1b[?62;22c";
+    assert_eq!(osc_color(reply, b"10"), Some((212, 212, 212)));
+    assert_eq!(osc_color(reply, b"11"), Some((30, 30, 30)));
+    assert_eq!(osc_color(b"\x1b[?1;2c", b"11"), None);
+    assert_eq!(osc_color(b"\x1b]11;rgb:zz/00/00\x07", b"11"), None);
+}

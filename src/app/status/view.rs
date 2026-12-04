@@ -1,5 +1,5 @@
 use crate::app::widgets;
-use crate::app::{App, RenderState, status::Focus, widgets::viewport_start};
+use crate::app::{App, RenderState, status::Focus, style, widgets::viewport_start};
 use crate::paths::{RowKind, Tree, byte_path_label};
 use crate::repository::StatusItemType;
 use ratatui::Frame;
@@ -80,7 +80,9 @@ impl App {
                 let style = if active {
                     widgets::selection_style(true)
                 } else {
-                    Style::default().fg(status.map_or(Color::White, status_color))
+                    status.map_or_else(Style::default, |status| {
+                        Style::default().fg(status_color(status))
+                    })
                 };
                 let mut text = status.map_or_else(
                     || format!("  {indent}{marker}{label}"),
@@ -103,7 +105,7 @@ impl App {
                 } else {
                     "Working tree clean"
                 },
-                Style::default().fg(Color::DarkGray),
+                style::muted(),
             )]
         } else {
             lines
@@ -121,12 +123,12 @@ impl App {
 }
 
 fn status_color(status: StatusItemType) -> Color {
+    let palette = style::palette();
     match status {
-        StatusItemType::New => Color::Green,
-        StatusItemType::Modified => Color::Yellow,
-        StatusItemType::Deleted => Color::Red,
-        StatusItemType::Renamed | StatusItemType::Typechange => Color::Cyan,
-        StatusItemType::Conflicted => Color::Magenta,
+        StatusItemType::New => palette.added,
+        StatusItemType::Modified => palette.attention,
+        StatusItemType::Deleted | StatusItemType::Conflicted => palette.deleted,
+        StatusItemType::Renamed | StatusItemType::Typechange => palette.accent,
     }
 }
 

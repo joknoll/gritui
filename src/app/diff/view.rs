@@ -1,4 +1,4 @@
-use crate::app::widgets;
+use crate::app::style;
 use crate::highlight::{StyledSpan, SyntaxStyle};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use ratatui::{
@@ -7,14 +7,6 @@ use ratatui::{
 };
 use similar::{ChangeTag, TextDiff};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-const DIFF_ADD_BG: Color = Color::Rgb(35, 50, 40);
-const DIFF_ADD_GUTTER_BG: Color = Color::Rgb(40, 80, 50);
-const DIFF_ADD_WORD_BG: Color = Color::Rgb(40, 85, 55);
-const DIFF_DELETE_BG: Color = Color::Rgb(50, 35, 35);
-const DIFF_DELETE_GUTTER_BG: Color = Color::Rgb(80, 40, 40);
-const DIFF_DELETE_WORD_BG: Color = Color::Rgb(100, 50, 50);
-const DIFF_HUNK_BG: Color = Color::Rgb(35, 35, 55);
 
 pub(in crate::app) fn prepare_emphasis(diff: &FileDiff) -> Vec<Vec<(usize, usize)>> {
     let mut result = Vec::new();
@@ -89,26 +81,27 @@ fn changed_word_ranges(old: &str, new: &str) -> (WordRanges, WordRanges) {
 }
 
 fn hunk_header_line(content: &str, width: usize, selected: bool) -> Line<'_> {
+    let palette = style::palette();
     let base = Style::default().bg(if selected {
-        widgets::selection_style(true).bg.unwrap_or(DIFF_HUNK_BG)
+        palette.selection
     } else {
-        DIFF_HUNK_BG
+        palette.surface
     });
     let mut spans = vec![Span::styled("           ", base)];
     for token in content.split_inclusive(' ') {
         let style = if token.starts_with('-') {
-            base.fg(Color::Rgb(220, 130, 130))
+            base.fg(palette.deleted)
         } else if token.starts_with('+') {
-            base.fg(Color::Rgb(140, 210, 160))
+            base.fg(palette.added)
         } else if token.starts_with("@@") {
             base.fg(if selected {
-                Color::Yellow
+                palette.attention
             } else {
-                Color::Rgb(100, 170, 230)
+                palette.accent
             })
             .add_modifier(Modifier::BOLD)
         } else {
-            base.fg(Color::Gray)
+            base.fg(palette.muted)
         };
         spans.push(Span::styled(token, style));
     }
@@ -138,34 +131,28 @@ pub(in crate::app) fn diff_line<'a>(
         .position
         .new_lineno
         .map_or(String::new(), |number| number.to_string());
+    let palette = style::palette();
     let background = if selected {
-        widgets::selection_style(true).bg.unwrap_or(Color::DarkGray)
+        palette.selection
     } else {
         match line.line_type {
-            DiffLineType::Add => DIFF_ADD_BG,
-            DiffLineType::Delete => DIFF_DELETE_BG,
-            DiffLineType::Header => DIFF_HUNK_BG,
+            DiffLineType::Add => palette.added_fill,
+            DiffLineType::Delete => palette.deleted_fill,
+            DiffLineType::Header => palette.surface,
             DiffLineType::None => Color::Reset,
         }
     };
     let mut gutter_style = Style::default()
         .fg(match line.line_type {
-            DiffLineType::Add => Color::Rgb(140, 200, 160),
-            DiffLineType::Delete => Color::Rgb(200, 140, 140),
-            DiffLineType::Header => Color::Rgb(86, 156, 214),
-            DiffLineType::None if selected => Color::Yellow,
-            DiffLineType::None => Color::DarkGray,
+            DiffLineType::Add => palette.added,
+            DiffLineType::Delete => palette.deleted,
+            DiffLineType::Header => palette.accent,
+            DiffLineType::None if selected => palette.attention,
+            DiffLineType::None => palette.muted,
         })
-        .bg(match line.line_type {
-            DiffLineType::Add => DIFF_ADD_GUTTER_BG,
-            DiffLineType::Delete => DIFF_DELETE_GUTTER_BG,
-            _ => background,
-        });
+        .bg(background);
     if selected {
-        gutter_style = gutter_style
-            .bg(background)
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD);
+        gutter_style = gutter_style.fg(palette.accent).add_modifier(Modifier::BOLD);
     }
     let gutter = format!("{old:>4} {new:>4}  ");
     let content = line.content.as_ref();
@@ -194,8 +181,8 @@ pub(in crate::app) fn diff_line<'a>(
         {
             style = style
                 .bg(match line.line_type {
-                    DiffLineType::Add => DIFF_ADD_WORD_BG,
-                    DiffLineType::Delete => DIFF_DELETE_WORD_BG,
+                    DiffLineType::Add => palette.added_word,
+                    DiffLineType::Delete => palette.deleted_word,
                     _ => background,
                 })
                 .add_modifier(Modifier::BOLD);
@@ -256,8 +243,8 @@ fn clip_spans(spans: Vec<Span<'_>>, mut skip: usize, width: usize) -> Vec<Span<'
 
 pub(in crate::app) fn syntax_style(style: SyntaxStyle, background: Color) -> Style {
     let mut out = Style::default().bg(background);
-    if let Some((r, g, b)) = style.foreground {
-        out = out.fg(Color::Rgb(r, g, b));
+    if let Some(foreground) = style.foreground {
+        out = out.fg(style::palette().syntax(foreground));
     }
     if style.bold {
         out = out.add_modifier(Modifier::BOLD);

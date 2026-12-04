@@ -214,7 +214,7 @@ fn source_range_notes_mark_every_line_and_render_multiline_text() {
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(37, 1)].symbol(), "│");
     assert_eq!(buffer[(37, 2)].symbol(), "│");
-    assert_eq!(buffer[(37, 1)].fg, Color::Yellow);
+    assert_eq!(buffer[(37, 1)].fg, crate::app::style::palette().comment);
     let text = buffer
         .content
         .iter()
@@ -335,9 +335,9 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
     assert!(text.contains("File history"));
     assert!(!text.contains("Tracked files"));
     assert!(text.contains("current error"));
-    assert_eq!(buffer[(1, 3)].fg, Color::Magenta);
-    assert_eq!(buffer[(10, 3)].fg, Color::White);
-    assert_eq!(buffer[(15, 3)].fg, Color::Green);
+    assert_eq!(buffer[(1, 3)].fg, crate::app::style::palette().muted);
+    assert_eq!(buffer[(10, 3)].fg, Color::Reset);
+    assert_eq!(buffer[(15, 3)].fg, crate::app::style::palette().muted);
     assert_eq!(
         buffer[(1, 4)].bg,
         widgets::selection_style(true).bg.unwrap()

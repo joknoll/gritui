@@ -2,25 +2,27 @@
 
 use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
-    style::{Color, Style},
+    style::Style,
     widgets::{Block, Borders},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::app::style;
 
 #[cfg(test)]
 mod tests;
 
 pub(in crate::app) fn panel_border(focused: bool) -> Style {
-    Style::default().fg(if focused {
-        Color::Cyan
+    if focused {
+        style::accent()
     } else {
-        Color::DarkGray
-    })
+        style::faint()
+    }
 }
 
 pub(in crate::app) fn selection_style(active: bool) -> Style {
     if active {
-        Style::default().fg(Color::White).bg(Color::Rgb(45, 58, 72))
+        style::selected()
     } else {
         Style::default()
     }

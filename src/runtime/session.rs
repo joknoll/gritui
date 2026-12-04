@@ -31,6 +31,7 @@ pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     runtime.dispatch(app, Message::Start)?;
     let mut screen =
         AlternateScreen::enter().context(RuntimeError::Terminal("initializing terminal"))?;
+    crate::app::style::install(terminal::probe_colors());
     // Declared after the screen so it drops first: the reader is stopped and joined
     // before the terminal is restored, and cannot consume input meant for the shell.
     let pump = InputPump::start(Arc::clone(&runtime.input));

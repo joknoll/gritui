@@ -2,9 +2,11 @@ use std::collections::HashMap;
 
 use toml::{Value, value::Table};
 
+pub(crate) type Rgb = (u8, u8, u8);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SyntaxStyle {
-    pub(crate) foreground: Option<(u8, u8, u8)>,
+    pub(crate) foreground: Option<Rgb>,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
     pub(crate) underline: bool,
@@ -14,6 +16,20 @@ pub(crate) struct SyntaxStyle {
 
 pub(super) struct Theme {
     scopes: HashMap<String, SyntaxStyle>,
+}
+
+/// Theme colours the interface uses for roles that code also shows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ThemeColors {
+    /// Focus, selection markers and refs: the theme's type colour.
+    pub(crate) accent: Rgb,
+    pub(crate) added: Rgb,
+    pub(crate) deleted: Rgb,
+    /// Review comments: the theme's control-keyword colour.
+    pub(crate) comment: Rgb,
+    pub(crate) attention: Rgb,
+    /// History graph lanes, in lane order.
+    pub(crate) lanes: [Rgb; 6],
 }
 
 impl Theme {
@@ -40,6 +56,25 @@ impl Theme {
             })
             .collect();
         Self { scopes }
+    }
+
+    pub(super) fn interface_colors(&self) -> ThemeColors {
+        let color = |scope: &str, fallback: Rgb| self.resolve(scope).foreground.unwrap_or(fallback);
+        ThemeColors {
+            accent: color("type", (78, 201, 176)),
+            added: color("diff.plus", (72, 126, 2)),
+            deleted: color("diff.minus", (241, 76, 76)),
+            comment: color("keyword.control", (197, 134, 192)),
+            attention: color("string.regexp", (215, 186, 125)),
+            lanes: [
+                color("type", (78, 201, 176)),
+                color("keyword", (86, 156, 214)),
+                color("string", (206, 145, 120)),
+                color("function", (220, 220, 170)),
+                color("keyword.control", (197, 134, 192)),
+                color("constant", (79, 193, 255)),
+            ],
+        }
     }
 
     pub(super) fn resolve(&self, scope: &str) -> SyntaxStyle {

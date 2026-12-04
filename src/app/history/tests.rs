@@ -10,7 +10,6 @@ use crate::repository::{Command, Completion, HistoryEntry, HistoryPage, RevertSt
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
-use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::{Duration, Instant};
@@ -299,9 +298,15 @@ fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
                 .join("\n");
             assert!(right.contains("Author:"));
             assert!(right.contains("file-00.rs"));
-            assert_eq!(buffer[(0, 1)].fg, Color::Cyan);
-            assert_eq!(buffer[(sidebar_x, 1)].fg, Color::DarkGray);
-            assert_eq!(buffer[(sidebar_x, height / 2 + 1)].fg, Color::DarkGray);
+            assert_eq!(buffer[(0, 1)].fg, crate::app::style::palette().accent);
+            assert_eq!(
+                buffer[(sidebar_x, 1)].fg,
+                crate::app::style::palette().faint
+            );
+            assert_eq!(
+                buffer[(sidebar_x, height / 2 + 1)].fg,
+                crate::app::style::palette().faint
+            );
         }
     }
     app.history.graph = vec![GraphRow {

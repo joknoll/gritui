@@ -1,4 +1,5 @@
 use crate::app::notes;
+use crate::app::style;
 use crate::app::widgets;
 use crate::app::{
     App, RenderState, View,
@@ -9,7 +10,7 @@ use crate::app::{
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 impl App {
@@ -71,7 +72,7 @@ impl App {
                     Line::styled(
                         label,
                         if index == selected {
-                            Style::default().bg(Color::DarkGray).fg(Color::White)
+                            style::selected()
                         } else {
                             Style::default()
                         },
@@ -164,7 +165,7 @@ impl App {
                     } else {
                         "Select a file to inspect its changes"
                     },
-                    Style::default().fg(Color::DarkGray),
+                    style::muted(),
                 ));
             }
             rows.finish()

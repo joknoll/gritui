@@ -1,11 +1,11 @@
 use crate::app::widgets::{fit_text, panel_block, panel_border, selection_style};
-use crate::app::{App, history::HistoryFocus, widgets::viewport_start};
+use crate::app::{App, history::HistoryFocus, style, widgets::viewport_start};
 use crate::paths::{RowKind, byte_path_label};
 use crate::repository::HistoryEntry;
 use grit_lib::repo_relpath::storage_bytes;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use unicode_width::UnicodeWidthChar;
@@ -129,8 +129,10 @@ impl App {
                     && self.history.focus == HistoryFocus::Files
                 {
                     selection_style(true)
+                } else if is_file {
+                    Style::default()
                 } else {
-                    Style::default().fg(if is_file { Color::Yellow } else { Color::Gray })
+                    style::muted()
                 };
                 Line::styled(fit_text(&text, width, false), style)
             })
