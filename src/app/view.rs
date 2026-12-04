@@ -65,8 +65,6 @@ impl App {
                     let label = match action {
                         HistoryAction::Reword => "Reword",
                         HistoryAction::Revert => "Revert",
-                        HistoryAction::Undo => "Undo last commit",
-                        HistoryAction::Uncommit => "Uncommit and unstage",
                         HistoryAction::SoftReset => "Soft reset to selection",
                         HistoryAction::MixedReset => "Mixed reset to selection",
                     };

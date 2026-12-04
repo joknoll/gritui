@@ -388,26 +388,8 @@ impl App {
             });
         }
         let head = self.history.branches.iter().find(|branch| branch.is_head);
-        let target = match action {
-            HistoryAction::Undo | HistoryAction::Uncommit => head
-                .and_then(|branch| {
-                    self.history
-                        .entries
-                        .iter()
-                        .find(|entry| entry.id == branch.id)
-                })
-                .and_then(|entry| entry.parents.first())
-                .cloned(),
-            HistoryAction::SoftReset | HistoryAction::MixedReset => Some(entry.id.clone()),
-            _ => None,
-        };
-        let Some(target) = target else {
-            self.request_branches();
-            self.chrome.message =
-                Some("current branch parent is unavailable; refresh and try again".into());
-            return true;
-        };
-        let soft = matches!(action, HistoryAction::Undo | HistoryAction::SoftReset);
+        let target = entry.id;
+        let soft = matches!(action, HistoryAction::SoftReset);
         let Some(head) = head.filter(|branch| branch.is_local) else {
             self.request_branches();
             let mode = if soft { "soft reset" } else { "mixed reset" };
