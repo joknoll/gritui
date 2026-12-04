@@ -1,5 +1,4 @@
 mod error;
-mod helix;
 mod highlighter;
 mod languages;
 #[cfg(test)]

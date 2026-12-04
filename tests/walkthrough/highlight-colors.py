@@ -1,9 +1,9 @@
-"""Check that GritUI highlights a diff: compare colors with and without a runtime.
+"""Check that GritUI highlights a diff: compare a source file with plain text.
 
-usage: highlight-colors.py GRITUI REPO MARKER
+usage: highlight-colors.py GRITUI REPO PLAIN_REPO MARKER
 
-Runs GritUI twice in a PTY on REPO, whose first unstaged file must be a changed
-source file containing MARKER. The second run hides every highlighting runtime.
+Runs GritUI in a PTY on REPO and on PLAIN_REPO. The first unstaged file in each
+must contain the same change with MARKER; in PLAIN_REPO it has no known language.
 Syntax highlighting must add foreground colors that the plain run lacks.
 """
 
@@ -14,7 +14,6 @@ import re
 import select
 import struct
 import sys
-import tempfile
 import termios
 import time
 
@@ -54,18 +53,15 @@ def foreground_colors(binary, repo, marker, env):
 
 
 def main():
-    binary, repo, marker = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+    binary, repo, plain_repo, marker = sys.argv[1:4] + [sys.argv[4].encode()]
     env = dict(os.environ, TERM="xterm-256color")
     highlighted = foreground_colors(binary, repo, marker, env)
-    with tempfile.TemporaryDirectory() as empty:
-        plain_env = dict(env, XDG_DATA_HOME=empty, HOME=empty)
-        plain_env.pop("HELIX_RUNTIME", None)
-        plain = foreground_colors(binary, repo, marker, plain_env)
+    plain = foreground_colors(binary, plain_repo, marker, env)
     syntax = highlighted - plain
     if len(syntax) < MIN_SYNTAX_COLORS:
         sys.exit(
             f"syntax highlighting missing: {len(syntax)} extra colors "
-            f"({len(highlighted)} with runtime, {len(plain)} without); run `just runtime`"
+            f"({len(highlighted)} for source, {len(plain)} for plain text)"
         )
     print(f"highlighting: {len(syntax)} syntax colors")
 

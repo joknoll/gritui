@@ -1,378 +1,162 @@
-//! Language registry and the `tree_house::LanguageLoader` implementation.
-//!
-//! Parses Helix's `languages.toml` into a registry, detects a file's language,
-//! resolves injection markers, and lazily compiles a `LanguageConfig` per
-//! language. Compiled configs are `configure`d against a single global,
-//! append-only list of recognized scope names so a `Highlight` index maps back
-//! to the exact dotted capture name (e.g. `keyword.control.conditional`).
+//! Which grammar highlights a file, and our additions to arborium's queries.
+use std::{borrow::Cow, path::Path, sync::Arc};
 
-use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
-use std::path::Path;
+use arborium::{
+    GrammarStore,
+    advanced::{CompiledGrammar, GrammarConfig},
+};
 
-use super::{HighlightError, HighlightResult};
-use regex::Regex;
-use rootcause::{Report, prelude::ResultExt};
-use ropey::RopeSlice;
-use serde::Deserialize;
-use toml::Value;
-use tree_house::highlighter::Highlight;
-use tree_house::{InjectionLanguageMarker, Language, LanguageConfig, LanguageLoader};
-
-use super::helix::{HelixRuntime, home_dir};
-
-#[derive(Deserialize)]
-struct RawConfig {
-    #[serde(default)]
-    language: Vec<RawLang>,
+/// Additions to arborium's stock queries, which name fewer scopes than the Dark+ theme uses.
+/// Later patterns win, so `before` holds fallbacks and `after` holds overrides.
+struct QueryAdditions {
+    name: &'static str,
+    language: fn() -> arborium::tree_sitter::Language,
+    highlights: &'static str,
+    injections: &'static str,
+    before: &'static str,
+    after: &'static str,
 }
 
-#[derive(Deserialize)]
-struct RawLang {
-    name: String,
-    #[serde(default)]
-    grammar: Option<String>,
-    #[serde(default, rename = "injection-regex")]
-    injection_regex: Option<String>,
-    #[serde(default, rename = "file-types")]
-    file_types: Vec<FileType>,
-    #[serde(default)]
-    shebangs: Vec<String>,
-}
+const QUERY_ADDITIONS: &[QueryAdditions] = &[
+    QueryAdditions {
+        name: "rust",
+        language: || arborium::lang_rust::language().into(),
+        highlights: arborium::lang_rust::HIGHLIGHTS_QUERY,
+        injections: arborium::lang_rust::INJECTIONS_QUERY,
+        before: "(identifier) @variable",
+        after: r#"
+["if" "else" "match"] @keyword.control.conditional
+["while" "loop"] @keyword.control.repeat
+(for_expression "for" @keyword.control.repeat)
+(for_expression "in" @keyword.control.repeat)
+["return" "break" "continue"] @keyword.control.return
+"use" @keyword.control.import
+[(integer_literal) (float_literal)] @constant.numeric
+((identifier) @constructor (#match? @constructor "^[A-Z]"))
+"#,
+    },
+    QueryAdditions {
+        name: "python",
+        language: || arborium::lang_python::language().into(),
+        highlights: arborium::lang_python::HIGHLIGHTS_QUERY,
+        injections: arborium::lang_python::INJECTIONS_QUERY,
+        before: "",
+        after: r#"
+["if" "elif" "else" "match" "case"] @keyword.control.conditional
+["for" "while"] @keyword.control.repeat
+["try" "except" "finally" "raise"] @keyword.control.exception
+["return" "break" "continue" "yield"] @keyword.control.return
+["import" "from"] @keyword.control.import
+(import_statement name: (dotted_name (identifier) @namespace))
+(import_from_statement module_name: (dotted_name (identifier) @namespace))
+"#,
+    },
+];
 
-/// A `file-types` entry: either a bare extension or a `{ glob = .. }` /
-/// `{ suffix = .. }` table.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum FileType {
-    Extension(String),
-    Special(HashMap<String, String>),
-}
-
-/// Processed per-language data.
-pub(super) struct LangData {
-    name: String,
-    pub(super) grammar: String,
-    injection_regex: Option<Regex>,
-    file_types: Vec<FileType>,
-}
-
-pub(super) struct Loader {
-    rt: HelixRuntime,
-    pub(super) langs: Vec<LangData>,
-    configs: Vec<OnceCell<Option<LanguageConfig>>>,
-    by_extension: HashMap<String, Language>,
-    by_name: HashMap<String, Language>,
-    by_shebang: HashMap<String, Language>,
-    /// Global, append-only list of recognized scope names. The index of a name
-    /// is the `Highlight` value reported for captures of that name.
-    recognized: RefCell<Vec<String>>,
-}
-
-impl Loader {
-    pub(super) fn discover(rt: HelixRuntime) -> HighlightResult<Self> {
-        let user_path = home_dir().map(|home| home.join(".config/helix/languages.toml"));
-        let base_path = rt
-            .languages_path(user_path.as_deref())
-            .ok_or_else(|| Report::new(HighlightError::NoRegistry))?;
-        let base = std::fs::read_to_string(&base_path)
-            .context_with(|| HighlightError::ReadRegistry(base_path.clone()))?;
-        let mut overlay = None;
-        if let Some(path) = user_path.filter(|path| path.is_file()) {
-            overlay = Some(
-                std::fs::read_to_string(&path)
-                    .context(HighlightError::Registry("reading user languages.toml"))
-                    .attach_with(|| path.display().to_string())?,
-            );
-        }
-        let config = merge_configs(&base, overlay.as_deref())?;
-        Self::new(rt, config)
-    }
-
-    pub(super) fn new(rt: HelixRuntime, config: Value) -> HighlightResult<Self> {
-        let raw: RawConfig = config
-            .try_into()
-            .context(HighlightError::Registry("interpreting languages.toml"))?;
-
-        let mut langs = Vec::with_capacity(raw.language.len());
-        let mut by_extension = HashMap::new();
-        let mut by_name = HashMap::new();
-        let mut by_shebang = HashMap::new();
-
-        for (i, l) in raw.language.into_iter().enumerate() {
-            let lang = Language::new(u32::try_from(i).expect("language index fits in u32"));
-            by_name.insert(l.name.clone(), lang);
-
-            for ft in &l.file_types {
-                if let FileType::Extension(ext) = ft {
-                    by_extension.insert(ext.clone(), lang);
-                }
-            }
-            for sb in &l.shebangs {
-                by_shebang.insert(sb.clone(), lang);
-            }
-
-            let injection_regex = l
-                .injection_regex
-                .as_deref()
-                .and_then(|s| Regex::new(s).ok());
-
-            langs.push(LangData {
-                grammar: l.grammar.unwrap_or_else(|| l.name.clone()),
-                name: l.name,
-                injection_regex,
-                file_types: l.file_types,
-            });
-        }
-
-        let configs = (0..langs.len()).map(|_| OnceCell::new()).collect();
-
-        Ok(Self {
-            rt,
-            langs,
-            configs,
-            by_extension,
-            by_name,
-            by_shebang,
-            recognized: RefCell::new(Vec::new()),
+/// The grammars arborium ships, with our query additions compiled in.
+pub(super) fn grammar_store() -> Arc<GrammarStore> {
+    let store = Arc::new(GrammarStore::new());
+    for additions in QUERY_ADDITIONS {
+        let highlights = format!(
+            "{}\n{}\n{}",
+            additions.before, additions.highlights, additions.after
+        );
+        let grammar = CompiledGrammar::new(GrammarConfig {
+            language: (additions.language)(),
+            highlights_query: &highlights,
+            injections_query: additions.injections,
+            locals_query: "",
         })
+        .expect("query additions compile; covered by tests");
+        store.insert(additions.name, Arc::new(grammar));
     }
-
-    /// Resolve a `Highlight` back to its dotted scope name.
-    pub(super) fn scope_name(&self, highlight: Highlight) -> String {
-        self.recognized
-            .borrow()
-            .get(highlight.idx())
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Intern a capture name into the global recognized list (append-only) and
-    /// return its `Highlight` index.
-    fn intern(&self, name: &str) -> Highlight {
-        let mut rec = self.recognized.borrow_mut();
-        let idx = rec.iter().position(|n| n == name).unwrap_or_else(|| {
-            rec.push(name.to_string());
-            rec.len() - 1
-        });
-        Highlight::new(u32::try_from(idx).expect("capture index fits in u32"))
-    }
-
-    /// Compile grammar + queries into a configured `LanguageConfig`.
-    fn compile(&self, lang: Language) -> Option<LanguageConfig> {
-        let data = &self.langs[lang.idx()];
-
-        let grammar = self.rt.load_grammar(&data.grammar).ok()?;
-
-        let highlights = self.rt.read_query(&data.name, "highlights.scm");
-        let injections = self.rt.read_query(&data.name, "injections.scm");
-        let locals = self.rt.read_query(&data.name, "locals.scm");
-
-        let config = LanguageConfig::new(grammar, &highlights, &injections, &locals).ok()?;
-
-        config.configure(|name| Some(self.intern(name)));
-        Some(config)
-    }
-
-    pub(super) fn language_for_name(&self, name: &str) -> Option<Language> {
-        self.by_name.get(name).copied()
-    }
-
-    /// Detect by glob/suffix `file-types` entries first (the longest matching
-    /// pattern wins), then by extension, mirroring Helix's precedence.
-    pub(super) fn language_for_filename(&self, path: &Path) -> Option<Language> {
-        let path_str = path.to_str().unwrap_or_default();
-        let name = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or_default();
-
-        // (pattern length, language index) of the best glob/suffix hit so far.
-        let mut best: Option<(usize, usize)> = None;
-        for (i, data) in self.langs.iter().enumerate() {
-            for ft in &data.file_types {
-                if let FileType::Special(map) = ft {
-                    let hit = map
-                        .get("glob")
-                        .filter(|g| glob_match(g, path_str))
-                        .or_else(|| map.get("suffix").filter(|s| name.ends_with(s.as_str())));
-                    if let Some(pattern) = hit
-                        && best.is_none_or(|(len, _)| pattern.len() > len)
-                    {
-                        best = Some((pattern.len(), i));
-                    }
-                }
-            }
-        }
-        if let Some((_, i)) = best {
-            return Some(Language::new(
-                u32::try_from(i).expect("language index fits in u32"),
-            ));
-        }
-
-        path.extension()
-            .and_then(|e| e.to_str())
-            .and_then(|ext| self.by_extension.get(ext).copied())
-    }
-
-    /// Resolve an injected-language token: exact name first, then the longest
-    /// `injection-regex` match (mirrors Helix's `language_for_match`).
-    pub(super) fn language_for_match(&self, text: &str) -> Option<Language> {
-        if let Some(lang) = self.language_for_name(text) {
-            return Some(lang);
-        }
-        let mut best_len = 0;
-        let mut best = None;
-        for (i, data) in self.langs.iter().enumerate() {
-            if let Some(re) = &data.injection_regex
-                && let Some(m) = re.find(text)
-            {
-                let len = m.end() - m.start();
-                if len > best_len {
-                    best_len = len;
-                    best = Some(Language::new(
-                        u32::try_from(i).expect("language index fits in u32"),
-                    ));
-                }
-            }
-        }
-        best
-    }
-
-    /// Resolve a language from a `#!` shebang line.
-    pub(super) fn language_for_shebang(&self, line: &str) -> Option<Language> {
-        let rest = line.strip_prefix("#!")?.trim_start();
-        let mut tokens = rest.split_whitespace();
-        let first = tokens.next()?;
-        let interpreter = if first.rsplit(['/', '\\']).next() == Some("env") {
-            tokens.next()?
-        } else {
-            first
-        };
-        let name = interpreter.rsplit(['/', '\\']).next()?;
-        self.by_shebang.get(name).copied()
-    }
+    store
 }
 
-impl LanguageLoader for Loader {
-    fn language_for_marker(&self, marker: InjectionLanguageMarker) -> Option<Language> {
-        match marker {
-            InjectionLanguageMarker::Name(name) => self.language_for_name(name),
-            InjectionLanguageMarker::Match(text) => self.language_for_match(&slice_to_string(text)),
-            InjectionLanguageMarker::Filename(text) => {
-                self.language_for_filename(Path::new(&slice_to_string(text)))
-            }
-            InjectionLanguageMarker::Shebang(text) => {
-                let token = slice_to_string(text);
-                self.by_shebang.get(&token).copied()
-            }
-        }
-    }
-
-    fn get_config(&self, lang: Language) -> Option<&LanguageConfig> {
-        self.configs[lang.idx()]
-            .get_or_init(|| self.compile(lang))
-            .as_ref()
-    }
+/// Arborium's queries mostly use nvim-treesitter capture names; the Dark+ theme uses Helix's.
+pub(super) fn theme_scope(capture: &str) -> Cow<'_, str> {
+    let capture = capture.strip_prefix('@').unwrap_or(capture);
+    let (head, rest) = capture
+        .split_once('.')
+        .map_or((capture, ""), |(head, rest)| (head, rest));
+    let renamed = match (head, rest) {
+        ("property" | "field", _) | ("variable", "member") => "variable.other.member",
+        ("parameter", _) => "variable.parameter",
+        ("number" | "float", _) => "constant.numeric",
+        ("boolean", _) => "constant.builtin.boolean",
+        ("character", "") => "constant.character",
+        ("escape", _) | ("string", "escape") => "constant.character.escape",
+        ("string", "regex") => "string.regexp",
+        ("include", _) | ("keyword", "import") => "keyword.control.import",
+        ("conditional", _) | ("keyword", "conditional") => "keyword.control.conditional",
+        ("repeat", _) | ("keyword", "repeat") => "keyword.control.repeat",
+        ("exception", _) | ("keyword", "exception") => "keyword.control.exception",
+        ("keyword", "return") => "keyword.control.return",
+        ("keyword", "modifier") | ("storageclass", _) => "keyword.storage.modifier",
+        ("keyword", "type") => "keyword.storage.type",
+        ("method", _) => "function.method",
+        ("function", "call") => "function",
+        ("preproc", _) => "keyword.directive",
+        ("module", _) => "namespace",
+        ("text", "title") => "markup.heading",
+        ("text", "literal") | ("markup", "inline") => "markup.raw",
+        ("text", "uri") => "markup.link.url",
+        ("text", "reference") => "markup.link.text",
+        ("text", "emphasis") => "markup.italic",
+        ("text", "strong") => "markup.bold",
+        ("text", "strikethrough") => "markup.strikethrough",
+        ("diff", "addition") => "diff.plus",
+        ("diff", "deletion") => "diff.minus",
+        _ => return capture.into(),
+    };
+    renamed.into()
 }
 
-fn slice_to_string(slice: RopeSlice) -> String {
-    String::from(slice)
+/// The arborium language for a path: its extension, a well-known file name, then a
+/// shebang interpreter.
+pub(super) fn language_for(path: &Path, source: &str) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    let by_name = match name.to_ascii_lowercase().as_str() {
+        "makefile" | "gnumakefile" => Some("make"),
+        "justfile" | ".justfile" => Some("just"),
+        "dockerfile" | "containerfile" => Some("dockerfile"),
+        "cargo.lock" => Some("toml"),
+        ".bashrc" | ".bash_profile" | ".profile" | "pkgbuild" => Some("bash"),
+        ".zshrc" | ".zprofile" => Some("zsh"),
+        ".gitattributes" => Some("gitattributes"),
+        "cmakelists.txt" => Some("cmake"),
+        _ => None,
+    };
+    by_name
+        .or_else(|| {
+            name.contains('.')
+                .then(|| arborium::detect_language(name))
+                .flatten()
+        })
+        .or_else(|| shebang(source.lines().next().unwrap_or_default()))
 }
 
-/// Match a Helix `file-types` glob against a path, mirroring how Helix uses
-/// `globset` with default settings: `*` matches any characters, `/` included.
-/// A pattern starting with `/` is anchored to the whole path; any other
-/// pattern matches from a path component boundary (Helix prepends `*/`), plus
-/// from the start so a bare filename like `.gitignore` still matches.
-pub(super) fn glob_match(pattern: &str, path: &str) -> bool {
-    if pattern.starts_with('/') {
-        return wildcard_match(pattern, path);
-    }
-    std::iter::once(0)
-        .chain(path.match_indices('/').map(|(i, _)| i + 1))
-        .any(|start| wildcard_match(pattern, &path[start..]))
-}
-
-/// Wildcard match where `*` matches any (possibly empty) run of characters
-/// and everything else is literal. Greedy with backtracking. Operates on
-/// bytes, which is UTF-8 safe because `*` is the only metacharacter and it
-/// matches arbitrary byte runs.
-fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let (p, t) = (pattern.as_bytes(), text.as_bytes());
-    let (mut pi, mut ti) = (0, 0);
-    // Position after the most recent `*` and the text position it matched at.
-    let mut star: Option<(usize, usize)> = None;
-    while ti < t.len() {
-        if pi < p.len() && p[pi] == b'*' {
-            star = Some((pi + 1, ti));
-            pi += 1;
-        } else if pi < p.len() && p[pi] == t[ti] {
-            pi += 1;
-            ti += 1;
-        } else if let Some((sp, st)) = star {
-            // Backtrack: let the last `*` swallow one more byte.
-            pi = sp;
-            ti = st + 1;
-            star = Some((sp, st + 1));
-        } else {
-            return false;
-        }
-    }
-    p[pi..].iter().all(|&b| b == b'*')
-}
-
-/// Deep-merge an `overlay` `languages.toml` onto a `base`, the way Helix merges
-/// the user config over the default: `[[language]]`/`[[grammar]]` arrays are
-/// merged by `name` (overlay entries override/extend matching base entries and
-/// append new ones); other keys are overridden by the overlay.
-pub(super) fn merge_configs(base: &str, overlay: Option<&str>) -> HighlightResult<Value> {
-    let base: Value =
-        toml::from_str(base).context(HighlightError::Registry("parsing base languages.toml"))?;
-    match overlay {
-        None => Ok(base),
-        Some(overlay) => {
-            let overlay: Value = toml::from_str(overlay)
-                .context(HighlightError::Registry("parsing user languages.toml"))?;
-            Ok(merge_values(base, overlay))
-        }
-    }
-}
-
-fn merge_values(base: Value, overlay: Value) -> Value {
-    match (base, overlay) {
-        (Value::Table(mut base), Value::Table(overlay)) => {
-            for (key, ov) in overlay {
-                let merged = match base.remove(&key) {
-                    Some(bv) if key == "language" || key == "grammar" => merge_named_array(bv, ov),
-                    Some(bv) => merge_values(bv, ov),
-                    None => ov,
-                };
-                base.insert(key, merged);
-            }
-            Value::Table(base)
-        }
-        // Scalars and arrays without a merge key: the overlay wins.
-        (_, overlay) => overlay,
-    }
-}
-
-/// Merge two arrays of tables keyed by their `name` field.
-fn merge_named_array(base: Value, overlay: Value) -> Value {
-    match (base, overlay) {
-        (Value::Array(mut base), Value::Array(overlay)) => {
-            for item in overlay {
-                let pos = item.get("name").and_then(Value::as_str).and_then(|name| {
-                    base.iter()
-                        .position(|b| b.get("name").and_then(Value::as_str) == Some(name))
-                });
-                match pos {
-                    Some(i) => base[i] = merge_values(base[i].clone(), item),
-                    None => base.push(item),
-                }
-            }
-            Value::Array(base)
-        }
-        (_, overlay) => overlay,
-    }
+fn shebang(line: &str) -> Option<&'static str> {
+    let rest = line.strip_prefix("#!")?.trim_start();
+    let mut tokens = rest.split_whitespace();
+    let first = tokens.next()?;
+    let interpreter = if first.rsplit('/').next() == Some("env") {
+        tokens.find(|token| !token.starts_with('-'))?
+    } else {
+        first
+    };
+    let name = interpreter.rsplit('/').next()?;
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    Some(match name {
+        "sh" | "bash" | "dash" | "ksh" => "bash",
+        "zsh" => "zsh",
+        "fish" => "fish",
+        "python" => "python",
+        "ruby" => "ruby",
+        "node" | "deno" | "bun" => "javascript",
+        "perl" => "perl",
+        "lua" | "luajit" => "lua",
+        "awk" | "gawk" => "awk",
+        _ => return None,
+    })
 }

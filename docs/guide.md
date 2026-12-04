@@ -141,9 +141,9 @@ Git settings include `status.showUntrackedFiles`, `status.renames` / `diff.renam
 
 ### Highlighting
 
-From the source checkout, `just runtime` installs the Helix data and native grammars into `$XDG_DATA_HOME/gritui/helix` (default `~/.local/share/gritui/helix`). The recipe downloads a Linux release and requires `just`, `curl`, and `tar` with xz support. No Helix editor is needed.
+Syntax highlighting is built in and uses the Dark+ colors. GritUI picks the language from the file extension, from names such as `Makefile`, `justfile`, and `Dockerfile`, or from a shebang line. Other files show plain text.
 
-GritUI searches that installation's `runtime` directory, then `~/.config/helix/runtime`, then `$HELIX_RUNTIME`. Highlighting needs a base `languages.toml` beside a runtime directory. `~/.config/helix/languages.toml` is only an override, not a base registry. Use only trusted runtimes, since GritUI loads native grammar libraries. Diffs and source are still readable without highlighting.
+The default build includes Bash, C, C++, CMake, CSS, diff, Dockerfile, Elixir, Erlang, fish, `.gitattributes`, Go, GraphQL, HCL, HTML, INI, Java, JavaScript, JSON, just, KDL, Lua, Make, Markdown, Meson, Nix, PHP, Protocol Buffers, Python, R, RON, Ruby, Rust, SCSS, SSH config, TOML, TSX, TypeScript, Vim script, XML, YAML, Zig, and Zsh. `cargo install --features extra-languages` adds C#, Haskell, Julia, Kotlin, OCaml, Perl, Scala, SQL, and Swift, which add about 35 MB to the binary. Markdown highlights headings and code blocks, not inline formatting.
 
 ## Repositories
 

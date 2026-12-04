@@ -8,6 +8,8 @@ publish = false
 description = "A minimal, review-oriented terminal Git client"
 
 [dependencies]
+# Grammars are compiled in; each `lang-*` feature adds one language.
+arborium = { version = "2.18.2", features = ["lang-bash", "lang-c", "lang-cmake", "lang-cpp", "lang-css", "lang-diff", "lang-dockerfile", "lang-elixir", "lang-erlang", "lang-fish", "lang-gitattributes", "lang-go", "lang-graphql", "lang-hcl", "lang-html", "lang-ini", "lang-java", "lang-javascript", "lang-json", "lang-just", "lang-kdl", "lang-lua", "lang-make", "lang-markdown", "lang-meson", "lang-nix", "lang-php", "lang-proto", "lang-python", "lang-r", "lang-ron", "lang-ruby", "lang-rust", "lang-scss", "lang-ssh-config", "lang-toml", "lang-tsx", "lang-typescript", "lang-vim", "lang-xml", "lang-yaml", "lang-zig", "lang-zsh"] }
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
 crossterm = "0.29"
@@ -16,7 +18,6 @@ grit-lib = { git = "https://github.com/gitbutlerapp/grit.git", rev = "aeddf5e561
 notify = "8"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1"
-ropey = "1.6"
 rootcause = "0.13.0"
 # Nonblocking clipboard pipe writes with poll; already in the tree through grit-lib, crossterm and tempfile.
 rustix = { version = "1.1", default-features = false, features = ["std", "event"] }
@@ -25,8 +26,11 @@ similar = "2"
 tempfile = "3"
 thiserror = "2"
 toml = "1.1"
-tree-house = { version = "0.4.0", default-features = false }
 unicode-width = "0.2"
+
+[features]
+# Nine larger grammars (about 35 MB of binary); `cargo install --features extra-languages`.
+extra-languages = ["arborium/lang-c-sharp", "arborium/lang-haskell", "arborium/lang-julia", "arborium/lang-kotlin", "arborium/lang-ocaml", "arborium/lang-perl", "arborium/lang-scala", "arborium/lang-sql", "arborium/lang-swift"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

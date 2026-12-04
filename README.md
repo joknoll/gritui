@@ -12,7 +12,7 @@ cargo install --locked --path .
 
 If `gritui` is not found after installing, add Cargo’s bin directory (usually `~/.cargo/bin`) to `PATH`.
 
-Syntax highlighting is optional. Run `just runtime` from the checkout to install the [highlighting runtime](docs/guide.md#highlighting).
+Syntax highlighting is built in for [43 languages](docs/guide.md#highlighting). To add nine larger grammars, such as C#, Kotlin, SQL, and Swift, install with `--features extra-languages`.
 
 ## Usage
 

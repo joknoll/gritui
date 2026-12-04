@@ -1,5 +1,3 @@
-use rootcause::{Report, handlers, prelude::ResultExt};
-
 #[derive(Clone)]
 pub(crate) struct StyledSpan {
     pub(crate) start: usize,
@@ -16,95 +14,115 @@ pub(crate) struct SyntaxStyle {
     pub(crate) crossed_out: bool,
     pub(crate) dim: bool,
 }
-use ropey::RopeSlice;
-use std::{path::Path, time::Duration};
-use tree_house::{
-    Syntax,
-    highlighter::{Highlight, HighlightEvent, Highlighter},
-};
+use std::path::Path;
+
+use arborium::advanced::Span;
+use rootcause::{Report, handlers, prelude::ResultExt};
 
 use super::{
-    HighlightError, HighlightResult, helix::HelixRuntime, languages::Loader, theme::Theme,
+    HighlightError, HighlightResult,
+    languages::{grammar_store, language_for, theme_scope},
+    theme::Theme,
 };
 
-/// Bounds parser time when a grammar is unusually slow on a file; the pane then stays plain.
-const PARSE_TIMEOUT: Duration = Duration::from_secs(15);
-
+/// Tree-sitter highlighting with the grammars arborium compiles into the binary.
 pub(crate) struct SyntaxHighlighter {
-    loader: Loader,
+    highlighter: arborium::Highlighter,
     theme: Theme,
 }
 
 impl SyntaxHighlighter {
-    pub(crate) fn discover() -> HighlightResult<Self> {
-        let runtime = HelixRuntime::new();
-        if runtime.is_empty() {
-            return Err(Report::new(HighlightError::NoRuntime));
-        }
-        Ok(Self {
-            loader: Loader::discover(runtime)?,
+    pub(crate) fn new() -> Self {
+        Self {
+            highlighter: arborium::Highlighter::with_store(grammar_store()),
             theme: Theme::embedded_dark_plus(),
-        })
+        }
     }
 
+    /// Styled spans per line, or `None` for a file in no known language.
     pub(crate) fn highlight_file(
-        &self,
+        &mut self,
         path: &Path,
         source: &str,
     ) -> HighlightResult<Option<Vec<Vec<StyledSpan>>>> {
-        let lang = self.loader.language_for_filename(path).or_else(|| {
-            self.loader
-                .language_for_shebang(source.lines().next().unwrap_or_default())
-        });
-        let Some(lang) = lang else { return Ok(None) };
-        let rope = RopeSlice::from(source);
-        let syntax = Syntax::new(rope, lang, PARSE_TIMEOUT, &self.loader)
-            // tree-house's parse error implements only `Display`.
-            .map_err(Report::<_>::new_custom::<handlers::Display>)
-            .context(HighlightError::Parse)
-            .attach_with(|| path.display().to_string())?;
-        let mut highlighter = Highlighter::new(&syntax, rope, &self.loader, ..);
-        let len = u32::try_from(source.len()).unwrap_or(u32::MAX);
-        let mut stack: Vec<Highlight> = Vec::new();
-        let mut ranges = Vec::new();
-        let mut pos = 0;
-        while pos < len {
-            if pos == highlighter.next_event_offset() {
-                let (event, new) = highlighter.advance();
-                if event == HighlightEvent::Refresh {
-                    stack.clear();
-                }
-                stack.extend(new);
+        let Some(language) = language_for(path, source) else {
+            return Ok(None);
+        };
+        let spans = match self.highlighter.highlight_spans(language, source) {
+            Ok(spans) => spans,
+            Err(arborium::Error::UnsupportedLanguage { .. }) => return Ok(None),
+            Err(error) => {
+                // arborium's error implements only `Display` for this report.
+                return Err(Report::<_>::new_custom::<handlers::Display>(error))
+                    .context(HighlightError::Parse)
+                    .attach_with(|| path.display().to_string());
             }
-            let start = pos;
-            let next = highlighter.next_event_offset();
-            pos = if next == u32::MAX || next > len {
-                len
-            } else {
-                next
-            };
-            if pos > start {
-                ranges.push((start as usize, pos as usize, self.style_for(&stack)));
-            }
-        }
-        Ok(Some(to_lines(source, ranges)))
+        };
+        Ok(Some(to_lines(source, self.flatten(source.len(), spans))))
     }
 
-    fn style_for(&self, stack: &[Highlight]) -> SyntaxStyle {
-        let mut out = SyntaxStyle::default();
-        for &highlight in stack {
-            let style = self.theme.resolve(&self.loader.scope_name(highlight));
-            if style.foreground.is_some() {
-                out.foreground = style.foreground;
-            }
-            out.bold |= style.bold;
-            out.italic |= style.italic;
-            out.underline |= style.underline;
-            out.crossed_out |= style.crossed_out;
-            out.dim |= style.dim;
+    /// Splits nested spans into ranges styled by every span that covers them, outermost
+    /// first, so inner captures refine the style of the ones around them.
+    fn flatten(&self, len: usize, mut spans: Vec<Span>) -> Vec<(usize, usize, SyntaxStyle)> {
+        spans.retain(|span| span.start < span.end && span.end as usize <= len);
+        // Outer spans first at the same start; later query patterns override earlier ones.
+        spans.sort_by(|a, b| {
+            a.start
+                .cmp(&b.start)
+                .then_with(|| b.end.cmp(&a.end))
+                .then_with(|| a.pattern_index.cmp(&b.pattern_index))
+        });
+        let styles: Vec<SyntaxStyle> = spans
+            .iter()
+            .map(|span| self.theme.resolve(&theme_scope(&span.capture)))
+            .collect();
+        let mut events: Vec<(u32, bool, usize)> = Vec::with_capacity(spans.len() * 2);
+        for (index, span) in spans.iter().enumerate() {
+            events.push((span.start, true, index));
+            events.push((span.end, false, index));
         }
-        out
+        // Ends before starts at one position; starts keep their sorted order.
+        events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut ranges: Vec<(usize, usize, SyntaxStyle)> = Vec::new();
+        let mut stack: Vec<usize> = Vec::new();
+        let mut last = 0;
+        for (position, start, index) in events {
+            let position = position as usize;
+            if position > last && !stack.is_empty() {
+                let style = merge(stack.iter().map(|&index| styles[index]));
+                if style != SyntaxStyle::default() {
+                    match ranges.last_mut() {
+                        Some(previous) if previous.1 == last && previous.2 == style => {
+                            previous.1 = position;
+                        }
+                        _ => ranges.push((last, position, style)),
+                    }
+                }
+            }
+            last = last.max(position);
+            if start {
+                stack.push(index);
+            } else if let Some(at) = stack.iter().rposition(|&open| open == index) {
+                stack.remove(at);
+            }
+        }
+        ranges
     }
+}
+
+fn merge(styles: impl Iterator<Item = SyntaxStyle>) -> SyntaxStyle {
+    let mut out = SyntaxStyle::default();
+    for style in styles {
+        if style.foreground.is_some() {
+            out.foreground = style.foreground;
+        }
+        out.bold |= style.bold;
+        out.italic |= style.italic;
+        out.underline |= style.underline;
+        out.crossed_out |= style.crossed_out;
+        out.dim |= style.dim;
+    }
+    out
 }
 
 pub(super) fn to_lines(

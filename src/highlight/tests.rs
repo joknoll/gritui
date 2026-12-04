@@ -26,209 +26,6 @@ mod highlighter {
     }
 }
 
-#[cfg(unix)]
-mod helix {
-    use crate::highlight::helix::*;
-    use std::path::Path;
-    use std::{fs, os::unix::fs::symlink};
-
-    #[test]
-    fn ordered_lookup_and_symlinked_adjacent_languages() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path();
-        let first = base.join("first/runtime");
-        let real = base.join("real/runtime");
-        fs::create_dir_all(first.join("queries")).unwrap();
-        fs::create_dir_all(real.join("queries")).unwrap();
-        fs::write(first.join("queries/hit"), "first").unwrap();
-        fs::write(real.join("queries/hit"), "second").unwrap();
-        fs::write(base.join("real/languages.toml"), "language = []").unwrap();
-        let linked = base.join("linked-runtime");
-        symlink(&real, &linked).unwrap();
-        let runtime = HelixRuntime {
-            roots: vec![first, linked],
-        };
-        assert_eq!(
-            fs::read_to_string(runtime.find_file(Path::new("queries/hit")).unwrap()).unwrap(),
-            "first"
-        );
-        assert_eq!(
-            runtime.languages_path(None).unwrap(),
-            base.join("real/languages.toml")
-        );
-    }
-
-    #[test]
-    fn user_overrides_do_not_shadow_the_full_registry() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().join("home/helix");
-        let installed = temp.path().join("installed");
-        fs::create_dir_all(home.join("runtime/queries")).unwrap();
-        fs::create_dir_all(installed.join("runtime")).unwrap();
-        let user = home.join("languages.toml");
-        let registry = installed.join("languages.toml");
-        fs::write(&user, "[[language]]\nname = \"typescript\"\n").unwrap();
-        fs::write(
-            &registry,
-            "[[language]]\nname = \"rust\"\nfile-types = [\"rs\"]\n",
-        )
-        .unwrap();
-        fs::write(home.join("runtime/queries/hit"), "user query").unwrap();
-        let runtime = HelixRuntime {
-            roots: vec![home.join("runtime"), installed.join("runtime")],
-        };
-
-        assert_eq!(runtime.languages_path(Some(&user)), Some(registry));
-        assert_eq!(
-            runtime.find_file(Path::new("queries/hit")),
-            Some(home.join("runtime/queries/hit"))
-        );
-
-        let user_link = temp.path().join("user-languages.toml");
-        symlink(&user, &user_link).unwrap();
-        assert_eq!(
-            runtime.languages_path(Some(&user_link)),
-            runtime.languages_path(Some(&user))
-        );
-    }
-
-    #[test]
-    fn user_overrides_alone_are_not_a_base_registry() {
-        let temp = tempfile::tempdir().unwrap();
-        fs::create_dir(temp.path().join("runtime")).unwrap();
-        let user = temp.path().join("languages.toml");
-        fs::write(&user, "[[language]]\nname = \"typescript\"\n").unwrap();
-        let runtime = HelixRuntime {
-            roots: vec![temp.path().join("runtime")],
-        };
-
-        assert_eq!(runtime.languages_path(Some(&user)), None);
-    }
-}
-
-mod languages {
-    use crate::highlight::{helix::HelixRuntime, languages::*};
-    use std::path::Path;
-
-    #[test]
-    fn glob_matching() {
-        // Bare filename patterns, at any depth or as the whole path.
-        assert!(glob_match("Makefile", "Makefile"));
-        assert!(glob_match("Makefile", "src/Makefile"));
-        assert!(!glob_match("Makefile", "makefile"));
-        assert!(!glob_match("Makefile", "notMakefile"));
-        // `*` anywhere, including patterns Helix ships.
-        assert!(glob_match("*.toml", "dir/Cargo.toml"));
-        assert!(glob_match(".*ignore", ".gitignore"));
-        assert!(glob_match(".env.*", "repo/.env.local"));
-        assert!(glob_match("_environment-*", "_environment-prod"));
-        assert!(!glob_match("*.rs", "main.py"));
-        // Path-qualified patterns match trailing components.
-        assert!(glob_match(".git/config", "repo/.git/config"));
-        assert!(glob_match(".git/config", ".git/config"));
-        assert!(!glob_match(".git/config", "config"));
-        assert!(glob_match(
-            ".git/modules/*/config",
-            ".git/modules/sub/config"
-        ));
-        // Absolute patterns anchor to the whole path.
-        assert!(glob_match("/etc/hosts", "/etc/hosts"));
-        assert!(!glob_match("/etc/hosts", "/home/x/etc/hosts"));
-    }
-
-    fn detection_loader() -> Loader {
-        let config = r#"
-    [[language]]
-    name = "yaml"
-    file-types = ["yml", "yaml"]
-
-    [[language]]
-    name = "docker-compose"
-    grammar = "yaml"
-    file-types = [{ glob = "docker-compose.yml" }, { glob = "docker-compose.yaml" }]
-
-    [[language]]
-    name = "gitignore"
-    file-types = [{ glob = ".*ignore" }]
-
-    [[language]]
-    name = "git-config"
-    file-types = [{ glob = ".git/config" }]
-    "#;
-        Loader::new(HelixRuntime::new(), toml::from_str(config).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn globs_take_precedence_over_extensions() {
-        let loader = detection_loader();
-        let lang = |name: &str| loader.language_for_name(name).unwrap();
-
-        // The glob beats the `yml` extension, at any depth.
-        assert_eq!(
-            loader.language_for_filename(Path::new("docker-compose.yml")),
-            Some(lang("docker-compose"))
-        );
-        assert_eq!(
-            loader.language_for_filename(Path::new("deploy/docker-compose.yml")),
-            Some(lang("docker-compose"))
-        );
-        // Extension fallback still works.
-        assert_eq!(
-            loader.language_for_filename(Path::new("ci.yml")),
-            Some(lang("yaml"))
-        );
-        // Wildcard and path-qualified globs.
-        assert_eq!(
-            loader.language_for_filename(Path::new(".gitignore")),
-            Some(lang("gitignore"))
-        );
-        assert_eq!(
-            loader.language_for_filename(Path::new("repo/.git/config")),
-            Some(lang("git-config"))
-        );
-        assert_eq!(loader.language_for_filename(Path::new("config")), None);
-    }
-
-    #[test]
-    fn merge_overrides_by_name_and_appends() {
-        let base = r#"
-    [[language]]
-    name = "rust"
-    grammar = "rust"
-    scope = "source.rust"
-    file-types = ["rs"]
-    "#;
-        let user = r#"
-    [[language]]
-    name = "rust"
-    grammar = "rust-custom"
-
-    [[language]]
-    name = "quipu"
-    grammar = "quipu"
-    "#;
-        let merged = merge_configs(base, Some(user)).unwrap();
-        let langs = merged["language"].as_array().unwrap();
-        assert_eq!(langs.len(), 2, "override merges, new language appends");
-
-        let rust = &langs[0];
-        // overlay wins for overlapping keys...
-        assert_eq!(rust["grammar"].as_str(), Some("rust-custom"));
-        // ...but base-only keys are preserved.
-        assert_eq!(rust["scope"].as_str(), Some("source.rust"));
-
-        assert_eq!(langs[1]["name"].as_str(), Some("quipu"));
-
-        let loader = Loader::new(HelixRuntime::new(), merged).unwrap();
-        let rust = loader.language_for_name("rust").unwrap();
-        assert_eq!(
-            loader.language_for_filename(Path::new("main.rs")),
-            Some(rust)
-        );
-        assert_eq!(loader.langs[rust.idx()].grammar, "rust-custom");
-    }
-}
-
 mod theme {
     use crate::highlight::{SyntaxStyle, theme::*};
     use toml::Value;
@@ -249,6 +46,75 @@ mod theme {
         assert_eq!(
             Theme::embedded_dark_plus().resolve("ui.background"),
             SyntaxStyle::default()
+        );
+    }
+}
+
+mod languages {
+    use crate::highlight::languages::*;
+    use std::path::Path;
+
+    #[test]
+    fn detection_uses_extension_then_file_name_then_shebang() {
+        for (path, source, expected) in [
+            ("src/main.rs", "", Some("rust")),
+            ("Makefile", "", Some("make")),
+            ("justfile", "", Some("just")),
+            ("Dockerfile", "", Some("dockerfile")),
+            ("bin/tool", "#!/usr/bin/env -S python3 -u\n", Some("python")),
+            ("bin/run", "#!/bin/bash\n", Some("bash")),
+            ("notes", "plain text\n", None),
+            ("archive.unknown", "", None),
+        ] {
+            assert_eq!(language_for(Path::new(path), source), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn query_additions_compile_and_theme_scopes_use_helix_names() {
+        let store = grammar_store();
+        assert!(store.get("rust").is_some() && store.get("python").is_some());
+        assert_eq!(theme_scope("@property"), "variable.other.member");
+        assert_eq!(theme_scope("text.title"), "markup.heading");
+        assert_eq!(
+            theme_scope("keyword.control.import"),
+            "keyword.control.import"
+        );
+    }
+}
+
+mod highlighting {
+    use crate::highlight::{SyntaxHighlighter, theme::Theme};
+    use std::path::Path;
+
+    #[test]
+    fn rust_control_flow_and_variables_take_dark_plus_colors() {
+        let source = "fn main() {\n    let answer = 42;\n    if answer > 1 { return; }\n}\n";
+        let lines = SyntaxHighlighter::new()
+            .highlight_file(Path::new("main.rs"), source)
+            .unwrap()
+            .unwrap();
+        let theme = Theme::embedded_dark_plus();
+        let color = |line: usize, text: &str| {
+            let start = source.lines().nth(line).unwrap().find(text).unwrap();
+            lines[line]
+                .iter()
+                .find(|span| span.start <= start && start < span.end)
+                .and_then(|span| span.style.foreground)
+        };
+        assert_eq!(color(1, "answer"), theme.resolve("variable").foreground);
+        assert_eq!(color(1, "42"), theme.resolve("constant.numeric").foreground);
+        assert_eq!(color(2, "if"), theme.resolve("keyword.control").foreground);
+        assert_eq!(color(0, "fn"), theme.resolve("keyword").foreground);
+    }
+
+    #[test]
+    fn unknown_files_stay_plain() {
+        assert!(
+            SyntaxHighlighter::new()
+                .highlight_file(Path::new("notes.txt"), "plain")
+                .unwrap()
+                .is_none()
         );
     }
 }

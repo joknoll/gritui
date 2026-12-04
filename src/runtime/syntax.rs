@@ -14,8 +14,8 @@ use crate::{
 const QUEUED_JOBS: usize = 1;
 const CACHED_SOURCES: usize = 64;
 
-/// The thread is detached: a parse can run until the highlighter's timeout, holds
-/// nothing that needs cleanup, and ends with the process.
+/// The thread is detached: a parse holds nothing that needs cleanup and ends with the
+/// process. Arborium offers no parse timeout, so a slow parse only delays later highlights.
 pub(super) struct SyntaxWorker {
     jobs: Sender<SyntaxJob>,
     waiting: Receiver<SyntaxJob>,
@@ -44,7 +44,7 @@ impl SyntaxWorker {
 }
 
 fn highlight_jobs(jobs: &Receiver<SyntaxJob>, replies: &Sender<Highlighted>) {
-    let highlighter = SyntaxHighlighter::discover().ok();
+    let mut highlighter = SyntaxHighlighter::new();
     let mut cache = HashMap::new();
     while let Ok(job) = jobs.recv() {
         let mut hasher = DefaultHasher::new();
@@ -55,8 +55,8 @@ fn highlight_jobs(jobs: &Receiver<SyntaxJob>, replies: &Sender<Highlighted>) {
             Vec::clone(cached)
         } else {
             let syntax = highlighter
-                .as_ref()
-                .and_then(|highlighter| highlighter.highlight_file(&job.path, &job.text).ok())
+                .highlight_file(&job.path, &job.text)
+                .ok()
                 .flatten()
                 .unwrap_or_default();
             if cache.len() >= CACHED_SOURCES {
