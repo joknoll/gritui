@@ -407,25 +407,28 @@ mod card {
     }
 
     #[test]
-    fn empty_comment_card_has_a_complete_frame_three_input_rows_and_placeholder() {
+    fn empty_comment_block_has_a_heading_three_input_rows_and_placeholder() {
         let (rows, cursor) = note_editor_projection(&editor(""), 80, 20);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 4);
         assert_eq!(cursor, 1);
         assert!(rows.iter().all(|row| row.width() == 80));
         let contents = text(&rows);
         assert!(contents.contains("Comment on line 3"));
         assert!(contents.contains("Write a comment…"));
-        assert!(contents.contains("Enter save · Shift-Enter newline · Esc cancel"));
+        // Key hints are in the footer, not in the block.
+        assert!(!contents.contains("Enter save"));
         assert!(!contents.contains("very/long/path"));
-        assert!(contents.lines().next().unwrap().starts_with("  ╭"));
-        assert!(contents.lines().last().unwrap().ends_with('╯'));
-        assert_eq!(
+        assert!(
             contents
                 .lines()
-                .filter(|line| line.starts_with("  │"))
-                .count(),
-            3
+                .next()
+                .unwrap()
+                .starts_with("  ▌ Comment on line 3")
         );
+        assert!(contents.lines().all(|line| line.starts_with("  ▌ ")));
+        assert!(rows.iter().all(|row| row.spans[1].style.fg
+            == Some(crate::app::style::palette().comment)
+            && row.spans[1].style.bg == crate::app::style::surface().bg));
 
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 8)).unwrap();
@@ -433,17 +436,18 @@ mod card {
             .draw(|frame| frame.render_widget(Paragraph::new(rows.clone()), frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        for y in 0..5 {
+        // The block is tinted from the bar to the right edge; only the cursor stands out.
+        for y in 0..4 {
+            assert_eq!(buffer[(0, y)].bg, Color::Reset);
             for x in 2..80 {
                 if buffer[(x, y)].symbol() == "▏" {
                     assert_eq!(buffer[(x, y)].bg, crate::app::style::palette().accent);
                 } else {
-                    assert_eq!(buffer[(x, y)].bg, Color::Reset);
+                    assert_eq!(buffer[(x, y)].bg, crate::app::style::palette().surface);
                 }
             }
         }
-        assert_eq!(buffer[(2, 0)].fg, crate::app::style::palette().accent);
-        assert_eq!(buffer[(79, 4)].fg, crate::app::style::palette().accent);
+        assert_eq!(buffer[(2, 0)].fg, crate::app::style::palette().comment);
     }
 
     #[test]
@@ -515,16 +519,19 @@ mod card {
         };
         let rows = note_lines(&note, 80, 20);
         let contents = text(&rows);
-        assert!(contents.contains("Stale · Comment on this file"));
+        assert!(contents.contains("stale · Comment on this file"));
         assert!(contents.contains("second line should remain visible"));
         assert!(!contents.contains("do/not/repeat"));
         assert!(rows.iter().all(|row| row.width() == 80));
-        assert_eq!(rows[0].spans[1].style.fg, Some(super::card::saved_border()));
+        assert_eq!(
+            rows[0].spans[1].style.fg,
+            Some(crate::app::style::palette().comment)
+        );
         assert!(
             rows[0]
                 .spans
                 .iter()
-                .any(|span| span.content.contains("Stale")
+                .any(|span| span.content.contains("stale")
                     && span.style.fg == Some(crate::app::style::palette().attention))
         );
         note.text = "long line ".repeat(100_000);
@@ -547,7 +554,8 @@ mod card {
                 .any(|span| span.content.contains("cannot be blank")
                     && span.style.fg == Some(crate::app::style::palette().deleted))
         );
-        assert!(text(&rows).lines().last().unwrap().starts_with("  ╰"));
+        let last = text(&rows).lines().last().unwrap().to_owned();
+        assert!(last.starts_with("  ▌ Comment cannot be blank"));
     }
 
     #[test]
@@ -568,12 +576,8 @@ mod card {
                 }
                 let contents = text(&projection.finish());
                 assert!(
-                    contents.contains('╭'),
-                    "missing top at {height} rows, cursor {position}"
-                );
-                assert!(
-                    contents.contains('╯'),
-                    "missing bottom at {height} rows, cursor {position}"
+                    contents.contains("▌ Comment on line 3"),
+                    "missing heading at {height} rows, cursor {position}"
                 );
                 assert!(contents.contains('▏'));
             }

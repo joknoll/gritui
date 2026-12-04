@@ -7,7 +7,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub(crate) enum ReviewError {
-    #[error("review is empty")]
+    #[error("there are no comments to copy")]
     EmptyReview,
 }
 

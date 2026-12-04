@@ -373,7 +373,7 @@ impl App {
             Some(id) => self.review.edit(id, editor.text),
             None => self.review.add(editor.text, editor.target, editor.anchor),
         }
-        self.chrome.message = Some("Comment saved · y copy review".into());
+        self.chrome.message = Some("Comment saved · y copies all comments".into());
         true
     }
 

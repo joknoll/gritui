@@ -36,7 +36,7 @@ const NOTES: &[Shortcut] = &[
     shortcut("dd", "delete comment"),
     shortcut("[n / ]n", "previous / next comment"),
     shortcut("[c / ]c", "previous / next diff hunk"),
-    shortcut("y", "copy review Markdown"),
+    shortcut("y", "copy comments as Markdown"),
     shortcut("enter / ctrl-s", "save comment while editing"),
     shortcut("shift-enter", "insert newline while editing"),
     shortcut("esc", "close comment editor"),
@@ -136,7 +136,7 @@ impl App {
                 ),
                 shortcut("o", "open file"),
                 shortcut("esc", "files"),
-                shortcut("y", "copy review"),
+                shortcut("y", "copy comments"),
             ],
             View::Status => {
                 let staged = self.status.focus == Focus::Staged;
@@ -173,7 +173,7 @@ impl App {
                         shortcut("n", "comment"),
                         shortcut("l", "fullscreen"),
                         shortcut("o", "open file"),
-                        shortcut("y", "copy review"),
+                        shortcut("y", "copy comments"),
                     ]);
                 } else if self.history.focus == HistoryFocus::Files {
                     hints.push(shortcut("enter/l", "open diff"));
@@ -211,7 +211,7 @@ impl App {
                     }
                 }
                 hints.extend([
-                    shortcut("y", "copy review"),
+                    shortcut("y", "copy comments"),
                     shortcut("esc", "back"),
                     shortcut("R", "refresh"),
                 ]);

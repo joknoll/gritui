@@ -1,6 +1,6 @@
 # GritUI guide
 
-See [installation and first use](../README.md) for a quick start. This guide covers the three views, review notes, and settings.
+See [installation and first use](../README.md) for a quick start. This guide covers the three views, comments, and settings.
 
 ## Navigation
 
@@ -17,7 +17,7 @@ See [installation and first use](../README.md) for a quick start. This guide cov
 | `O` | Show the log of the last commit, fetch or push; scroll and close it like help |
 | `q` | Quit |
 
-The header shows the views, the repository's directory name and the checked-out branch. A `›` marks the focused pane's title. A diff's title shows its path, the lines added and removed, whether it is the staged or unstaged change, and which hunk the cursor is in when there are several. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Prompts, menus, inputs and the commit editor open at the bottom of the screen. Confirm with `y`, `1` or `Enter`, decline with `n` or `2`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
+The header shows the views, the repository's directory name and the checked-out branch. A `›` marks the focused pane's title. A diff's title shows its path, the lines added and removed, whether it is the staged or unstaged change, and which hunk the cursor is in when there are several. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Prompts, menus, inputs and the commit editor open at the bottom of the screen. Confirm with `y`, `1` or `Enter`, decline with `n` or `2`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if comments changed after they were last copied.
 
 The line above the footer shows the latest status or error message. While a commit, fetch or push runs it shows a spinner, what is running and for how long; afterwards it shows whether it finished or failed, with the error. The log behind `O` keeps the operation's output, with ANSI escapes stripped and capped at 1 MiB.
 
@@ -105,9 +105,9 @@ Browse tracked paths in the index. Directories start collapsed. Expand them with
 | `s` | **Source:** working-tree text with syntax highlighting when available. Files over 2 MiB, symlinks, and files containing NUL or invalid UTF-8 cannot be previewed; only file-level comments are available for them. |
 | `H` | **File history:** commits reachable from `HEAD` whose content at the exact path differs from their first parent, in date order. No rename following or mode-only changes. Select a commit and press `Enter` or `l` to focus the file diff. |
 
-## Review
+## Comments
 
-Leave comments on Status and History diffs, Files source, or file-history diffs. GritUI keeps one draft for the session, with no persistent draft or posting to a hosting service. `y` exports the draft to the clipboard as Markdown. An asterisk beside `Notes` means the draft has unexported changes.
+Leave comments on Status and History diffs, Files source, or file-history diffs. GritUI keeps them for the session only, with no saved copy or posting to a hosting service. `y` copies all comments to the clipboard as Markdown. Each comment appears under its target as a tinted block with a bar in the comment colour. The footer counts comments and shows `not copied` when they changed after the last copy; quitting then asks first.
 
 | Keys | Action |
 | --- | --- |
@@ -118,12 +118,12 @@ Leave comments on Status and History diffs, Files source, or file-history diffs.
 | `;` or `Esc` | Clear the selection |
 | `e` / `E` | Edit inline / in the external editor |
 | `dd` | Delete a comment |
-| `y` | Copy the draft as Markdown |
+| `y` | Copy all comments as Markdown |
 
 - **Selection:** In source, select contiguous lines. In a diff, the range must be contiguous and on one side of one hunk. Deleted lines refer to the old side. Comments appear under their target. When several comments match the cursor, `e`, `E`, and `dd` open a chooser; pick with `j` / `k` and `Enter` or by number.
 - **Editing:** `Enter` or `Ctrl-s` saves. `Shift-Enter` inserts a newline, `Tab` indents, and arrows and `Home` / `End` move the cursor. Paste works; blank comments are rejected. `Esc` asks before discarding unsaved changes. `E` opens the comment in a temporary Markdown file for the external editor. On an uncommented line, it starts a new comment.
-- **Anchors:** A comment moves when its excerpt and context match a unique location. If there is no unique match, the note is kept but marked stale. Renamed paths, reworded commits, and source paths no longer tracked also leave stale comments.
-- **Export:** Copy sends a numbered `## Review notes` list with targets such as `` `path:12-14` ``, `` `path:7 (old)` ``, `` `abcd1234:path:3` ``, or `` `path:3` (source) ``. Stale notes are labeled `(stale)`. Copy has a five-second timeout; success marks the draft as exported.
+- **Anchors:** A comment moves when its excerpt and context match a unique location. If there is no unique match, the comment is kept but marked stale. Renamed paths, reworded commits, and source paths no longer tracked also leave stale comments.
+- **Export:** Copy sends a numbered `## Review notes` list with targets such as `` `path:12-14` ``, `` `path:7 (old)` ``, `` `abcd1234:path:3` ``, or `` `path:3` (source) ``. Stale comments are labeled `(stale)`. Copy has a five-second timeout; success clears `not copied`.
 
 ## Settings
 
@@ -132,7 +132,7 @@ The optional config file is `$XDG_CONFIG_HOME/gritui/config.toml` (default `~/.c
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `status_pane_percent` | `30` | Status list width, clamped to 20–45. Used until a saved width takes precedence. |
-| `editor` | `$VISUAL`, then `$EDITOR` | Shell command for file editing (`o`), external note editing (`E`), and reword. GritUI passes the file argument after the command and gives the editor the terminal until it exits. Editor failures are reported; `o` triggers a Status refresh after editing. |
+| `editor` | `$VISUAL`, then `$EDITOR` | Shell command for file editing (`o`), external comment editing (`E`), and reword. GritUI passes the file argument after the command and gives the editor the terminal until it exits. Editor failures are reported; `o` triggers a Status refresh after editing. |
 | `clipboard` | `wl-copy` | Executable that takes Markdown on stdin and is called with `--type text/markdown`. This is not a shell command; use a wrapper if different arguments are needed. |
 
 GritUI stores the last view and Status list width in `$XDG_STATE_HOME/gritui/ui.toml` (default `~/.local/state/gritui/ui.toml`).

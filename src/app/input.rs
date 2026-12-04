@@ -22,7 +22,7 @@ pub(in crate::app) enum Modal {
     /// The commit editor while it is shown; help opened over it takes the keys.
     CommitEditor,
     Help,
-    /// Quitting would discard an unexported review draft.
+    /// Quitting would discard comments that were changed since they were last copied.
     QuitConfirmation,
 }
 
@@ -124,8 +124,7 @@ impl App {
         }
         if self.review.dirty() {
             self.chrome.quit_confirmation = true;
-            self.chrome.message =
-                Some("Discard review draft? y/Enter confirm  n/Esc cancel".into());
+            self.chrome.message = None;
             return true;
         }
         self.quit = true;

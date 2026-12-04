@@ -181,7 +181,7 @@ impl App {
             ExternalReply::ReviewCopied { draft, result } => match result {
                 Ok(()) => {
                     self.review.mark_exported(draft);
-                    self.chrome.message = Some("Review copied".into());
+                    self.chrome.message = Some("Comments copied".into());
                 }
                 Err(error) => self.chrome.message = Some(error_summary(&error)),
             },

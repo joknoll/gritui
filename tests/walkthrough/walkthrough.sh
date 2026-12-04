@@ -116,14 +116,14 @@ git_client() (
     type_text 'Walkthrough note'
     capture git-note-saved 'Comment saved'
     keys y
-    capture git-note-copied 'Review copied'
+    capture git-note-copied 'Comments copied'
     grep -Fq 'Walkthrough note' "$clipboard.md"
     keys shift+e
     capture git-note-external 'Edited description'
     keys enter
     capture git-note-edit-saved 'Comment saved'
     keys y
-    capture git-note-edit-copied 'Review copied'
+    capture git-note-edit-copied 'Comments copied'
     grep -Fq 'Edited description' "$clipboard.md"
     keys 2
     capture git-03-history 'Second fixture'

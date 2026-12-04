@@ -227,16 +227,16 @@ fn resume_after_editor() -> TerminalResult<()> {
 /// Edits `text` in a temporary Markdown file and returns what the editor saved.
 pub(crate) fn edit_text(command: &str, text: &str) -> TerminalResult<String> {
     let mut file = tempfile::Builder::new()
-        .prefix("gritui-note-")
+        .prefix("gritui-comment-")
         .suffix(".md")
         .tempfile()
-        .context(TerminalError::Operation("creating note editor file"))?;
+        .context(TerminalError::Operation("creating comment editor file"))?;
     file.write_all(text.as_bytes())
-        .context(TerminalError::Operation("writing note editor file"))
+        .context(TerminalError::Operation("writing comment editor file"))
         .attach_with(|| file.path().display().to_string())?;
     let path = file.into_temp_path();
     edit_file(command, &path)?;
     fs::read_to_string(&path)
-        .context(TerminalError::Operation("reading note editor file"))
+        .context(TerminalError::Operation("reading comment editor file"))
         .attach_with(|| path.display().to_string())
 }

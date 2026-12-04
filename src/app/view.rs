@@ -75,8 +75,8 @@ impl App {
             Some(Modal::QuitConfirmation) => Self::draw_confirmation_prompt(
                 frame,
                 body,
-                "Discard review",
-                "Discard unexported feedback?",
+                "Quit without copying comments",
+                "Comments changed since you last copied them with y. Quit and discard them?",
             ),
             None => {}
         }

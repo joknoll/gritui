@@ -135,7 +135,7 @@ pub(super) fn copy_review(
         }
     };
     written.context(ClipboardError::Operation(
-        "writing review to clipboard command",
+        "writing comments to clipboard command",
     ))?;
     if !status.success() {
         return Err(Report::new(ClipboardError::Exit(status)));

@@ -2,7 +2,7 @@ use super::state::NoteEditor;
 use crate::app::review::{Side, Target};
 use crate::app::{style, widgets};
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -34,17 +34,9 @@ pub(super) fn note_scope(target: &Target) -> String {
 }
 
 pub(super) const COMMENT_CARD_MAX_WIDTH: usize = 96;
-/// Cards keep the terminal background, even over a highlighted row.
-const CARD_BG: Color = Color::Reset;
-const COMMENT_TEXT: Color = Color::Reset;
 
-fn comment_muted() -> Color {
-    style::palette().muted
-}
-
-pub(super) fn saved_border() -> Color {
-    style::palette().faint
-}
+/// The bar down a comment's left edge, in the colour reserved for comments.
+const BAR: &str = "▌";
 
 fn comment_heading(target: &Target) -> String {
     match target {
@@ -72,14 +64,11 @@ fn comment_heading(target: &Target) -> String {
     }
 }
 
+/// The indent before a comment block, its width, and the width left for text after the bar.
 fn comment_card_dimensions(width: usize) -> (usize, usize, usize) {
     let indent = if width >= 20 { 2 } else { 0 };
     let card = width.saturating_sub(indent).min(COMMENT_CARD_MAX_WIDTH);
-    let content = match card {
-        0..=2 => card,
-        3..=5 => card - 2,
-        _ => card - 4,
-    };
+    let content = if card < 4 { card } else { card - 3 };
     (indent, card, content)
 }
 
@@ -130,86 +119,37 @@ fn comment_lines(text: &str, width: usize, max_rows: usize) -> (Vec<Line<'static
     (rows, false)
 }
 
-fn comment_card_edge(
-    label: &str,
-    indent: usize,
-    width: usize,
-    top: bool,
-    border: Color,
-    label_color: Color,
-) -> Line<'static> {
-    let frame = Style::default().fg(border).bg(CARD_BG);
+/// One row of a comment block: the bar, then `body` on the tinted background to `width`.
+fn comment_card_row(body: Line<'static>, indent: usize, width: usize) -> Line<'static> {
+    let tint = style::surface();
+    let text_style = tint.patch(body.style);
     let mut spans = vec![Span::raw(" ".repeat(indent))];
-    if width < 2 {
-        spans.push(Span::styled("─".repeat(width), frame));
-        return Line::from(spans);
-    }
-    let inside = width - 2;
-    let label = if label.is_empty() || inside < 4 {
-        String::new()
+    let content_width = if width < 4 {
+        width
     } else {
-        format!(" {} ", widgets::fit(label, inside - 2))
+        spans.push(Span::styled(BAR, tint.fg(style::palette().comment)));
+        spans.push(Span::styled(" ", tint));
+        width - 3
     };
-    let fill = inside.saturating_sub(UnicodeWidthStr::width(label.as_str()));
-    spans.push(Span::styled(if top { "╭" } else { "╰" }, frame));
-    if !label.is_empty() {
-        spans.push(Span::styled(
-            label,
-            Style::default().fg(label_color).bg(CARD_BG),
-        ));
-    }
-    spans.push(Span::styled("─".repeat(fill), frame));
-    spans.push(Span::styled(if top { "╮" } else { "╯" }, frame));
-    Line::from(spans)
-}
-
-fn comment_card_row(
-    body: Line<'static>,
-    indent: usize,
-    width: usize,
-    border: Color,
-) -> Line<'static> {
-    let frame = Style::default().fg(border).bg(CARD_BG);
-    let text_style = Style::default()
-        .fg(COMMENT_TEXT)
-        .bg(CARD_BG)
-        .patch(body.style);
-    let padding = usize::from(width >= 6);
-    let content_width = match width {
-        0..=2 => width,
-        _ => width - 2 - padding * 2,
-    };
-    let mut spans = vec![Span::raw(" ".repeat(indent))];
-    if width >= 3 {
-        spans.push(Span::styled("│", frame));
-    }
-    if padding > 0 {
-        spans.push(Span::styled(" ", text_style));
-    }
-    let used = body.width().min(content_width);
+    let mut used = 0;
     for span in body.spans {
-        spans.push(Span::styled(span.content, text_style.patch(span.style)));
+        let room = content_width - used;
+        if room == 0 {
+            break;
+        }
+        let content = if span.width() > room {
+            widgets::fit(&span.content, room)
+        } else {
+            span.content.into_owned()
+        };
+        used += UnicodeWidthStr::width(content.as_str());
+        spans.push(Span::styled(content, text_style.patch(span.style)));
     }
     spans.push(Span::styled(
-        " ".repeat(content_width.saturating_sub(used) + padding),
-        text_style,
+        " ".repeat(content_width.saturating_sub(used) + usize::from(width >= 4)),
+        tint,
     ));
-    if width >= 3 {
-        spans.push(Span::styled("│", frame));
-    }
     Line::from(spans)
-}
-
-fn comment_actions(content_width: usize) -> &'static str {
-    if content_width >= 45 {
-        "Enter save · Shift-Enter newline · Esc cancel"
-    } else if content_width >= 23 {
-        "Enter save · Esc cancel"
-    } else if content_width >= 10 {
-        "Enter save"
-    } else {
-        ""
-    }
 }
 
 pub(super) fn note_editor_projection(
@@ -221,13 +161,13 @@ pub(super) fn note_editor_projection(
         return (Vec::new(), 0);
     }
     let (indent, card_width, content_width) = comment_card_dimensions(width);
-    let card_height = (height.saturating_sub(height / 2) + 1)
-        .clamp(3, 12)
-        .min(height);
-    let framed = card_width >= 3 && card_height >= 3;
-    let error_height = usize::from(editor.error.is_some() && card_height >= 4);
+    // One heading row and the body; the cursor row stays near the middle of short panes, so
+    // the heading stays in view.
+    let card_height = height.saturating_sub(height / 2).clamp(2, 11).min(height);
+    let framed = card_width >= 4 && card_height >= 2;
+    let error_height = usize::from(editor.error.is_some() && card_height >= 3);
     let max_body = card_height
-        .saturating_sub(if framed { 2 } else { 0 })
+        .saturating_sub(usize::from(framed))
         .saturating_sub(error_height)
         .max(1);
     let min_body = max_body.min(3);
@@ -292,7 +232,7 @@ pub(super) fn note_editor_projection(
             row.spans.push(Span::styled(
                 placeholder,
                 Style::default()
-                    .fg(comment_muted())
+                    .fg(style::palette().muted)
                     .add_modifier(Modifier::ITALIC),
             ));
         }
@@ -315,23 +255,23 @@ pub(super) fn note_editor_projection(
             comment_heading(&editor.target),
             if start > 0 || offset > 0 { " ↑" } else { "" }
         );
-        rows.push(comment_card_edge(
-            &heading,
-            indent,
-            card_width,
-            true,
-            style::palette().accent,
-            COMMENT_TEXT,
-        ));
+        // Without room for its own row, an error replaces the heading.
+        let heading = match &editor.error {
+            Some(error) if error_height == 0 => {
+                Line::styled(error.clone(), Style::default().fg(style::palette().deleted))
+            }
+            _ => Line::styled(
+                heading,
+                Style::default()
+                    .fg(style::palette().comment)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        };
+        rows.push(comment_card_row(heading, indent, card_width));
     }
     let cursor_row = rows.len() + visible_cursor;
     for row in visible {
-        rows.push(comment_card_row(
-            row,
-            indent,
-            card_width,
-            style::palette().accent,
-        ));
+        rows.push(comment_card_row(row, indent, card_width));
     }
     if error_height > 0
         && let Some(error) = &editor.error
@@ -347,29 +287,6 @@ pub(super) fn note_editor_projection(
             Line::styled(error, Style::default().fg(style::palette().deleted)),
             indent,
             card_width,
-            style::palette().accent,
-        ));
-    }
-    if framed {
-        let footer = if error_height == 0 {
-            editor
-                .error
-                .as_deref()
-                .unwrap_or_else(|| comment_actions(content_width))
-        } else {
-            comment_actions(content_width)
-        };
-        rows.push(comment_card_edge(
-            footer,
-            indent,
-            card_width,
-            false,
-            style::palette().accent,
-            if editor.error.is_some() && error_height == 0 {
-                style::palette().deleted
-            } else {
-                comment_muted()
-            },
         ));
     }
     (rows, cursor_row)
@@ -385,7 +302,8 @@ pub(in crate::app) fn note_lines(
     }
     let (indent, card_width, content_width) = comment_card_dimensions(width);
     let card_height = (height / 2 + 1).clamp(3, 10).min(height);
-    let framed = card_width >= 3 && card_height >= 3;
+    let framed = card_width >= 4 && card_height >= 3;
+    // The heading and a possible "read more" row take two rows of a framed block.
     let (body, clipped) = comment_lines(
         &note.text,
         content_width,
@@ -394,37 +312,27 @@ pub(in crate::app) fn note_lines(
             .max(1),
     );
     let stale = note.stale || note.anchor.as_ref().is_some_and(|anchor| anchor.stale);
+    let muted = style::muted();
     let mut rows = Vec::new();
     if framed {
         let heading = if stale {
-            format!("Stale · {}", comment_heading(&note.target))
+            Line::from(vec![
+                Span::styled("stale · ", Style::default().fg(style::palette().attention)),
+                Span::styled(comment_heading(&note.target), muted),
+            ])
         } else {
-            comment_heading(&note.target)
+            Line::styled(comment_heading(&note.target), muted)
         };
-        rows.push(comment_card_edge(
-            &heading,
-            indent,
-            card_width,
-            true,
-            saved_border(),
-            if stale {
-                style::palette().attention
-            } else {
-                comment_muted()
-            },
-        ));
+        rows.push(comment_card_row(heading, indent, card_width));
     }
     for row in body {
-        rows.push(comment_card_row(row, indent, card_width, saved_border()));
+        rows.push(comment_card_row(row, indent, card_width));
     }
-    if framed {
-        rows.push(comment_card_edge(
-            if clipped { "… e to read more" } else { "" },
+    if framed && clipped {
+        rows.push(comment_card_row(
+            Line::styled("… e to read more", muted),
             indent,
             card_width,
-            false,
-            saved_border(),
-            comment_muted(),
         ));
     }
     rows
