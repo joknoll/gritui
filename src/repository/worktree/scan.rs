@@ -16,8 +16,7 @@ use rootcause::prelude::ResultExt;
 
 use super::{DiscardDiffSnapshot, StageSnapshot, bulk, diff, edit::FileEditTargets};
 use crate::repository::{
-    Completion, DiffKey, FileDiff, RepositoryError, RepositoryResult, diff::tree,
-    discovery::discover, revert,
+    DiffKey, FileDiff, RepositoryError, RepositoryResult, diff::tree, discovery::discover, revert,
 };
 
 pub(crate) fn status_diff_snapshot(diff: &FileDiff) -> u64 {
@@ -46,6 +45,14 @@ pub(in crate::repository) fn load_diff(repo: &Path, key: &DiffKey) -> Repository
     result.attach_with(|| key.path.clone())
 }
 
+/// The rows one Status snapshot shows.
+pub(in crate::repository) struct StatusRows {
+    pub(in crate::repository) unstaged: Vec<StatusItem>,
+    pub(in crate::repository) staged: Vec<StatusItem>,
+    pub(in crate::repository) renames: Vec<(String, String)>,
+    pub(in crate::repository) revert: revert::RevertStatus,
+}
+
 /// What one Status snapshot allows to be edited: exact paths and bulk scopes.
 pub(in crate::repository) struct StatusTargets {
     pub(crate) index: FileEditTargets,
@@ -63,7 +70,7 @@ pub(in crate::repository) fn status(
     path: &Path,
     generation: u64,
     revert: &mut revert::RevertWorker,
-) -> RepositoryResult<(Completion, StatusTargets)> {
+) -> RepositoryResult<(StatusRows, StatusTargets)> {
     // Reopen on refresh so config edits made outside GritUI are visible.
     let repo = discover(path).context(RepositoryError::Operation("opening status repository"))?;
     let config = repo
@@ -107,8 +114,7 @@ pub(in crate::repository) fn status(
         stage,
     };
     Ok((
-        Completion::Status {
-            generation,
+        StatusRows {
             unstaged,
             staged,
             renames,

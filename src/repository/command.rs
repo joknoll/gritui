@@ -1,12 +1,6 @@
-use grit_lib::{diff::structured::StructuredLine, objects::ObjectId as AmendCommitId};
+use grit_lib::objects::ObjectId as AmendCommitId;
 
-use super::{DiffLinePosition, DiscardApproval, HistoryCursor, RevertCommand, StageSnapshot};
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DiffKey {
-    pub(crate) path: String,
-    pub(crate) staged: bool,
-}
+use super::{CheckoutSelection, DiffKey, FileEdit, HistoryCursor, PathScope, RevertCommand};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum OperationKind {
@@ -47,23 +41,6 @@ pub(crate) enum CommitKind {
     Amend(AmendCommitId),
 }
 
-/// Bulk stage and unstage select paths from the current Status snapshot, not pathspecs.
-#[derive(Clone, Debug)]
-pub(crate) enum PathScope {
-    All,
-    /// A stored repo-relative directory; only strict file descendants are in scope.
-    Directory(String),
-}
-
-impl PathScope {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::All => "all Status paths",
-            Self::Directory(path) => path,
-        }
-    }
-}
-
 pub(crate) enum Mutation {
     Edit(FileEdit),
     StageBulk(PathScope),
@@ -95,82 +72,6 @@ pub(crate) enum Mutation {
         branch: String,
         observed_tip: String,
     },
-}
-
-/// One exact edit of a selected Status path. Bulk scopes and repository-wide changes are
-/// separate `Mutation`s.
-pub(crate) struct FileEdit {
-    /// The stored repo-relative path from the Status snapshot, not a pathspec.
-    pub(crate) path: String,
-    pub(crate) action: EditAction,
-}
-
-/// What an exact edit does to its path; each partial edit carries the check its diff was
-/// shown with.
-pub(crate) enum EditAction {
-    /// Stage the worktree file; a collapsed untracked directory stages its files instead.
-    Stage,
-    StageDeletion,
-    StagePart {
-        selection: PartialSelection,
-        snapshot: Option<StageSnapshot>,
-    },
-    Unstage,
-    UnstagePart {
-        selection: PartialSelection,
-        /// `status_diff_snapshot` of the staged diff the selection was made in.
-        snapshot: u64,
-    },
-    /// Discard the path's working-tree change; reverting a commit is `Command::Revert`.
-    Discard {
-        opening_generation: u64,
-    },
-    DiscardPart {
-        selection: PartialSelection,
-        approval: DiscardApproval,
-    },
-}
-
-impl EditAction {
-    /// The Status generation a discard was confirmed in; other edits carry none.
-    pub(crate) fn opening_generation(&self) -> Option<u64> {
-        match self {
-            Self::Discard { opening_generation } => Some(*opening_generation),
-            Self::DiscardPart { approval, .. } => Some(approval.generation),
-            _ => None,
-        }
-    }
-
-    pub(super) fn unstages(&self) -> bool {
-        matches!(self, Self::Unstage | Self::UnstagePart { .. })
-    }
-}
-
-/// A hunk or changed line of the shown Status diff.
-#[derive(Clone, Copy)]
-pub(crate) enum PartialSelection {
-    /// The hunk's `header_hash`.
-    Hunk(u64),
-    Line(DiffLinePosition),
-}
-
-impl PartialSelection {
-    /// Whether a hunk line is part of the selection; a hunk selection takes every line.
-    pub(super) fn selects(self, line: &StructuredLine) -> bool {
-        match self {
-            Self::Hunk(_) => true,
-            Self::Line(position) => {
-                line.old == position.old_lineno.map(|n| n as usize)
-                    && line.new == position.new_lineno.map(|n| n as usize)
-            }
-        }
-    }
-}
-
-pub(crate) struct CheckoutSelection {
-    pub(crate) name: String,
-    pub(crate) reference: String,
-    pub(crate) observed_tip: String,
 }
 
 /// Which view asked for a commit's file diff; the reply goes back to it.

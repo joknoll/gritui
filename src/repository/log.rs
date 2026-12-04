@@ -15,15 +15,9 @@ use rootcause::{Report, prelude::ResultExt};
 
 use super::{diff, discovery::discover};
 use crate::repository::{
-    Completion, RepositoryError, RepositoryResult,
+    HistoryFile, RepositoryError, RepositoryResult,
     error::{HISTORY_CURSOR_EXPIRED, fail},
 };
-
-#[derive(Clone, Debug)]
-pub(crate) struct HistoryFile {
-    pub(crate) path: Vec<u8>,
-    pub(crate) status: char,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct HistoryEntry {
@@ -193,19 +187,7 @@ impl HistoryTraversal {
     }
 }
 
-pub(in crate::repository) fn search_history(
-    root: &Path,
-    generation: u64,
-    query: String,
-) -> Completion {
-    Completion::HistorySearch {
-        generation,
-        ids: search(root, &query),
-        query,
-    }
-}
-
-fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
+pub(in crate::repository) fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
     const OPERATION: &str = "searching history";
     let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
     // The legacy search starts from named refs only, in ref iteration order. In particular,

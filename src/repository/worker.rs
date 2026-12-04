@@ -18,7 +18,7 @@ use super::{
         HISTORY_CURSOR_EXPIRED, REVERT_ALLOWS_EXACT_EDITS, REWORD_PREVIEW_EXPIRED, fail,
         selection_changed,
     },
-    log::{HistoryTraversal, search_history},
+    log::{self, HistoryTraversal},
     remote, revert,
     reword::{PendingReword, RewordPreview},
     worktree::{self as status, load_diff},
@@ -113,7 +113,11 @@ fn run_worker(
                     page,
                 }
             }
-            Command::HistorySearch { generation, query } => search_history(repo, generation, query),
+            Command::HistorySearch { generation, query } => Completion::HistorySearch {
+                generation,
+                ids: log::search(repo, &query),
+                query,
+            },
             Command::Branches { generation } => load_branches(repo, generation),
             Command::Revert(command) => Completion::Revert(revert.handle(repo, command)),
             Command::PrepareReword { id, message } => {
@@ -221,9 +225,21 @@ fn refresh(
 ) -> Completion {
     let result = {
         *status_targets = None;
-        status::status(repo, generation, revert).map(|(completion, targets)| {
+        status::status(repo, generation, revert).map(|(rows, targets)| {
             *status_targets = Some(targets);
-            completion
+            let status::StatusRows {
+                unstaged,
+                staged,
+                renames,
+                revert,
+            } = rows;
+            Completion::Status {
+                generation,
+                unstaged,
+                staged,
+                renames,
+                revert,
+            }
         })
     };
     result

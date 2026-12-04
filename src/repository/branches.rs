@@ -25,9 +25,14 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    CheckoutSelection, RepositoryError, RepositoryResult, discovery::discover, error::fail,
-    log::commit_subject_pretty,
+    RepositoryError, RepositoryResult, discovery::discover, error::fail, log::commit_subject_pretty,
 };
+
+pub(crate) struct CheckoutSelection {
+    pub(crate) name: String,
+    pub(crate) reference: String,
+    pub(crate) observed_tip: String,
+}
 
 pub(crate) struct BranchEntry {
     pub(crate) name: String,

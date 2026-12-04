@@ -13,9 +13,13 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{append_file, diff_options};
-use crate::repository::{
-    FileDiff, HistoryFile, RepositoryError, RepositoryResult, discovery::discover,
-};
+use crate::repository::{FileDiff, RepositoryError, RepositoryResult, discovery::discover};
+
+#[derive(Clone, Debug)]
+pub(crate) struct HistoryFile {
+    pub(crate) path: Vec<u8>,
+    pub(crate) status: char,
+}
 
 pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult<FileDiff> {
     let repo =

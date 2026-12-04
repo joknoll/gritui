@@ -14,6 +14,8 @@ use super::{RepositoryError, RepositoryResult};
 
 pub(super) mod tree;
 
+pub(crate) use tree::HistoryFile;
+
 /// The order and discriminants are part of the diff snapshot hash.
 #[derive(Copy, Clone, Default, PartialEq, Hash, Debug)]
 pub(crate) enum DiffLineType {

@@ -24,15 +24,65 @@ use rootcause::prelude::ResultExt;
 
 use super::{
     bulk::BulkUnstageTargets,
-    patch,
+    patch::{self, DiscardApproval, StageSnapshot},
     path::{self, is_below},
     scan::{load_edit_index, status_untracked_mode},
+    selection::PartialSelection,
 };
 use crate::repository::{
-    EditAction, FileEdit, PartialSelection, RepositoryError, RepositoryResult,
+    RepositoryError, RepositoryResult,
     discovery::discover,
     error::{fail, selection_changed},
 };
+
+/// One exact edit of a selected Status path. Bulk scopes and repository-wide changes are
+/// separate `Mutation`s.
+pub(crate) struct FileEdit {
+    /// The stored repo-relative path from the Status snapshot, not a pathspec.
+    pub(crate) path: String,
+    pub(crate) action: EditAction,
+}
+
+/// What an exact edit does to its path; each partial edit carries the check its diff was
+/// shown with.
+pub(crate) enum EditAction {
+    /// Stage the worktree file; a collapsed untracked directory stages its files instead.
+    Stage,
+    StageDeletion,
+    StagePart {
+        selection: PartialSelection,
+        snapshot: Option<StageSnapshot>,
+    },
+    Unstage,
+    UnstagePart {
+        selection: PartialSelection,
+        /// `status_diff_snapshot` of the staged diff the selection was made in.
+        snapshot: u64,
+    },
+    /// Discard the path's working-tree change; reverting a commit is `Command::Revert`.
+    Discard {
+        opening_generation: u64,
+    },
+    DiscardPart {
+        selection: PartialSelection,
+        approval: DiscardApproval,
+    },
+}
+
+impl EditAction {
+    /// The Status generation a discard was confirmed in; other edits carry none.
+    pub(crate) fn opening_generation(&self) -> Option<u64> {
+        match self {
+            Self::Discard { opening_generation } => Some(*opening_generation),
+            Self::DiscardPart { approval, .. } => Some(approval.generation),
+            _ => None,
+        }
+    }
+
+    pub(in crate::repository) fn unstages(&self) -> bool {
+        matches!(self, Self::Unstage | Self::UnstagePart { .. })
+    }
+}
 
 pub(in crate::repository) struct FileEditTargets {
     pub(super) generation: u64,
