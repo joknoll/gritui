@@ -160,7 +160,7 @@ impl App {
         let mut rows = notes::RowProjection::new(height);
         let editing = self.notes.editor.is_some();
         if self.files.request.mode == Mode::Source {
-            for note in &self.review.draft.notes {
+            for note in self.review.notes() {
                 if matches!(&note.target, Target::Source { path, range: None } if Some(path) == self.files.path.as_ref())
                 {
                     self.project_note(&mut rows, note, inner.width as usize, height);
@@ -207,7 +207,7 @@ impl App {
                                         && index <= v.max(self.files.selected)
                                 }));
                     let background = chrome::selection_style(selected).bg.unwrap_or(Color::Reset);
-                    let annotated = self.review.draft.notes.iter().any(|note| !note.stale && matches!(&note.target,
+                    let annotated = self.review.notes().iter().any(|note| !note.stale && matches!(&note.target,
                         Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && source_line(index) >= *start && source_line(index) <= *end));
                     let selected_range = !editing && selected && self.files.visual.is_some();
                     let marker = if editor_targeted || selected_range {
@@ -237,7 +237,7 @@ impl App {
                         background,
                     ));
                     rows.push(Line::from(spans));
-                    for note in &self.review.draft.notes {
+                    for note in self.review.notes() {
                         if matches!(&note.target, Target::Source { path, range: Some((_, end)) } if Some(path) == self.files.path.as_ref() && (*end as usize == index + 1 || self.notes.active == Some(note.id) && index == self.files.selected))
                         {
                             self.project_note(&mut rows, note, inner.width as usize, height);

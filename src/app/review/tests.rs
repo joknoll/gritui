@@ -10,15 +10,15 @@ mod state {
             review.edit(0, value.to_string()).unwrap();
         }
         review.undo();
-        assert_eq!(review.draft.notes[0].text, "109");
+        assert_eq!(review.notes()[0].text, "109");
         for _ in 0..99 {
             review.undo();
         }
-        assert_eq!(review.draft.notes[0].text, "10");
+        assert_eq!(review.notes()[0].text, "10");
         review.undo();
-        assert_eq!(review.draft.notes[0].text, "10");
+        assert_eq!(review.notes()[0].text, "10");
         review.redo();
-        assert_eq!(review.draft.notes[0].text, "11");
+        assert_eq!(review.notes()[0].text, "11");
     }
 
     #[test]
@@ -46,26 +46,26 @@ mod state {
             )
             .unwrap();
         review.reconcile("a", 2, &[]);
-        assert!(!review.draft.notes[0].anchor.as_ref().unwrap().stale);
+        assert!(!review.notes()[0].anchor.as_ref().unwrap().stale);
         review.reconcile_source(
             "a",
             Some((&["prefix".into(), "one".into(), "two".into()], 3)),
         );
         assert!(matches!(
-            review.draft.notes[0].target,
+            review.notes()[0].target,
             Target::Source {
                 range: Some((2, 3)),
                 ..
             }
         ));
         review.reconcile_source("a", Some((&["one".into(), "edited".into()], 4)));
-        assert!(review.draft.notes[0].stale);
+        assert!(review.notes()[0].stale);
         assert_eq!(
-            review.draft.notes[0].anchor.as_ref().unwrap().excerpt,
+            review.notes()[0].anchor.as_ref().unwrap().excerpt,
             "one\ntwo"
         );
         assert!(
-            markdown(&review.draft)
+            markdown(review.draft())
                 .unwrap()
                 .contains("(source) (stale)")
         );
@@ -109,7 +109,7 @@ mod state {
             .unwrap();
         review.reconcile("a", 2, &[(Side::New, 4, "x".into())]);
         assert!(matches!(
-            review.draft.notes[0].target,
+            review.notes()[0].target,
             Target::Lines {
                 start: 4,
                 end: 4,
@@ -121,7 +121,7 @@ mod state {
             3,
             &[(Side::New, 4, "x".into()), (Side::New, 5, "x".into())],
         );
-        assert!(review.draft.notes[0].anchor.as_ref().unwrap().stale);
+        assert!(review.notes()[0].anchor.as_ref().unwrap().stale);
     }
 
     #[test]
@@ -151,10 +151,8 @@ mod state {
             )
             .unwrap();
         review.reconcile_renames(&[("old".into(), "new".into())]);
-        assert!(
-            matches!(&review.draft.notes[0].target, Target::Lines { path, .. } if path == "new")
-        );
-        assert_eq!(review.draft.notes[0].anchor.as_ref().unwrap().path, "new");
+        assert!(matches!(&review.notes()[0].target, Target::Lines { path, .. } if path == "new"));
+        assert_eq!(review.notes()[0].anchor.as_ref().unwrap().path, "new");
     }
 
     #[test]
@@ -174,8 +172,8 @@ mod state {
             )
             .unwrap();
         review.mark_content_unavailable("a");
-        assert!(!review.draft.notes[0].stale);
-        assert!(review.draft.notes[1].stale);
+        assert!(!review.notes()[0].stale);
+        assert!(review.notes()[1].stale);
     }
 }
 
@@ -317,7 +315,7 @@ mod update {
                     app.review
                         .add("paragraph comment".into(), editor.target, editor.anchor)
                         .unwrap();
-                    let id = app.review.draft.notes.last().unwrap().id;
+                    let id = app.review.notes().last().unwrap().id;
                     assert!(app.matching_note_ids().contains(&id));
                     press(&mut app, "e");
                     assert_eq!(app.notes.editor.take().unwrap().text, "paragraph comment");
@@ -406,7 +404,7 @@ mod update {
             KeyCode::Char('r'),
             KeyModifiers::CONTROL,
         )));
-        assert_eq!(app.review.draft.notes.len(), 0);
+        assert_eq!(app.review.notes().len(), 0);
         press(&mut app, "ma");
         app.handle(key(KeyCode::Esc));
         assert!(app.notes.preview_prefix.is_none());

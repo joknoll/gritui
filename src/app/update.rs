@@ -213,7 +213,7 @@ impl App {
     }
 
     pub(super) fn copy_review(&mut self) -> bool {
-        let text = match review::markdown(&self.review.draft) {
+        let text = match review::markdown(self.review.draft()) {
             Ok(text) => text,
             Err(error) => {
                 self.chrome.message = Some(error_summary(&error));
@@ -223,7 +223,7 @@ impl App {
         self.context.effects.push(Effect::CopyReview {
             command: self.settings.clipboard.clone(),
             text,
-            draft: self.review.draft.clone(),
+            draft: self.review.draft().clone(),
         });
         true
     }

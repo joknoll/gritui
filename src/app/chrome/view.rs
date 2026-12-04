@@ -122,10 +122,10 @@ impl App {
         {
             indicators.push("Revert: finish outside GritUI".to_owned());
         }
-        if !self.review.draft.notes.is_empty() || self.review.dirty() {
+        if !self.review.notes().is_empty() || self.review.dirty() {
             indicators.push(format!(
                 "Notes {}{}",
-                self.review.draft.notes.len(),
+                self.review.notes().len(),
                 if self.review.dirty() { "*" } else { "" }
             ));
         }

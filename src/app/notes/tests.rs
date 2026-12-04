@@ -98,15 +98,15 @@ fn note_paste_and_shift_enter_do_not_save_and_invalid_save_keeps_editor() {
     app.open_note(false);
     app.handle_note_editor_key(key(KeyCode::Enter));
     assert!(app.notes.editor.as_ref().unwrap().error.is_some());
-    assert_eq!(app.review.draft.notes.len(), 0);
+    assert_eq!(app.review.notes().len(), 0);
     assert!(app.handle(Event::Paste("first\r\nsecond\u{1b}".into())));
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
     app.handle_note_editor_key(key(KeyCode::Char('x')));
     assert_eq!(app.notes.editor.as_ref().unwrap().text, "first\nsecond\nx");
-    assert_eq!(app.review.draft.notes.len(), 0);
+    assert_eq!(app.review.notes().len(), 0);
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
     assert!(app.notes.editor.is_none());
-    assert_eq!(app.review.draft.notes[0].text, "first\nsecond\nx");
+    assert_eq!(app.review.notes()[0].text, "first\nsecond\nx");
 }
 
 #[test]
@@ -183,15 +183,15 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
         assert_eq!(app.notes.active, Some(id));
     }
     app.handle_key(key(KeyCode::Char('d')));
-    assert_eq!(app.review.draft.notes.len(), 2);
+    assert_eq!(app.review.notes().len(), 2);
     app.handle_key(key(KeyCode::Char('d')));
-    assert_eq!(app.review.draft.notes.len(), 1);
+    assert_eq!(app.review.notes().len(), 1);
     app.view = View::History;
     app.history.detail = true;
     app.history.focus = HistoryFocus::Diff;
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
-    assert_eq!(app.review.draft.notes.len(), 0);
+    assert_eq!(app.review.notes().len(), 0);
     app.view = View::Files;
     app.files.path = Some("a".into());
     app.files.source_focus = true;
@@ -207,7 +207,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
         .unwrap();
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
-    assert_eq!(app.review.draft.notes.len(), 0);
+    assert_eq!(app.review.notes().len(), 0);
     app.files.request.mode = Mode::History;
     app.files.history_diff = app.diff.file.clone();
     app.files.content = Content::History(vec![crate::repository::files::FileCommit {
@@ -220,7 +220,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.review.add("history".into(), target, None).unwrap();
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
-    assert_eq!(app.review.draft.notes.len(), 0);
+    assert_eq!(app.review.notes().len(), 0);
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
             None,
         )
         .unwrap();
-    app.review.draft.notes[0].stale = true;
+    app.review.mark_untracked_sources(|_| false);
     app.handle_key(key(KeyCode::Char(']')));
     app.handle_key(key(KeyCode::Char('n')));
     assert_eq!(app.files.selected, 0);

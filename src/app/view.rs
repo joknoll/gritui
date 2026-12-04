@@ -137,7 +137,7 @@ impl App {
             let mut rows = notes::RowProjection::new(inner.height as usize);
             rows.focus_here(0);
             if let Some(key) = &self.diff.key {
-                for note in &self.review.draft.notes {
+                for note in self.review.notes() {
                     if matches!(&note.target, Target::File { path } if path == &key.path)
                         && self
                             .notes

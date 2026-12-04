@@ -169,7 +169,7 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
     assert!(!app.review.dirty());
     assert_eq!(
         std::fs::read_to_string(command.with_extension("output")).unwrap(),
-        review::markdown(&app.review.draft).unwrap()
+        review::markdown(app.review.draft()).unwrap()
     );
     app.review
         .add("more".into(), Target::File { path: "b".into() }, None)

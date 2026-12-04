@@ -145,8 +145,7 @@ impl App {
     pub(in crate::app) fn matching_note_ids(&self) -> Vec<u64> {
         let mut ids = self
             .review
-            .draft
-            .notes
+            .notes()
             .iter()
             .filter(|note| self.note_matches_location(note))
             .map(|note| note.id)
@@ -188,7 +187,7 @@ impl App {
             self.chrome.message = Some("Comment deleted · u undo".into());
             return true;
         }
-        let Some(note) = self.review.draft.notes.iter().find(|note| note.id == id) else {
+        let Some(note) = self.review.notes().iter().find(|note| note.id == id) else {
             return false;
         };
         self.notes.editor = Some(NoteEditor::new(
@@ -257,8 +256,7 @@ impl App {
         if self.view == View::Files && self.files.request.mode == Mode::Source {
             return self
                 .review
-                .draft
-                .notes
+                .notes()
                 .iter()
                 .filter_map(|note| match &note.target {
                     Target::Source { path, range } if Some(path) == self.files.path.as_ref() => {
@@ -300,8 +298,7 @@ impl App {
             .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)))
             .collect();
         self.review
-            .draft
-            .notes
+            .notes()
             .iter()
             .filter_map(|note| {
                 if note.target.diff_path() != Some(path.as_str()) {

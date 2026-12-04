@@ -41,8 +41,7 @@ impl App {
                 .take(height)
                 .filter_map(|(index, id)| {
                     self.review
-                        .draft
-                        .notes
+                        .notes()
                         .iter()
                         .find(|note| note.id == *id)
                         .map(|note| {
@@ -187,7 +186,7 @@ impl App {
         let editor = self.notes.editor.as_ref();
         let in_diff = |target: &Target| target.diff_path() == Some(path);
         let is_file = |target: &Target| matches!(target, Target::File { .. });
-        for note in &self.review.draft.notes {
+        for note in self.review.notes() {
             if in_diff(&note.target) && is_file(&note.target) {
                 self.project_note(&mut rows, note, width, height);
             }
@@ -227,7 +226,7 @@ impl App {
                 horizontal,
                 active,
             );
-            let annotated = self.review.draft.notes.iter().any(|note| {
+            let annotated = self.review.notes().iter().any(|note| {
                 !note.stale && matches!(note.target, Target::Lines { .. }) && covers(&note.target)
             });
             if (annotated || marked)
@@ -247,7 +246,7 @@ impl App {
                 gutter.style = gutter.style.fg(color);
             }
             rows.push(row);
-            for note in &self.review.draft.notes {
+            for note in self.review.notes() {
                 // A card follows its range's last line, or its hunk's first shown line.
                 let placed = match &note.target {
                     Target::Hunk { header, .. } => {

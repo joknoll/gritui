@@ -52,16 +52,9 @@ impl App {
                     };
                     self.review.reconcile_source(&storage_string(path), source);
                 }
-                for note in &mut self.review.draft.notes {
-                    if let Target::Source { path, .. } = &note.target
-                        && !self.files.tree.contains_file(&storage_bytes(path))
-                    {
-                        note.stale = true;
-                        if let Some(anchor) = &mut note.anchor {
-                            anchor.stale = true;
-                        }
-                    }
-                }
+                let tree = &self.files.tree;
+                self.review
+                    .mark_untracked_sources(|path| tree.contains_file(&storage_bytes(path)));
                 if let Some((file, ())) = self.files.tree.selected_file() {
                     if Some(file) != path.as_deref() {
                         // The tracked set changed under the requested path. Reload the

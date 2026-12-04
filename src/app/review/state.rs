@@ -111,7 +111,7 @@ pub(crate) struct Draft {
 
 #[derive(Default)]
 pub(in crate::app) struct Review {
-    pub(in crate::app) draft: Draft,
+    draft: Draft,
     exported: Draft,
     undo: Vec<Draft>,
     redo: Vec<Draft>,
@@ -119,6 +119,14 @@ pub(in crate::app) struct Review {
 }
 
 impl Review {
+    pub(in crate::app) fn draft(&self) -> &Draft {
+        &self.draft
+    }
+
+    pub(in crate::app) fn notes(&self) -> &[Note] {
+        &self.draft.notes
+    }
+
     pub(in crate::app) fn dirty(&self) -> bool {
         self.draft != self.exported
     }
@@ -243,6 +251,20 @@ impl Review {
                 Target::Hunk { path, .. } | Target::Lines { path, .. } => path,
             };
             if note_path == path {
+                note.stale = true;
+                if let Some(anchor) = &mut note.anchor {
+                    anchor.stale = true;
+                }
+            }
+        }
+    }
+
+    /// Marks source notes stale when their path left the tracked file set.
+    pub(in crate::app) fn mark_untracked_sources(&mut self, tracked: impl Fn(&str) -> bool) {
+        for note in &mut self.draft.notes {
+            if let Target::Source { path, .. } = &note.target
+                && !tracked(path)
+            {
                 note.stale = true;
                 if let Some(anchor) = &mut note.anchor {
                     anchor.stale = true;
