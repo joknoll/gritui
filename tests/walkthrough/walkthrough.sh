@@ -130,7 +130,7 @@ git_client() (
     keys b
     capture git-04-branches '› Branches'
     keys esc a
-    capture git-05-actions '┌Commit action'
+    capture git-05-actions 'Mixed reset here'
     keys esc 3
     capture git-06-tree 'tracked.txt'
     keys j
@@ -141,11 +141,11 @@ git_client() (
     capture git-10-help 'Navigation'
     keys esc
     keys 1 w c
-    capture git-11-commit 'type commit message...'
+    capture git-11-commit 'subject, a blank line'
     keys esc
     capture git-12-return 'Staged 1'
     keys c
-    capture git-13-commit-reopened 'type commit message...'
+    capture git-13-commit-reopened 'subject, a blank line'
     type_text 'Walkthrough commit'
     keys ctrl+s
     capture git-14-committed 'Staged 0'

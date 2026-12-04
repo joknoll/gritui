@@ -360,6 +360,9 @@ fn activity_line_reports_running_finished_and_failed_work() {
     assert!(line(&app).contains("Pushing (3s · O log)"));
     let operation = app.operations.current.as_mut().unwrap();
     operation.active = false;
+    // Stopped without finishing, as commit preparation leaves it.
+    assert_eq!(line(&app).trim(), "");
+    let operation = app.operations.current.as_mut().unwrap();
     operation.finished = Some(started + Duration::from_secs(2));
     assert!(line(&app).contains("✓ Push finished (2s · O log)"));
     let operation = app.operations.current.as_mut().unwrap();
@@ -369,4 +372,53 @@ fn activity_line_reports_running_finished_and_failed_work() {
     app.chrome.message = Some("Comment saved".into());
     assert!(line(&app).contains("Comment saved"));
     assert!(!line(&app).contains("failed"));
+}
+
+#[test]
+fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
+    let (_temp, mut app) = super::super::tests::history_app(0);
+    let screen = |app: &crate::app::App| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| app.draw(frame, &mut super::super::RenderState::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    app.operations.confirmation = Some(Confirmation {
+        title: "Confirm push",
+        prompt: "Push using this repository's configured remote and refspecs?".into(),
+        action: ConfirmAction::ApprovePush,
+    });
+    let rows = screen(&app);
+    // The sheet ends with a blank row right above the activity line.
+    assert_eq!(rows[16], "  Confirm push");
+    assert_eq!(
+        rows[17],
+        "  Push using this repository's configured remote and refspecs?"
+    );
+    assert_eq!(rows[19], "  › 1. Yes  (y)");
+    assert_eq!(rows[20], "    2. No  (n)");
+    assert_eq!(rows[21], "");
+    app.operations.confirmation = None;
+    app.operations.commit_editor = Some(CommitEditor {
+        kind: CommitKind::Normal,
+        message: "A subject that is quite a lot longer than fifty chars\n\nbody".into(),
+    });
+    let rows = screen(&app);
+    assert!(rows.iter().any(|row| row.starts_with("  Commit  ")));
+    assert!(
+        rows.iter()
+            .any(|row| row == "  › A subject that is quite a lot longer than fifty chars")
+    );
+    assert!(rows.iter().any(|row| row == "    body▏"));
+    assert!(rows[23].ends_with("subject 53 / 50"));
 }

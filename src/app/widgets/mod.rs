@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, Clear, Paragraph},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -119,6 +119,108 @@ impl<'a> Pane<'a> {
         frame.render_widget(Paragraph::new(Line::from(spans)), title_row);
         body
     }
+}
+
+/// A tinted band at the bottom of `area` for prompts, menus, inputs and the commit message: a
+/// heading, then `body`. Rows that do not fit are cut from the end.
+pub(in crate::app) fn sheet(frame: &mut Frame, area: Rect, heading: Line<'_>, body: Vec<Line<'_>>) {
+    let wanted = u16::try_from(body.len().saturating_add(3)).unwrap_or(u16::MAX);
+    let height = wanted.min(area.height);
+    if height == 0 {
+        return;
+    }
+    let band = Rect::new(area.x, area.bottom() - height, area.width, height);
+    frame.render_widget(Clear, band);
+    frame.render_widget(Block::default().style(style::surface()), band);
+    let text = Rect::new(
+        band.x.saturating_add(2),
+        band.y.saturating_add(u16::from(height > 2)),
+        band.width.saturating_sub(4),
+        height.saturating_sub(2).max(1),
+    );
+    let lines = std::iter::once(heading).chain(body).collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines).style(style::surface()), text);
+}
+
+/// A sheet heading: the title in bold, then a muted detail.
+pub(in crate::app) fn heading(title: &str, detail: &str) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        title.to_owned(),
+        Style::default().add_modifier(Modifier::BOLD),
+    )];
+    if !detail.is_empty() {
+        spans.push(Span::styled(format!("  {detail}"), style::muted()));
+    }
+    Line::from(spans)
+}
+
+/// The width a sheet leaves its body text in `area`.
+pub(in crate::app) fn sheet_width(area: Rect) -> usize {
+    usize::from(area.width.saturating_sub(4))
+}
+
+/// A numbered choice in a sheet: `› 1. Label` in the accent colour when selected, followed by a
+/// muted note such as the key or what the choice does.
+pub(in crate::app) fn choice(
+    index: usize,
+    label: &str,
+    note: &str,
+    selected: bool,
+) -> Line<'static> {
+    let number = if index < 9 {
+        format!("{}. ", index + 1)
+    } else {
+        "   ".to_owned()
+    };
+    let mut spans = if selected {
+        vec![
+            Span::styled("› ", style::accent()),
+            Span::styled(
+                format!("{number}{label}"),
+                style::accent().add_modifier(Modifier::BOLD),
+            ),
+        ]
+    } else {
+        vec![Span::raw("  "), Span::raw(format!("{number}{label}"))]
+    };
+    if !note.is_empty() {
+        spans.push(Span::styled(format!("  {note}"), style::muted()));
+    }
+    Line::from(spans)
+}
+
+/// Greedy word wrap at display width; words longer than a line are broken. Explicit newlines
+/// are kept.
+pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        let mut used = 0;
+        for word in paragraph.split(' ') {
+            let word = fit(word, usize::MAX);
+            let size = UnicodeWidthStr::width(word.as_str());
+            if used > 0 && used + 1 + size > width {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            if used > 0 {
+                line.push(' ');
+                used += 1;
+            }
+            for ch in word.chars() {
+                let columns = ch.width().unwrap_or(0);
+                if used + columns > width && used > 0 {
+                    lines.push(std::mem::take(&mut line));
+                    used = 0;
+                }
+                line.push(ch);
+                used += columns;
+            }
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 /// Splits `area` into side-by-side panes with a muted rule between them.

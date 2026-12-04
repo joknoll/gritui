@@ -49,6 +49,8 @@ pub(in crate::app) enum MenuKey {
     Up,
     Down,
     Choose,
+    /// `1`–`9` choose the numbered entry at this index.
+    Pick(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -198,8 +200,8 @@ pub(in crate::app) enum FilesKey {
 
 pub(in crate::app) fn confirm(key: KeyEvent) -> Option<ConfirmKey> {
     match key.code {
-        KeyCode::Char('y') | KeyCode::Enter => Some(ConfirmKey::Accept),
-        KeyCode::Char('n') => Some(ConfirmKey::Decline),
+        KeyCode::Char('y' | '1') | KeyCode::Enter => Some(ConfirmKey::Accept),
+        KeyCode::Char('n' | '2') => Some(ConfirmKey::Decline),
         KeyCode::Esc => Some(ConfirmKey::Dismiss),
         _ => None,
     }
@@ -225,6 +227,7 @@ pub(in crate::app) fn menu(key: KeyEvent) -> Option<MenuKey> {
         KeyCode::Up | KeyCode::Char('k') => Some(MenuKey::Up),
         KeyCode::Down | KeyCode::Char('j') => Some(MenuKey::Down),
         KeyCode::Enter => Some(MenuKey::Choose),
+        KeyCode::Char(digit @ '1'..='9') => Some(MenuKey::Pick(digit as usize - '1' as usize)),
         _ => None,
     }
 }

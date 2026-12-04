@@ -1,7 +1,7 @@
 //! The frame around every view: the header, the activity line, the footer and the pager.
 use std::time::Duration;
 
-use crate::app::{App, View, style, widgets::fit};
+use crate::app::{App, View, input::Modal, style, widgets::fit};
 use crate::repository::{OperationKind, REVERT_IN_PROGRESS, RevertStatus};
 use ratatui::{
     Frame,
@@ -16,6 +16,8 @@ use super::help::Shortcut;
 
 /// The footer shows this many of the focused context's keys; `?` lists the rest.
 const FOOTER_HINTS: usize = 6;
+/// The conventional limit for a commit subject; longer ones are flagged, not refused.
+const SUBJECT_LENGTH: usize = 50;
 
 impl App {
     /// Views on the left, the repository and its branch on the right.
@@ -84,7 +86,10 @@ impl App {
                 fit(REVERT_IN_PROGRESS, width.saturating_sub(2)),
                 Style::default().fg(style::palette().attention),
             ));
-        } else if let Some(operation) = operation {
+        } else if let Some((operation, finished)) =
+            operation.and_then(|operation| operation.finished.map(|finished| (operation, finished)))
+        {
+            // Preparing a commit message leaves an unfinished operation, which reports nothing.
             let (mark, color, outcome) = if operation.failure.is_some() {
                 ("✗ ", style::palette().deleted, "failed")
             } else {
@@ -95,13 +100,13 @@ impl App {
                 "{} {outcome}",
                 title_case(operation.kind.label())
             )));
-            let took = operation.finished.map_or_default(|finished| {
+            spans.push(Span::styled(
                 format!(
-                    "{} · ",
+                    " ({} · O log)",
                     seconds(finished.saturating_duration_since(operation.started))
-                )
-            });
-            spans.push(Span::styled(format!(" ({took}O log)"), style::muted()));
+                ),
+                style::muted(),
+            ));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
@@ -124,6 +129,23 @@ impl App {
     /// right.
     pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let mut right = Vec::new();
+        if self.modal() == Some(Modal::CommitEditor)
+            && let Some(editor) = &self.operations.commit_editor
+        {
+            let subject = editor
+                .message
+                .lines()
+                .next()
+                .map_or(0, |line| line.chars().count());
+            right.push(Span::styled(
+                format!("subject {subject} / {SUBJECT_LENGTH}"),
+                if subject > SUBJECT_LENGTH {
+                    Style::default().fg(style::palette().attention)
+                } else {
+                    style::muted()
+                },
+            ));
+        }
         if let Some((start, end)) = self.preview_selection() {
             let count = end - start + 1;
             right.push(Span::styled(

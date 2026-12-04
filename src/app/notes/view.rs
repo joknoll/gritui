@@ -1,84 +1,63 @@
 use super::{
     NoteEditor,
     card::{note_editor_projection, note_lines, note_scope},
+    state::NoteAction,
 };
 use crate::app::review::Note;
 use crate::app::review::line_anchor;
-use crate::app::{
-    App,
-    diff::diff_line,
-    review::Target,
-    widgets::{centered_size, viewport_start},
-};
+use crate::app::{App, diff::diff_line, review::Target, widgets::viewport_start};
 use crate::app::{style, widgets};
 use crate::highlight::StyledSpan;
 use crate::repository::FileDiff;
 use ratatui::Frame;
-use ratatui::style::Style;
+use ratatui::layout::Rect;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
 
 impl App {
-    pub(in crate::app) fn draw_note_overlays(&self, frame: &mut Frame) {
-        if let Some(chooser) = &self.notes.chooser {
-            let area = centered_size(
-                frame.area(),
-                72,
-                u16::try_from(chooser.ids.len().saturating_add(4))
-                    .unwrap_or(u16::MAX)
-                    .min(14),
-            );
-            let block = Block::default()
-                .title(" Choose comment · Enter select · Esc cancel ")
-                .borders(Borders::ALL)
-                .border_style(style::accent());
-            let height = block.inner(area).height as usize;
-            let start = viewport_start(chooser.selected, chooser.ids.len(), height);
-            let rows = chooser
+    /// The comment chooser: which comment `e`, `E` or `dd` acts on when several match.
+    pub(in crate::app) fn draw_note_chooser(&self, frame: &mut Frame, area: Rect) {
+        let Some(chooser) = &self.notes.chooser else {
+            return;
+        };
+        let verb = match chooser.action {
+            NoteAction::Edit => "edit",
+            NoteAction::External => "edit in your editor",
+            NoteAction::Delete => "delete",
+        };
+        let width = widgets::sheet_width(area);
+        let height = usize::from(area.height.saturating_sub(4)).clamp(1, 9);
+        let start = viewport_start(chooser.selected, chooser.ids.len(), height);
+        let mut body = vec![Line::raw("")];
+        body.extend(
+            chooser
                 .ids
                 .iter()
                 .enumerate()
                 .skip(start)
                 .take(height)
                 .filter_map(|(index, id)| {
-                    self.review
-                        .notes()
-                        .iter()
-                        .find(|note| note.id == *id)
-                        .map(|note| {
-                            let preview = note
-                                .text
-                                .chars()
-                                .take(area.width as usize * 2)
-                                .take_while(|ch| *ch != '\n')
-                                .map(|ch| if ch.is_control() { ' ' } else { ch })
-                                .collect::<String>();
-                            Line::styled(
-                                format!("{} · {preview}", note_scope(&note.target)),
-                                if index == chooser.selected {
-                                    widgets::selection_style(true)
-                                } else {
-                                    Style::default()
-                                },
-                            )
-                        })
-                })
-                .collect::<Vec<_>>();
-            frame.render_widget(Clear, area);
-            frame.render_widget(Paragraph::new(rows).block(block), area);
-        }
-        if self
-            .notes
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.discard_confirmation)
-        {
-            Self::draw_confirmation_prompt(
-                frame,
-                "Discard comment changes",
-                "Discard unsaved comment changes?",
-            );
-        }
+                    let note = self.review.notes().iter().find(|note| note.id == *id)?;
+                    let scope = note_scope(&note.target);
+                    let preview = note.text.lines().next().unwrap_or_default();
+                    let preview = widgets::fit(
+                        preview,
+                        width.saturating_sub(UnicodeWidthStr::width(scope.as_str()) + 7),
+                    );
+                    Some(widgets::choice(
+                        index,
+                        &scope,
+                        &preview,
+                        index == chooser.selected,
+                    ))
+                }),
+        );
+        widgets::sheet(
+            frame,
+            area,
+            widgets::heading("Choose a comment", &format!("to {verb}")),
+            body,
+        );
     }
 }
 

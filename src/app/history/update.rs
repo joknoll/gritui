@@ -194,7 +194,11 @@ impl App {
                 *selected = selected.saturating_add(1).min(HistoryAction::ALL.len() - 1);
             }
             Some(MenuKey::Up) => *selected = selected.saturating_sub(1),
-            Some(MenuKey::Choose) => {
+            Some(MenuKey::Pick(index)) if index >= HistoryAction::ALL.len() => return false,
+            Some(choice @ (MenuKey::Choose | MenuKey::Pick(_))) => {
+                if let MenuKey::Pick(index) = choice {
+                    *selected = index;
+                }
                 let action = HistoryAction::ALL[*selected];
                 self.history.action_menu = None;
                 return self.run_history_action(action);

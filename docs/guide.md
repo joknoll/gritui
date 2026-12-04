@@ -17,7 +17,7 @@ See [installation and first use](../README.md) for a quick start. This guide cov
 | `O` | Show the log of the last commit, fetch or push; scroll and close it like help |
 | `q` | Quit |
 
-The header shows the views, the repository's directory name and the checked-out branch. A `›` marks the focused pane's title. A diff's title shows its path, the lines added and removed, whether it is the staged or unstaged change, and which hunk the cursor is in when there are several. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Confirm with `y` or `Enter`, decline with `n`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
+The header shows the views, the repository's directory name and the checked-out branch. A `›` marks the focused pane's title. A diff's title shows its path, the lines added and removed, whether it is the staged or unstaged change, and which hunk the cursor is in when there are several. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Prompts, menus, inputs and the commit editor open at the bottom of the screen. Confirm with `y`, `1` or `Enter`, decline with `n` or `2`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if the review draft has unexported changes.
 
 The line above the footer shows the latest status or error message. While a commit, fetch or push runs it shows a spinner, what is running and for how long; afterwards it shows whether it finished or failed, with the error. The log behind `O` keeps the operation's output, with ANSI escapes stripped and capped at 1 MiB.
 
@@ -46,11 +46,11 @@ The pinned Grit version can reject nested untracked files, including during dire
 
 ### Commit
 
-In the Staged list, `c` opens the message editor when changes are staged. It loads a pending Git message if one exists. Type to append text, use `Enter` for a newline and `Backspace` to delete. The editor counts characters on the first line.
+In the Staged list, `c` opens the message editor at the bottom of the screen when changes are staged. It loads a pending Git message if one exists. Type to append text, use `Enter` for a newline and `Backspace` to delete. The footer counts the subject's characters and flags subjects over 50; they are still accepted.
 
 - `Ctrl-s` or `Ctrl-d` submits. `Ctrl-a` loads the `HEAD` message and switches to amend. An amend is refused if `HEAD` moved after the editor opened.
 - `Esc` cancels editing. While a commit runs, `Esc` hides the editor and `1` / `2` / `3` switch views.
-- Git commit hooks apply, as do `commit.gpgsign`, `gpg.format`, and `user.signingkey`. A failed hook or signing error keeps the editor open. **Commit output** shows the error and any available hook output. SSH signing keys specified as `~/…` are expanded.
+- Git commit hooks apply, as do `commit.gpgsign`, `gpg.format`, and `user.signingkey`. A failed hook or signing error keeps the editor open. The editor shows the error and the last lines of any available hook output. SSH signing keys specified as `~/…` are expanded.
 
 ### Fetch and push
 
@@ -88,7 +88,7 @@ History shows a commit graph across local and remote-tracking branches, tags, an
 
 ### Commit actions
 
-`a` opens the action menu for the selected commit.
+`a` opens the action menu for the selected commit. Choose with `j` / `k` and `Enter`, or press an entry's number.
 
 - **Reword** (also `r` in the commit list or detail): Edit the message externally. The confirmation shows how many commits will be rewritten. Reword rewrites the selected commit and its descendants on the current branch without changing the `HEAD` tree. It refuses merges, honors `commit.gpgsign`, skips post-rewrite hooks, and marks review comments on the old commit stale.
 - **Revert:** Confirm a revert of one non-merge commit. A clean revert commits immediately. If it conflicts or would be empty, GritUI leaves Git's revert in progress: resolve and stage the files in Status, then finish with `git revert --continue` or `git revert --abort`. GritUI refuses to commit or start another revert until then.
@@ -120,7 +120,7 @@ Leave comments on Status and History diffs, Files source, or file-history diffs.
 | `dd` | Delete a comment |
 | `y` | Copy the draft as Markdown |
 
-- **Selection:** In source, select contiguous lines. In a diff, the range must be contiguous and on one side of one hunk. Deleted lines refer to the old side. Comments appear under their target. When several comments match the cursor, `e`, `E`, and `dd` open a chooser.
+- **Selection:** In source, select contiguous lines. In a diff, the range must be contiguous and on one side of one hunk. Deleted lines refer to the old side. Comments appear under their target. When several comments match the cursor, `e`, `E`, and `dd` open a chooser; pick with `j` / `k` and `Enter` or by number.
 - **Editing:** `Enter` or `Ctrl-s` saves. `Shift-Enter` inserts a newline, `Tab` indents, and arrows and `Home` / `End` move the cursor. Paste works; blank comments are rejected. `Esc` asks before discarding unsaved changes. `E` opens the comment in a temporary Markdown file for the external editor. On an uncommented line, it starts a new comment.
 - **Anchors:** A comment moves when its excerpt and context match a unique location. If there is no unique match, the note is kept but marked stale. Renamed paths, reworded commits, and source paths no longer tracked also leave stale comments.
 - **Export:** Copy sends a numbered `## Review notes` list with targets such as `` `path:12-14` ``, `` `path:7 (old)` ``, `` `abcd1234:path:3` ``, or `` `path:3` (source) ``. Stale notes are labeled `(stale)`. Copy has a five-second timeout; success marks the draft as exported.

@@ -206,7 +206,11 @@ impl App {
             Some(MenuKey::Down) => {
                 chooser.selected = (chooser.selected + 1).min(chooser.ids.len().saturating_sub(1));
             }
-            Some(MenuKey::Choose) => {
+            Some(MenuKey::Pick(index)) if index >= chooser.ids.len() => return false,
+            Some(choice @ (MenuKey::Choose | MenuKey::Pick(_))) => {
+                if let MenuKey::Pick(index) = choice {
+                    chooser.selected = index;
+                }
                 let Some(id) = chooser.ids.get(chooser.selected).copied() else {
                     return false;
                 };

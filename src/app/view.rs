@@ -4,6 +4,7 @@ use crate::app::widgets;
 use crate::app::{
     App, RenderState, View,
     history::{HistoryAction, HistoryFocus},
+    input::Modal,
     notes::{DiffProjection, note_lines},
     review::Target,
     status::Focus,
@@ -13,7 +14,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::text::Span;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 use widgets::Pane;
 
 impl App {
@@ -33,75 +35,113 @@ impl App {
         }
         self.draw_activity(frame, activity);
         self.draw_footer(frame, footer);
-        if self.chrome.help_open {
-            self.draw_help(frame, render);
+        // Only the layer that takes keys is drawn, so sheets never stack.
+        match self.modal() {
+            Some(Modal::OperationLog) => self.draw_operation_log(frame, render),
+            Some(Modal::Confirmation) => {
+                if let Some(confirmation) = &self.operations.confirmation {
+                    Self::draw_confirmation_prompt(
+                        frame,
+                        body,
+                        confirmation.title,
+                        &confirmation.prompt,
+                    );
+                }
+            }
+            Some(Modal::NoteChooser) => self.draw_note_chooser(frame, body),
+            Some(Modal::HistoryInput) => self.draw_history_input(frame, body),
+            Some(Modal::HistoryActions) => self.draw_history_actions(frame, body),
+            Some(Modal::NoteEditor) => {
+                if self
+                    .notes
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.discard_confirmation)
+                {
+                    Self::draw_confirmation_prompt(
+                        frame,
+                        body,
+                        "Discard comment changes",
+                        "Discard unsaved comment changes?",
+                    );
+                }
+            }
+            Some(Modal::CommitEditor) => {
+                if let Some(editor) = &self.operations.commit_editor {
+                    self.draw_editor(frame, body, editor);
+                }
+            }
+            Some(Modal::Help) => self.draw_help(frame, render),
+            Some(Modal::QuitConfirmation) => Self::draw_confirmation_prompt(
+                frame,
+                body,
+                "Discard review",
+                "Discard unexported feedback?",
+            ),
+            None => {}
         }
-        if let Some(editor) = &self.operations.commit_editor
-            && !self.operations.commit_editor_hidden
-            && self.notes.editor.is_none()
-            && self.notes.chooser.is_none()
-            && self.history.input.is_none()
-            && self.history.action_menu.is_none()
-            && !self.chrome.help_open
-        {
-            self.draw_editor(frame, editor);
-        }
-        if let Some(input) = &self.history.input {
-            let area = widgets::centered_size(frame.area(), 64, 3);
-            frame.render_widget(Clear, area);
-            frame.render_widget(
-                Paragraph::new(input.value.as_str())
-                    .block(Block::default().title(input.title).borders(Borders::ALL)),
-                area,
-            );
-        }
-        if let Some(selected) = self.history.action_menu {
-            let area = widgets::centered_size(
-                frame.area(),
-                36,
-                u16::try_from(HistoryAction::ALL.len())
-                    .unwrap_or(u16::MAX)
-                    .saturating_add(2),
-            );
-            let lines = HistoryAction::ALL
+    }
+
+    fn draw_history_input(&self, frame: &mut Frame, area: Rect) {
+        let Some(input) = &self.history.input else {
+            return;
+        };
+        let width = widgets::sheet_width(area).saturating_sub(3);
+        let value = widgets::fit(&input.value, usize::MAX);
+        let shown = value
+            .char_indices()
+            .find(|(index, _)| UnicodeWidthStr::width(&value[*index..]) <= width)
+            .map_or("", |(index, _)| &value[index..]);
+        let line = Line::from(vec![
+            Span::styled("› ", style::accent()),
+            Span::raw(shown.to_owned()),
+            Span::styled("▏", style::accent()),
+        ]);
+        widgets::sheet(
+            frame,
+            area,
+            widgets::heading(input.title, ""),
+            vec![Line::raw(""), line],
+        );
+    }
+
+    fn draw_history_actions(&self, frame: &mut Frame, area: Rect) {
+        let Some(selected) = self.history.action_menu else {
+            return;
+        };
+        let Some(entry) = self.history.entries.get(self.history.selected) else {
+            return;
+        };
+        let branch = if self.status.head.is_empty() {
+            "the branch"
+        } else {
+            self.status.head.as_str()
+        };
+        let mut body = vec![Line::raw("")];
+        body.extend(
+            HistoryAction::ALL
                 .iter()
                 .enumerate()
                 .map(|(index, action)| {
-                    let label = match action {
-                        HistoryAction::Reword => "Reword",
-                        HistoryAction::Revert => "Revert",
-                        HistoryAction::SoftReset => "Soft reset to selection",
-                        HistoryAction::MixedReset => "Mixed reset to selection",
+                    let (label, note) = match action {
+                        HistoryAction::Reword => ("Reword", "edit its message".to_owned()),
+                        HistoryAction::Revert => {
+                            ("Revert", "add a commit that undoes it".to_owned())
+                        }
+                        HistoryAction::SoftReset => (
+                            "Soft reset here",
+                            format!("move {branch} here, keep later changes staged"),
+                        ),
+                        HistoryAction::MixedReset => (
+                            "Mixed reset here",
+                            format!("move {branch} here, keep later changes unstaged"),
+                        ),
                     };
-                    Line::styled(
-                        label,
-                        if index == selected {
-                            style::selected()
-                        } else {
-                            Style::default()
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-            frame.render_widget(Clear, area);
-            frame.render_widget(
-                Paragraph::new(lines).block(
-                    Block::default()
-                        .title("Commit action")
-                        .borders(Borders::ALL),
-                ),
-                area,
-            );
-        }
-        if let Some(confirmation) = &self.operations.confirmation {
-            Self::draw_confirmation_prompt(frame, confirmation.title, &confirmation.prompt);
-        } else if self.chrome.quit_confirmation {
-            Self::draw_confirmation_prompt(frame, "Discard review", "Discard unexported feedback?");
-        }
-        self.draw_note_overlays(frame);
-        if self.chrome.log_open {
-            self.draw_operation_log(frame, render);
-        }
+                    widgets::choice(index, &format!("{label:<16}"), &note, index == selected)
+                }),
+        );
+        let title = format!("Commit {}", entry.id.chars().take(8).collect::<String>());
+        widgets::sheet(frame, area, widgets::heading(&title, &entry.subject), body);
     }
 
     pub(super) fn draw_diff(&self, frame: &mut Frame, area: Rect) {
