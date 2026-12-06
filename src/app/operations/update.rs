@@ -1,26 +1,29 @@
 use crate::app::{
     App, View,
+    chrome::{Pager, Prompt},
+    input::Modal,
     keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
-    operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
+    operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
     status::Focus,
 };
 use crate::report::error_summary;
 use crate::repository::{
     Command, CommitKind, Mutation, OperationKind, RemoteOperation, RepositoryError,
-    RepositoryResult, RevertEvent, RevertStatus, RewordPreview,
+    RepositoryResult, RevertEvent, RevertStatus,
 };
 use crossterm::event::KeyEvent;
 use rootcause::Report;
 
 impl App {
     pub(in crate::app) fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
-        let committing =
-            self.operations.current.as_ref().is_some_and(|operation| {
-                operation.active && operation.kind == OperationKind::Commit
-            });
+        let committing = self.operations.current.as_ref().is_some_and(|operation| {
+            operation.phase.running() && operation.phase.kind() == OperationKind::Commit
+        });
         let action = keymap::commit_editor(key, committing);
         if let Some(CommitEditorKey::Hide | CommitEditorKey::HideAndForward) = action {
-            self.operations.commit_editor_hidden = true;
+            if let Some(editor) = &mut self.operations.commit_editor {
+                editor.visible = false;
+            }
             if matches!(action, Some(CommitEditorKey::HideAndForward)) {
                 self.handle_key(key);
             }
@@ -75,11 +78,7 @@ impl App {
         };
         match action {
             ConfirmKey::Accept => {
-                if self
-                    .operations
-                    .confirmation
-                    .as_ref()
-                    .is_some_and(|confirmation| confirmation.action.is_revert())
+                if matches!(self.modal(), Some(Modal::Confirmation(confirmation)) if confirmation.action.is_revert())
                     && self.operations.changing()
                 {
                     self.chrome.message = Some(
@@ -87,7 +86,7 @@ impl App {
                     );
                     return true;
                 }
-                let Some(confirmation) = self.operations.confirmation.take() else {
+                let Some(Prompt::Repository(confirmation)) = self.chrome.prompt.take() else {
                     return false;
                 };
                 match confirmation.action {
@@ -95,7 +94,7 @@ impl App {
                         if self.operations.changing() {
                             self.chrome.message =
                                 Some("Wait for the current operation before pushing".into());
-                            self.operations.confirmation = Some(confirmation);
+                            self.show_confirmation(confirmation);
                         } else {
                             self.queue_operation(RemoteOperation::Push);
                         }
@@ -122,10 +121,9 @@ impl App {
                         });
                     }
                 }
-                true
             }
             ConfirmKey::Decline | ConfirmKey::Dismiss => {
-                let Some(confirmation) = self.operations.confirmation.take() else {
+                let Some(Prompt::Repository(confirmation)) = self.chrome.prompt.take() else {
                     return matches!(action, ConfirmKey::Dismiss);
                 };
                 match confirmation.action {
@@ -141,16 +139,16 @@ impl App {
                     }
                     _ => (),
                 }
-                true
             }
         }
+        true
     }
 
     pub(in crate::app) fn request_revert(
         &mut self,
         command: crate::repository::RevertCommand,
     ) -> bool {
-        if self.operations.revert == crate::repository::RevertStatus::InProgress {
+        if self.operations.revert == RevertStatus::InProgress {
             self.chrome.message = Some(crate::repository::REVERT_IN_PROGRESS.into());
             return true;
         }
@@ -166,19 +164,24 @@ impl App {
                 Some("Close the existing commit editor before preparing a revert".into());
             return true;
         }
-        let runs_operation = matches!(command, crate::repository::RevertCommand::Approve(_));
-        self.operations.revert_request = self.queue_repository(Command::Revert(command)).is_ok();
-        if self.operations.revert_request && runs_operation {
-            self.start_operation_state(OperationKind::Commit);
+        let approving = matches!(command, crate::repository::RevertCommand::Approve(_));
+        if self.queue_repository(Command::Revert(command)).is_err() {
+            return false;
         }
-        if self.operations.revert_request {
-            self.chrome.message = None;
+        if approving {
+            self.start_operation_state(OperationPhase::Reverting);
+        } else {
+            self.operations.revert_preview_pending = true;
+            self.chrome
+                .deferred_confirmations
+                .retain(|prompt| !prompt.action.is_revert());
         }
-        self.operations.revert_request
+        self.chrome.message = None;
+        true
     }
 
     pub(in crate::app) fn prepare_commit(&mut self, amend: bool) -> bool {
-        if self.operations.revert == crate::repository::RevertStatus::InProgress {
+        if self.operations.revert == RevertStatus::InProgress {
             self.chrome.message = Some(crate::repository::REVERT_IN_PROGRESS.into());
             return true;
         }
@@ -192,8 +195,7 @@ impl App {
         {
             return false;
         }
-        self.start_operation_state(OperationKind::Commit);
-        self.operations.preparing_commit = true;
+        self.start_operation_state(OperationPhase::PreparingCommit);
         true
     }
 
@@ -231,13 +233,10 @@ impl App {
         self.chrome.message = None;
         // A commit keeps the output of the operation before it; hooks append to it.
         if let Some(operation) = &mut self.operations.current {
-            operation.kind = OperationKind::Commit;
+            operation.phase = OperationPhase::Running(OperationKind::Commit);
             operation.started = self.context.now;
-            operation.active = true;
-            operation.finished = None;
-            operation.failure = None;
         } else {
-            self.start_operation_state(OperationKind::Commit);
+            self.start_operation_state(OperationPhase::Running(OperationKind::Commit));
         }
     }
 
@@ -259,7 +258,7 @@ impl App {
             return true;
         }
         if matches!(operation, RemoteOperation::Push) {
-            self.operations.confirmation = Some(crate::app::operations::Confirmation {
+            self.show_confirmation(Confirmation {
                 title: "Confirm push",
                 prompt: "Push using this repository's configured remote and refspecs?".into(),
                 action: ConfirmAction::ApprovePush,
@@ -274,18 +273,15 @@ impl App {
             return false;
         }
         self.chrome.message = None;
-        self.start_operation_state(operation.into());
+        self.start_operation_state(OperationPhase::Running(operation.into()));
         true
     }
 
-    fn start_operation_state(&mut self, kind: OperationKind) {
+    fn start_operation_state(&mut self, phase: OperationPhase) {
         self.operations.current = Some(OperationState {
-            kind,
+            phase,
             started: self.context.now,
             output: Vec::new(),
-            active: true,
-            finished: None,
-            failure: None,
             ansi_escape: false,
         });
     }
@@ -312,53 +308,96 @@ impl App {
             operation.output.drain(..excess);
         }
         // An open log at its end keeps following new output.
-        if self.chrome.log_scroll >= self.context.metrics.pager_max_scroll {
-            self.chrome.log_scroll = u16::MAX;
+        if let Some(Pager::OperationLog(scroll)) = &mut self.chrome.pager
+            && *scroll >= self.context.metrics.pager_max_scroll
+        {
+            *scroll = u16::MAX;
         }
     }
 
     /// Opens the commit editor `prepare_commit` asked for.
     pub(in crate::app) fn complete_prepared_commit(&mut self, kind: CommitKind, message: String) {
-        self.finish_commit_preparation();
+        if !self.finish_commit_preparation() {
+            return;
+        }
         self.chrome.message = None;
-        self.operations.commit_editor_hidden = false;
-        self.operations.commit_editor = Some(CommitEditor { kind, message });
+        self.operations.commit_editor = Some(CommitEditor {
+            kind,
+            message,
+            visible: true,
+        });
     }
 
     pub(in crate::app) fn fail_commit_preparation(&mut self, error: &Report<RepositoryError>) {
         let message = error_summary(error);
-        self.operations.commit_editor_hidden = false;
-        self.finish_commit_preparation();
+        if !self.finish_commit_preparation() {
+            return;
+        }
+        self.restore_commit_editor();
         self.append_operation_output(format!("{message}\n").as_bytes());
         self.chrome.message = Some(message);
     }
 
-    fn finish_commit_preparation(&mut self) {
-        self.operations.preparing_commit = false;
-        if let Some(operation) = &mut self.operations.current
-            && operation.kind == OperationKind::Commit
-        {
-            operation.active = false;
+    fn finish_commit_preparation(&mut self) -> bool {
+        let Some(operation) = &mut self.operations.current else {
+            return false;
+        };
+        if !matches!(operation.phase, OperationPhase::PreparingCommit) {
+            return false;
+        }
+        operation.phase = OperationPhase::LogOnlyCommit;
+        true
+    }
+
+    const fn restore_commit_editor(&mut self) {
+        if let Some(editor) = &mut self.operations.commit_editor {
+            editor.visible = true;
         }
     }
 
-    /// Asks to approve the history rewrite the reword preview describes.
+    pub(in crate::app) fn prepare_reword(&mut self, id: String, message: String) {
+        let revision = self.operations.reword_revision.wrapping_add(1);
+        if self
+            .queue_repository(Command::PrepareReword {
+                revision,
+                id,
+                message,
+            })
+            .is_ok()
+        {
+            self.operations.reword_revision = revision;
+            self.operations.pending_reword = Some(revision);
+            self.chrome
+                .deferred_confirmations
+                .retain(|prompt| !matches!(prompt.action, ConfirmAction::Reword { .. }));
+        }
+    }
+
+    /// Asks to approve the rewrite only if the preview answers the latest request.
     pub(in crate::app) fn complete_reword_preview(
         &mut self,
-        result: RepositoryResult<RewordPreview>,
-    ) {
+        revision: u64,
+        result: RepositoryResult<String>,
+    ) -> bool {
+        if self
+            .operations
+            .pending_reword
+            .take_if(|pending| *pending == revision)
+            .is_none()
+        {
+            return false;
+        }
         match result {
-            Ok(preview) => {
-                self.operations.confirmation = Some(Confirmation {
+            Ok(prompt) => {
+                self.offer_confirmation(Confirmation {
                     title: "Rewrite history",
-                    prompt: preview.prompt,
-                    action: ConfirmAction::Reword {
-                        preview: preview.id,
-                    },
+                    prompt,
+                    action: ConfirmAction::Reword { preview: revision },
                 });
             }
             Err(error) => self.chrome.message = Some(error_summary(&error)),
         }
+        true
     }
 
     pub(in crate::app) fn complete_mutation(
@@ -389,28 +428,31 @@ impl App {
         kind: OperationKind,
         result: RepositoryResult<()>,
     ) {
-        if kind == OperationKind::Commit {
-            self.operations.commit_editor_hidden = false;
-        }
-        let refresh_history = kind == OperationKind::Commit && result.is_ok();
-        if let Some(operation) = &mut self.operations.current
-            && operation.kind == kind
-        {
-            operation.active = false;
-            operation.finished = Some(self.context.now);
-            if let Err(error) = &result {
-                let summary = error_summary(error);
-                operation.failure = Some(summary.clone());
-                self.chrome.message = Some(summary);
-            }
-            if kind == OperationKind::Commit && result.is_ok() {
-                self.operations.commit_editor = None;
-            }
-        }
-        let summary = match result {
-            Ok(()) => format!("{} finished\n", kind.label()),
-            Err(error) => format!("{} failed: {}\n", kind.label(), error_summary(&error)),
+        let Some(operation) = &mut self.operations.current else {
+            return;
         };
+        if !matches!(operation.phase, OperationPhase::Running(current) if current == kind) {
+            return;
+        }
+        let outcome = result.map_err(|error| error_summary(&error));
+        let refresh_history = kind == OperationKind::Commit && outcome.is_ok();
+        let summary = match &outcome {
+            Ok(()) => format!("{} finished\n", kind.label()),
+            Err(error) => {
+                self.chrome.message = Some(error.clone());
+                format!("{} failed: {error}\n", kind.label())
+            }
+        };
+        operation.phase = OperationPhase::Finished {
+            kind,
+            at: self.context.now,
+            outcome,
+        };
+        if refresh_history {
+            self.operations.commit_editor = None;
+        } else if kind == OperationKind::Commit {
+            self.restore_commit_editor();
+        }
         self.append_operation_output(summary.as_bytes());
         self.reload();
         if refresh_history {
@@ -419,11 +461,23 @@ impl App {
     }
 
     pub(in crate::app) fn complete_revert(&mut self, event: RevertEvent) {
-        self.operations.revert_request = false;
-        self.finish_commit_preparation();
+        match &event {
+            RevertEvent::Preview(_)
+                if std::mem::take(&mut self.operations.revert_preview_pending) => {}
+            RevertEvent::Finished(_) => {
+                let Some(operation) = &mut self.operations.current else {
+                    return;
+                };
+                if !matches!(operation.phase, OperationPhase::Reverting) {
+                    return;
+                }
+                operation.phase = OperationPhase::LogOnlyCommit;
+            }
+            RevertEvent::Preview(_) => return,
+        }
         let message = match event {
             RevertEvent::Preview(Ok(preview)) => {
-                self.operations.confirmation = Some(Confirmation {
+                self.offer_confirmation(Confirmation {
                     title: "Revert commit",
                     prompt: preview.prompt,
                     action: ConfirmAction::ApproveRevert(preview.id),

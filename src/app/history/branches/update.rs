@@ -12,18 +12,19 @@ use crossterm::event::KeyEvent;
 
 impl App {
     pub(in crate::app::history) fn handle_branch_key(&mut self, key: KeyEvent) -> bool {
-        let len = self.history.branches.len();
+        let len = self.history.branches.entries.len();
         match keymap::branches(key) {
-            Some(BranchKey::Close) => self.history.branches_open = false,
+            Some(BranchKey::Close) => self.history.branches.open = false,
             Some(BranchKey::Move(Nav::Down)) => {
-                self.history.branch_selected = self
+                self.history.branches.selected = self
                     .history
-                    .branch_selected
+                    .branches
+                    .selected
                     .saturating_add(1)
                     .min(len.saturating_sub(1));
             }
             Some(BranchKey::Move(Nav::Up)) => {
-                self.history.branch_selected = self.history.branch_selected.saturating_sub(1);
+                self.history.branches.selected = self.history.branches.selected.saturating_sub(1);
             }
             Some(BranchKey::Search) => {
                 self.history.input = Some(HistoryInput {
@@ -35,7 +36,12 @@ impl App {
             Some(BranchKey::NextMatch) => return self.move_branch_match(1),
             Some(BranchKey::PreviousMatch) => return self.move_branch_match(-1),
             Some(BranchKey::Checkout) => {
-                let Some(branch) = self.history.branches.get(self.history.branch_selected) else {
+                let Some(branch) = self
+                    .history
+                    .branches
+                    .entries
+                    .get(self.history.branches.selected)
+                else {
                     return false;
                 };
                 if branch.is_local {
@@ -52,7 +58,7 @@ impl App {
                         .split_once('/')
                         .map_or(branch.name.as_str(), |(_, name)| name)
                         .to_owned();
-                    self.operations.confirmation = Some(Confirmation {
+                    self.show_confirmation(Confirmation {
                         title: "Track remote branch",
                         prompt: format!("Create and check out local branch {name}?"),
                         action: ConfirmAction::Mutation(Mutation::CreateBranch {
@@ -83,7 +89,8 @@ impl App {
                 let Some(branch) = self
                     .history
                     .branches
-                    .get(self.history.branch_selected)
+                    .entries
+                    .get(self.history.branches.selected)
                     .filter(|branch| branch.is_local)
                 else {
                     return false;
@@ -100,12 +107,13 @@ impl App {
                 let Some(branch) = self
                     .history
                     .branches
-                    .get(self.history.branch_selected)
+                    .entries
+                    .get(self.history.branches.selected)
                     .filter(|branch| branch.is_local && !branch.is_head)
                 else {
                     return false;
                 };
-                self.operations.confirmation = Some(Confirmation {
+                self.show_confirmation(Confirmation {
                     title: "Delete branch",
                     prompt: format!(
                         "Delete {} at {}? Recover with: git branch {} {}",
@@ -146,18 +154,20 @@ impl App {
                 let selected = self
                     .history
                     .branches
-                    .get(self.history.branch_selected)
+                    .entries
+                    .get(self.history.branches.selected)
                     .map(|branch| branch.reference.clone());
-                self.history.branches = entries;
-                self.history.branch_selected = selected
+                self.history.branches.entries = entries;
+                self.history.branches.selected = selected
                     .and_then(|reference| {
                         self.history
                             .branches
+                            .entries
                             .iter()
                             .position(|branch| branch.reference == reference)
                     })
                     .unwrap_or(0)
-                    .min(self.history.branches.len().saturating_sub(1));
+                    .min(self.history.branches.entries.len().saturating_sub(1));
             }
             Err(error) => self.chrome.message = Some(error_summary(&error)),
         }
@@ -171,21 +181,23 @@ impl App {
         if let Some(index) = self
             .history
             .branches
+            .entries
             .iter()
             .position(|branch| branch.name.to_lowercase().contains(&query.to_lowercase()))
         {
-            self.history.branch_selected = index;
+            self.history.branches.selected = index;
         }
     }
 
     fn move_branch_match(&mut self, amount: isize) -> bool {
-        let query = self.history.branch_query.as_str();
-        if query.is_empty() || self.history.branches.is_empty() {
+        let query = self.history.branches.query.as_str();
+        if query.is_empty() || self.history.branches.entries.is_empty() {
             return false;
         }
         let matches = self
             .history
             .branches
+            .entries
             .iter()
             .enumerate()
             .filter_map(|(index, branch)| {
@@ -198,11 +210,11 @@ impl App {
             .collect::<Vec<_>>();
         let Some(position) = matches
             .iter()
-            .position(|index| *index == self.history.branch_selected)
+            .position(|index| *index == self.history.branches.selected)
         else {
             return false;
         };
-        self.history.branch_selected = matches[position
+        self.history.branches.selected = matches[position
             .saturating_add_signed(amount)
             .min(matches.len().saturating_sub(1))];
         true

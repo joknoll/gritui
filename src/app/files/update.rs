@@ -373,7 +373,6 @@ impl App {
                 return true;
             };
             let anchor = Anchor {
-                path: path.clone(),
                 side: Side::New,
                 start: source_line(start),
                 end: source_line(end),

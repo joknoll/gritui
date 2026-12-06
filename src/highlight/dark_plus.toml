@@ -74,6 +74,7 @@
 "ui.bufferline.active" = { fg = "white", bg = "blue" }
 "ui.bufferline.background" = { bg = "background" }
 "ui.text" = { fg = "text" }
+"ui.text.accent" = { fg = "blue2" }
 "ui.text.focus" = { fg = "white" }
 "ui.text.directory" = { fg = "blue2" }
 "ui.text.inactive" = { fg = "dark_gray" }

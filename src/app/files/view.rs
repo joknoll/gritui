@@ -65,12 +65,9 @@ impl App {
         let mut rows = Vec::new();
         if let Some(error) = &self.files.history_error {
             rows.push(widgets::empty_row(error));
-        } else if let Some(diff) = &self.files.history_diff {
-            let path = entries
-                .get(self.files.history_selected)
-                .map_or_default(|entry| {
-                    format!("{}:{}", entry.id, self.files.path.as_deref().unwrap_or(""))
-                });
+        } else if let Some(diff) = &self.files.history_diff
+            && let Some(path) = self.review_diff_path()
+        {
             rows = self.annotated_diff_rows(DiffProjection {
                 diff,
                 path: &path,
@@ -130,103 +127,107 @@ impl App {
         )
         .detail(lines)
         .render(frame, source_area);
-        let height = inner.height as usize;
-        let start = self.files.selected.saturating_sub(height);
+        let rows = self.source_rows(usize::from(inner.width), usize::from(inner.height));
+        frame.render_widget(Paragraph::new(rows), inner);
+    }
+
+    fn source_rows(&self, width: usize, height: usize) -> Vec<Line<'_>> {
         let mut rows = notes::RowProjection::new(height);
-        let editing = self.notes.editor.is_some();
-        for note in self.review.notes() {
-            if matches!(&note.target, Target::Source { path, range: None } if Some(path) == self.files.path.as_ref())
-            {
-                self.project_note(&mut rows, note, inner.width as usize, height);
-            }
+        let notes = self
+            .review
+            .notes()
+            .iter()
+            .filter_map(|note| match &note.target {
+                Target::Source { path, range } if Some(path) == self.files.path.as_ref() => {
+                    Some((note, *range))
+                }
+                _ => None,
+            });
+        for (note, _) in notes.clone().filter(|(_, range)| range.is_none()) {
+            self.project_note(&mut rows, note, width, height);
         }
-        if let Some(editor) = &self.notes.editor
-            && matches!(editor.target, Target::Source { range: None, .. })
+
+        let editor = self.notes.editor.as_ref();
+        if let Some(editor) =
+            editor.filter(|editor| matches!(editor.target, Target::Source { range: None, .. }))
         {
-            rows.push_editor(editor, inner.width as usize, height);
+            rows.push_editor(editor, width, height);
         }
-        match &self.files.content {
+        let line_editor =
+            editor.filter(|editor| matches!(editor.target, Target::Source { range: Some(_), .. }));
+        let lines = match &self.files.content {
+            Content::Source(source) => source.lines.as_slice(),
             Content::Unavailable(message) => {
                 rows.push(widgets::empty_row(message));
-                if let Some(editor) = &self.notes.editor
-                    && matches!(editor.target, Target::Source { range: Some(_), .. })
-                {
-                    rows.push_editor(editor, inner.width as usize, height);
-                }
+                &[]
             }
-            Content::Source(source) => {
-                if source.lines.is_empty()
-                    && let Some(editor) = &self.notes.editor
-                    && matches!(editor.target, Target::Source { range: Some(_), .. })
-                {
-                    rows.push_editor(editor, inner.width as usize, height);
-                }
-                let end = self.files.selected.saturating_add(height).saturating_add(1);
-                for (index, text) in source.lines.iter().enumerate().take(end).skip(start) {
-                    if index == self.files.selected && !editing && self.notes.active.is_none() {
-                        rows.focus_here(0);
-                    }
-                    let editor_targeted = self.notes.editor.as_ref().is_some_and(|editor| matches!(&editor.target,
-                        Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && index >= (*start as usize).saturating_sub(1) && index < *end as usize));
-                    let selected = editor_targeted
-                        || !editing
-                            && self.files.source_focus
-                            && (index == self.files.selected
-                                || self.files.visual.is_some_and(|v| {
-                                    index >= v.min(self.files.selected)
-                                        && index <= v.max(self.files.selected)
-                                }));
-                    let background = widgets::selection_style(selected)
-                        .bg
-                        .unwrap_or(Color::Reset);
-                    let annotated = self.review.notes().iter().any(|note| !note.stale && matches!(&note.target,
-                        Target::Source { path, range: Some((start, end)) } if Some(path) == self.files.path.as_ref() && source_line(index) >= *start && source_line(index) <= *end));
-                    let selected_range = !editing && selected && self.files.visual.is_some();
-                    let marker = if editor_targeted || selected_range {
-                        "▌"
-                    } else if annotated {
-                        "│"
-                    } else {
-                        " "
-                    };
-                    let mut spans = vec![Span::styled(
-                        format!("{:6}{marker}", index + 1),
-                        Style::default()
-                            .fg(if editor_targeted || selected_range {
-                                style::palette().accent
-                            } else if annotated {
-                                style::palette().comment
-                            } else {
-                                style::palette().muted
-                            })
-                            .bg(background),
-                    )];
-                    spans.extend(source_spans(
-                        text,
-                        self.files.syntax.get(index).map_or_default(Vec::as_slice),
-                        self.files.horizontal,
-                        inner.width.saturating_sub(7) as usize,
-                        background,
-                    ));
-                    rows.push(Line::from(spans));
-                    for note in self.review.notes() {
-                        if matches!(&note.target, Target::Source { path, range: Some((_, end)) } if Some(path) == self.files.path.as_ref() && (*end as usize == index + 1 || self.notes.active == Some(note.id) && index == self.files.selected))
-                        {
-                            self.project_note(&mut rows, note, inner.width as usize, height);
-                        }
-                    }
-                    if let Some(editor) = &self.notes.editor
-                        && matches!(editor.target, Target::Source { range: Some(_), .. })
-                        && index == self.files.selected
-                    {
-                        rows.push_editor(editor, inner.width as usize, height);
-                    }
-                }
+            Content::History(_) => return rows.finish(),
+        };
+        if lines.is_empty() {
+            if let Some(editor) = line_editor {
+                rows.push_editor(editor, width, height);
             }
-            Content::History(_) => {}
+            return rows.finish();
         }
-        let rows = rows.finish();
-        frame.render_widget(Paragraph::new(rows), inner);
+
+        let selected = self.files.selected;
+        let visual = self.preview_selection().map(|(start, end)| start..=end);
+        let start = selected.saturating_sub(height);
+        let end = selected.saturating_add(height).saturating_add(1);
+        let line_notes = notes.filter_map(|(note, range)| Some((note, range?)));
+        let editor_range = line_editor.and_then(|editor| match &editor.target {
+            Target::Source {
+                path,
+                range: Some((start, end)),
+            } if Some(path) == self.files.path.as_ref() => Some(*start..=*end),
+            _ => None,
+        });
+        let palette = style::palette();
+        for (index, text) in lines.iter().enumerate().take(end).skip(start) {
+            if index == selected && editor.is_none() && self.notes.active.is_none() {
+                rows.focus_here(0);
+            }
+            let number = source_line(index);
+            let targeted = editor_range
+                .as_ref()
+                .is_some_and(|range| range.contains(&number));
+            let in_visual = visual.as_ref().is_some_and(|range| range.contains(&index));
+            let highlighted = targeted || editor.is_none() && in_visual;
+            let focused = targeted
+                || editor.is_none() && self.files.source_focus && (index == selected || in_visual);
+            let background = widgets::selection_style(focused).bg.unwrap_or(Color::Reset);
+            let annotated = line_notes
+                .clone()
+                .any(|(note, (start, end))| !note.stale && (start..=end).contains(&number));
+            let (marker, foreground) = if highlighted {
+                ("▌", palette.accent)
+            } else if annotated {
+                ("│", palette.comment)
+            } else {
+                (" ", palette.muted)
+            };
+            let mut spans = vec![Span::styled(
+                format!("{number:6}{marker}"),
+                Style::default().fg(foreground).bg(background),
+            )];
+            spans.extend(source_spans(
+                text,
+                self.files.syntax.get(index).map_or_default(Vec::as_slice),
+                self.files.horizontal,
+                width.saturating_sub(7),
+                background,
+            ));
+            rows.push(Line::from(spans));
+            for (note, (_, end)) in line_notes.clone() {
+                if end == number || self.notes.active == Some(note.id) && index == selected {
+                    self.project_note(&mut rows, note, width, height);
+                }
+            }
+            if let Some(editor) = line_editor.filter(|_| index == selected) {
+                rows.push_editor(editor, width, height);
+            }
+        }
+        rows.finish()
     }
 }
 
@@ -252,9 +253,10 @@ pub(super) fn source_spans<'a>(
             let style = syntax
                 .iter()
                 .find(|span| byte >= span.start && byte < span.end)
-                .map_or(Style::default().bg(background), |span| {
-                    syntax_style(span.style, background)
-                });
+                .map_or_else(
+                    || Style::default().bg(background),
+                    |span| syntax_style(span.style, background),
+                );
             if ch == '\t' {
                 spans.push(Span::styled(" ".repeat(cells), style));
             } else if !ch.is_control() {

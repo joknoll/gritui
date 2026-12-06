@@ -7,23 +7,18 @@ use unicode_width::UnicodeWidthStr;
 impl App {
     /// Opens the shown diff's worktree file in the editor, at the selected line in a diff.
     pub(in crate::app) fn open_selected_file(&mut self) -> bool {
-        let key = if self.view == View::History {
-            self.diff.key.clone()
+        let path = if self.view == View::History {
+            let Some((_, path)) = self.diff.loaded().and_then(super::LoadedDiff::commit) else {
+                return false;
+            };
+            path.to_owned()
         } else {
-            self.selected_key()
+            let Some(key) = self.selected_key() else {
+                return false;
+            };
+            key.path
         };
-        let Some(key) = key else {
-            return false;
-        };
-        let worktree_path = if self.view == View::History {
-            self.history
-                .diff
-                .as_ref()
-                .map_or(key.path.as_str(), |(_, path)| path.as_str())
-        } else {
-            &key.path
-        };
-        let (path, relative) = crate::paths::worktree_file(&self.settings.root, worktree_path);
+        let (path, relative) = crate::paths::worktree_file(&self.settings.root, &path);
         let line = if self.view == View::History || self.status.focus == Focus::Diff {
             self.selected_review_line()
                 .and_then(|line| line.position.new_lineno)
@@ -53,7 +48,7 @@ impl App {
     }
 
     pub(in crate::app) fn diff_len(&self) -> usize {
-        self.diff.file.as_ref().map_or(0, |diff| diff.lines)
+        self.diff.file().map_or(0, |diff| diff.lines)
     }
 }
 

@@ -3,7 +3,7 @@ use crate::app::keymap::PreviewKey;
 use crate::app::{
     App, View,
     history::HistoryFocus,
-    review::{Anchor, Target, line_anchor},
+    review::{Anchor, ReviewPath, Target, line_anchor},
     status::Focus,
 };
 use crate::repository::files::{Content, Mode};
@@ -19,7 +19,7 @@ pub(in crate::app) enum NoteRejection {
 }
 
 impl NoteRejection {
-    pub(in crate::app) fn message(self) -> &'static str {
+    pub(in crate::app) const fn message(self) -> &'static str {
         match self {
             Self::NoLine => "Select a code line to comment",
             Self::SelectionGone => "Selection is no longer available; select it again",
@@ -32,7 +32,7 @@ impl NoteRejection {
 /// The note target for the selected diff rows.
 pub(in crate::app) fn diff_note(
     diff: &FileDiff,
-    path: String,
+    path: ReviewPath,
     selected: usize,
     visual: Option<usize>,
 ) -> Result<(Target, Option<Anchor>), NoteRejection> {
@@ -62,7 +62,6 @@ pub(in crate::app) fn diff_note(
         expected = candidate_number.checked_add(1);
     }
     let anchor = Anchor {
-        path: path.clone(),
         side,
         start,
         end,
@@ -91,9 +90,9 @@ pub(in crate::app) fn diff_note(
 }
 
 impl App {
-    pub(in crate::app) fn review_diff_path(&self) -> Option<String> {
+    pub(in crate::app) fn review_diff_path(&self) -> Option<ReviewPath> {
         if self.view != View::Files {
-            return self.diff.key.as_ref().map(|key| key.path.clone());
+            return self.diff.review_path();
         }
         if self.files.request.mode != Mode::History {
             return None;
@@ -101,18 +100,17 @@ impl App {
         let Content::History(entries) = &self.files.content else {
             return None;
         };
-        Some(format!(
-            "{}:{}",
-            entries.get(self.files.history_selected)?.id,
-            self.files.path.as_ref()?
-        ))
+        Some(ReviewPath::Commit {
+            id: entries.get(self.files.history_selected)?.id.clone(),
+            path: self.files.path.clone()?,
+        })
     }
 
     pub(in crate::app) fn review_diff(&self) -> Option<&FileDiff> {
         if self.view == View::Files {
             self.files.history_diff.as_ref()
         } else {
-            self.diff.file.as_ref()
+            self.diff.file()
         }
     }
 
@@ -124,9 +122,9 @@ impl App {
         match self.view {
             View::Status => self.status.focus == Focus::Diff,
             View::History => {
-                self.history.detail
-                    && !self.history.branches_open
-                    && self.history.focus == HistoryFocus::Diff
+                self.history.detail.open
+                    && !self.history.branches.open
+                    && self.history.detail.focus == HistoryFocus::Diff
             }
             View::Files => self.files.source_focus,
         }

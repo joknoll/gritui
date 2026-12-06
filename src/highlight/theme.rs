@@ -18,10 +18,10 @@ pub(super) struct Theme {
     scopes: HashMap<String, SyntaxStyle>,
 }
 
-/// Theme colours the interface uses for roles that code also shows.
+/// Theme colours used by the interface.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ThemeColors {
-    /// Focus, selection markers and refs: the theme's type colour.
+    /// Focus, selection markers and refs.
     pub(crate) accent: Rgb,
     pub(crate) added: Rgb,
     pub(crate) deleted: Rgb,
@@ -60,15 +60,16 @@ impl Theme {
 
     pub(super) fn interface_colors(&self) -> ThemeColors {
         let color = |scope: &str, fallback: Rgb| self.resolve(scope).foreground.unwrap_or(fallback);
+        let accent = color("ui.text.accent", (86, 156, 214));
         ThemeColors {
-            accent: color("type", (78, 201, 176)),
+            accent,
             added: color("diff.plus", (72, 126, 2)),
             deleted: color("diff.minus", (241, 76, 76)),
             comment: color("keyword.control", (197, 134, 192)),
             attention: color("string.regexp", (215, 186, 125)),
             lanes: [
-                color("type", (78, 201, 176)),
-                color("keyword", (86, 156, 214)),
+                accent,
+                color("comment", (106, 153, 85)),
                 color("string", (206, 145, 120)),
                 color("function", (220, 220, 170)),
                 color("keyword.control", (197, 134, 192)),

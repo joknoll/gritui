@@ -36,7 +36,7 @@ pub(in crate::app) struct Pane<'a> {
 }
 
 impl<'a> Pane<'a> {
-    pub(in crate::app) fn new(title: &'a str, focused: bool) -> Self {
+    pub(in crate::app) const fn new(title: &'a str, focused: bool) -> Self {
         Self {
             title,
             focused,

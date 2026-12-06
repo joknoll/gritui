@@ -72,7 +72,7 @@ impl State {
         self.request.clone()
     }
 
-    pub(in crate::app) fn len(&self) -> usize {
+    pub(in crate::app) const fn len(&self) -> usize {
         match &self.content {
             Content::Source(source) => source.lines.len(),
             Content::History(rows) => rows.len(),

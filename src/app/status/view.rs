@@ -88,7 +88,7 @@ impl App {
     }
 }
 
-fn status_marker(status: StatusItemType) -> char {
+const fn status_marker(status: StatusItemType) -> char {
     match status {
         StatusItemType::New => 'A',
         StatusItemType::Modified => 'M',

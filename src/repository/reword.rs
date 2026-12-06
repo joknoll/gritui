@@ -16,11 +16,6 @@ use rootcause::prelude::ResultExt;
 
 use super::{RepositoryError, RepositoryResult, discovery::discover, signing::signing_repository};
 
-pub(crate) struct RewordPreview {
-    pub(crate) id: u64,
-    pub(crate) prompt: String,
-}
-
 pub(in crate::repository) struct PendingReword {
     repo: Repository,
     commit: ObjectId,

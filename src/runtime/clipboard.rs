@@ -21,7 +21,7 @@ pub(super) enum ClipboardError {
     #[error("{0}")]
     Operation(&'static str),
     #[error("clipboard command exited with {0}")]
-    Exit(std::process::ExitStatus),
+    Exit(ExitStatus),
     #[error("clipboard is busy with another export")]
     Busy,
     #[error("clipboard command did not finish within {} seconds", .0.as_secs())]

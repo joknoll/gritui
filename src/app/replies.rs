@@ -1,10 +1,10 @@
 //! Replies that span features: repository completions are routed to the feature that sent
 //! the request; highlights and external commands are applied here.
 use crate::app::update::EditTarget;
-use crate::app::{App, View};
+use crate::app::{App, View, diff::DiffTarget};
 use crate::app::{ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
 use crate::report::error_summary;
-use crate::repository::{Command, Completion, DiffOrigin, files::Content};
+use crate::repository::{Completion, DiffOrigin, files::Content};
 use grit_lib::repo_relpath::storage_bytes;
 
 impl App {
@@ -28,11 +28,9 @@ impl App {
             Completion::RefreshFailed { generation, error } => {
                 return self.fail_refresh(generation, &error);
             }
-            Completion::Diff {
-                generation,
-                key,
-                result,
-            } => return self.complete_status_diff(generation, key, result),
+            Completion::Diff { request, result } => {
+                return self.complete_status_diff(request, result);
+            }
             Completion::History {
                 generation,
                 cursor,
@@ -65,7 +63,9 @@ impl App {
                 self.complete_prepared_commit(kind, message);
             }
             Completion::PrepareCommitFailed(error) => self.fail_commit_preparation(&error),
-            Completion::RewordPrepared(result) => self.complete_reword_preview(result),
+            Completion::RewordPrepared { revision, result } => {
+                return self.complete_reword_preview(revision, result);
+            }
             Completion::Mutation { result, reworded } => self.complete_mutation(result, reworded),
             Completion::OperationOutput(output) => self.append_operation_output(&output),
             Completion::OperationFinished { kind, result } => self.complete_operation(kind, result),
@@ -79,12 +79,13 @@ impl App {
         Highlighted { target, syntax }: Highlighted,
     ) -> bool {
         match target {
-            SyntaxTarget::Status { generation, key }
+            SyntaxTarget::Status(request)
                 if self.view == View::Status
-                    && generation == self.refresh.generation
-                    && self.diff.key.as_ref() == Some(&key) =>
+                    && request.generation == self.refresh.generation
+                    && let Some(loaded) = self.diff.loaded_mut()
+                    && matches!(&loaded.target, DiffTarget::Status { request: current, .. } if *current == request) =>
             {
-                self.diff.syntax = syntax;
+                loaded.syntax = syntax;
             }
             SyntaxTarget::History {
                 generation,
@@ -92,13 +93,10 @@ impl App {
                 path,
             } if self.view == View::History
                 && generation == self.refresh.generation
-                && self
-                    .history
-                    .diff
-                    .as_ref()
-                    .is_some_and(|current| current.0 == id && current.1 == path) =>
+                && let Some(loaded) = self.diff.loaded_mut()
+                && loaded.commit() == Some((&id, &path)) =>
             {
-                self.diff.syntax = syntax;
+                loaded.syntax = syntax;
             }
             SyntaxTarget::FileHistory {
                 generation,
@@ -157,8 +155,7 @@ impl App {
                     self.chrome.message = Some("commit message is empty".into());
                 }
                 Ok(message) if message.trim_end() != previous_message.trim_end() => {
-                    // The preview only reads; a full queue is reported by `queue_repository`.
-                    let _ = self.queue_repository(Command::PrepareReword { id, message });
+                    self.prepare_reword(id, message);
                 }
                 Ok(_) => {}
                 Err(error) => {

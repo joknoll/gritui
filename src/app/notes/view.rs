@@ -16,10 +16,12 @@ use unicode_width::UnicodeWidthStr;
 
 impl App {
     /// The comment chooser: which comment `e`, `E` or `dd` acts on when several match.
-    pub(in crate::app) fn draw_note_chooser(&self, frame: &mut Frame, area: Rect) {
-        let Some(chooser) = &self.notes.chooser else {
-            return;
-        };
+    pub(in crate::app) fn draw_note_chooser(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        chooser: &super::NoteChooser,
+    ) {
         let verb = match chooser.action {
             NoteAction::Edit => "edit",
             NoteAction::External => "edit in your editor",
@@ -84,17 +86,17 @@ pub(in crate::app) struct RowProjection<'a> {
 }
 
 impl<'a> RowProjection<'a> {
-    pub(in crate::app) fn new(height: usize) -> Self {
+    pub(in crate::app) const fn new(height: usize) -> Self {
         Self {
             rows: Vec::new(),
             focus: None,
             height,
         }
     }
-    pub(in crate::app) fn focus_here(&mut self, offset: usize) {
+    pub(in crate::app) const fn focus_here(&mut self, offset: usize) {
         self.focus = Some(self.rows.len() + offset);
     }
-    pub(in crate::app) fn is_empty(&self) -> bool {
+    pub(in crate::app) const fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
     pub(in crate::app) fn push(&mut self, line: Line<'a>) {
@@ -132,7 +134,7 @@ impl<'a> RowProjection<'a> {
 #[derive(Clone, Copy)]
 pub(in crate::app) struct DiffProjection<'a, 'p> {
     pub(in crate::app) diff: &'a FileDiff,
-    pub(in crate::app) path: &'p str,
+    pub(in crate::app) path: &'p crate::app::review::ReviewPath,
     pub(in crate::app) syntax: &'a [Vec<StyledSpan>],
     pub(in crate::app) emphasis: &'a [Vec<(usize, usize)>],
     pub(in crate::app) selected: usize,
@@ -172,14 +174,12 @@ impl App {
             }
         }
         // A file comment's editor sits above the diff, any other at the selected line.
-        let mut editor_projected = false;
-        if let Some(editor) = editor
-            && in_diff(&editor.target)
-            && is_file(&editor.target)
-        {
-            rows.push_editor(editor, width, height);
-            editor_projected = true;
-        }
+        let mut editor_projected = editor
+            .filter(|editor| in_diff(&editor.target) && is_file(&editor.target))
+            .is_some_and(|editor| {
+                rows.push_editor(editor, width, height);
+                true
+            });
         for (index, line) in diff.diff_lines().enumerate().take(end).skip(start) {
             if index == selected && editor.is_none() && self.notes.active.is_none() {
                 rows.focus_here(0);

@@ -17,7 +17,7 @@ use super::{
     error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
     log::{self, HistoryTraversal},
     remote, revert,
-    reword::{PendingReword, RewordPreview},
+    reword::PendingReword,
     worktree::{self as status, load_diff},
 };
 
@@ -80,7 +80,6 @@ fn run_worker(
 ) {
     let mut history = None;
     let mut history_session = 0_u64;
-    let mut reword_preview = 0_u64;
     let mut pending_reword = None;
     let mut status_targets = None;
     let mut revert = revert::RevertWorker::default();
@@ -117,18 +116,18 @@ fn run_worker(
             },
             Command::Branches { generation } => load_branches(repo, generation),
             Command::Revert(command) => Completion::Revert(revert.handle(repo, command)),
-            Command::PrepareReword { id, message } => {
+            Command::PrepareReword {
+                revision,
+                id,
+                message,
+            } => {
                 pending_reword = None;
                 let prepared = PendingReword::prepare(repo, id, message);
                 let result = prepared.map(|(pending, prompt)| {
-                    reword_preview = reword_preview.wrapping_add(1);
-                    pending_reword = Some((reword_preview, pending));
-                    RewordPreview {
-                        id: reword_preview,
-                        prompt,
-                    }
+                    pending_reword = Some((revision, pending));
+                    prompt
                 });
-                Completion::RewordPrepared(result)
+                Completion::RewordPrepared { revision, result }
             }
             Command::ApplyReword { preview } => {
                 let outcome = pending_reword
@@ -162,13 +161,9 @@ fn run_worker(
                     result,
                 }
             }
-            Command::Diff { generation, key } => {
-                let result = load_diff(repo, &key);
-                Completion::Diff {
-                    generation,
-                    key,
-                    result,
-                }
+            Command::Diff(request) => {
+                let result = load_diff(repo, &request.key).map(Box::new);
+                Completion::Diff { request, result }
             }
             Command::Commit { kind, message } => Completion::OperationFinished {
                 kind: OperationKind::Commit,

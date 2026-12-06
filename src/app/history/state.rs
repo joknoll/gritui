@@ -1,6 +1,7 @@
+use super::{branches::BranchesState, detail::DetailState};
 use crate::app::history::graph::Graph;
 use crate::app::history::graph::GraphRow;
-use crate::repository::{BranchEntry, HistoryCursor, HistoryEntry};
+use crate::repository::{HistoryCursor, HistoryEntry};
 
 #[derive(Default, PartialEq)]
 pub(in crate::app) enum PageLoad {
@@ -21,43 +22,14 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) cursor: Option<HistoryCursor>,
     pub(in crate::app) restore: Option<String>,
     pub(in crate::app) lanes: Graph,
-    pub(in crate::app) tree: crate::paths::Tree<char>,
-    pub(in crate::app) detail: bool,
-    pub(in crate::app) focus: HistoryFocus,
-    pub(in crate::app) diff: Option<(String, String)>,
-    pub(in crate::app) diff_request: Option<DiffRequest>,
-    /// The last revision a commit file diff request was accepted under.
-    pub(in crate::app) diff_revision: u64,
-    pub(in crate::app) detail_id: Option<String>,
-    pub(in crate::app) commit_scroll: usize,
-    pub(in crate::app) branches_open: bool,
-    pub(in crate::app) branches: Vec<BranchEntry>,
-    pub(in crate::app) branch_selected: usize,
+    pub(in crate::app) detail: DetailState,
+    pub(in crate::app) branches: BranchesState,
     pub(in crate::app) input: Option<HistoryInput>,
     pub(in crate::app) query: String,
-    pub(in crate::app) branch_query: String,
     pub(in crate::app) matches: Vec<String>,
     pub(in crate::app) match_index: usize,
     /// The selected row of the open action menu, which lists `HistoryAction::ALL`.
     pub(in crate::app) action_menu: Option<usize>,
-}
-
-/// The commit file diff the worker accepted for the History detail. Only the reply carrying
-/// its revision answers it, so selecting a file again cannot be answered by an older request.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct DiffRequest {
-    pub(in crate::app) revision: u64,
-    pub(in crate::app) generation: u64,
-    pub(in crate::app) id: String,
-    pub(in crate::app) path: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(in crate::app) enum HistoryFocus {
-    #[default]
-    Files,
-    Diff,
-    Commit,
 }
 
 #[derive(Clone)]

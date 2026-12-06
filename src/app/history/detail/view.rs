@@ -27,24 +27,28 @@ impl App {
             .history
             .entries
             .get(self.history.selected)
-            .zip(self.history.tree.selected_file());
-        if self.history.diff.as_ref().is_some_and(|(id, path)| {
-            current.is_some_and(|(entry, (file, _))| {
-                entry.id == *id && file == storage_bytes(path).as_ref()
+            .zip(self.history.detail.tree.selected_file());
+        if self
+            .diff
+            .loaded()
+            .and_then(crate::app::diff::LoadedDiff::commit)
+            .is_some_and(|(id, path)| {
+                current.is_some_and(|(entry, (file, _))| {
+                    entry.id == id && file == storage_bytes(path).as_ref()
+                })
             })
-        }) && self.diff.file.is_some()
         {
             self.draw_diff(frame, area);
         } else {
-            let text = if self.history.diff_request.is_some() {
+            let text = if self.history.detail.diff_request.is_some() {
                 "Loading commit diff…"
-            } else if self.history.tree.file_count() == 0 {
+            } else if self.history.detail.tree.file_count() == 0 {
                 "This commit has no changed files"
             } else {
                 "Select a file to view its diff"
             };
-            let body =
-                Pane::new("Diff", self.history.focus == HistoryFocus::Diff).render(frame, area);
+            let body = Pane::new("Diff", self.history.detail.focus == HistoryFocus::Diff)
+                .render(frame, area);
             frame.render_widget(
                 Paragraph::new(widgets::empty_row(text)).wrap(Wrap { trim: false }),
                 body,
@@ -58,7 +62,7 @@ impl App {
         area: Rect,
         render: &mut crate::app::RenderState,
     ) {
-        let focused = self.history.detail && self.history.focus == HistoryFocus::Commit;
+        let focused = self.history.detail.open && self.history.detail.focus == HistoryFocus::Commit;
         let Some(entry) = self.history.entries.get(self.history.selected) else {
             let body = Pane::new("Commit", focused).render(frame, area);
             frame.render_widget(
@@ -88,7 +92,7 @@ impl App {
         let height = usize::from(inner.height);
         let max_scroll = layout.rows.len().saturating_sub(height);
         render.metrics.history_commit_viewport = (height, max_scroll);
-        let scroll = self.history.commit_scroll.min(max_scroll);
+        let scroll = self.history.detail.commit_scroll.min(max_scroll);
         let position = if max_scroll > 0 {
             format!("{} of {}", scroll + 1, max_scroll + 1)
         } else {
@@ -106,14 +110,14 @@ impl App {
         area: Rect,
         render: &mut crate::app::RenderState,
     ) {
-        let focused = self.history.detail && self.history.focus == HistoryFocus::Files;
+        let focused = self.history.detail.open && self.history.detail.focus == HistoryFocus::Files;
         let body = Pane::new("Files", focused)
-            .detail(self.history.tree.file_count().to_string())
+            .detail(self.history.detail.tree.file_count().to_string())
             .render(frame, area);
         let height = usize::from(body.height);
         render.metrics.history_tree_height = Some(height);
         let lines = widgets::tree_lines(
-            &self.history.tree,
+            &self.history.detail.tree,
             height,
             usize::from(body.width),
             focused,

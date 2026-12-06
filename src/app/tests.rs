@@ -1,3 +1,4 @@
+use super::diff::{DiffPreview, DiffTarget};
 use super::*;
 use crate::app::history::PageLoad;
 use crate::app::status::Focus;
@@ -35,6 +36,27 @@ pub(in crate::app) fn unopened_settings() -> Settings {
         editor: None,
         status_pane_percent: 30,
     }
+}
+
+pub(in crate::app) fn loaded_status_diff(
+    path: &str,
+    file: crate::repository::FileDiff,
+) -> DiffPreview {
+    DiffPreview::loaded(
+        DiffTarget::Status {
+            request: crate::repository::StatusDiffRequest {
+                generation: 0,
+                revision: 0,
+                key: DiffKey {
+                    path: path.into(),
+                    staged: false,
+                },
+            },
+            stage_snapshot: None,
+            discard_approval: None,
+        },
+        file,
+    )
 }
 
 impl TestApp {
@@ -184,7 +206,9 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
             path: "shown.txt".into(),
             staged: false,
         };
-        state.diff.key = Some(shown.clone());
+        state
+            .diff
+            .open(DiffPreview::UnavailableStatus(shown.clone()));
         state.history.page = PageLoad::Loading;
 
         let refused = state.update(reload(), now, 0, metrics);
@@ -195,7 +219,7 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
         );
         assert_eq!(state.refresh.generation, 1);
         assert!(state.history.page == PageLoad::Loading);
-        assert_eq!(state.diff.key.as_ref(), Some(&shown));
+        assert_eq!(state.diff.status_key(), Some(&shown));
 
         let reply = if succeeds {
             Completion::Status {
@@ -380,11 +404,13 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
     let (temp, mut app) = history_app(0);
     app.settings.editor = Some("true".into());
     app.view = View::History;
-    app.diff.key = Some(DiffKey {
-        path: "commit:deleted.rs".into(),
-        staged: false,
-    });
-    app.history.diff = Some(("commit".into(), "deleted.rs".into()));
+    app.diff.open(DiffPreview::loaded(
+        DiffTarget::Commit {
+            id: "commit".into(),
+            path: "deleted.rs".into(),
+        },
+        crate::repository::FileDiff::default(),
+    ));
     assert!(app.handle_history_diff_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
     assert!(!app.diff.fullscreen);
     assert!(!temp.path().join("deleted.rs").exists());
@@ -429,7 +455,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 5,
         unstaged: vec![status("alpha"), status("beta")],
         staged: Vec::new(),
-        revert: crate::repository::RevertStatus::None,
+        revert: RevertStatus::None,
     });
     app.status.unstaged_tree.select_file(b"beta");
 
@@ -438,7 +464,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 4,
         unstaged: vec![status("stale")],
         staged: Vec::new(),
-        revert: crate::repository::RevertStatus::None,
+        revert: RevertStatus::None,
     });
     assert_eq!(
         app.state
@@ -455,7 +481,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 5,
         unstaged: vec![status("gamma"), status("beta")],
         staged: Vec::new(),
-        revert: crate::repository::RevertStatus::None,
+        revert: RevertStatus::None,
     });
     assert_eq!(
         app.state
@@ -525,7 +551,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     app.complete(Completion::Revert(RevertEvent::Preview(Ok(
         result.expect("preview revert")
     ))));
-    assert!(app.operations.confirmation.is_some());
+    assert!(matches!(app.modal(), Some(input::Modal::Confirmation(_))));
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
     let RevertEvent::Finished(result) = receive_revert_event(&mut app) else {
         panic!("expected revert result");
@@ -555,7 +581,7 @@ fn conflicted_revert_is_left_for_git() {
     app.chrome.message = None;
     assert!(app.request_revert(RevertCommand::PreviewPrepare { source: head }));
     assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
-    assert!(!app.operations.revert_request);
+    assert!(!app.operations.revert_pending());
 }
 
 fn status(path: &str) -> crate::repository::StatusItem {

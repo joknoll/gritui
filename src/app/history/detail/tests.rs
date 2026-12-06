@@ -16,16 +16,16 @@ use crate::app::history::{
 #[test]
 fn history_details_focus_scroll_and_file_selection_survive_reentry() {
     let (_temp, mut app) = app();
-    app.history.tree.select_file(b"file-20.rs");
+    app.history.detail.tree.select_file(b"file-20.rs");
     assert!(app.handle_history_key(key(KeyCode::Enter)));
-    assert_eq!(app.history.focus, HistoryFocus::Files);
+    assert_eq!(app.history.detail.focus, HistoryFocus::Files);
     let rendered = render(&app, 80, 24);
     assert!(rendered.contains("file-20.rs"));
     assert!(!rendered.contains("author@example.com"));
     assert!(app.handle_history_key(key(KeyCode::Tab)));
-    assert_eq!(app.history.focus, HistoryFocus::Diff);
+    assert_eq!(app.history.detail.focus, HistoryFocus::Diff);
     assert!(app.handle_history_key(key(KeyCode::Tab)));
-    assert_eq!(app.history.focus, HistoryFocus::Commit);
+    assert_eq!(app.history.detail.focus, HistoryFocus::Commit);
     let mut rendered = crate::app::RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal
@@ -33,36 +33,41 @@ fn history_details_focus_scroll_and_file_selection_survive_reentry() {
         .unwrap();
     app.context.metrics = rendered.metrics;
     assert!(app.handle_history_key(key(KeyCode::PageDown)));
-    let scroll = app.history.commit_scroll;
+    let scroll = app.history.detail.commit_scroll;
     assert!(scroll > 0);
     assert!(app.handle_history_key(key(KeyCode::Esc)));
-    assert_eq!(app.history.focus, HistoryFocus::Files);
+    assert_eq!(app.history.detail.focus, HistoryFocus::Files);
     assert!(app.handle_history_key(key(KeyCode::Esc)));
-    assert!(!app.history.detail);
+    assert!(!app.history.detail.open);
     assert!(app.handle_history_key(key(KeyCode::Char('l'))));
-    assert_eq!(app.history.tree.selected_file().unwrap().0, b"file-20.rs");
-    assert_eq!(app.history.commit_scroll, scroll);
+    let assert_position = |app: &App| {
+        assert_eq!(
+            app.history.detail.tree.selected_file().unwrap().0,
+            b"file-20.rs"
+        );
+        assert_eq!(app.history.detail.commit_scroll, scroll);
+    };
+    assert_position(&app);
     assert!(app.handle_history_key(key(KeyCode::BackTab)));
-    assert_eq!(app.history.focus, HistoryFocus::Commit);
+    assert_eq!(app.history.detail.focus, HistoryFocus::Commit);
     for width in [80, 120, 160, 80] {
         render(&app, width, 24);
-        assert_eq!(app.history.commit_scroll, scroll);
-        assert_eq!(app.history.tree.selected_file().unwrap().0, b"file-20.rs");
+        assert_position(&app);
     }
     assert!(app.handle_history_key(key(KeyCode::BackTab)));
-    assert_eq!(app.history.focus, HistoryFocus::Diff);
+    assert_eq!(app.history.detail.focus, HistoryFocus::Diff);
     app.diff.fullscreen = true;
     assert!(app.handle_history_key(key(KeyCode::Esc)));
     assert!(!app.diff.fullscreen);
-    assert_eq!(app.history.focus, HistoryFocus::Diff);
+    assert_eq!(app.history.detail.focus, HistoryFocus::Diff);
 }
 
 #[test]
 fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     let (_temp, mut app) = app();
-    app.history.detail = true;
+    app.history.detail.open = true;
     assert!(app.request_history_diff());
-    let request = app.history.diff_request.clone().unwrap();
+    let request = app.history.detail.diff_request.clone().unwrap();
     app.complete(Completion::CommitFileDiff {
         origin: DiffOrigin::History,
         revision: request.revision,
@@ -70,7 +75,7 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         path: request.path.clone(),
         result: Ok(FileDiff::default()),
     });
-    assert!(app.history.diff.is_some());
+    assert!(app.diff.file().is_some());
     // Shown again without a highlight, for example after visiting Files, the diff asks again.
     assert!(app.request_history_diff());
     assert!(matches!(
@@ -81,7 +86,15 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         })]
     ));
     app.context.effects.clear();
-    app.diff.syntax = vec![Vec::new()];
+    let generation = app.refresh.generation;
+    assert!(app.apply_syntax(crate::app::Highlighted {
+        target: SyntaxTarget::History {
+            generation,
+            id: request.id.clone(),
+            path: request.path.clone(),
+        },
+        syntax: vec![Vec::new()],
+    }));
     assert!(app.request_history_diff());
     assert!(app.context.effects.is_empty());
     app.diff.selected = 17;
@@ -89,11 +102,10 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     assert!(app.request_history_diff());
     assert_eq!(app.diff.selected, 17);
     assert_eq!(app.diff.horizontal, 9);
-    assert!(app.history.diff_request.is_none());
-    app.history.tree.select_file(b"file-01.rs");
+    assert!(app.history.detail.diff_request.is_none());
+    app.history.detail.tree.select_file(b"file-01.rs");
     assert!(app.request_history_diff());
-    assert!(app.history.diff.is_none());
-    assert!(app.diff.file.is_none());
+    assert!(app.diff.file().is_none());
     assert_eq!(app.diff.selected, 0);
     app.complete(Completion::CommitFileDiff {
         origin: DiffOrigin::History,
@@ -102,9 +114,9 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         path: request.path,
         result: Ok(FileDiff::default()),
     });
-    assert!(app.diff.file.is_none());
+    assert!(app.diff.file().is_none());
     assert_eq!(
-        app.history.diff_request.as_ref().unwrap().path,
+        app.history.detail.diff_request.as_ref().unwrap().path,
         "file-01.rs"
     );
     assert!(render(&app, 120, 32).contains("Loading commit diff"));
@@ -113,9 +125,10 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
 #[test]
 fn reselected_history_file_is_answered_only_by_its_latest_request() {
     let (_temp, mut app) = app();
-    app.history.detail = true;
+    app.history.detail.open = true;
     let revision = |app: &App| {
         app.history
+            .detail
             .diff_request
             .as_ref()
             .expect("diff request")
@@ -147,12 +160,15 @@ fn reselected_history_file_is_answered_only_by_its_latest_request() {
     assert!(app.chrome.message.is_none());
     assert_eq!(revision(&app), latest);
     app.complete(reply(other, "file-01.rs", Ok(FileDiff::default())));
-    assert!(app.history.diff.is_none());
+    assert!(app.diff.file().is_none());
 
     app.complete(reply(latest, "file-00.rs", Ok(FileDiff::default())));
-    assert_eq!(app.history.diff, Some((id.clone(), "file-00.rs".into())));
-    assert!(app.diff.file.is_some());
-    assert!(app.history.diff_request.is_none());
+    assert_eq!(
+        app.diff.loaded().unwrap().commit(),
+        Some((id.as_str(), "file-00.rs"))
+    );
+    assert!(app.diff.file().is_some());
+    assert!(app.history.detail.diff_request.is_none());
     assert!(app.chrome.message.is_none());
 }
 
@@ -176,8 +192,8 @@ fn history_commit_wrap_exposes_complete_metadata_and_message() {
 fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
     let (_temp, mut app) = app();
     app.history.entries[0].message = "Long commit body with useful context\n".repeat(10_000);
-    app.history.detail = true;
-    app.history.focus = HistoryFocus::Commit;
+    app.history.detail.open = true;
+    app.history.detail.focus = HistoryFocus::Commit;
     let mut rendered = crate::app::RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal
@@ -197,7 +213,7 @@ fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
     let cached = &rendered.history_commit_layout;
     let layout = cached.as_ref().unwrap();
     assert_eq!(layout.rows.as_ptr(), pointer);
-    let visible = layout.visible_lines(app.history.commit_scroll, 22);
+    let visible = layout.visible_lines(app.history.detail.commit_scroll, 22);
     assert_eq!(visible.len(), 22);
     assert!(visible.iter().all(|line| line.width() <= 78));
 }

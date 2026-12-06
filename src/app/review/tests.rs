@@ -10,7 +10,6 @@ mod state {
                 range: Some((1, 2)),
             },
             Some(Anchor {
-                path: "a".into(),
                 side: Side::New,
                 start: 1,
                 end: 2,
@@ -46,12 +45,46 @@ mod state {
 
     #[test]
     fn history_paths_keep_full_identity_but_render_short_hashes() {
-        let path = "bb9346cb9f52e8ff950c630745cb9e69394fc8c2:apps/gritui/Cargo.toml";
-        assert_eq!(display_path(path), "bb9346cb:apps/gritui/Cargo.toml");
-        assert_eq!(
-            display_path("apps/gritui/Cargo.toml"),
-            "apps/gritui/Cargo.toml"
-        );
+        use crate::app::{
+            App, View,
+            diff::{DiffPreview, DiffTarget},
+            tests::{loaded_status_diff, unopened_settings},
+        };
+        use crate::repository::FileDiff;
+
+        let id = "bb9346cb9f52e8ff950c630745cb9e69394fc8c2";
+        let path = "apps/gritui/Cargo.toml";
+        let commit = ReviewPath::Commit {
+            id: id.into(),
+            path: path.into(),
+        };
+        let status = ReviewPath::Status(format!("{id}:{path}"));
+        let mut review = Review::default();
+        for path in [commit, status] {
+            review.add("note".into(), Target::File { path }, None);
+        }
+        let exported = markdown(review.draft()).unwrap();
+        assert!(exported.contains("`bb9346cb:apps/gritui/Cargo.toml`"));
+        assert!(exported.contains(&format!("`{id}:{path}`")));
+        review.mark_commit_stale(id);
+        assert!(review.notes()[0].stale);
+        assert!(!review.notes()[1].stale);
+        let mut app = App::new(unopened_settings(), View::Status, std::time::Instant::now());
+        app.review = review;
+        app.diff.open(loaded_status_diff(
+            &format!("{id}:{path}"),
+            FileDiff::default(),
+        ));
+        assert_eq!(app.note_positions(), [(0, 1)]);
+        app.view = View::History;
+        app.diff.open(DiffPreview::loaded(
+            DiffTarget::Commit {
+                id: id.into(),
+                path: path.into(),
+            },
+            FileDiff::default(),
+        ));
+        assert_eq!(app.note_positions(), [(0, 0)]);
     }
 
     #[test]
@@ -60,13 +93,12 @@ mod state {
         review.add(
             "note".into(),
             Target::Lines {
-                path: "a".into(),
+                path: ReviewPath::Status("a".into()),
                 side: Side::New,
                 start: 2,
                 end: 2,
             },
             Some(Anchor {
-                path: "a".into(),
                 side: Side::New,
                 start: 2,
                 end: 2,
@@ -96,11 +128,17 @@ mod state {
     #[test]
     fn unavailable_content_stales_non_file_notes_only() {
         let mut review = Review::default();
-        review.add("file".into(), Target::File { path: "a".into() }, None);
+        review.add(
+            "file".into(),
+            Target::File {
+                path: ReviewPath::Status("a".into()),
+            },
+            None,
+        );
         review.add(
             "lines".into(),
             Target::Lines {
-                path: "a".into(),
+                path: ReviewPath::Status("a".into()),
                 side: Side::New,
                 start: 1,
                 end: 1,
@@ -119,7 +157,6 @@ mod update {
     use crate::app::status::Focus;
     use crate::app::tests::TestApp;
     use crate::repository::Completion;
-    use crate::repository::DiffKey;
     use crate::repository::DiffLine;
     use crate::repository::DiffLinePosition;
     use crate::repository::DiffLineType;
@@ -170,11 +207,10 @@ mod update {
     fn app() -> (tempfile::TempDir, TestApp) {
         let (dir, mut app) = crate::app::tests::history_app(0);
         app.status.focus = Focus::Diff;
-        app.diff.key = Some(DiffKey {
-            path: "notes.md".into(),
-            staged: false,
-        });
-        app.diff.file = Some(diff(&["first", "paragraph", "", "second", ""]));
+        app.diff.open(crate::app::tests::loaded_status_diff(
+            "notes.md",
+            diff(&["first", "paragraph", "", "second", ""]),
+        ));
         app.diff.selected = 1;
         // Without a pending refresh, only the key handling keeps these tests from staging.
         app.refresh.status_in_flight = false;
@@ -252,14 +288,14 @@ mod update {
             crate::paths::Expansion::Expanded,
         );
         let refresh = |app: &mut TestApp| {
+            app.request_selected_diff();
             app.complete(Completion::Diff {
-                generation: app.refresh.generation,
-                key: app.diff.key.clone().unwrap(),
-                result: Ok(StatusDiff {
-                    diff: app.diff.file.clone().unwrap(),
+                request: app.diff.pending_status().unwrap().clone(),
+                result: Ok(Box::new(StatusDiff {
+                    diff: app.diff.file().unwrap().clone(),
                     stage_snapshot: None,
                     discard_snapshot: None,
-                }),
+                })),
             });
             assert_eq!(app.diff.selected, 0); // confirms the completion was accepted
         };

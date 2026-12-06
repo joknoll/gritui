@@ -7,7 +7,5 @@ mod tests;
 mod update;
 mod view;
 
-pub(super) use detail::CommitLayout;
-pub(super) use state::{
-    HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind, HistoryState, PageLoad,
-};
+pub(super) use detail::{CommitLayout, HistoryFocus};
+pub(super) use state::{HistoryAction, HistoryInput, HistoryInputKind, HistoryState, PageLoad};

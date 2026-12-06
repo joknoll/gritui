@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use grit_lib::repo_relpath::storage_bytes;
 use rootcause::Report;
 
-use crate::app::{App, View, history::PageLoad};
+use crate::app::{App, View, diff::DiffPreview, history::PageLoad};
 use crate::paths::Expansion;
 use crate::report::error_summary;
 use crate::repository::{Command, REVERT_IN_PROGRESS, RepositoryError, RevertStatus, StatusItem};
@@ -38,7 +38,7 @@ pub(in crate::app) struct RefreshState {
 }
 
 impl RefreshState {
-    pub(in crate::app) fn new(now: Instant) -> Self {
+    pub(in crate::app) const fn new(now: Instant) -> Self {
         Self {
             generation: 0,
             last_fallback: now,
@@ -54,9 +54,7 @@ impl App {
             return;
         }
         self.refresh.last_fallback = self.context.now;
-        self.diff.file = None;
-        self.diff.key = None;
-        self.diff.discard_approval = None;
+        self.diff.open(DiffPreview::Empty);
     }
 
     /// Queues a status refresh under the next generation. Only an accepted refresh publishes
@@ -73,6 +71,7 @@ impl App {
             return false;
         }
         self.refresh.generation = generation;
+        self.diff.retire_status_request();
         self.refresh.status_in_flight = true;
         // A page still loading belongs to the previous generation; its reply is dropped.
         if self.history.page == PageLoad::Loading {
@@ -99,7 +98,7 @@ impl App {
             }
             // The refresh advances the generation and can obsolete a branch
             // list already requested by the checkout completion.
-            if self.history.branches_open {
+            if self.history.branches.open {
                 self.request_branches();
             }
         } else {
@@ -115,7 +114,7 @@ impl App {
             self.refresh.last_fallback = self.context.now;
             self.schedule_external_refresh(RefreshScope::History);
         }
-        operation_active || fallback_due
+        self.reveal_confirmation() || operation_active || fallback_due
     }
 
     /// Installs the current refresh's Status rows, then reloads what the shown view needs.
@@ -149,7 +148,7 @@ impl App {
         self.refresh.status_in_flight = false;
         match self.view {
             View::Status => self.request_selected_diff(),
-            View::History if self.history.detail => {
+            View::History if self.history.detail.open => {
                 self.request_history_diff();
             }
             _ => {}

@@ -4,80 +4,105 @@ use crossterm::event::KeyEvent;
 
 use crate::app::{
     App, View,
-    history::PageLoad,
+    chrome::{Pager, Prompt},
+    history::{HistoryInput, PageLoad},
     keymap::{self, ConfirmKey, GlobalKey},
+    notes::{NoteChooser, NoteEditor},
+    operations::{CommitEditor, Confirmation},
 };
 
-/// The modal layer that receives keys and paste, in precedence order. Drawing stacks its
-/// overlays separately.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum Modal {
-    /// The operation log fills the screen.
-    OperationLog,
-    Confirmation,
-    NoteChooser,
-    HistoryInput,
-    HistoryActions,
-    NoteEditor,
-    /// The commit editor while it is shown; help opened over it takes the keys.
-    CommitEditor,
-    Help,
-    /// Quitting would discard comments that were changed since they were last copied.
+/// What owns input and is drawn above the current view.
+pub(in crate::app) enum Modal<'a> {
+    OperationLog(u16),
+    Confirmation(&'a Confirmation),
+    NoteChooser(&'a NoteChooser),
+    HistoryInput(&'a HistoryInput),
+    HistoryActions(usize),
+    NoteEditor(&'a NoteEditor),
+    CommitEditor(&'a CommitEditor),
+    Help(u16),
     QuitConfirmation,
 }
 
 impl App {
-    /// The modal layer on top, derived from which overlays are open.
-    pub(in crate::app) fn modal(&self) -> Option<Modal> {
-        if self.chrome.log_open {
-            Some(Modal::OperationLog)
-        } else if self.operations.confirmation.is_some() {
-            Some(Modal::Confirmation)
-        } else if self.notes.chooser.is_some() {
-            Some(Modal::NoteChooser)
-        } else if self.history.input.is_some() {
-            Some(Modal::HistoryInput)
-        } else if self.history.action_menu.is_some() {
-            Some(Modal::HistoryActions)
-        } else if self.notes.editor.is_some() {
-            Some(Modal::NoteEditor)
-        } else if self.operations.commit_editor.is_some()
-            && !self.operations.commit_editor_hidden
-            && !self.chrome.help_open
-        {
-            Some(Modal::CommitEditor)
-        } else if self.chrome.help_open {
-            Some(Modal::Help)
-        } else if self.chrome.quit_confirmation {
-            Some(Modal::QuitConfirmation)
-        } else {
-            None
+    pub(in crate::app) fn modal(&self) -> Option<Modal<'_>> {
+        if let Some(pager) = &self.chrome.pager {
+            return Some(match pager {
+                Pager::OperationLog(scroll) => Modal::OperationLog(*scroll),
+                Pager::Help(scroll) => Modal::Help(*scroll),
+            });
         }
+        if let Some(prompt) = &self.chrome.prompt {
+            return Some(match prompt {
+                Prompt::Repository(confirmation) => Modal::Confirmation(confirmation),
+                Prompt::Quit => Modal::QuitConfirmation,
+            });
+        }
+        if let Some(chooser) = &self.notes.chooser {
+            return Some(Modal::NoteChooser(chooser));
+        }
+        if let Some(input) = &self.history.input {
+            return Some(Modal::HistoryInput(input));
+        }
+        if let Some(selected) = self.history.action_menu {
+            return Some(Modal::HistoryActions(selected));
+        }
+        if let Some(editor) = &self.notes.editor {
+            return Some(Modal::NoteEditor(editor));
+        }
+        self.operations
+            .commit_editor
+            .as_ref()
+            .filter(|editor| editor.visible)
+            .map(Modal::CommitEditor)
+    }
+
+    /// Keep a preview that arrives during input from changing the action a confirmation names.
+    pub(in crate::app) fn offer_confirmation(&mut self, confirmation: Confirmation) {
+        if self.modal().is_none() && self.chrome.deferred_confirmations.is_empty() {
+            self.show_confirmation(confirmation);
+        } else {
+            self.chrome.deferred_confirmations.push_back(confirmation);
+        }
+    }
+
+    pub(in crate::app) fn show_confirmation(&mut self, confirmation: Confirmation) {
+        self.chrome.prompt = Some(Prompt::Repository(confirmation));
+    }
+
+    /// Called after the input batch, so trailing keys cannot accept a newly revealed preview.
+    pub(in crate::app) fn reveal_confirmation(&mut self) -> bool {
+        if self.modal().is_none()
+            && let Some(confirmation) = self.chrome.deferred_confirmations.pop_front()
+        {
+            self.show_confirmation(confirmation);
+            return true;
+        }
+        false
     }
 
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) -> bool {
         match self.modal() {
-            Some(Modal::OperationLog) => return self.handle_log_key(key),
-            Some(Modal::Confirmation) => return self.handle_confirmation_key(key),
-            Some(Modal::NoteChooser) => return self.handle_note_chooser_key(key),
-            Some(Modal::HistoryInput) => return self.handle_history_input_key(key),
-            Some(Modal::HistoryActions) => return self.handle_history_action_key(key),
-            Some(Modal::NoteEditor) => return self.handle_note_editor_key(key),
-            Some(Modal::CommitEditor) => return self.handle_editor_key(key),
-            Some(Modal::Help) => return self.handle_help_key(key),
+            Some(Modal::OperationLog(_) | Modal::Help(_)) => return self.handle_pager_key(key),
+            Some(Modal::Confirmation(_)) => return self.handle_confirmation_key(key),
+            Some(Modal::NoteChooser(_)) => return self.handle_note_chooser_key(key),
+            Some(Modal::HistoryInput(_)) => return self.handle_history_input_key(key),
+            Some(Modal::HistoryActions(_)) => return self.handle_history_action_key(key),
+            Some(Modal::NoteEditor(_)) => return self.handle_note_editor_key(key),
+            Some(Modal::CommitEditor(_)) => return self.handle_editor_key(key),
             Some(Modal::QuitConfirmation) => {
                 match keymap::confirm(key) {
                     // A write accepted while the prompt was open blocks the discard too; the
                     // prompt closes so the views stay usable and `q` asks again afterwards.
                     Some(ConfirmKey::Accept) => {
                         if self.quit_blocked() {
-                            self.chrome.quit_confirmation = false;
+                            self.chrome.prompt = None;
                         } else {
                             self.quit = true;
                         }
                     }
                     Some(ConfirmKey::Decline | ConfirmKey::Dismiss) => {
-                        self.chrome.quit_confirmation = false;
+                        self.chrome.prompt = None;
                     }
                     None => return false,
                 }
@@ -88,8 +113,7 @@ impl App {
         let global = keymap::global(key);
         if matches!(global, Some(GlobalKey::Help)) {
             self.notes.pending_navigation = None;
-            self.chrome.help_open = true;
-            self.chrome.help_scroll = 0;
+            self.chrome.pager = Some(Pager::Help(0));
             return true;
         }
         if let Some(handled) = self.handle_preview_shortcut(key) {
@@ -103,8 +127,7 @@ impl App {
                 if self.operations.current.is_none() {
                     return false;
                 }
-                self.chrome.log_open = true;
-                self.chrome.log_scroll = u16::MAX;
+                self.chrome.pager = Some(Pager::OperationLog(u16::MAX));
                 return true;
             }
             Some(GlobalKey::Quit) => return self.request_quit(),
@@ -123,7 +146,7 @@ impl App {
             return true;
         }
         if self.review.dirty() {
-            self.chrome.quit_confirmation = true;
+            self.chrome.prompt = Some(Prompt::Quit);
             self.chrome.message = None;
             return true;
         }

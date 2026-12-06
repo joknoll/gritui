@@ -12,13 +12,13 @@ impl App {
             area,
             [Constraint::Percentage(60), Constraint::Percentage(40)],
         );
-        let branches = &self.history.branches;
+        let branches = &self.history.branches.entries;
         let body = Pane::new("Branches", true)
             .detail(branches.len().to_string())
             .render(frame, list);
         let height = usize::from(body.height);
         let width = usize::from(body.width);
-        let start = viewport_start(self.history.branch_selected, branches.len(), height);
+        let start = viewport_start(self.history.branches.selected, branches.len(), height);
         let lines = branches
             .iter()
             .enumerate()
@@ -36,11 +36,11 @@ impl App {
                 if let Some(upstream) = &branch.upstream {
                     spans.push(Span::styled(format!(" → {upstream}"), style::muted()));
                 }
-                widgets::list_row(spans, width, index == self.history.branch_selected)
+                widgets::list_row(spans, width, index == self.history.branches.selected)
             })
             .collect::<Vec<_>>();
         frame.render_widget(Paragraph::new(lines), body);
-        let Some(branch) = branches.get(self.history.branch_selected) else {
+        let Some(branch) = branches.get(self.history.branches.selected) else {
             let body = Pane::new("Branch", false).render(frame, detail);
             frame.render_widget(Paragraph::new(widgets::empty_row("No branches")), body);
             return;

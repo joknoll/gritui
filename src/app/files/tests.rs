@@ -1,11 +1,10 @@
 use crate::app::files::view::*;
-use crate::app::review::Target;
+use crate::app::review::{ReviewPath, Target};
 use crate::app::tests::TestApp;
 use crate::app::widgets;
 use crate::app::{View, review};
 use crate::fixture::init_repo;
 use crate::paths::RowKind;
-use crate::repository::DiffKey;
 use crate::repository::DiffLinePosition;
 use crate::repository::DiffLineType;
 use crate::repository::FileDiff;
@@ -100,14 +99,18 @@ fn line_notes_work_in_every_diff_view() {
         lines: 2,
         ..Default::default()
     };
-    app.diff.file = Some(diff.clone());
-    app.diff.key = Some(DiffKey {
-        path: "a".into(),
-        staged: false,
-    });
-    app.diff.selected = 1;
-    for view in [View::Status, View::History] {
+    let status = crate::app::tests::loaded_status_diff("a", diff.clone());
+    let history = DiffPreview::loaded(
+        DiffTarget::Commit {
+            id: "a".repeat(40),
+            path: "a".into(),
+        },
+        diff.clone(),
+    );
+    for (view, preview) in [(View::Status, status), (View::History, history)] {
         app.view = view;
+        app.diff.open(preview);
+        app.diff.selected = 1;
         assert!(app.open_note());
         assert!(matches!(
             app.notes.editor.take().unwrap().target,
@@ -132,7 +135,7 @@ fn line_notes_work_in_every_diff_view() {
     app.handle_files_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
     let editor = app.notes.editor.as_mut().unwrap();
     assert!(
-        matches!(&editor.target, Target::Lines { path, start: 1, .. } if path == &format!("{}:a", "a".repeat(40)))
+        matches!(&editor.target, Target::Lines { path: ReviewPath::Commit { id, path }, start: 1, .. } if id == &"a".repeat(40) && path == "a")
     );
     editor.text = "line feedback".into();
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -169,8 +172,13 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
         None,
         Some(command.to_string_lossy().into_owned()),
     );
-    app.review
-        .add("feedback".into(), Target::File { path: "a".into() }, None);
+    app.review.add(
+        "feedback".into(),
+        Target::File {
+            path: ReviewPath::Status("a".into()),
+        },
+        None,
+    );
     app.handle_files_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     app.complete_clipboard();
     assert!(!app.review.dirty());
@@ -178,8 +186,13 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
         std::fs::read_to_string(command.with_extension("output")).unwrap(),
         review::markdown(app.review.draft()).unwrap()
     );
-    app.review
-        .add("more".into(), Target::File { path: "b".into() }, None);
+    app.review.add(
+        "more".into(),
+        Target::File {
+            path: ReviewPath::Status("b".into()),
+        },
+        None,
+    );
     app.settings.clipboard = "/bin/false".into();
     app.copy_review();
     assert!(app.review.dirty());
@@ -364,3 +377,4 @@ fn source_projection_limits_columns_and_sanitizes_controls() {
         "ab"
     );
 }
+use crate::app::diff::{DiffPreview, DiffTarget};

@@ -11,6 +11,13 @@ pub(crate) struct DiffKey {
     pub(crate) staged: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StatusDiffRequest {
+    pub(crate) generation: u64,
+    pub(crate) revision: u64,
+    pub(crate) key: DiffKey,
+}
+
 /// Bulk stage and unstage select paths from the current Status snapshot, not pathspecs.
 #[derive(Clone, Debug)]
 pub(crate) enum PathScope {

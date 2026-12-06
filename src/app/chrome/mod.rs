@@ -5,5 +5,5 @@ mod tests;
 mod update;
 mod view;
 
-pub(in crate::app) use state::ChromeState;
 pub(crate) use state::View;
+pub(in crate::app) use state::{ChromeState, Pager, Prompt};

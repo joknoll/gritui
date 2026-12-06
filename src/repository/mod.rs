@@ -29,9 +29,8 @@ pub(crate) use error::{RepositoryError, RepositoryResult};
 pub(crate) use files::TrackedFileWorker;
 pub(crate) use log::{HistoryCursor, HistoryEntry, HistoryPage, commit_subject_pretty};
 pub(crate) use revert::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertStatus};
-pub(crate) use reword::RewordPreview;
 pub(crate) use worker::RepositoryWorker;
 pub(crate) use worktree::{
     DiffKey, DiscardApproval, EditAction, FileEdit, PartialSelection, PathScope, StageSnapshot,
-    StatusDiff, StatusItem, StatusItemType, status_diff_snapshot,
+    StatusDiff, StatusDiffRequest, StatusItem, StatusItemType, status_diff_snapshot,
 };

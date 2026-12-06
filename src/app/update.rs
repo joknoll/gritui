@@ -2,7 +2,7 @@ use crate::app::{App, RefreshScope, RenderMetrics, View, review};
 use crate::highlight::StyledSpan;
 use crate::report::error_summary;
 use crate::repository::Command;
-use crate::repository::{Completion, DiffKey, files::Request};
+use crate::repository::{Completion, StatusDiffRequest, files::Request};
 use crossterm::event::KeyEvent;
 use rootcause::{Report, markers::Dynamic};
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ pub(crate) enum RepositoryMessage {
 
 pub(crate) enum Effect {
     Repository(Command),
-    Files(crate::repository::files::Request),
+    Files(Request),
     EditText {
         command: String,
         text: String,
@@ -67,10 +67,7 @@ pub(crate) struct Highlighted {
 
 /// Identifies the pane a highlight was requested for, so an obsolete reply is dropped.
 pub(crate) enum SyntaxTarget {
-    Status {
-        generation: u64,
-        key: DiffKey,
-    },
+    Status(StatusDiffRequest),
     History {
         generation: u64,
         id: String,

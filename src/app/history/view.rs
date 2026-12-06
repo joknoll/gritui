@@ -1,4 +1,4 @@
-use super::PageLoad;
+use super::{HistoryAction, HistoryInput, PageLoad};
 use crate::app::widgets::{self, Pane, fit_text, viewport_start};
 use crate::app::{
     App,
@@ -9,26 +9,87 @@ use crate::repository::HistoryEntry;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 impl App {
+    pub(in crate::app) fn draw_history_input(frame: &mut Frame, area: Rect, input: &HistoryInput) {
+        let width = widgets::sheet_width(area).saturating_sub(3);
+        let value = widgets::fit(&input.value, usize::MAX);
+        let shown = value
+            .char_indices()
+            .find(|(index, _)| UnicodeWidthStr::width(&value[*index..]) <= width)
+            .map_or("", |(index, _)| &value[index..]);
+        let line = Line::from(vec![
+            Span::styled("› ", style::accent()),
+            Span::raw(shown.to_owned()),
+            Span::styled("▏", style::accent()),
+        ]);
+        widgets::sheet(
+            frame,
+            area,
+            widgets::heading(input.title, ""),
+            vec![Line::raw(""), line],
+        );
+    }
+
+    pub(in crate::app) fn draw_history_actions(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        selected: usize,
+    ) {
+        let Some(entry) = self.history.entries.get(self.history.selected) else {
+            return;
+        };
+        let branch = if self.status.head.is_empty() {
+            "the branch"
+        } else {
+            self.status.head.as_str()
+        };
+        let mut body = vec![Line::raw("")];
+        body.extend(
+            HistoryAction::ALL
+                .iter()
+                .enumerate()
+                .map(|(index, action)| {
+                    let (label, note) = match action {
+                        HistoryAction::Reword => ("Reword", "edit its message".to_owned()),
+                        HistoryAction::Revert => {
+                            ("Revert", "add a commit that undoes it".to_owned())
+                        }
+                        HistoryAction::SoftReset => (
+                            "Soft reset here",
+                            format!("move {branch} here, keep later changes staged"),
+                        ),
+                        HistoryAction::MixedReset => (
+                            "Mixed reset here",
+                            format!("move {branch} here, keep later changes unstaged"),
+                        ),
+                    };
+                    widgets::choice(index, &format!("{label:<16}"), &note, index == selected)
+                }),
+        );
+        let title = format!("Commit {}", entry.id.chars().take(8).collect::<String>());
+        widgets::sheet(frame, area, widgets::heading(&title, &entry.subject), body);
+    }
+
     pub(in crate::app) fn draw_history(
         &self,
         frame: &mut Frame,
         area: Rect,
         render: &mut crate::app::RenderState,
     ) {
-        if self.history.branches_open {
+        if self.history.branches.open {
             self.draw_branches(frame, area);
             return;
         }
-        if self.history.detail {
+        if self.history.detail.open {
             if self.diff.fullscreen {
                 self.draw_history_diff(frame, area);
             } else if area.width < 100 {
-                match self.history.focus {
+                match self.history.detail.focus {
                     HistoryFocus::Files => self.draw_history_files(frame, area, render),
                     HistoryFocus::Diff => self.draw_history_diff(frame, area),
                     HistoryFocus::Commit => self.draw_history_commit(frame, area, render),

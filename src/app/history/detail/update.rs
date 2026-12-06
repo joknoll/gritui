@@ -1,17 +1,19 @@
+use super::DiffRequest;
 use crate::app::keymap;
 use crate::app::keymap::DetailKey;
 use crate::app::keymap::HistoryDiffKey;
 use crate::app::keymap::Nav;
 use crate::app::{
-    App, Effect, SyntaxTarget, View, diff,
-    history::{HistoryFocus, state::DiffRequest},
+    App, Effect, SyntaxTarget, View,
+    diff::{self, DiffPreview, DiffTarget, LoadedDiff},
+    history::HistoryFocus,
     update::EditTarget,
 };
 use crate::paths::{Expansion, MoveSelection};
 use crate::report::error_summary;
 use crate::repository::Command;
 use crate::repository::DiffOrigin;
-use crate::repository::{DiffKey, FileDiff, RepositoryResult};
+use crate::repository::{FileDiff, RepositoryResult};
 use crossterm::event::KeyEvent;
 
 use grit_lib::repo_relpath::{storage_bytes, storage_string};
@@ -24,27 +26,27 @@ impl App {
         let action = keymap::history_detail(key);
         if let Some(DetailKey::NextPane | DetailKey::PreviousPane) = action {
             let backwards = matches!(action, Some(DetailKey::PreviousPane));
-            self.history.focus = match (self.history.focus, backwards) {
+            self.history.detail.focus = match (self.history.detail.focus, backwards) {
                 (HistoryFocus::Files, false) | (HistoryFocus::Commit, true) => HistoryFocus::Diff,
                 (HistoryFocus::Diff, false) | (HistoryFocus::Files, true) => HistoryFocus::Commit,
                 _ => HistoryFocus::Files,
             };
             self.diff.fullscreen = false;
             self.chrome.pending_g = false;
-            if self.history.focus == HistoryFocus::Diff {
+            if self.history.detail.focus == HistoryFocus::Diff {
                 self.request_history_diff();
             }
             return true;
         }
-        if self.history.focus == HistoryFocus::Diff {
+        if self.history.detail.focus == HistoryFocus::Diff {
             return self.handle_history_diff_key(key);
         }
         match action {
             Some(DetailKey::Back) => {
-                if self.history.focus == HistoryFocus::Commit {
-                    self.history.focus = HistoryFocus::Files;
+                if self.history.detail.focus == HistoryFocus::Commit {
+                    self.history.detail.focus = HistoryFocus::Files;
                 } else {
-                    self.history.detail = false;
+                    self.history.detail.open = false;
                 }
                 self.chrome.pending_g = false;
                 return true;
@@ -53,7 +55,7 @@ impl App {
             _ => {}
         }
         let pending_g = std::mem::take(&mut self.chrome.pending_g);
-        if self.history.focus == HistoryFocus::Commit {
+        if self.history.detail.focus == HistoryFocus::Commit {
             return self.scroll_commit_message(action, pending_g);
         }
         let tree_height = self.context.metrics.history_tree_height.unwrap_or(0);
@@ -71,10 +73,10 @@ impl App {
             }
             Some(DetailKey::Move(Nav::Left)) => MoveSelection::Left,
             Some(DetailKey::Move(Nav::Right) | DetailKey::Open)
-                if self.history.tree.selected_file().is_some() =>
+                if self.history.detail.tree.selected_file().is_some() =>
             {
                 self.request_history_diff();
-                self.history.focus = HistoryFocus::Diff;
+                self.history.detail.focus = HistoryFocus::Diff;
                 return true;
             }
             Some(DetailKey::Move(Nav::Right) | DetailKey::Open) => MoveSelection::Right,
@@ -88,9 +90,9 @@ impl App {
 
     fn scroll_commit_message(&mut self, action: Option<DetailKey>, pending_g: bool) -> bool {
         let (height, max_scroll) = self.context.metrics.history_commit_viewport;
-        let old = self.history.commit_scroll;
+        let old = self.history.detail.commit_scroll;
         let page = height.saturating_sub(1).max(1);
-        self.history.commit_scroll = match action {
+        self.history.detail.commit_scroll = match action {
             Some(DetailKey::Move(Nav::Down)) => old.saturating_add(1),
             Some(DetailKey::Move(Nav::Up)) => old.saturating_sub(1),
             Some(DetailKey::Move(Nav::PageDown)) => old.saturating_add(page),
@@ -105,7 +107,7 @@ impl App {
             _ => return false,
         }
         .min(max_scroll);
-        self.history.commit_scroll != old
+        self.history.detail.commit_scroll != old
     }
 
     pub(in crate::app) fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
@@ -114,7 +116,7 @@ impl App {
                 if self.diff.fullscreen {
                     self.diff.fullscreen = false;
                 } else {
-                    self.history.focus = HistoryFocus::Files;
+                    self.history.detail.focus = HistoryFocus::Files;
                 }
                 true
             }
@@ -145,6 +147,7 @@ impl App {
         };
         let Some(path) = self
             .history
+            .detail
             .tree
             .selected_file()
             .map(|(path, _)| storage_string(path))
@@ -152,30 +155,36 @@ impl App {
             self.clear_history_diff();
             return false;
         };
-        if self.history.diff.as_ref() == Some(&(id.clone(), path.clone()))
-            && let Some(diff) = &self.diff.file
+        if let Some(diff) = self.diff.loaded()
+            && diff.commit() == Some((&id, &path))
         {
             // The highlight is dropped when another view's job replaces it or its reply
             // arrives elsewhere, so a shown diff without one asks again; repeats hit the cache.
-            if self.diff.syntax.is_empty() {
+            if diff.syntax.is_empty() {
                 let target = SyntaxTarget::History {
                     generation: self.refresh.generation,
                     id,
                     path: path.clone(),
                 };
-                let job = crate::app::diff::syntax_job(target, &path, diff);
+                let job = diff::syntax_job(target, &path, &diff.file);
                 self.context.effects.push(Effect::Highlight(job));
             }
             return true;
         }
         let generation = self.refresh.generation;
-        if self.history.diff_request.as_ref().is_some_and(|request| {
-            request.generation == generation && request.id == id && request.path == path
-        }) {
+        if self
+            .history
+            .detail
+            .diff_request
+            .as_ref()
+            .is_some_and(|request| {
+                request.generation == generation && request.id == id && request.path == path
+            })
+        {
             return true;
         }
         self.clear_history_diff();
-        let revision = self.history.diff_revision.wrapping_add(1);
+        let revision = self.history.detail.diff_revision.wrapping_add(1);
         if self
             .queue_repository(Command::CommitFileDiff {
                 origin: DiffOrigin::History,
@@ -187,8 +196,8 @@ impl App {
         {
             return false;
         }
-        self.history.diff_revision = revision;
-        self.history.diff_request = Some(DiffRequest {
+        self.history.detail.diff_revision = revision;
+        self.history.detail.diff_request = Some(DiffRequest {
             revision,
             generation,
             id,
@@ -207,6 +216,7 @@ impl App {
     ) -> bool {
         if self
             .history
+            .detail
             .diff_request
             .take_if(|request| request.revision == revision)
             .is_none_or(|request| {
@@ -225,6 +235,7 @@ impl App {
                 .is_some_and(|entry| entry.id == id)
             && self
                 .history
+                .detail
                 .tree
                 .selected_file()
                 .is_some_and(|(file, _)| file == storage_bytes(&path).as_ref());
@@ -233,8 +244,6 @@ impl App {
         }
         match result {
             Ok(diff) => {
-                self.diff.emphasis = diff::prepare_emphasis(&diff);
-                self.diff.max_width = diff::max_line_width(&diff);
                 let target = SyntaxTarget::History {
                     generation: self.refresh.generation,
                     id: id.clone(),
@@ -242,18 +251,11 @@ impl App {
                 };
                 let job = diff::syntax_job(target, &path, &diff);
                 self.context.effects.push(Effect::Highlight(job));
-                self.diff.file = Some(diff);
-                self.diff.syntax.clear();
-                self.diff.key = Some(DiffKey {
-                    path: format!("{id}:{path}"),
-                    staged: false,
-                });
-                self.history.diff = Some((id, path));
+                self.diff
+                    .open(DiffPreview::loaded(DiffTarget::Commit { id, path }, diff));
             }
             Err(error) => {
-                self.history.diff = None;
-                self.diff.file = None;
-                self.diff.key = None;
+                self.diff.open(DiffPreview::Empty);
                 self.chrome.message = Some(error_summary(&error));
             }
         }
@@ -266,11 +268,13 @@ impl App {
             .entries
             .get(self.history.selected)
             .map(|entry| entry.id.clone());
-        let changed = self.history.detail_id != id;
+        let changed = self.history.detail.id != id;
         if changed {
-            self.history.detail_id = id;
-            self.history.commit_scroll = 0;
-            if self.history.diff.is_some() || self.history.diff_request.is_some() {
+            self.history.detail.id = id;
+            self.history.detail.commit_scroll = 0;
+            if self.diff.loaded().and_then(LoadedDiff::commit).is_some()
+                || self.history.detail.diff_request.is_some()
+            {
                 self.clear_history_diff();
             }
         }
@@ -281,17 +285,17 @@ impl App {
             .into_iter()
             .flat_map(|entry| &entry.files)
             .map(|file| (file.path.clone(), file.status));
-        self.history.tree.replace(paths, Expansion::Expanded);
+        self.history.detail.tree.replace(paths, Expansion::Expanded);
         if changed {
             self.ensure_history_file_selected();
         }
-        if self.history.detail && self.view == View::History {
+        if self.history.detail.open && self.view == View::History {
             self.request_history_diff();
         }
     }
 
     fn move_history_file(&mut self, direction: MoveSelection) -> bool {
-        let changed = self.history.tree.move_selection(direction);
+        let changed = self.history.detail.tree.move_selection(direction);
         if changed {
             self.request_history_diff();
         }
@@ -299,25 +303,24 @@ impl App {
     }
 
     fn ensure_history_file_selected(&mut self) {
-        if self.history.tree.selected_file().is_none()
+        if self.history.detail.tree.selected_file().is_none()
             && let Some(path) = self
                 .history
                 .entries
                 .get(self.history.selected)
                 .and_then(|entry| entry.files.first())
         {
-            self.history.tree.select_file(&path.path);
+            self.history.detail.tree.select_file(&path.path);
         }
     }
 
     fn clear_history_diff(&mut self) {
-        if self.view == View::History || self.history.diff.is_some() {
-            self.diff.open(None);
+        if self.view == View::History || self.diff.loaded().and_then(LoadedDiff::commit).is_some() {
+            self.diff.open(DiffPreview::Empty);
             self.notes.active = None;
             self.notes.pending_delete = false;
         }
-        self.history.diff = None;
-        self.history.diff_request = None;
+        self.history.detail.diff_request = None;
     }
 
     pub(in crate::app::history) fn edit_history_message(&mut self) -> bool {

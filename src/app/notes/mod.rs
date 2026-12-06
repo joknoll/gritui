@@ -6,5 +6,5 @@ mod update;
 mod view;
 
 pub(super) use card::note_lines;
-pub(super) use state::{NoteEditor, NotesState};
+pub(super) use state::{NoteChooser, NoteEditor, NotesState};
 pub(super) use view::{DiffProjection, RowProjection};

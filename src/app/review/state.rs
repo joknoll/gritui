@@ -29,9 +29,34 @@ pub(in crate::app) fn line_anchor(line: &DiffLine) -> (Side, Option<u32>) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum ReviewPath {
+    Status(String),
+    Commit { id: String, path: String },
+}
+
+impl ReviewPath {
+    /// The Grit storage string preserves the exact repository path bytes.
+    pub(in crate::app) fn path(&self) -> &str {
+        match self {
+            Self::Status(path) | Self::Commit { path, .. } => path,
+        }
+    }
+
+    fn label(&self) -> String {
+        let label = crate::paths::stored_path_label(self.path());
+        match self {
+            Self::Status(_) => label.into_owned(),
+            Self::Commit { id, .. } => {
+                format!("{}:{label}", id.chars().take(8).collect::<String>())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Target {
     File {
-        path: String,
+        path: ReviewPath,
     },
     /// Worktree source, distinct from a staged/unstaged diff target.
     Source {
@@ -39,7 +64,7 @@ pub(in crate::app) enum Target {
         range: Option<(u32, u32)>,
     },
     Lines {
-        path: String,
+        path: ReviewPath,
         side: Side,
         start: u32,
         end: u32,
@@ -48,7 +73,7 @@ pub(in crate::app) enum Target {
 
 impl Target {
     /// The path of the diff the target is in; worktree source targets are in none.
-    pub(in crate::app) fn diff_path(&self) -> Option<&str> {
+    pub(in crate::app) const fn diff_path(&self) -> Option<&ReviewPath> {
         match self {
             Self::File { path } | Self::Lines { path, .. } => Some(path),
             Self::Source { .. } => None,
@@ -74,7 +99,6 @@ impl Target {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct Anchor {
-    pub(in crate::app) path: String,
     pub(in crate::app) side: Side,
     pub(in crate::app) start: u32,
     pub(in crate::app) end: u32,
@@ -107,7 +131,7 @@ pub(in crate::app) struct Review {
 }
 
 impl Review {
-    pub(in crate::app) fn draft(&self) -> &Draft {
+    pub(in crate::app) const fn draft(&self) -> &Draft {
         &self.draft
     }
 
@@ -145,14 +169,9 @@ impl Review {
     }
 
     pub(in crate::app) fn mark_commit_stale(&mut self, commit: &str) {
-        let prefix = format!("{commit}:");
         for note in &mut self.draft.notes {
-            let path = match &note.target {
-                Target::Source { path, .. }
-                | Target::File { path }
-                | Target::Lines { path, .. } => path,
-            };
-            if path.starts_with(&prefix) {
+            if matches!(note.target.diff_path(), Some(ReviewPath::Commit { id, .. }) if id == commit)
+            {
                 note.stale = true;
                 if let Some(anchor) = &mut note.anchor {
                     anchor.stale = true;
@@ -167,7 +186,7 @@ impl Review {
                 Target::Source { .. } | Target::File { .. } => continue,
                 Target::Lines { path, .. } => path,
             };
-            if note_path == path {
+            if matches!(note_path, ReviewPath::Status(current) if current == path) {
                 note.stale = true;
                 if let Some(anchor) = &mut note.anchor {
                     anchor.stale = true;
@@ -242,15 +261,13 @@ impl Review {
 
     pub(in crate::app) fn reconcile(&mut self, path: &str, lines: &[(Side, u32, String)]) {
         for note in &mut self.draft.notes {
-            if matches!(note.target, Target::Source { .. }) {
+            if !matches!(note.target.diff_path(), Some(ReviewPath::Status(current)) if current == path)
+            {
                 continue;
             }
             let Some(anchor) = &mut note.anchor else {
                 continue;
             };
-            if anchor.path != path {
-                continue;
-            }
             let matches = lines
                 .iter()
                 .enumerate()
@@ -289,19 +306,6 @@ impl Review {
     }
 }
 
-pub(crate) fn display_path(path: &str) -> String {
-    use crate::paths::stored_path_label;
-    if let Some((commit, file)) = path.split_once(':')
-        && commit.len() == 40
-        && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && let Some(prefix) = commit.get(..8)
-    {
-        format!("{prefix}:{}", stored_path_label(file))
-    } else {
-        stored_path_label(path).into_owned()
-    }
-}
-
 pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
     if draft.notes.is_empty() {
         return Err(Report::new(ReviewError::EmptyReview));
@@ -314,7 +318,7 @@ pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
                 Some((start, _)) => format!("`{path}:{start}` (source)"),
                 None => format!("`{path}` (source)"),
             },
-            Target::File { path } => format!("`{}`", display_path(path)),
+            Target::File { path } => format!("`{}`", path.label()),
             Target::Lines {
                 path,
                 side,
@@ -322,7 +326,7 @@ pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
                 end,
             } => format!(
                 "`{}:{start}{}{}`",
-                display_path(path),
+                path.label(),
                 if start == end {
                     String::new()
                 } else {
@@ -331,10 +335,11 @@ pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
                 if *side == Side::Old { " (old)" } else { "" }
             ),
         };
-        let mut stale = "";
-        if note.stale || note.anchor.as_ref().is_some_and(|anchor| anchor.stale) {
-            stale = " (stale)";
-        }
+        let stale = if note.stale || note.anchor.as_ref().is_some_and(|anchor| anchor.stale) {
+            " (stale)"
+        } else {
+            ""
+        };
         let _ = writeln!(
             output,
             "{}. **{target}{stale}** {}",

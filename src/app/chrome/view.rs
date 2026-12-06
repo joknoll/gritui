@@ -1,7 +1,7 @@
 //! The frame around every view: the header, the activity line, the footer and the pager.
 use std::time::Duration;
 
-use crate::app::{App, View, input::Modal, style, widgets::fit};
+use crate::app::{App, View, input::Modal, operations::OperationPhase, style, widgets::fit};
 use crate::repository::{OperationKind, REVERT_IN_PROGRESS, RevertStatus};
 use ratatui::{
     Frame,
@@ -52,25 +52,28 @@ impl App {
         let width = usize::from(area.width);
         let mut spans = vec![Span::raw(" ")];
         let operation = self.operations.current.as_ref();
-        if let Some(operation) = operation.filter(|operation| operation.active) {
+        if let Some(operation) = operation
+            && let Some(label) = running_label(&operation.phase)
+        {
             let elapsed = self
                 .context
                 .now
                 .saturating_duration_since(operation.started);
             spans.push(style::spinner(elapsed));
             spans.push(Span::raw(" "));
-            spans.extend(style::shimmer(self.running_label(operation.kind), elapsed));
+            spans.extend(style::shimmer(label, elapsed));
             spans.push(Span::styled(
                 format!(" ({} · O log)", seconds(elapsed)),
                 style::muted(),
             ));
         } else if let Some(operation) = operation.filter(|operation| {
-            operation.failure.is_some() && operation.failure == self.chrome.message
+            operation.phase.failure().is_some()
+                && operation.phase.failure() == self.chrome.message.as_deref()
         }) {
             let palette = style::palette();
             spans.push(Span::styled("✗ ", Style::default().fg(palette.deleted)));
             spans.push(Span::styled(
-                format!("{} failed", title_case(operation.kind.label())),
+                format!("{} failed", title_case(operation.phase.kind().label())),
                 Style::default()
                     .fg(palette.deleted)
                     .add_modifier(Modifier::BOLD),
@@ -86,11 +89,10 @@ impl App {
                 fit(REVERT_IN_PROGRESS, width.saturating_sub(2)),
                 Style::default().fg(style::palette().attention),
             ));
-        } else if let Some((operation, finished)) =
-            operation.and_then(|operation| operation.finished.map(|finished| (operation, finished)))
+        } else if let Some(operation) = operation
+            && let OperationPhase::Finished { at, outcome, .. } = &operation.phase
         {
-            // Preparing a commit message leaves an unfinished operation, which reports nothing.
-            let (mark, color, outcome) = if operation.failure.is_some() {
+            let (mark, color, outcome) = if outcome.is_err() {
                 ("✗ ", style::palette().deleted, "failed")
             } else {
                 ("✓ ", style::palette().added, "finished")
@@ -98,12 +100,12 @@ impl App {
             spans.push(Span::styled(mark, Style::default().fg(color)));
             spans.push(Span::raw(format!(
                 "{} {outcome}",
-                title_case(operation.kind.label())
+                title_case(operation.phase.kind().label())
             )));
             spans.push(Span::styled(
                 format!(
                     " ({} · O log)",
-                    seconds(finished.saturating_duration_since(operation.started))
+                    seconds(at.saturating_duration_since(operation.started))
                 ),
                 style::muted(),
             ));
@@ -111,27 +113,11 @@ impl App {
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    fn running_label(&self, kind: OperationKind) -> &'static str {
-        if self.operations.preparing_commit {
-            "Preparing commit"
-        } else if self.operations.revert_request {
-            "Reverting"
-        } else {
-            match kind {
-                OperationKind::Commit => "Committing",
-                OperationKind::Fetch => "Fetching",
-                OperationKind::Push => "Pushing",
-            }
-        }
-    }
-
     /// The focused context's most useful keys on the left; the selection and comments on the
     /// right.
     pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let mut right = Vec::new();
-        if self.modal() == Some(Modal::CommitEditor)
-            && let Some(editor) = &self.operations.commit_editor
-        {
+        if let Some(Modal::CommitEditor(editor)) = self.modal() {
             let subject = editor
                 .message
                 .lines()
@@ -201,6 +187,7 @@ impl App {
         &self,
         frame: &mut Frame,
         render: &mut crate::app::RenderState,
+        scroll: u16,
     ) {
         let Some(operation) = &self.operations.current else {
             return;
@@ -210,16 +197,20 @@ impl App {
             .lines()
             .map(|line| Line::raw(line.to_owned()))
             .collect();
-        let title = format!("{} log", operation.kind.label());
-        draw_pager(
-            frame,
-            frame.area(),
-            &title,
-            lines,
-            self.chrome.log_scroll,
-            render,
-        );
+        let title = format!("{} log", operation.phase.kind().label());
+        draw_pager(frame, frame.area(), &title, lines, scroll, render);
     }
+}
+
+const fn running_label(phase: &OperationPhase) -> Option<&'static str> {
+    Some(match phase {
+        OperationPhase::PreparingCommit => "Preparing commit",
+        OperationPhase::Reverting => "Reverting",
+        OperationPhase::Running(OperationKind::Commit) => "Committing",
+        OperationPhase::Running(OperationKind::Fetch) => "Fetching",
+        OperationPhase::Running(OperationKind::Push) => "Pushing",
+        OperationPhase::Finished { .. } | OperationPhase::LogOnlyCommit => return None,
+    })
 }
 
 /// Keys in bold, actions muted, joined with ` · `; hints that do not fit within `width` are

@@ -69,7 +69,7 @@ impl App {
             });
         }
         let action = keymap::note(key);
-        if let Some(NoteKey::Delete) = action {
+        if matches!(action, Some(NoteKey::Delete)) {
             if delete {
                 return Some(self.choose_note(NoteAction::Delete));
             }
@@ -103,7 +103,7 @@ impl App {
         let Some(current_path) = self.review_diff_path() else {
             return false;
         };
-        if note.target.diff_path() != Some(current_path.as_str()) {
+        if note.target.diff_path() != Some(&current_path) {
             return false;
         }
         matches!(note.target, Target::File { .. })
@@ -255,7 +255,7 @@ impl App {
             .notes()
             .iter()
             .filter_map(|note| {
-                if note.target.diff_path() != Some(path.as_str()) {
+                if note.target.diff_path() != Some(&path) {
                     return None;
                 }
                 let index = lines.iter().position(|line| match &note.target {
@@ -271,23 +271,18 @@ impl App {
         let mut positions = self.note_positions();
         positions.sort_unstable();
         let selected = self.preview_cursor();
-        let target = if let Some(active) = self
+        let active = self
             .notes
             .active
-            .and_then(|id| positions.iter().position(|(_, note)| *note == id))
-        {
-            match direction {
-                HunkDirection::Next => positions.get(active + 1),
-                HunkDirection::Previous => {
-                    active.checked_sub(1).and_then(|index| positions.get(index))
-                }
+            .and_then(|id| positions.iter().position(|(_, note)| *note == id));
+        let target = match (direction, active) {
+            (HunkDirection::Next, Some(active)) => positions.get(active + 1),
+            (HunkDirection::Previous, Some(active)) => {
+                active.checked_sub(1).and_then(|index| positions.get(index))
             }
-        } else {
-            match direction {
-                HunkDirection::Next => positions.iter().find(|(index, _)| *index >= selected),
-                HunkDirection::Previous => {
-                    positions.iter().rev().find(|(index, _)| *index <= selected)
-                }
+            (HunkDirection::Next, None) => positions.iter().find(|(index, _)| *index >= selected),
+            (HunkDirection::Previous, None) => {
+                positions.iter().rev().find(|(index, _)| *index <= selected)
             }
         };
         let Some(&(index, id)) = target else {

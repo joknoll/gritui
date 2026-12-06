@@ -70,7 +70,7 @@ pub(crate) enum EditAction {
 
 impl EditAction {
     /// The Status generation a discard was confirmed in; other edits carry none.
-    pub(crate) fn opening_generation(&self) -> Option<u64> {
+    pub(crate) const fn opening_generation(&self) -> Option<u64> {
         match self {
             Self::Discard { opening_generation } => Some(*opening_generation),
             Self::DiscardPart { approval, .. } => Some(approval.generation),
@@ -78,7 +78,7 @@ impl EditAction {
         }
     }
 
-    pub(in crate::repository) fn unstages(&self) -> bool {
+    pub(in crate::repository) const fn unstages(&self) -> bool {
         matches!(self, Self::Unstage | Self::UnstagePart { .. })
     }
 }

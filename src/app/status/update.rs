@@ -1,18 +1,18 @@
 use crate::app::{
     App, Effect, SyntaxTarget, View,
-    diff::{self, DiffRow},
+    diff::{self, DiffPreview, DiffRow, DiffTarget},
     keymap::{self, Nav, StatusKey},
     operations::{ConfirmAction, Confirmation},
     review::line_anchor,
     status::Focus,
 };
 use crate::config::clamp_status_pane;
-use crate::paths::{MoveSelection, stored_path_label};
+use crate::paths::MoveSelection;
 use crate::report::error_summary;
 use crate::repository::{
     Command, DiffKey, DiffLineType, DiscardApproval, EditAction, FileEdit, Mutation,
     PartialSelection, PathScope, RemoteOperation, RepositoryResult, RevertStatus, StatusDiff,
-    StatusItemType, status_diff_snapshot,
+    StatusDiffRequest, StatusItemType, status_diff_snapshot,
 };
 use crossterm::event::KeyEvent;
 use grit_lib::repo_relpath::storage_string;
@@ -64,7 +64,10 @@ impl App {
                     .diff
                     .horizontal
                     .saturating_add(DIFF_SCROLL_COLUMNS)
-                    .min(u16::try_from(self.diff.max_width).unwrap_or(u16::MAX));
+                    .min(
+                        u16::try_from(self.diff.loaded().map_or(0, |diff| diff.max_width))
+                            .unwrap_or(u16::MAX),
+                    );
                 old != self.diff.horizontal
             }
             StatusKey::NextPane => match self.status.focus {
@@ -139,48 +142,55 @@ impl App {
 
     pub(in crate::app) fn request_selected_diff(&mut self) {
         let Some(key) = self.selected_key() else {
-            self.history.diff = None;
-            self.diff.file = None;
-            self.diff.key = None;
+            self.diff.open(DiffPreview::Empty);
             return;
         };
-        // Refresh the same file in place; never label an old file's content as a new selection.
-        if self.history.diff.take().is_some() || self.diff.key.as_ref() != Some(&key) {
-            self.diff.open(Some(key.clone()));
-            self.notes.active = None;
-        }
+        let request = StatusDiffRequest {
+            generation: self.refresh.generation,
+            revision: self.diff.status_revision.wrapping_add(1),
+            key,
+        };
         if self
-            .queue_repository(Command::Diff {
-                generation: self.refresh.generation,
-                key,
-            })
+            .queue_repository(Command::Diff(request.clone()))
             .is_err()
         {
-            self.diff.file = None;
-            self.diff.key = None;
+            // Keep an accepted request for the same selection eligible to complete.
+            if !self
+                .diff
+                .pending_status()
+                .is_some_and(|pending| pending.key == request.key)
+            {
+                self.diff.open(DiffPreview::Empty);
+            }
+            return;
         }
+        if self.diff.status_key() != Some(&request.key) {
+            self.notes.active = None;
+        }
+        self.diff.begin_status_request(request);
     }
 
-    /// Applies a reply to `request_selected_diff` if it still answers the shown selection.
+    /// Applies a reply only to the accepted request it answers, even after reselecting a file.
     pub(in crate::app) fn complete_status_diff(
         &mut self,
-        generation: u64,
-        key: DiffKey,
-        result: RepositoryResult<StatusDiff>,
+        request: StatusDiffRequest,
+        result: RepositoryResult<Box<StatusDiff>>,
     ) -> bool {
+        if self.diff.pending_status() != Some(&request) {
+            return false;
+        }
         if self.view != View::Status
-            || generation != self.refresh.generation
-            || self.selected_key().as_ref() != Some(&key)
+            || request.generation != self.refresh.generation
+            || self.selected_key().as_ref() != Some(&request.key)
         {
+            self.diff.retire_status_request();
             return false;
         }
         match result {
-            Ok(status_diff) => self.install_status_diff(generation, key, status_diff),
+            Ok(status_diff) => self.install_status_diff(request, *status_diff),
             Err(error) => {
-                self.review.mark_content_unavailable(&key.path);
-                self.diff.file = None;
-                self.diff.discard_approval = None;
-                self.diff.syntax.clear();
+                self.review.mark_content_unavailable(&request.key.path);
+                self.diff.open(DiffPreview::UnavailableStatus(request.key));
                 self.chrome.message = Some(error_summary(&error));
             }
         }
@@ -189,26 +199,16 @@ impl App {
 
     fn install_status_diff(
         &mut self,
-        generation: u64,
-        key: DiffKey,
+        request: StatusDiffRequest,
         StatusDiff {
             diff,
             stage_snapshot,
             discard_snapshot,
         }: StatusDiff,
     ) {
-        self.history.diff = None;
-        self.diff.discard_approval = discard_snapshot.map(|snapshot| DiscardApproval {
-            generation,
-            snapshot,
-        });
-        self.diff.emphasis = diff::prepare_emphasis(&diff);
-        self.diff.max_width = diff::max_line_width(&diff);
-        let target = SyntaxTarget::Status {
-            generation,
-            key: key.clone(),
-        };
-        let job = diff::syntax_job(target, &stored_path_label(&key.path), &diff);
+        let path = &request.key.path;
+        let target = SyntaxTarget::Status(request.clone());
+        let job = diff::syntax_job(target, path, &diff);
         self.context.effects.push(Effect::Highlight(job));
         let anchors = diff
             .diff_lines()
@@ -217,18 +217,21 @@ impl App {
                 number.map(|number| (side, number, line.content.to_string()))
             })
             .collect::<Vec<_>>();
-        self.diff.file = Some(diff);
-        self.diff.stage_snapshot = stage_snapshot.map(|snapshot| (generation, snapshot));
-        self.diff.syntax.clear();
-        self.diff.selected = 0;
-        self.diff.horizontal = 0;
-        self.diff.visual_anchor = None;
         if anchors.is_empty() {
-            self.review.mark_content_unavailable(&key.path);
+            self.review.mark_content_unavailable(path);
         } else {
-            self.review.reconcile(&key.path, &anchors);
+            self.review.reconcile(path, &anchors);
         }
-        self.diff.key = Some(key);
+        let discard_approval = discard_snapshot.map(|snapshot| DiscardApproval {
+            generation: request.generation,
+            snapshot,
+        });
+        let target = DiffTarget::Status {
+            request,
+            stage_snapshot,
+            discard_approval,
+        };
+        self.diff.open(DiffPreview::loaded(target, diff));
     }
 
     pub(in crate::app) fn selected_key(&self) -> Option<DiffKey> {
@@ -254,7 +257,9 @@ impl App {
         }
         self.diff.staged = staged;
         self.status.focus = Focus::Diff;
-        if self.selected_key().as_ref() != self.diff.key.as_ref() {
+        if self.selected_key().as_ref() != self.diff.status_key()
+            || matches!(self.diff.preview, DiffPreview::UnavailableStatus(_))
+        {
             self.request_selected_diff();
         }
         true
@@ -372,12 +377,11 @@ impl App {
             ),
             Focus::Diff => self.diff_edit(false),
         };
-        if let Some(mutation) = mutation {
-            self.send_mutation(mutation);
-            true
-        } else {
-            false
-        }
+        let Some(mutation) = mutation else {
+            return false;
+        };
+        self.send_mutation(mutation);
+        true
     }
 
     pub(in crate::app) fn stage_all(&mut self) -> bool {
@@ -393,12 +397,11 @@ impl App {
             }
             _ => None,
         };
-        if let Some(mutation) = mutation {
-            self.send_mutation(mutation);
-            true
-        } else {
-            false
-        }
+        let Some(mutation) = mutation else {
+            return false;
+        };
+        self.send_mutation(mutation);
+        true
     }
 
     /// Asks before discarding the selected working-tree change; this never reverts a commit.
@@ -421,8 +424,7 @@ impl App {
                 if mutation.is_none()
                     && self
                         .diff
-                        .key
-                        .as_ref()
+                        .status_key()
                         .is_some_and(|key| !key.staged && self.selected_key().as_ref() == Some(key))
                     && matches!(
                         self.selected_diff_row(),
@@ -441,7 +443,7 @@ impl App {
         let Some(mutation) = mutation else {
             return false;
         };
-        self.operations.confirmation = Some(Confirmation {
+        self.show_confirmation(Confirmation {
             title: "Discard change",
             prompt: "Discard the selected working-tree change?".into(),
             action: ConfirmAction::Mutation(mutation),
@@ -454,13 +456,22 @@ impl App {
     fn status_edits_wait(&self) -> bool {
         self.refresh.status_in_flight
             || self.operations.queued_writes > 0
-            || self.operations.revert_request
+            || self.operations.revert_pending()
     }
 
     /// The exact edit of the hunk or line under the diff cursor; the shown side decides
     /// between staging and unstaging, and only the worktree side can be discarded.
     fn diff_edit(&self, discard: bool) -> Option<Mutation> {
-        let key = self.diff.key.as_ref()?;
+        let loaded = self.diff.loaded()?;
+        let DiffTarget::Status {
+            request,
+            stage_snapshot,
+            discard_approval,
+        } = &loaded.target
+        else {
+            return None;
+        };
+        let key = &request.key;
         if (discard && key.staged) || self.selected_key().as_ref() != Some(key) {
             return None;
         }
@@ -475,9 +486,7 @@ impl App {
         let action = if discard {
             EditAction::DiscardPart {
                 selection,
-                approval: self
-                    .diff
-                    .discard_approval
+                approval: discard_approval
                     .as_ref()
                     .filter(|approval| current(approval.generation))
                     .cloned()?,
@@ -485,16 +494,12 @@ impl App {
         } else if key.staged {
             EditAction::UnstagePart {
                 selection,
-                snapshot: status_diff_snapshot(self.diff.file.as_ref()?),
+                snapshot: status_diff_snapshot(&loaded.file),
             }
         } else {
             EditAction::StagePart {
                 selection,
-                snapshot: self
-                    .diff
-                    .stage_snapshot
-                    .filter(|(generation, _)| current(*generation))
-                    .map(|(_, snapshot)| snapshot),
+                snapshot: stage_snapshot.filter(|_| current(request.generation)),
             }
         };
         Some(Mutation::Edit(FileEdit {
@@ -504,7 +509,7 @@ impl App {
     }
 
     pub(in crate::app) fn selected_diff_row(&self) -> Option<DiffRow> {
-        let diff = self.diff.file.as_ref()?;
+        let diff = self.diff.file()?;
         let mut index = 0;
         for hunk in &diff.hunks {
             for line in &hunk.lines {

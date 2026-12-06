@@ -111,7 +111,7 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         !app.refresh.status_in_flight
             && app.history.page != PageLoad::Loading
             && !app.history.entries.is_empty()
-            && !app.history.branches.is_empty()
+            && !app.history.branches.entries.is_empty()
     });
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(app.history.entries[app.history.selected].id, base);
@@ -125,12 +125,10 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         app.handle_key(key(KeyCode::Char('j')));
     }
     app.handle_key(key(KeyCode::Enter));
-    let prompt = &app
-        .operations
-        .confirmation
-        .as_ref()
-        .expect("reset confirmation")
-        .prompt;
+    let Some(crate::app::input::Modal::Confirmation(confirmation)) = app.modal() else {
+        panic!("expected reset confirmation");
+    };
+    let prompt = &confirmation.prompt;
     assert!(prompt.contains("the index"), "{prompt}");
     assert!(prompt.contains("only staged are lost"), "{prompt}");
     assert!(

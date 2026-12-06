@@ -1,17 +1,19 @@
 use super::card::note_editor_projection;
 use super::state::{NoteAction, NoteEditor};
 use super::view::RowProjection;
+use crate::app::diff::{DiffPreview, DiffTarget};
 use crate::app::history::HistoryFocus;
 use crate::app::keymap::TextEdit;
 use crate::app::review::Side;
-use crate::app::review::Target;
+use crate::app::review::{ReviewPath, Target};
 use crate::app::status::Focus;
 use crate::app::tests::TestApp;
+use crate::app::tests::loaded_status_diff;
 use crate::app::*;
 use crate::repository::DiffLine;
+use crate::repository::DiffLinePosition;
 use crate::repository::DiffLineType;
 use crate::repository::FileDiff;
-use crate::repository::{DiffKey, DiffLinePosition};
 use crossterm::event::Event;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -23,7 +25,14 @@ use crate::repository::Hunk;
 use crate::repository::files::{Content, Mode};
 
 fn editor(text: &str) -> NoteEditor {
-    NoteEditor::new(None, Target::File { path: "a".into() }, None, text.into())
+    NoteEditor::new(
+        None,
+        Target::File {
+            path: ReviewPath::Status("a".into()),
+        },
+        None,
+        text.into(),
+    )
 }
 
 fn app() -> (tempfile::TempDir, TestApp) {
@@ -31,40 +40,39 @@ fn app() -> (tempfile::TempDir, TestApp) {
     init_repo(dir.path());
     let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
     app.status.focus = Focus::Diff;
-    app.diff.key = Some(DiffKey {
-        path: "a".into(),
-        staged: false,
-    });
-    app.diff.file = Some(FileDiff {
-        hunks: vec![Hunk {
-            header_hash: 42,
-            lines: vec![
-                DiffLine {
-                    line_type: DiffLineType::Header,
-                    content: "@@ -1 +1 @@".into(),
-                    ..Default::default()
-                },
-                DiffLine {
-                    line_type: DiffLineType::Delete,
-                    content: "old".into(),
-                    position: DiffLinePosition {
-                        old_lineno: Some(1),
-                        new_lineno: None,
+    app.diff.open(loaded_status_diff(
+        "a",
+        FileDiff {
+            hunks: vec![Hunk {
+                header_hash: 42,
+                lines: vec![
+                    DiffLine {
+                        line_type: DiffLineType::Header,
+                        content: "@@ -1 +1 @@".into(),
+                        ..Default::default()
                     },
-                },
-                DiffLine {
-                    line_type: DiffLineType::Add,
-                    content: "new".into(),
-                    position: DiffLinePosition {
-                        old_lineno: None,
-                        new_lineno: Some(1),
+                    DiffLine {
+                        line_type: DiffLineType::Delete,
+                        content: "old".into(),
+                        position: DiffLinePosition {
+                            old_lineno: Some(1),
+                            new_lineno: None,
+                        },
                     },
-                },
-            ],
-        }],
-        lines: 3,
-        ..Default::default()
-    });
+                    DiffLine {
+                        line_type: DiffLineType::Add,
+                        content: "new".into(),
+                        position: DiffLinePosition {
+                            old_lineno: None,
+                            new_lineno: Some(1),
+                        },
+                    },
+                ],
+            }],
+            lines: 3,
+            ..Default::default()
+        },
+    ));
     app.diff.selected = 2;
     (dir, app)
 }
@@ -129,7 +137,7 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
     app.review.add(
         "old note".into(),
         Target::Lines {
-            path: "a".into(),
+            path: ReviewPath::Status("a".into()),
             side: Side::Old,
             start: 1,
             end: 1,
@@ -139,15 +147,20 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
     app.review.add(
         "new note".into(),
         Target::Lines {
-            path: "a".into(),
+            path: ReviewPath::Status("a".into()),
             side: Side::New,
             start: 1,
             end: 1,
         },
         None,
     );
-    app.review
-        .add("file note".into(), Target::File { path: "a".into() }, None);
+    app.review.add(
+        "file note".into(),
+        Target::File {
+            path: ReviewPath::Status("a".into()),
+        },
+        None,
+    );
     assert_eq!(app.matching_note_ids(), vec![1, 2]);
     app.choose_note(NoteAction::Edit);
     assert_eq!(app.notes.chooser.as_ref().unwrap().ids, vec![1, 2]);
@@ -158,12 +171,17 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
 #[test]
 fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     let (_dir, mut app) = app();
-    app.review
-        .add("one".into(), Target::File { path: "a".into() }, None);
+    app.review.add(
+        "one".into(),
+        Target::File {
+            path: ReviewPath::Status("a".into()),
+        },
+        None,
+    );
     app.review.add(
         "two".into(),
         Target::Lines {
-            path: "a".into(),
+            path: ReviewPath::Status("a".into()),
             side: Side::New,
             start: 1,
             end: 1,
@@ -180,9 +198,22 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     assert_eq!(app.review.notes().len(), 2);
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 1);
+    let id = app.review.notes()[0].id;
+    app.review.delete(id);
     app.view = View::History;
-    app.history.detail = true;
-    app.history.focus = HistoryFocus::Diff;
+    app.history.detail.open = true;
+    app.history.detail.focus = HistoryFocus::Diff;
+    let diff = app.diff.file().unwrap().clone();
+    app.diff.open(DiffPreview::loaded(
+        DiffTarget::Commit {
+            id: "a".repeat(40),
+            path: "a".into(),
+        },
+        diff,
+    ));
+    assert!(app.open_file_note());
+    app.paste_note("commit comment");
+    app.save_note_editor();
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
@@ -201,7 +232,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
     app.files.request.mode = Mode::History;
-    app.files.history_diff = app.diff.file.clone();
+    app.files.history_diff = app.diff.file().cloned();
     app.files.content = Content::History(vec![crate::repository::files::FileCommit {
         id: "a".repeat(40),
         author: "A".into(),
@@ -220,7 +251,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
 fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
     let (_dir, mut app) = app();
     let lines = |side, line| Target::Lines {
-        path: "a".into(),
+        path: ReviewPath::Status("a".into()),
         side,
         start: line,
         end: line,
@@ -229,7 +260,9 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
         lines(Side::New, 1),
         lines(Side::Old, 1),
         lines(Side::New, 9),
-        Target::File { path: "b".into() },
+        Target::File {
+            path: ReviewPath::Status("b".into()),
+        },
         Target::Source {
             path: "a".into(),
             range: None,
@@ -238,7 +271,8 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
         app.review.add("note".into(), target, None);
     }
     assert_eq!(app.note_positions(), [(2, 0), (1, 1), (0, 2)]);
-    app.diff.file = None;
+    let key = app.diff.status_key().unwrap().clone();
+    app.diff.open(DiffPreview::UnavailableStatus(key));
     assert_eq!(app.note_positions(), [(0, 0), (0, 1), (0, 2)]);
 }
 
@@ -297,23 +331,26 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
 #[test]
 fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     let (_dir, mut app) = app();
-    app.diff.file = Some(FileDiff {
-        hunks: vec![Hunk {
-            header_hash: 42,
-            lines: (1..=100)
-                .map(|number| DiffLine {
-                    line_type: DiffLineType::Add,
-                    content: format!("row {number}").into(),
-                    position: DiffLinePosition {
-                        old_lineno: None,
-                        new_lineno: Some(number),
-                    },
-                })
-                .collect(),
-        }],
-        lines: 100,
-        ..Default::default()
-    });
+    app.diff.open(loaded_status_diff(
+        "a",
+        FileDiff {
+            hunks: vec![Hunk {
+                header_hash: 42,
+                lines: (1..=100)
+                    .map(|number| DiffLine {
+                        line_type: DiffLineType::Add,
+                        content: format!("row {number}").into(),
+                        position: DiffLinePosition {
+                            old_lineno: None,
+                            new_lineno: Some(number),
+                        },
+                    })
+                    .collect(),
+            }],
+            lines: 100,
+            ..Default::default()
+        },
+    ));
     app.diff.selected = 2;
     app.diff.visual_anchor = Some(80);
     assert!(app.open_note());
@@ -336,7 +373,8 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     assert!(text.contains("range comment▏"));
     assert!(text.contains("Comment on lines 3–81"));
     app.notes.editor = None;
-    app.diff.file = None;
+    let key = app.diff.status_key().unwrap().clone();
+    app.diff.open(DiffPreview::UnavailableStatus(key));
     app.open_file_note();
     app.paste_note("file comment");
     assert!(render(&app).contains("file comment▏"));
@@ -373,8 +411,7 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
 mod card {
     use crate::app::notes::NoteEditor;
     use crate::app::notes::card::*;
-    use crate::app::review::Side;
-    use crate::app::review::Target;
+    use crate::app::review::{ReviewPath, Side, Target};
     use crate::app::{notes, review};
     use ratatui::style::Color;
     use ratatui::text::Line;
@@ -384,7 +421,9 @@ mod card {
         NoteEditor::new(
             None,
             Target::Lines {
-                path: "a/very/long/path/that/should/not/be/repeated/in/the/comment/card.rs".into(),
+                path: ReviewPath::Status(
+                    "a/very/long/path/that/should/not/be/repeated/in/the/comment/card.rs".into(),
+                ),
                 side: Side::New,
                 start: 3,
                 end: 3,
@@ -512,7 +551,7 @@ mod card {
             id: 1,
             text: "Please simplify this expression.\nThe second line should remain visible.".into(),
             target: Target::File {
-                path: "do/not/repeat/me.rs".into(),
+                path: ReviewPath::Status("do/not/repeat/me.rs".into()),
             },
             anchor: None,
             stale: true,

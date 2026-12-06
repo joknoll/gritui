@@ -1,6 +1,6 @@
 use super::{
-    CheckoutSelection, CommitKind, DiffKey, FileEdit, HistoryCursor, PathScope, ResetKind,
-    RevertCommand,
+    CheckoutSelection, CommitKind, FileEdit, HistoryCursor, PathScope, ResetKind, RevertCommand,
+    StatusDiffRequest,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,16 +96,14 @@ pub(crate) enum Command {
         path: String,
     },
     PrepareReword {
+        revision: u64,
         id: String,
         message: String,
     },
     ApplyReword {
         preview: u64,
     },
-    Diff {
-        generation: u64,
-        key: DiffKey,
-    },
+    Diff(StatusDiffRequest),
     Mutate {
         generation: u64,
         mutation: Mutation,

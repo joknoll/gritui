@@ -198,7 +198,7 @@ pub(in crate::app) enum FilesKey {
     Review(ReviewKey),
 }
 
-pub(in crate::app) fn confirm(key: KeyEvent) -> Option<ConfirmKey> {
+pub(in crate::app) const fn confirm(key: KeyEvent) -> Option<ConfirmKey> {
     match key.code {
         KeyCode::Char('y' | '1') | KeyCode::Enter => Some(ConfirmKey::Accept),
         KeyCode::Char('n' | '2') => Some(ConfirmKey::Decline),
@@ -207,7 +207,7 @@ pub(in crate::app) fn confirm(key: KeyEvent) -> Option<ConfirmKey> {
     }
 }
 
-pub(in crate::app) fn pager(key: KeyEvent) -> Option<PagerKey> {
+pub(in crate::app) const fn pager(key: KeyEvent) -> Option<PagerKey> {
     let nav = match key.code {
         KeyCode::Esc | KeyCode::Char('?' | 'q' | 'O') => return Some(PagerKey::Close),
         KeyCode::Down | KeyCode::Char('j') => Nav::Down,
@@ -221,7 +221,7 @@ pub(in crate::app) fn pager(key: KeyEvent) -> Option<PagerKey> {
     Some(PagerKey::Move(nav))
 }
 
-pub(in crate::app) fn menu(key: KeyEvent) -> Option<MenuKey> {
+pub(in crate::app) const fn menu(key: KeyEvent) -> Option<MenuKey> {
     match key.code {
         KeyCode::Esc => Some(MenuKey::Close),
         KeyCode::Up | KeyCode::Char('k') => Some(MenuKey::Up),
@@ -232,7 +232,7 @@ pub(in crate::app) fn menu(key: KeyEvent) -> Option<MenuKey> {
     }
 }
 
-pub(in crate::app) fn line_input(key: KeyEvent) -> Option<LineKey> {
+pub(in crate::app) const fn line_input(key: KeyEvent) -> Option<LineKey> {
     match key.code {
         KeyCode::Esc => Some(LineKey::Cancel),
         KeyCode::Enter => Some(LineKey::Submit),
@@ -245,7 +245,10 @@ pub(in crate::app) fn line_input(key: KeyEvent) -> Option<LineKey> {
 }
 
 /// `committing`: the editor's own commit is running, so it can only be hidden.
-pub(in crate::app) fn commit_editor(key: KeyEvent, committing: bool) -> Option<CommitEditorKey> {
+pub(in crate::app) const fn commit_editor(
+    key: KeyEvent,
+    committing: bool,
+) -> Option<CommitEditorKey> {
     if committing {
         match key.code {
             KeyCode::Esc => return Some(CommitEditorKey::Hide),
@@ -333,7 +336,7 @@ pub(in crate::app) fn preview(key: KeyEvent) -> Option<PreviewKey> {
     }
 }
 
-pub(in crate::app) fn note(key: KeyEvent) -> Option<NoteKey> {
+pub(in crate::app) const fn note(key: KeyEvent) -> Option<NoteKey> {
     match key.code {
         KeyCode::Char('d') if key.modifiers.is_empty() => Some(NoteKey::Delete),
         KeyCode::Char('[') => Some(NoteKey::Navigate(HunkDirection::Previous)),
@@ -343,7 +346,7 @@ pub(in crate::app) fn note(key: KeyEvent) -> Option<NoteKey> {
     }
 }
 
-pub(in crate::app) fn note_jump(key: KeyEvent) -> Option<NoteJump> {
+pub(in crate::app) const fn note_jump(key: KeyEvent) -> Option<NoteJump> {
     if !key.modifiers.is_empty() {
         return None;
     }
@@ -354,7 +357,7 @@ pub(in crate::app) fn note_jump(key: KeyEvent) -> Option<NoteJump> {
     }
 }
 
-fn review(key: KeyEvent) -> Option<ReviewKey> {
+const fn review(key: KeyEvent) -> Option<ReviewKey> {
     match key.code {
         KeyCode::Char('n') => Some(ReviewKey::NoteLines),
         KeyCode::Char('C') => Some(ReviewKey::NoteFile),
@@ -398,7 +401,7 @@ pub(in crate::app) fn status(key: KeyEvent) -> Option<StatusKey> {
     Some(action)
 }
 
-pub(in crate::app) fn history(key: KeyEvent) -> Option<HistoryKey> {
+pub(in crate::app) const fn history(key: KeyEvent) -> Option<HistoryKey> {
     let action = match key.code {
         KeyCode::Enter | KeyCode::Char('l') => HistoryKey::Open,
         KeyCode::Char('b') => HistoryKey::Branches,
@@ -419,7 +422,7 @@ pub(in crate::app) fn history(key: KeyEvent) -> Option<HistoryKey> {
     Some(action)
 }
 
-pub(in crate::app) fn history_detail(key: KeyEvent) -> Option<DetailKey> {
+pub(in crate::app) const fn history_detail(key: KeyEvent) -> Option<DetailKey> {
     let action = match key.code {
         KeyCode::Tab => DetailKey::NextPane,
         KeyCode::BackTab => DetailKey::PreviousPane,
@@ -455,7 +458,7 @@ pub(in crate::app) fn history_diff(key: KeyEvent) -> Option<HistoryDiffKey> {
     Some(action)
 }
 
-pub(in crate::app) fn branches(key: KeyEvent) -> Option<BranchKey> {
+pub(in crate::app) const fn branches(key: KeyEvent) -> Option<BranchKey> {
     let action = match key.code {
         KeyCode::Esc | KeyCode::Char('b') => BranchKey::Close,
         KeyCode::Down | KeyCode::Char('j') => BranchKey::Move(Nav::Down),

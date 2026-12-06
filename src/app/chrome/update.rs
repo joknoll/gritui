@@ -1,5 +1,6 @@
 use crate::app::{
     App, RenderMetrics,
+    chrome::Pager,
     input::Modal,
     keymap::{self, Nav, PagerKey},
 };
@@ -14,8 +15,8 @@ impl App {
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
             .collect();
         match self.modal() {
-            Some(Modal::NoteEditor) => self.paste_note(&text),
-            Some(Modal::CommitEditor) => {
+            Some(Modal::NoteEditor(_)) => self.paste_note(&text),
+            Some(Modal::CommitEditor(_)) => {
                 if self.operations.running() {
                     return false;
                 }
@@ -25,7 +26,7 @@ impl App {
                 editor.message.push_str(&text);
                 true
             }
-            Some(Modal::HistoryInput) => {
+            Some(Modal::HistoryInput(_)) => {
                 let Some(input) = &mut self.history.input else {
                     return false;
                 };
@@ -38,21 +39,13 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn handle_help_key(&mut self, key: KeyEvent) -> bool {
-        let metrics = self.context.metrics;
-        match page(&mut self.chrome.help_scroll, key, metrics) {
+    pub(in crate::app) fn handle_pager_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Pager::Help(scroll) | Pager::OperationLog(scroll)) = &mut self.chrome.pager else {
+            return false;
+        };
+        match page(scroll, key, self.context.metrics) {
             Some(true) => {}
-            Some(false) => self.chrome.help_open = false,
-            None => return false,
-        }
-        true
-    }
-
-    pub(in crate::app) fn handle_log_key(&mut self, key: KeyEvent) -> bool {
-        let metrics = self.context.metrics;
-        match page(&mut self.chrome.log_scroll, key, metrics) {
-            Some(true) => {}
-            Some(false) => self.chrome.log_open = false,
+            Some(false) => self.chrome.pager = None,
             None => return false,
         }
         true

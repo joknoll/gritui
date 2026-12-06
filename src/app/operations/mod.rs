@@ -5,5 +5,5 @@ mod update;
 mod view;
 
 pub(super) use state::{
-    CommitEditor, ConfirmAction, Confirmation, OperationState, OperationsState,
+    CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState, OperationsState,
 };

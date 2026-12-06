@@ -1,9 +1,21 @@
-use crate::app::style;
+use super::DiffPreview;
+use crate::app::{
+    App, View,
+    history::HistoryFocus,
+    notes::{self, DiffProjection, note_lines},
+    review::{ReviewPath, Target},
+    status::Focus,
+    style,
+    widgets::{self, Pane},
+};
 use crate::highlight::{StyledSpan, SyntaxStyle};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use ratatui::{
+    Frame,
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
+    widgets::Paragraph,
 };
 use similar::{ChangeTag, TextDiff};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -159,15 +171,11 @@ pub(in crate::app) fn diff_line<'a>(
     let mut content_spans = Vec::new();
     let mut cuts = vec![0, content.len()];
     cuts.extend(syntax.iter().flat_map(|span| [span.start, span.end]));
-    cuts.extend(emphasis.iter().flat_map(|&(start, end)| [start, end]));
+    cuts.extend(emphasis.iter().copied().flat_map(<[usize; 2]>::from));
     cuts.retain(|offset| *offset <= content.len() && content.is_char_boundary(*offset));
     cuts.sort_unstable();
     cuts.dedup();
-    for range in cuts.windows(2) {
-        let (start, end) = (range[0], range[1]);
-        if start == end {
-            continue;
-        }
+    for &[start, end] in cuts.array_windows() {
         let mut style = syntax
             .iter()
             .find(|span| span.start <= start && end <= span.end)
@@ -262,4 +270,114 @@ pub(in crate::app) fn syntax_style(style: SyntaxStyle, background: Color) -> Sty
         out = out.add_modifier(Modifier::DIM);
     }
     out
+}
+
+impl App {
+    pub(in crate::app) fn draw_diff(&self, frame: &mut Frame, area: Rect) {
+        let focused = self.view == View::History && self.history.detail.focus == HistoryFocus::Diff
+            || self.view == View::Status && self.status.focus == Focus::Diff;
+        let path = self.diff.review_path();
+        let label = path
+            .as_ref()
+            .map(|path| crate::paths::stored_path_label(path.path()));
+        let mut pane = Pane::new(label.as_deref().unwrap_or("Diff"), focused);
+        let mut position = Vec::new();
+        if let Some(key) = self.diff.status_key() {
+            position.push(if key.staged { "staged" } else { "unstaged" }.to_owned());
+        } else if let Some(ReviewPath::Commit { id, .. }) = &path {
+            position.push(id.chars().take(8).collect());
+        }
+        let loaded = self.diff.loaded();
+        if let Some(loaded) = loaded {
+            let diff = &loaded.file;
+            pane = pane.detail_spans(change_counts(diff));
+            let hunks = diff.hunks.len();
+            if hunks > 1 {
+                let current = diff
+                    .lines_with_hunk()
+                    .nth(self.diff.selected)
+                    .map_or(0, |(_, hunk)| hunk);
+                position.push(format!("hunk {} of {hunks}", current + 1));
+            }
+        }
+        let inner = pane.right(position.join(" · ")).render(frame, area);
+        let rows = if let (Some(loaded), Some(path)) = (loaded, &path) {
+            self.annotated_diff_rows(DiffProjection {
+                diff: &loaded.file,
+                path,
+                syntax: &loaded.syntax,
+                emphasis: &loaded.emphasis,
+                selected: self.diff.selected,
+                horizontal: self.diff.horizontal as usize,
+                visual: self.diff.visual_anchor,
+                focused,
+                width: inner.width as usize,
+                height: inner.height as usize,
+            })
+        } else {
+            let mut rows = notes::RowProjection::new(inner.height as usize);
+            rows.focus_here(0);
+            if let Some(path) = &path {
+                for note in self.review.notes() {
+                    if matches!(&note.target, Target::File { path: target } if target == path)
+                        && self
+                            .notes
+                            .editor
+                            .as_ref()
+                            .is_none_or(|editor| editor.id != Some(note.id))
+                    {
+                        rows.extend(note_lines(
+                            note,
+                            inner.width as usize,
+                            inner.height as usize,
+                        ));
+                    }
+                }
+                if let Some(editor) = &self.notes.editor
+                    && editor.target.diff_path() == Some(path)
+                {
+                    rows.push_editor(editor, inner.width as usize, inner.height as usize);
+                }
+            }
+            if rows.is_empty() {
+                rows.push(widgets::empty_row(match self.diff.preview {
+                    DiffPreview::LoadingStatus { .. } => "Loading diff…",
+                    DiffPreview::UnavailableStatus(_) => "Diff unavailable",
+                    _ => "Select a file to inspect its changes",
+                }));
+            }
+            rows.finish()
+        };
+        frame.render_widget(Paragraph::new(rows), inner);
+    }
+}
+
+/// `+added −deleted` for a diff pane title.
+fn change_counts(diff: &FileDiff) -> Vec<Span<'static>> {
+    let (mut added, mut deleted) = (0, 0);
+    for line in diff.diff_lines() {
+        match line.line_type {
+            DiffLineType::Add => added += 1,
+            DiffLineType::Delete => deleted += 1,
+            DiffLineType::None | DiffLineType::Header => {}
+        }
+    }
+    let palette = style::palette();
+    let mut spans = Vec::new();
+    if added > 0 {
+        spans.push(Span::styled(
+            format!("+{added}"),
+            Style::default().fg(palette.added),
+        ));
+    }
+    if deleted > 0 {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            format!("−{deleted}"),
+            Style::default().fg(palette.deleted),
+        ));
+    }
+    spans
 }

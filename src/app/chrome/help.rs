@@ -47,47 +47,39 @@ impl App {
     pub(super) fn context_shortcuts(&self) -> Vec<Shortcut> {
         let confirm = || vec![shortcut("y/enter", "confirm"), shortcut("n/esc", "cancel")];
         match self.modal() {
-            Some(Modal::OperationLog | Modal::Help) => {
+            Some(Modal::OperationLog(_) | Modal::Help(_)) => {
                 return vec![
                     shortcut("j/k", "scroll"),
                     shortcut("pgup/pgdn", "page"),
                     shortcut("esc", "close"),
                 ];
             }
-            Some(Modal::Confirmation | Modal::QuitConfirmation) => return confirm(),
-            Some(Modal::NoteEditor)
-                if self
-                    .notes
-                    .editor
-                    .as_ref()
-                    .is_some_and(|editor| editor.discard_confirmation) =>
-            {
-                return confirm();
-            }
-            Some(Modal::NoteChooser | Modal::HistoryActions) => {
+            Some(Modal::Confirmation(_) | Modal::QuitConfirmation) => return confirm(),
+            Some(Modal::NoteEditor(editor)) if editor.discard_confirmation => return confirm(),
+            Some(Modal::NoteChooser(_) | Modal::HistoryActions(_)) => {
                 return vec![
                     shortcut("enter", "choose"),
                     shortcut("j/k", "select"),
                     shortcut("esc", "cancel"),
                 ];
             }
-            Some(Modal::HistoryInput) => {
+            Some(Modal::HistoryInput(_)) => {
                 return vec![shortcut("enter", "apply"), shortcut("esc", "cancel")];
             }
-            Some(Modal::NoteEditor) => {
+            Some(Modal::NoteEditor(_)) => {
                 return vec![
                     shortcut("enter", "save"),
                     shortcut("shift-enter", "newline"),
                     shortcut("esc", "cancel"),
                 ];
             }
-            Some(Modal::CommitEditor) if self.operations.running() => {
+            Some(Modal::CommitEditor(_)) if self.operations.running() => {
                 return vec![
                     shortcut("esc", "browse while running"),
                     shortcut("1/2/3", "switch view"),
                 ];
             }
-            Some(Modal::CommitEditor) => {
+            Some(Modal::CommitEditor(_)) => {
                 return vec![
                     shortcut("ctrl-s", "commit"),
                     shortcut("ctrl-a", "amend"),
@@ -157,7 +149,7 @@ impl App {
                 ]);
                 hints
             }
-            View::History if self.history.branches_open => vec![
+            View::History if self.history.branches.open => vec![
                 shortcut("enter", "checkout"),
                 shortcut("c", "create"),
                 shortcut("r", "rename"),
@@ -166,16 +158,16 @@ impl App {
                 shortcut("esc", "history"),
                 shortcut("n/N", "search match"),
             ],
-            View::History if self.history.detail => {
+            View::History if self.history.detail.open => {
                 let mut hints = vec![shortcut("tab", "change pane")];
-                if self.history.focus == HistoryFocus::Diff {
+                if self.history.detail.focus == HistoryFocus::Diff {
                     hints.extend([
                         shortcut("n", "comment"),
                         shortcut("l", "fullscreen"),
                         shortcut("o", "open file"),
                         shortcut("y", "copy comments"),
                     ]);
-                } else if self.history.focus == HistoryFocus::Files {
+                } else if self.history.detail.focus == HistoryFocus::Files {
                     hints.push(shortcut("enter/l", "open diff"));
                 }
                 hints.extend([
@@ -222,7 +214,12 @@ impl App {
 
     /// Every key of the current view, then the keys that work everywhere and in comments, in the
     /// full-screen pager.
-    pub(in crate::app) fn draw_help(&self, frame: &mut Frame, render: &mut RenderState) {
+    pub(in crate::app) fn draw_help(
+        &self,
+        frame: &mut Frame,
+        render: &mut RenderState,
+        scroll: u16,
+    ) {
         let width = usize::from(frame.area().width);
         let mut rows = vec![Line::raw("")];
         let mut section = |title: &str, shortcuts: &[Shortcut]| {
@@ -252,13 +249,6 @@ impl App {
         section(self.view.title(), &self.view_shortcuts());
         section("Everywhere", GLOBAL);
         section("Comments in source and diffs", NOTES);
-        super::view::draw_pager(
-            frame,
-            frame.area(),
-            "keys",
-            rows,
-            self.chrome.help_scroll,
-            render,
-        );
+        super::view::draw_pager(frame, frame.area(), "keys", rows, scroll, render);
     }
 }

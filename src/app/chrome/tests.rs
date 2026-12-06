@@ -1,10 +1,12 @@
 use crate::app::{
     View,
-    operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
-    tests::TestApp,
+    chrome::Pager,
+    input::Modal,
+    operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
+    tests::{TestApp, loaded_status_diff},
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
-use crate::repository::{CommitKind, Completion, DiffKey, FileDiff, OperationKind};
+use crate::repository::{CommitKind, Completion, FileDiff, OperationKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::{Duration, Instant};
@@ -50,14 +52,14 @@ fn help_is_modal_and_legacy_view_falls_back_to_status() {
         KeyCode::Char('?'),
         KeyModifiers::NONE,
     )));
-    assert!(app.chrome.help_open);
+    assert!(matches!(app.chrome.pager, Some(Pager::Help(_))));
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('2'),
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::Status);
     app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
-    assert!(!app.chrome.help_open);
+    assert!(app.chrome.pager.is_none());
     assert!(!app.quit);
 }
 
@@ -68,6 +70,7 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
     assert!(!app.quit);
     assert_eq!(app.view, View::Status);
     app.operations.commit_editor = Some(CommitEditor {
+        visible: true,
         kind: CommitKind::Normal,
         message: String::new(),
     });
@@ -83,16 +86,14 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
 fn running_commit_allows_browsing_and_restores_failed_message() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     app.operations.commit_editor = Some(CommitEditor {
+        visible: true,
         kind: CommitKind::Normal,
         message: "keep this message".into(),
     });
     app.operations.current = Some(OperationState {
-        kind: OperationKind::Commit,
+        phase: OperationPhase::Running(OperationKind::Commit),
         started: Instant::now(),
         output: Vec::new(),
-        finished: None,
-        failure: None,
-        active: true,
         ansi_escape: false,
     });
     app.handle(Event::Key(KeyEvent::new(
@@ -100,7 +101,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::History);
-    assert!(app.operations.commit_editor_hidden);
+    assert!(!app.operations.commit_editor.as_ref().unwrap().visible);
     app.handle(Event::Paste("must not edit a running commit".into()));
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('q'),
@@ -117,19 +118,18 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
             crate::repository::RepositoryError::Operation("hook rejected commit"),
         )),
     });
-    assert!(!app.operations.commit_editor_hidden);
+    assert!(app.operations.commit_editor.as_ref().unwrap().visible);
     assert_eq!(
         app.operations.commit_editor.as_ref().unwrap().message,
         "keep this message"
     );
-    app.operations.current.as_mut().unwrap().active = true;
-    app.operations.commit_editor_hidden = true;
+    app.operations.current.as_mut().unwrap().phase = OperationPhase::Running(OperationKind::Commit);
+    app.operations.commit_editor.as_mut().unwrap().visible = false;
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
         result: Ok(()),
     });
     assert!(app.operations.commit_editor.is_none());
-    assert!(!app.operations.commit_editor_hidden);
 }
 
 #[test]
@@ -145,6 +145,7 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
         app.complete(completion);
     }
     app.operations.commit_editor = Some(CommitEditor {
+        visible: true,
         kind: CommitKind::Normal,
         message: "initial commit draft".into(),
     });
@@ -156,8 +157,8 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
             "background refresh failed",
         )),
     });
-    assert!(app.operations.current.as_ref().unwrap().active);
-    while app.operations.current.as_ref().unwrap().active {
+    assert!(app.operations.running());
+    while app.operations.running() {
         let completion = app
             .runtime
             .repository
@@ -167,7 +168,7 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
         app.complete(completion);
     }
     assert!(!app.operations.changing());
-    assert!(!app.operations.commit_editor_hidden);
+    assert!(app.operations.commit_editor.as_ref().unwrap().visible);
     assert_eq!(
         app.operations.commit_editor.as_ref().unwrap().message,
         "initial commit draft"
@@ -188,26 +189,24 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
 fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     app.operations.commit_editor = Some(CommitEditor {
+        visible: true,
         kind: CommitKind::Normal,
         message: "preserved message".into(),
     });
-    app.operations.commit_editor_hidden = true;
+    app.operations.commit_editor.as_mut().unwrap().visible = false;
     app.operations.current = Some(OperationState {
-        kind: OperationKind::Commit,
+        phase: OperationPhase::Running(OperationKind::Commit),
         started: Instant::now(),
         output: Vec::new(),
-        finished: None,
-        failure: None,
-        active: true,
         ansi_escape: false,
     });
-    app.operations.confirmation = Some(Confirmation {
+    app.show_confirmation(Confirmation {
         title: "Revert commit",
         prompt: "Revert?".into(),
         action: ConfirmAction::ApproveRevert(0),
     });
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.operations.confirmation.is_some());
+    assert!(matches!(app.modal(), Some(Modal::Confirmation(_))));
     assert!(
         app.chrome
             .message
@@ -215,7 +214,7 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
             .unwrap()
             .contains("Wait for the current operation")
     );
-    app.operations.confirmation = None;
+    app.chrome.prompt = None;
     app.history.action_menu = Some(0);
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
@@ -242,13 +241,13 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
 #[test]
 fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.chrome.help_open = true;
-    app.chrome.help_scroll = 50;
+    app.chrome.pager = Some(Pager::Help(50));
     app.context.metrics.pager_max_scroll = 5;
-    app.handle_help_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(app.chrome.help_scroll, 4);
-    app.chrome.help_open = false;
+    app.handle_pager_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert!(matches!(app.chrome.pager, Some(Pager::Help(4))));
+    app.chrome.pager = None;
     app.operations.commit_editor = Some(CommitEditor {
+        visible: true,
         kind: CommitKind::Normal,
         message: String::new(),
     });
@@ -280,14 +279,11 @@ fn status_file_switch_clears_old_diff_before_completion() {
         crate::paths::Expansion::Expanded,
     );
     app.status.unstaged_tree.select_file(b"new");
-    app.diff.key = Some(DiffKey {
-        path: "old".into(),
-        staged: false,
-    });
-    app.diff.file = Some(FileDiff::default());
+    app.diff
+        .open(loaded_status_diff("old", FileDiff::default()));
     app.request_selected_diff();
-    assert!(app.diff.file.is_none());
-    assert_eq!(app.diff.key.as_ref().unwrap().path, "new");
+    assert!(app.diff.file().is_none());
+    assert_eq!(app.diff.status_key().unwrap().path, "new");
 }
 
 #[test]
@@ -299,7 +295,7 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
     stage_and_commit(temp.path(), "file.txt", "initial");
     std::fs::write(&file, "after\n").unwrap();
     let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
-    while app.diff.file.is_none() {
+    while app.diff.file().is_none() {
         let completion = app
             .runtime
             .repository
@@ -335,12 +331,9 @@ fn activity_line_reports_running_finished_and_failed_work() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     let started = app.context.now;
     app.operations.current = Some(OperationState {
-        kind: OperationKind::Push,
+        phase: OperationPhase::Running(OperationKind::Push),
         started,
         output: Vec::new(),
-        finished: None,
-        failure: None,
-        active: true,
         ansi_escape: false,
     });
     app.context.now = started + Duration::from_secs(3);
@@ -359,14 +352,22 @@ fn activity_line_reports_running_finished_and_failed_work() {
     };
     assert!(line(&app).contains("Pushing (3s · O log)"));
     let operation = app.operations.current.as_mut().unwrap();
-    operation.active = false;
+    operation.phase = OperationPhase::LogOnlyCommit;
     // Stopped without finishing, as commit preparation leaves it.
     assert_eq!(line(&app).trim(), "");
     let operation = app.operations.current.as_mut().unwrap();
-    operation.finished = Some(started + Duration::from_secs(2));
+    operation.phase = OperationPhase::Finished {
+        kind: OperationKind::Push,
+        at: started + Duration::from_secs(2),
+        outcome: Ok(()),
+    };
     assert!(line(&app).contains("✓ Push finished (2s · O log)"));
     let operation = app.operations.current.as_mut().unwrap();
-    operation.failure = Some("remote rejected main".into());
+    operation.phase = OperationPhase::Finished {
+        kind: OperationKind::Push,
+        at: started + Duration::from_secs(2),
+        outcome: Err("remote rejected main".into()),
+    };
     app.chrome.message = Some("remote rejected main".into());
     assert!(line(&app).contains("✗ Push failed · remote rejected main (O log)"));
     app.chrome.message = Some("Comment saved".into());
@@ -393,7 +394,7 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
             })
             .collect::<Vec<_>>()
     };
-    app.operations.confirmation = Some(Confirmation {
+    app.show_confirmation(Confirmation {
         title: "Confirm push",
         prompt: "Push using this repository's configured remote and refspecs?".into(),
         action: ConfirmAction::ApprovePush,
@@ -408,8 +409,9 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
     assert_eq!(rows[19], "  › 1. Yes  (y)");
     assert_eq!(rows[20], "    2. No  (n)");
     assert_eq!(rows[21], "");
-    app.operations.confirmation = None;
+    app.chrome.prompt = None;
     app.operations.commit_editor = Some(CommitEditor {
+        visible: true,
         kind: CommitKind::Normal,
         message: "A subject that is quite a lot longer than fifty chars\n\nbody".into(),
     });

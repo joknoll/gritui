@@ -27,7 +27,7 @@ impl App {
         let width = widgets::sheet_width(area).saturating_sub(2);
         let mut output = Vec::new();
         if let Some(operation) = &self.operations.current
-            && operation.kind == OperationKind::Commit
+            && operation.phase.kind() == OperationKind::Commit
             && !operation.output.is_empty()
         {
             let text = String::from_utf8_lossy(&operation.output);

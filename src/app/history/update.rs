@@ -24,16 +24,16 @@ const PAGE_ROWS: usize = 10;
 
 impl App {
     pub(in crate::app) fn handle_history_key(&mut self, key: KeyEvent) -> bool {
-        if self.history.branches_open {
+        if self.history.branches.open {
             return self.handle_branch_key(key);
         }
-        if self.history.detail {
+        if self.history.detail.open {
             return self.handle_history_detail_key(key);
         }
         let action = keymap::history(key);
         if matches!(action, Some(HistoryKey::Open)) && !self.history.entries.is_empty() {
-            self.history.detail = true;
-            self.history.focus = HistoryFocus::Files;
+            self.history.detail.open = true;
+            self.history.detail.focus = HistoryFocus::Files;
             self.diff.fullscreen = false;
             self.chrome.pending_g = false;
             self.request_history_diff();
@@ -43,7 +43,7 @@ impl App {
         let last = self.history.entries.len().saturating_sub(1);
         match action {
             Some(HistoryKey::Branches) => {
-                self.history.branches_open = true;
+                self.history.branches.open = true;
                 self.request_branches();
                 return true;
             }
@@ -122,11 +122,11 @@ impl App {
 
     pub(in crate::app) fn handle_history_input_key(&mut self, key: KeyEvent) -> bool {
         let action = keymap::line_input(key);
-        if let Some(LineKey::Cancel) = action {
+        if matches!(action, Some(LineKey::Cancel)) {
             self.history.input = None;
             return true;
         }
-        if let Some(LineKey::Submit) = action {
+        if matches!(action, Some(LineKey::Submit)) {
             let Some(input) = self.history.input.take() else {
                 return false;
             };
@@ -136,7 +136,7 @@ impl App {
                     self.apply_history_query(&kind, value);
                 }
                 HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
-                    self.operations.confirmation = Some(Confirmation {
+                    self.show_confirmation(Confirmation {
                         title: "Create branch",
                         prompt: format!("Create {value} at {} and check it out?", &target[..8]),
                         action: ConfirmAction::CreateBranch {
@@ -175,7 +175,7 @@ impl App {
             HistoryInputKind::Search => self.update_history_search(query),
             HistoryInputKind::BranchSearch => {
                 self.select_branch_query(&query);
-                self.history.branch_query = query;
+                self.history.branches.query = query;
             }
             HistoryInputKind::CreateBranch { .. } | HistoryInputKind::RenameBranch { .. } => {}
         }
@@ -391,7 +391,12 @@ impl App {
                 source: entry.id,
             });
         }
-        let head = self.history.branches.iter().find(|branch| branch.is_head);
+        let head = self
+            .history
+            .branches
+            .entries
+            .iter()
+            .find(|branch| branch.is_head);
         let target = entry.id;
         let soft = matches!(action, HistoryAction::SoftReset);
         let Some(head) = head.filter(|branch| branch.is_local) else {
@@ -421,7 +426,7 @@ impl App {
             branch: head.reference.clone(),
             observed_tip: head.id.clone(),
         };
-        self.operations.confirmation = Some(Confirmation {
+        self.show_confirmation(Confirmation {
             title: "Reset branch",
             prompt,
             action: ConfirmAction::Mutation(mutation),
