@@ -1,9 +1,9 @@
 use crate::app::App;
 use crate::app::history::graph::GraphRow;
-use crate::app::history::view::*;
 use crate::app::history::{HistoryAction, PageLoad};
 use crate::app::tests::TestApp;
 use crate::app::tests::unopened_settings;
+use crate::app::ui::history::*;
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
 use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{Command, Completion, HistoryEntry, HistoryPage, RevertStatus};
@@ -14,7 +14,7 @@ use ratatui::text::Line;
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::{Duration, Instant};
 
-pub(in crate::app::history) fn entry() -> HistoryEntry {
+pub(in crate::app) fn entry() -> HistoryEntry {
     HistoryEntry {
         id: "12345678abcdef12345678abcdef12345678abcdef".into(),
         parents: vec![],
@@ -79,7 +79,9 @@ pub(in crate::app::history) fn key(code: KeyCode) -> KeyEvent {
 
 /// Applies worker replies until `done` holds.
 fn complete_until(app: &mut TestApp, done: impl Fn(&App) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("repository completion deadline");
     while !done(app) {
         let completion = app
             .runtime
@@ -114,7 +116,13 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
             && !app.history.branches.entries.is_empty()
     });
     app.handle_key(key(KeyCode::Char('j')));
-    assert_eq!(app.history.entries[app.history.selected].id, base);
+    assert_eq!(
+        app.history
+            .entries
+            .get(app.history.selected)
+            .map(|entry| entry.id.as_str()),
+        Some(base.as_str())
+    );
     app.handle_key(key(KeyCode::Char('a')));
     assert!(
         matches!(
@@ -213,10 +221,16 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     ));
     assert_eq!(state.history.generation, Some(2));
     assert!(state.history.page == PageLoad::Loading);
-    assert_eq!(state.history.entries[0].id, "old");
+    assert_eq!(
+        state.history.entries.first().map(|entry| entry.id.as_str()),
+        Some("old")
+    );
 
     state.update(page(2, "new"), now, 3, metrics);
-    assert_eq!(state.history.entries[0].id, "new");
+    assert_eq!(
+        state.history.entries.first().map(|entry| entry.id.as_str()),
+        Some("new")
+    );
     assert!(state.history.page == PageLoad::Exhausted);
 }
 
@@ -255,13 +269,14 @@ fn history_rows_prioritize_subject_and_fit_unicode_at_each_width() {
 fn history_graph_overflow_keeps_every_commit_marker() {
     for lane in 0..8 {
         let mut cells = vec!['│'; 15];
-        cells[lane * 2] = if lane % 2 == 0 { '◆' } else { '●' };
+        let marker = if lane % 2 == 0 { '◆' } else { '●' };
+        *cells.iter_mut().step_by(2).nth(lane).expect("lane cell") = marker;
         let row = GraphRow { cells, lane };
         for width in [1, 2, 3, 9] {
             let rendered = Line::from(graph_spans(Some(&row), width));
             assert_eq!(rendered.width(), width);
             let text = rendered.to_string();
-            assert!(text.contains(if lane % 2 == 0 { '◆' } else { '●' }));
+            assert!(text.contains(marker));
             if width > 1 {
                 assert!(text.contains('…'));
             }
@@ -367,11 +382,12 @@ mod graph {
         let expected = Graph::default().append(commits.clone());
         for boundary in 0..=commits.len() {
             let mut graph = Graph::default();
-            let mut rows = graph.append(commits[..boundary].iter().copied());
+            let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
+            let mut rows = graph.append(before.iter().copied());
             let first_page = rows.clone();
-            rows.extend(graph.append(commits[boundary..].iter().copied()));
+            rows.extend(graph.append(after.iter().copied()));
             assert_eq!(rows, expected);
-            assert_eq!(&rows[..boundary], first_page.as_slice());
+            assert_eq!(rows.get(..boundary), Some(first_page.as_slice()));
         }
         let mut graph = Graph::default();
         let rows = commits
@@ -398,7 +414,7 @@ mod graph {
             rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
             [0, 0, 1, 0]
         );
-        assert!(rows[0].text().starts_with("◆─╮"));
+        assert!(rows.first().expect("merge row").text().starts_with("◆─╮"));
     }
 
     #[test]
@@ -417,9 +433,10 @@ mod graph {
             ("c", &["root"]),
             ("root", &[]),
         ]);
-        assert_eq!(rows[2].text(), "●─┼─╮");
-        assert_eq!(rows[2].cells[2], '┼');
-        assert_eq!(rows[3].lane, 1);
+        let crossing = rows.get(2).expect("crossing row");
+        assert_eq!(crossing.text(), "●─┼─╮");
+        assert_eq!(crossing.cells.get(2), Some(&'┼'));
+        assert_eq!(rows.get(3).map(|row| row.lane), Some(1));
     }
 
     #[test]
@@ -439,8 +456,9 @@ mod graph {
         let expected = Graph::default().append(commits.clone());
         for boundary in 0..=commits.len() {
             let mut graph = Graph::default();
-            let mut rows = graph.append(commits[..boundary].iter().copied());
-            rows.extend(graph.append(commits[boundary..].iter().copied()));
+            let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
+            let mut rows = graph.append(before.iter().copied());
+            rows.extend(graph.append(after.iter().copied()));
             assert_eq!(rows, expected);
         }
     }

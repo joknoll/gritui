@@ -153,7 +153,7 @@ impl State {
         self.preview = Preview::Empty;
     }
 
-    pub(super) fn load(&mut self, path: Vec<u8>, content: Content) {
+    pub(in crate::app) fn load(&mut self, path: Vec<u8>, content: Content) {
         let path = SelectedPath::new(path);
         self.preview = match content {
             Content::Source(source) => Preview::Source(LoadedSource {

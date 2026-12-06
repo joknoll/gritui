@@ -1,4 +1,4 @@
-use crate::app::widgets::{self, Pane};
+use crate::app::ui::widgets::{self, Pane};
 use crate::app::{App, history::HistoryFocus, style};
 use crate::repository::HistoryEntry;
 use crate::repository::path::storage_bytes;
@@ -18,11 +18,11 @@ pub(in crate::app) struct CommitLayout {
     text: String,
     /// Styled byte ranges that cover `text` in order.
     segments: Vec<(std::ops::Range<usize>, Style)>,
-    pub(super) rows: Vec<std::ops::Range<usize>>,
+    pub(in crate::app) rows: Vec<std::ops::Range<usize>>,
 }
 
 impl App {
-    pub(in crate::app::history) fn draw_history_diff(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_history_diff(&self, frame: &mut Frame, area: Rect) {
         let current = self
             .history
             .entries
@@ -56,11 +56,11 @@ impl App {
         }
     }
 
-    pub(in crate::app::history) fn draw_history_commit(
+    pub(in crate::app) fn draw_history_commit(
         &self,
         frame: &mut Frame,
         area: Rect,
-        render: &mut crate::app::RenderState,
+        render: &mut crate::app::ui::RenderState,
     ) {
         let focused = self.history.detail.open && self.history.detail.focus == HistoryFocus::Commit;
         let Some(entry) = self.history.entries.get(self.history.selected) else {
@@ -98,11 +98,11 @@ impl App {
         frame.render_widget(Paragraph::new(layout.visible_lines(scroll, height)), body);
     }
 
-    pub(in crate::app::history) fn draw_history_files(
+    pub(in crate::app) fn draw_history_files(
         &self,
         frame: &mut Frame,
         area: Rect,
-        render: &mut crate::app::RenderState,
+        render: &mut crate::app::ui::RenderState,
     ) {
         let focused = self.history.detail.open && self.history.detail.focus == HistoryFocus::Files;
         let body = Pane::new("Files", focused)
@@ -135,7 +135,7 @@ fn clean(text: &str) -> String {
 }
 
 impl CommitLayout {
-    pub(super) fn new(entry: &HistoryEntry, width: usize) -> Self {
+    pub(in crate::app) fn new(entry: &HistoryEntry, width: usize) -> Self {
         let message = entry.message.trim_end();
         let (subject, body) = message
             .split_once('\n')
@@ -211,7 +211,7 @@ impl CommitLayout {
         self.rows.push(start..self.text.len());
     }
 
-    pub(super) fn visible_lines(&self, start: usize, height: usize) -> Vec<Line<'_>> {
+    pub(in crate::app) fn visible_lines(&self, start: usize, height: usize) -> Vec<Line<'_>> {
         self.rows
             .iter()
             .skip(start)

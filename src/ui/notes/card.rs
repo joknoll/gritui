@@ -1,6 +1,6 @@
-use super::state::NoteEditor;
+use crate::app::notes::NoteEditor;
 use crate::app::review::{Side, Target};
-use crate::app::{style, widgets};
+use crate::app::{style, ui::widgets};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -31,7 +31,7 @@ pub(super) fn note_scope(target: &Target) -> String {
     format!("Lines {start}–{end}{side}")
 }
 
-pub(super) const COMMENT_CARD_MAX_WIDTH: usize = 96;
+pub(in crate::app) const COMMENT_CARD_MAX_WIDTH: usize = 96;
 
 /// The bar down a comment's left edge, in the colour reserved for comments.
 const BAR: &str = "▌";
@@ -174,7 +174,7 @@ fn style_cursor(row: &mut Line<'static>, byte: usize) {
     }
 }
 
-pub(super) fn note_editor_projection(
+pub(in crate::app) fn note_editor_projection(
     editor: &NoteEditor,
     width: usize,
     height: usize,

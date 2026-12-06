@@ -1,12 +1,14 @@
-use super::{
-    NoteEditor,
-    card::{note_editor_projection, note_lines, note_scope},
-    state::NoteAction,
-};
+pub(in crate::app) mod card;
+use self::card::{note_editor_projection, note_lines, note_scope};
+use crate::app::notes::{NoteAction, NoteChooser, NoteEditor};
 use crate::app::review::Note;
 use crate::app::review::line_anchor;
-use crate::app::{App, diff::diff_line, review::Target, widgets::viewport_start};
-use crate::app::{style, widgets};
+use crate::app::{
+    App,
+    review::Target,
+    ui::{diff::diff_line, widgets::viewport_start},
+};
+use crate::app::{style, ui::widgets};
 use crate::highlight::StyledSpan;
 use crate::repository::FileDiff;
 use ratatui::Frame;
@@ -20,7 +22,7 @@ impl App {
         &self,
         frame: &mut Frame,
         area: Rect,
-        chooser: &super::NoteChooser,
+        chooser: &NoteChooser,
     ) {
         let verb = match chooser.action {
             NoteAction::Edit => "edit",
@@ -80,7 +82,7 @@ pub(in crate::app) fn projected_rows(
 }
 
 pub(in crate::app) struct RowProjection<'a> {
-    pub(super) rows: Vec<Line<'a>>,
+    pub(in crate::app) rows: Vec<Line<'a>>,
     focus: Option<usize>,
     height: usize,
 }

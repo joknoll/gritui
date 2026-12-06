@@ -1,7 +1,7 @@
 //! The frame around every view: the header, the activity line, the footer and the pager.
 use std::time::Duration;
 
-use crate::app::{App, View, input::Modal, operations::OperationPhase, style, widgets::fit};
+use crate::app::{App, View, input::Modal, operations::OperationPhase, style, ui::widgets::fit};
 use crate::repository::{OperationKind, REVERT_IN_PROGRESS, RevertStatus};
 use ratatui::{
     Frame,
@@ -12,7 +12,8 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::help::Shortcut;
+mod help;
+use help::Shortcut;
 
 /// The footer shows this many of the focused context's keys; `?` lists the rest.
 const FOOTER_HINTS: usize = 6;
@@ -188,7 +189,7 @@ impl App {
     pub(in crate::app) fn draw_operation_log(
         &self,
         frame: &mut Frame,
-        render: &mut crate::app::RenderState,
+        render: &mut crate::app::ui::RenderState,
         scroll: u16,
     ) {
         let Some(operation) = &self.operations.current else {
@@ -217,7 +218,7 @@ const fn running_label(phase: &OperationPhase) -> Option<&'static str> {
 
 /// Keys in bold, actions muted, joined with ` · `; hints that do not fit within `width` are
 /// left out.
-pub(super) fn hint_spans(shortcuts: &[Shortcut], width: usize) -> Vec<Span<'static>> {
+fn hint_spans(shortcuts: &[Shortcut], width: usize) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
     let mut remaining = width.saturating_sub(1);
     for hint in shortcuts {
@@ -243,13 +244,13 @@ pub(super) fn hint_spans(shortcuts: &[Shortcut], width: usize) -> Vec<Span<'stat
 }
 
 /// A full-screen reader: a muted title band, the text, a rule with the position, and its keys.
-pub(super) fn draw_pager(
+pub(in crate::app) fn draw_pager(
     frame: &mut Frame,
     area: Rect,
     title: &str,
     lines: Vec<Line<'_>>,
     scroll: u16,
-    render: &mut crate::app::RenderState,
+    render: &mut crate::app::ui::RenderState,
 ) {
     let [band, body, rule, keys] = Layout::vertical([
         Constraint::Length(1),

@@ -1,12 +1,14 @@
-use super::DiffPreview;
+use super::notes::{self, DiffProjection, card::note_lines};
+use crate::app::diff::DiffPreview;
+#[cfg(test)]
+use crate::app::diff::prepare_emphasis;
 use crate::app::{
     App, View,
     history::HistoryFocus,
-    notes::{self, DiffProjection, note_lines},
     review::{ReviewPath, Target},
     status::Focus,
     style,
-    widgets::{self, Pane},
+    ui::widgets::{self, Pane},
 };
 use crate::highlight::{StyledSpan, SyntaxStyle};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
@@ -17,76 +19,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use similar::{ChangeTag, TextDiff};
 use unicode_width::UnicodeWidthChar;
-
-pub(in crate::app) fn prepare_emphasis(diff: &FileDiff) -> Vec<Vec<(usize, usize)>> {
-    let mut result = Vec::new();
-    for hunk in &diff.hunks {
-        let start = result.len();
-        result.extend(std::iter::repeat_with(Vec::new).take(hunk.lines.len()));
-        let Some(mut slots) = result.get_mut(start..) else {
-            break;
-        };
-        let mut deletions = None;
-        // Pair adjacent deletion and addition runs within a hunk, leaving one slot per row.
-        for run in hunk.lines.chunk_by(|a, b| a.line_type == b.line_type) {
-            let (Some(first), Some(run_ranges)) = (run.first(), slots.split_off_mut(..run.len()))
-            else {
-                break;
-            };
-            let entries = run.iter().zip(run_ranges);
-            match first.line_type {
-                DiffLineType::Delete => deletions = Some(entries),
-                DiffLineType::Add => {
-                    if let Some(deletions) = deletions.take() {
-                        for ((old, deleted), (new, added)) in deletions.zip(entries) {
-                            (*deleted, *added) =
-                                changed_word_ranges(&old.content, &new.content).unwrap_or_default();
-                        }
-                    }
-                }
-                DiffLineType::Header | DiffLineType::None => deletions = None,
-            }
-        }
-    }
-    result
-}
-
-type WordRanges = Vec<(usize, usize)>;
-
-fn changed_word_ranges(old: &str, new: &str) -> Option<(WordRanges, WordRanges)> {
-    const SIMILARITY_DENOMINATOR: usize = 5;
-    let diff = TextDiff::configure().diff_words(old, new);
-    let (mut deleted, mut added) = (Vec::new(), Vec::new());
-    let (mut old_at, mut new_at, mut unchanged) = (0_usize, 0_usize, 0_usize);
-    for change in diff.iter_all_changes() {
-        let value = change.value();
-        match change.tag() {
-            ChangeTag::Equal => {
-                unchanged = unchanged.checked_add(value.trim().len())?;
-                old_at = old_at.checked_add(value.len())?;
-                new_at = new_at.checked_add(value.len())?;
-            }
-            ChangeTag::Delete => {
-                let end = old_at.checked_add(value.len())?;
-                deleted.push((old_at, end));
-                old_at = end;
-            }
-            ChangeTag::Insert => {
-                let end = new_at.checked_add(value.len())?;
-                added.push((new_at, end));
-                new_at = end;
-            }
-        }
-    }
-    let total = old.trim().len().max(new.trim().len());
-    if total == 0 || unchanged < total.div_ceil(SIMILARITY_DENOMINATOR) {
-        None
-    } else {
-        Some((deleted, added))
-    }
-}
 
 fn hunk_header_line(content: &str, width: usize, selected: bool) -> Line<'_> {
     let palette = style::palette();

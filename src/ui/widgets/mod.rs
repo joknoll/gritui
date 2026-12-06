@@ -2,18 +2,20 @@
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    buffer::Buffer,
+    layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::style;
 use crate::paths::{RowKind, Tree, byte_path_label};
 
 /// Columns before every list row's text, under the title's focus marker.
 const GUTTER: &str = "  ";
+const SHEET_MARGIN: u16 = 2;
 
 #[cfg(test)]
 mod tests;
@@ -72,16 +74,18 @@ impl<'a> Pane<'a> {
         }
         let [title_row, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        let width = usize::from(area.width);
-        let right_width = if self.right.is_empty() {
-            0
-        } else {
-            UnicodeWidthStr::width(self.right.as_str()) + 1
-        };
-        let detail_width = self.detail.iter().map(Span::width).sum::<usize>();
-        let title_width = width
-            .saturating_sub(2 + right_width + usize::from(detail_width > 0) + detail_width)
-            .max(width.saturating_sub(2 + right_width).min(12));
+        let width = usize::from(title_row.width);
+        let right_width = UnicodeWidthStr::width(self.right.as_str());
+        let right_gap = usize::from(!self.right.is_empty());
+        let title_room =
+            remaining_width(width, [GUTTER.len(), right_gap, right_width]).unwrap_or_default();
+        let detail_gap = usize::from(self.detail.iter().any(|span| span.width() > 0));
+        let title_width = remaining_width(
+            title_room,
+            std::iter::once(detail_gap).chain(self.detail.iter().map(Span::width)),
+        )
+        .unwrap_or_default()
+        .max(title_room.min(12));
         let mut spans = if self.focused {
             vec![
                 Span::styled("› ", style::accent()),
@@ -103,9 +107,14 @@ impl<'a> Pane<'a> {
             spans.push(Span::raw(" "));
             spans.extend(self.detail);
         }
-        let used = spans.iter().map(Span::width).sum::<usize>();
-        if right_width > 0 && used + right_width <= width {
-            spans.push(Span::raw(" ".repeat(width - used - right_width + 1)));
+        if right_gap > 0
+            && let Some(gap) = remaining_width(
+                width,
+                std::iter::once(right_width).chain(spans.iter().map(Span::width)),
+            )
+            && gap >= right_gap
+        {
+            spans.push(Span::raw(" ".repeat(gap)));
             spans.push(Span::styled(self.right, style::muted()));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), title_row);
@@ -116,21 +125,32 @@ impl<'a> Pane<'a> {
 /// A tinted band at the bottom of `area` for prompts, menus, inputs and the commit message: a
 /// heading, then `body`. Rows that do not fit are cut from the end.
 pub(in crate::app) fn sheet(frame: &mut Frame, area: Rect, heading: Line<'_>, body: Vec<Line<'_>>) {
-    let wanted = u16::try_from(body.len().saturating_add(3)).unwrap_or(u16::MAX);
-    let height = wanted.min(area.height);
-    if height == 0 {
+    if area.is_empty() {
         return;
     }
-    let band = Rect::new(area.x, area.bottom() - height, area.width, height);
+    let height = body
+        .len()
+        .checked_add(3)
+        .and_then(|wanted| u16::try_from(wanted).ok())
+        .map_or(area.height, |wanted| wanted.min(area.height));
+    let [_, band] = Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
     frame.render_widget(Clear, band);
     frame.render_widget(Block::default().style(style::surface()), band);
-    let text = Rect::new(
-        band.x.saturating_add(2),
-        band.y.saturating_add(u16::from(height > 2)),
-        band.width.saturating_sub(4),
-        height.saturating_sub(2).max(1),
-    );
-    let lines = std::iter::once(heading).chain(body).collect::<Vec<_>>();
+    let mut text = band.inner(Margin {
+        horizontal: SHEET_MARGIN,
+        vertical: u16::from(band.height > 2),
+    });
+    if text.is_empty() {
+        return;
+    }
+    // With no room for vertical margins, leave just the heading.
+    if band.height <= 2 {
+        text.height = 1;
+    }
+    let lines = std::iter::once(heading)
+        .chain(body)
+        .take(usize::from(text.height))
+        .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(lines).style(style::surface()), text);
 }
 
@@ -148,7 +168,13 @@ pub(in crate::app) fn heading(title: &str, detail: &str) -> Line<'static> {
 
 /// The width a sheet leaves its body text in `area`.
 pub(in crate::app) fn sheet_width(area: Rect) -> usize {
-    usize::from(area.width.saturating_sub(4))
+    usize::from(
+        area.inner(Margin {
+            horizontal: SHEET_MARGIN,
+            vertical: 0,
+        })
+        .width,
+    )
 }
 
 /// A numbered choice in a sheet: `› 1. Label` in the accent colour when selected, followed by a
@@ -159,11 +185,10 @@ pub(in crate::app) fn choice(
     note: &str,
     selected: bool,
 ) -> Line<'static> {
-    let number = if index < 9 {
-        format!("{}. ", index + 1)
-    } else {
-        "   ".to_owned()
-    };
+    const NUMBERS: [&str; 9] = [
+        "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ", "8. ", "9. ",
+    ];
+    let number = NUMBERS.get(index).copied().unwrap_or("   ");
     let mut spans = if selected {
         vec![
             Span::styled("› ", style::accent()),
@@ -188,26 +213,34 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let mut line = String::new();
-        let mut used = 0;
+        // `None` means a single wide glyph occupies more than the entire line.
+        let mut room = Some(width);
         for word in paragraph.split(' ') {
-            let word = fit(word, usize::MAX);
+            let word = clean_text(word);
             let size = UnicodeWidthStr::width(word.as_str());
-            if used > 0 && used + 1 + size > width {
-                lines.push(std::mem::take(&mut line));
-                used = 0;
-            }
-            if used > 0 {
-                line.push(' ');
-                used += 1;
-            }
-            for ch in word.chars() {
-                let columns = ch.width().unwrap_or(0);
-                if used + columns > width && used > 0 {
+            if room != Some(width) {
+                if let Some(after_space) = room
+                    .and_then(|room| room.checked_sub(1))
+                    .filter(|&room| size <= room)
+                {
+                    line.push(' ');
+                    room = Some(after_space);
+                } else {
                     lines.push(std::mem::take(&mut line));
-                    used = 0;
+                    room = Some(width);
                 }
-                line.push(ch);
-                used += columns;
+            }
+            let span = Span::raw(word.as_str());
+            for glyph in span.styled_graphemes(Style::default()).map(|g| g.symbol) {
+                let columns = UnicodeWidthStr::width(glyph);
+                let next = room.and_then(|room| room.checked_sub(columns));
+                if next.is_none() && room != Some(width) {
+                    lines.push(std::mem::take(&mut line));
+                    room = width.checked_sub(columns);
+                } else {
+                    room = next;
+                }
+                line.push_str(glyph);
             }
         }
         lines.push(line);
@@ -217,11 +250,13 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
 
 /// Splits `area` into side-by-side panes with a muted rule between them.
 pub(in crate::app) fn columns(frame: &mut Frame, area: Rect, split: [Constraint; 2]) -> [Rect; 2] {
-    let [left, right] = Layout::horizontal(split).spacing(3).areas(area);
-    if right.width > 0 && left.width > 0 {
-        let rule = Rect::new(left.right() + 1, area.y, 1, area.height);
-        let lines = vec![Line::styled("│", style::faint()); usize::from(area.height)];
-        frame.render_widget(Paragraph::new(lines), rule);
+    let layout = Layout::horizontal(split).spacing(3);
+    let [left, right] = layout.areas(area);
+    if !left.is_empty() && !right.is_empty() {
+        let [_, gap, _] = layout.spacers(area);
+        if let Some(column) = gap.columns().nth(1) {
+            draw_rule(frame.buffer_mut(), column, "│");
+        }
     }
     [left, right]
 }
@@ -229,33 +264,58 @@ pub(in crate::app) fn columns(frame: &mut Frame, area: Rect, split: [Constraint;
 /// Splits `area` into stacked panes with a faint rule between them. Call it after [`columns`]:
 /// the rule reaches across the gap to a neighbouring column rule and joins it with `┤` or `├`.
 pub(in crate::app) fn stack(frame: &mut Frame, area: Rect, split: [Constraint; 2]) -> [Rect; 2] {
-    let [top, bottom] = Layout::vertical(split).spacing(1).areas(area);
-    if top.height == 0 || bottom.height == 0 || area.width == 0 {
+    let layout = Layout::vertical(split).spacing(1);
+    let [top, bottom] = layout.areas(area);
+    if top.is_empty() || bottom.is_empty() {
         return [top, bottom];
     }
-    let y = top.bottom();
-    let faint = style::faint();
+    let [_, gap, _] = layout.spacers(area);
     let buffer = frame.buffer_mut();
-    for x in area.left()..area.right() {
-        buffer[(x, y)].set_symbol("─").set_style(faint);
-    }
-    // A column rule sits two cells past the pane, across one blank cell.
     let screen = buffer.area;
-    if area.right() + 1 < screen.right() && buffer[(area.right() + 1, y)].symbol() == "│" {
-        buffer[(area.right(), y)].set_symbol("─").set_style(faint);
-        buffer[(area.right() + 1, y)]
-            .set_symbol("┤")
-            .set_style(faint);
+    let gap = gap.intersection(screen);
+    if gap.is_empty() {
+        return [top, bottom];
     }
-    if area.left() >= screen.left() + 2 && buffer[(area.left() - 2, y)].symbol() == "│" {
-        buffer[(area.left() - 1, y)]
-            .set_symbol("─")
-            .set_style(faint);
-        buffer[(area.left() - 2, y)]
-            .set_symbol("├")
-            .set_style(faint);
-    }
+    let row = Rect { height: 1, ..gap };
+    draw_rule(buffer, row, "─");
+    // A column rule sits two cells past the pane, across one blank cell.
+    join_rule(
+        buffer,
+        (area.right()..screen.right()).map(|x| Position::new(x, row.y)),
+        "┤",
+    );
+    join_rule(
+        buffer,
+        (screen.left()..area.left())
+            .rev()
+            .map(|x| Position::new(x, row.y)),
+        "├",
+    );
     [top, bottom]
+}
+
+fn draw_rule(buffer: &mut Buffer, rule: Rect, symbol: &str) {
+    let faint = style::faint();
+    for position in rule.intersection(buffer.area).positions() {
+        if let Some(cell) = buffer.cell_mut(position) {
+            cell.set_symbol(symbol).set_style(faint);
+        }
+    }
+}
+
+fn join_rule(buffer: &mut Buffer, mut positions: impl Iterator<Item = Position>, junction: &str) {
+    let (Some(bridge), Some(crossing)) = (positions.next(), positions.next()) else {
+        return;
+    };
+    let faint = style::faint();
+    if let Some(cell) = buffer.cell_mut(crossing)
+        && cell.symbol() == "│"
+    {
+        cell.set_symbol(junction).set_style(faint);
+        if let Some(cell) = buffer.cell_mut(bridge) {
+            cell.set_symbol("─").set_style(faint);
+        }
+    }
 }
 
 /// A list row: the gutter, then `spans`, filled to `width` with the selection colour when
@@ -269,8 +329,9 @@ pub(in crate::app) fn list_row(
     if !selected {
         return Line::from(spans);
     }
-    let used = spans.iter().map(Span::width).sum::<usize>();
-    spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    if let Some(padding) = remaining_width(width, spans.iter().map(Span::width)) {
+        spans.push(Span::raw(" ".repeat(padding)));
+    }
     Line::from(spans).style(style::selected())
 }
 
@@ -306,10 +367,11 @@ pub(in crate::app) fn tree_lines<T>(
     marker: impl Fn(&T) -> Span<'static>,
 ) -> Vec<Line<'static>> {
     let (index, count) = tree.selection();
-    let text_width = width.saturating_sub(GUTTER.len());
+    let text_width = width.checked_sub(GUTTER.len());
     tree.rows(viewport_start(index, count, height), height)
         .map(|row| {
-            let indent = "  ".repeat(row.depth.min(text_width / 4));
+            let depth = text_width.map_or(0, |width| row.depth.min(width / 4));
+            let indent = GUTTER.repeat(depth);
             let label = byte_path_label(row.label);
             let (head, label) = match row.kind {
                 RowKind::File(item) => (marker(item), label.into_owned()),
@@ -318,7 +380,9 @@ pub(in crate::app) fn tree_lines<T>(
                     format!("{label}/"),
                 ),
             };
-            let room = text_width.saturating_sub(indent.len() + head.width() + 1);
+            let room = text_width
+                .and_then(|width| remaining_width(width, [indent.len(), head.width(), 1]))
+                .unwrap_or_default();
             list_row(
                 vec![
                     Span::raw(indent),
@@ -333,26 +397,33 @@ pub(in crate::app) fn tree_lines<T>(
         .collect()
 }
 
-pub(in crate::app) fn fit(text: &str, width: usize) -> String {
-    let clean: String = text
-        .chars()
+fn clean_text(text: &str) -> String {
+    text.chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
+        .collect()
+}
+
+/// The width left after fitting every item, or `None` if an item would not fit.
+fn remaining_width(width: usize, items: impl IntoIterator<Item = usize>) -> Option<usize> {
+    items.into_iter().try_fold(width, usize::checked_sub)
+}
+
+pub(in crate::app) fn fit(text: &str, width: usize) -> String {
+    let Some(mut room) = width.checked_sub(1) else {
+        return String::new();
+    };
+    let clean = clean_text(text);
     if UnicodeWidthStr::width(clean.as_str()) <= width {
         return clean;
     }
-    if width == 0 {
-        return String::new();
-    }
+    let span = Span::raw(clean.as_str());
     let mut result = String::new();
-    let mut used = 0;
-    for ch in clean.chars() {
-        let columns = ch.width().unwrap_or(0);
-        if used + columns > width - 1 {
+    for glyph in span.styled_graphemes(Style::default()).map(|g| g.symbol) {
+        let Some(left) = room.checked_sub(UnicodeWidthStr::width(glyph)) else {
             break;
-        }
-        used += columns;
-        result.push(ch);
+        };
+        room = left;
+        result.push_str(glyph);
     }
     result.push('…');
     result
@@ -360,17 +431,18 @@ pub(in crate::app) fn fit(text: &str, width: usize) -> String {
 
 pub(in crate::app) fn fit_text(value: &str, width: usize, pad: bool) -> String {
     let mut result = fit(value, width);
-    let used = UnicodeWidthStr::width(result.as_str());
-    if pad {
-        result.push_str(&" ".repeat(width.saturating_sub(used)));
+    if pad && let Some(padding) = width.checked_sub(UnicodeWidthStr::width(result.as_str())) {
+        result.push_str(&" ".repeat(padding));
     }
     result
 }
 
 pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize) -> usize {
-    if height == 0 || len <= height {
-        0
-    } else {
-        selected.saturating_sub(height / 2).min(len - height)
+    if height == 0 {
+        return 0;
     }
+    selected
+        .checked_sub(height / 2)
+        .zip(len.checked_sub(height))
+        .map_or(0, |(centered, last)| centered.min(last))
 }

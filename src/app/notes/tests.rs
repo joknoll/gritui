@@ -1,6 +1,4 @@
-use super::card::note_editor_projection;
 use super::state::{NoteAction, NoteEditor};
-use super::view::RowProjection;
 use crate::app::diff::{DiffPreview, DiffTarget};
 use crate::app::history::HistoryFocus;
 use crate::app::keymap::TextEdit;
@@ -9,6 +7,8 @@ use crate::app::review::{ReviewPath, Target};
 use crate::app::status::Focus;
 use crate::app::tests::TestApp;
 use crate::app::tests::loaded_status_diff;
+use crate::app::ui::notes::RowProjection;
+use crate::app::ui::notes::card::note_editor_projection;
 use crate::app::{App, View, review};
 use crate::repository::DiffLine;
 use crate::repository::DiffLinePosition;
@@ -518,9 +518,9 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
 
 mod card {
     use super::{NoteEditor, line_target};
-    use crate::app::notes::card::{COMMENT_CARD_MAX_WIDTH, note_editor_projection, note_lines};
     use crate::app::review::{Review, ReviewPath, Side, Target};
-    use crate::app::{notes, style};
+    use crate::app::ui::notes::card::{COMMENT_CARD_MAX_WIDTH, note_editor_projection, note_lines};
+    use crate::app::{style, ui::notes};
     use ratatui::style::Color;
     use ratatui::text::Line;
     use ratatui::widgets::Paragraph;

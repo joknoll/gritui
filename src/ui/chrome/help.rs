@@ -1,5 +1,10 @@
 use crate::app::{
-    App, RenderState, View, history::HistoryFocus, input::Modal, status::Focus, style, widgets,
+    App, View,
+    history::HistoryFocus,
+    input::Modal,
+    status::Focus,
+    style,
+    ui::{RenderState, widgets},
 };
 use ratatui::{
     Frame,
@@ -252,6 +257,6 @@ impl App {
         section(self.view.title(), &self.view_shortcuts());
         section("Everywhere", GLOBAL);
         section("Comments in source and diffs", NOTES);
-        super::view::draw_pager(frame, area, "keys", rows, scroll, render);
+        super::draw_pager(frame, area, "keys", rows, scroll, render);
     }
 }

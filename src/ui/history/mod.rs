@@ -1,5 +1,8 @@
-use super::{HistoryAction, HistoryInput, PageLoad};
-use crate::app::widgets::{self, Pane, fit_text, viewport_start};
+mod branches;
+pub(in crate::app) mod commit;
+
+use crate::app::history::{HistoryAction, HistoryInput, PageLoad};
+use crate::app::ui::widgets::{self, Pane, fit_text, viewport_start};
 use crate::app::{
     App,
     history::{HistoryFocus, graph::GraphRow},
@@ -80,7 +83,7 @@ impl App {
         &self,
         frame: &mut Frame,
         area: Rect,
-        render: &mut crate::app::RenderState,
+        render: &mut crate::app::ui::RenderState,
     ) {
         if self.history.branches.open {
             self.draw_branches(frame, area);
@@ -123,7 +126,7 @@ impl App {
         &self,
         frame: &mut Frame,
         area: Rect,
-        render: &mut crate::app::RenderState,
+        render: &mut crate::app::ui::RenderState,
     ) {
         let [commit, files] = widgets::stack(
             frame,
@@ -208,7 +211,7 @@ impl App {
 
 /// A commit row `width` columns wide: graph, subject, refs, then as much of author, age and id
 /// as fits.
-pub(super) fn history_row(
+pub(in crate::app) fn history_row(
     entry: &HistoryEntry,
     graph: Option<&GraphRow>,
     graph_width: usize,
@@ -273,7 +276,7 @@ pub(super) fn history_row(
     spans
 }
 
-pub(super) fn relative_age(time: i64, now: u64) -> String {
+pub(in crate::app) fn relative_age(time: i64, now: u64) -> String {
     let age = now.saturating_sub(u64::try_from(time).unwrap_or_default());
     match age {
         0..60 => "<1m ago".into(),
@@ -285,7 +288,7 @@ pub(super) fn relative_age(time: i64, now: u64) -> String {
     }
 }
 
-pub(super) fn graph_spans(row: Option<&GraphRow>, width: usize) -> Vec<Span<'static>> {
+pub(in crate::app) fn graph_spans(row: Option<&GraphRow>, width: usize) -> Vec<Span<'static>> {
     if width == 0 {
         return Vec::new();
     }

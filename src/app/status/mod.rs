@@ -1,7 +1,6 @@
 #[cfg(test)]
 mod tests;
 mod update;
-mod view;
 
 use crate::{paths::Tree, repository::StatusItemType};
 

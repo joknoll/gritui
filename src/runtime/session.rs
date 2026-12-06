@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     app::{
-        App, Effect, ExternalError, ExternalReply, ExternalResult, Message, RenderState,
+        App, Effect, ExternalError, ExternalReply, ExternalResult, Message, ui::RenderState,
         RepositoryMessage,
     },
     repository::{RepositoryWorker, TrackedFileWorker},

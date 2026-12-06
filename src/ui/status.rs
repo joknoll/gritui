@@ -1,5 +1,5 @@
-use crate::app::widgets::{self, Pane};
-use crate::app::{App, RenderState, status::Focus};
+use crate::app::ui::widgets::{self, Pane};
+use crate::app::{App, status::Focus, ui::RenderState};
 use crate::paths::Tree;
 use crate::repository::StatusItemType;
 use ratatui::Frame;

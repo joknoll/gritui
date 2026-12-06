@@ -309,7 +309,7 @@ fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| {
-                super::view::draw_pager(
+                crate::app::ui::chrome::draw_pager(
                     frame,
                     frame.area(),
                     "log",

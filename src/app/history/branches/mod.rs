@@ -1,5 +1,4 @@
 mod update;
-mod view;
 
 #[derive(Default)]
 pub(in crate::app) struct BranchesState {

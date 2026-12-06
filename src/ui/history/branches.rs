@@ -1,4 +1,4 @@
-use crate::app::widgets::{self, Pane, viewport_start};
+use crate::app::ui::widgets::{self, Pane, viewport_start};
 use crate::app::{App, style};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 impl App {
-    pub(in crate::app::history) fn draw_branches(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_branches(&self, frame: &mut Frame, area: Rect) {
         let [list, detail] = widgets::columns(
             frame,
             area,

@@ -1,4 +1,4 @@
-use crate::app::{App, operations::CommitEditor, style, widgets};
+use crate::app::{App, operations::CommitEditor, style, ui::widgets};
 use crate::repository::{CommitKind, OperationKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;

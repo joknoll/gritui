@@ -1,8 +1,11 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 
-use super::{ColorLevel, Palette, TerminalColors, blend, contrast, nearest_xterm, readable};
+use super::{
+    ColorLevel, Palette, TerminalColors, blend, contrast, nearest_xterm, readable, shimmer_spans,
+    spinner,
+};
 use crate::highlight::theme_colors;
 
 #[test]
@@ -42,6 +45,11 @@ fn a_light_terminal_gets_light_tints() {
 fn reduced_terminals_get_palette_colours() {
     assert_eq!(nearest_xterm((255, 0, 0)), 196);
     assert_eq!(nearest_xterm((128, 128, 128)), 244);
+    assert_eq!(nearest_xterm((0, 0, 0)), 16);
+    assert_eq!(nearest_xterm((255, 255, 255)), 231);
+    assert_eq!(nearest_xterm((0, 95, 155)), 24); // lower cube step wins the tie
+    assert_eq!(nearest_xterm((12, 12, 12)), 232);
+    assert_eq!(nearest_xterm((13, 13, 13)), 233);
     let palette = Palette::new(
         TerminalColors {
             level: ColorLevel::Ansi256,
@@ -74,6 +82,74 @@ fn colour_level_follows_the_environment() {
     assert_eq!(blend((200, 100, 0), (0, 0, 0), 500), (100, 50, 0));
 }
 
+#[test]
+fn blending_rounds_half_up_and_clamps_the_weight() {
+    let color = (0, 255, 255);
+    let base = (255, 0, 255);
+    assert_eq!(blend(color, base, 0), base);
+    assert_eq!(blend(color, base, 500), (128, 128, 255));
+    assert_eq!(blend(color, base, u32::MAX), color);
+}
+
+#[test]
+fn spinner_frames_repeat_every_eight_hundred_milliseconds() {
+    let frames: String = (0..=800)
+        .step_by(80)
+        .map(|ms| spinner(Duration::from_millis(ms)).content)
+        .collect();
+    assert_eq!(frames, "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋");
+    assert_eq!(spinner(Duration::from_millis(79)).content, "⠋");
+    assert_eq!(spinner(Duration::from_millis(799)).content, "⠏");
+}
+
+#[test]
+fn shimmer_preserves_the_band_across_unicode_text_and_colour_levels() {
+    let text = "aé界bc";
+    let theme = theme_colors();
+    let terminal = TerminalColors::default();
+    let palette = Palette::new(terminal, &theme);
+    let elapsed = Duration::from_millis(800);
+    let spans = shimmer_spans(text, elapsed, &palette);
+    assert_eq!(
+        spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>(),
+        text
+    );
+    assert_eq!(
+        spans,
+        shimmer_spans(text, Duration::from_millis(2800), &palette)
+    );
+    let colors: Vec<_> = spans.iter().map(|span| span.style.fg).collect();
+    assert_eq!(
+        colors,
+        [48, 66, 121, 157, 212].map(|value| Some(Color::Rgb(value, value, value)))
+    );
+    assert!(
+        spans
+            .iter()
+            .all(|span| span.style.add_modifier == Modifier::BOLD)
+    );
+
+    for level in [ColorLevel::Ansi256, ColorLevel::Ansi16] {
+        let palette = Palette::new(TerminalColors { level, ..terminal }, &theme);
+        let spans = shimmer_spans(text, elapsed, &palette);
+        let modifiers: Vec<_> = spans.iter().map(|span| span.style.add_modifier).collect();
+        assert_eq!(
+            modifiers,
+            [
+                Modifier::BOLD,
+                Modifier::BOLD,
+                Modifier::BOLD,
+                Modifier::empty(),
+                Modifier::DIM
+            ]
+        );
+        assert!(spans.iter().all(|span| span.style.fg.is_none()));
+    }
+}
+
 /// Views name roles; only this module turns them into colours.
 #[test]
 fn no_view_picks_its_own_colour() {
@@ -102,8 +178,9 @@ fn no_view_picks_its_own_colour() {
             let text = fs::read_to_string(&path).expect("reading source");
             for (index, line) in text.lines().enumerate() {
                 let literal = line
-                    .match_indices("Color::")
-                    .any(|(at, _)| !line[at..].starts_with("Color::Reset"));
+                    .split("Color::")
+                    .skip(1)
+                    .any(|variant| !variant.starts_with("Reset"));
                 if literal {
                     offenders.push(format!("{}:{}", path.display(), index + 1));
                 }

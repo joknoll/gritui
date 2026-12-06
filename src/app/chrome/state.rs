@@ -15,7 +15,7 @@ pub(crate) enum View {
 impl View {
     pub(in crate::app) const ALL: [Self; 3] = [Self::Status, Self::History, Self::Files];
 
-    pub(super) const fn title(self) -> &'static str {
+    pub(in crate::app) const fn title(self) -> &'static str {
         match self {
             Self::Status => "Status",
             Self::History => "History",

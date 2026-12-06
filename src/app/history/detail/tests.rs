@@ -1,5 +1,5 @@
 use crate::app::history::HistoryFocus;
-use crate::app::history::detail::view::*;
+use crate::app::ui::history::{commit::*, relative_age};
 use crate::app::{App, Effect, SyntaxJob, SyntaxTarget};
 use crate::repository::Completion;
 use crate::repository::DiffOrigin;
@@ -8,10 +8,7 @@ use crate::repository::RepositoryError;
 use crossterm::event::KeyCode;
 use rootcause::Report;
 
-use crate::app::history::{
-    tests::{app, entry, key, render},
-    view::relative_age,
-};
+use crate::app::history::tests::{app, entry, key, render};
 
 #[test]
 fn history_details_focus_scroll_and_file_selection_survive_reentry() {

@@ -1,11 +1,13 @@
-use crate::app::notes;
-use crate::app::widgets::{self, Pane};
+use super::notes::{self, DiffProjection};
+use crate::app::ui::widgets::{self, Pane};
 use crate::highlight::StyledSpan;
 use crate::repository::files::Mode;
 use crate::{
     app::{
-        App, diff::syntax_style, notes::DiffProjection, review::source_line, style,
-        widgets::viewport_start,
+        App,
+        review::source_line,
+        style,
+        ui::{diff::syntax_style, widgets::viewport_start},
     },
     paths::stored_path_label,
 };
@@ -230,7 +232,7 @@ fn displayed_commit_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
-pub(super) fn source_spans<'a>(
+pub(in crate::app) fn source_spans<'a>(
     text: &'a str,
     syntax: &[StyledSpan],
     horizontal: usize,

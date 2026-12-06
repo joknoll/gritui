@@ -2,17 +2,9 @@ use std::{path::PathBuf, time::Instant};
 
 use crate::{
     app::{
-        Effect, View,
-        chrome::ChromeState,
-        diff::DiffState,
-        files,
-        history::{self, HistoryState},
-        input::Foreground,
-        notes::NotesState,
-        operations::OperationsState,
-        refresh::RefreshState,
-        review::Review,
-        status::StatusState,
+        Effect, View, chrome::ChromeState, diff::DiffState, files, history::HistoryState,
+        input::Foreground, notes::NotesState, operations::OperationsState, refresh::RefreshState,
+        review::Review, status::StatusState,
     },
     config::clamp_status_pane,
 };
@@ -38,13 +30,6 @@ impl Default for RenderMetrics {
             staged_height: None,
         }
     }
-}
-
-#[derive(Default)]
-pub(crate) struct RenderState {
-    pub(crate) metrics: RenderMetrics,
-    pub(in crate::app) history_commit_layout: Option<history::CommitLayout>,
-    pub(crate) unix_seconds: u64,
 }
 
 /// Settings fixed for the session: where the repository is and which external commands to run.

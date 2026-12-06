@@ -1,4 +1,22 @@
-use crate::app::{App, RenderState, View, input::Modal};
+//! Presentation reads application state. Runtime owns the wrap cache and interaction metrics.
+pub(super) mod chrome;
+pub(super) mod diff;
+pub(super) mod files;
+pub(super) mod history;
+pub(super) mod notes;
+mod operations;
+mod status;
+pub(crate) mod style;
+pub(super) mod widgets;
+
+use crate::app::{App, RenderMetrics, View, input::Modal};
+
+#[derive(Default)]
+pub(crate) struct RenderState {
+    pub(crate) metrics: RenderMetrics,
+    pub(in crate::app) history_commit_layout: Option<history::commit::CommitLayout>,
+    pub(crate) unix_seconds: u64,
+}
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},

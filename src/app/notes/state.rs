@@ -43,11 +43,11 @@ impl NoteEditor {
         }
     }
 
-    pub(super) fn text(&self) -> &str {
+    pub(in crate::app) fn text(&self) -> &str {
         &self.text
     }
 
-    pub(super) fn cursor_parts(&self) -> (&str, &str) {
+    pub(in crate::app) fn cursor_parts(&self) -> (&str, &str) {
         self.text.split_at(self.cursor)
     }
 

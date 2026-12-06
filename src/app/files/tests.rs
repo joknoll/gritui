@@ -1,7 +1,7 @@
 use crate::app::diff::{DiffPreview, DiffTarget};
-use crate::app::files::view::*;
 use crate::app::review::{ReviewPath, Target};
 use crate::app::tests::{TestApp, unopened_settings};
+use crate::app::ui::files::*;
 use crate::app::widgets;
 use crate::app::{App, Effect, Highlighted, SyntaxTarget, View, review};
 use crate::fixture::init_repo;
