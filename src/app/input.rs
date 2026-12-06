@@ -1,5 +1,6 @@
 //! Root key routing: the modal layer on top takes the key, otherwise global keys, then the
 //! active view's feature.
+use crate::app::update::Reducer;
 use crossterm::event::KeyEvent;
 
 use crate::app::{
@@ -120,9 +121,11 @@ impl App {
         }
         false
     }
+}
 
+impl Reducer<'_> {
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) -> bool {
-        match self.modal() {
+        match self.app.modal() {
             Some(Modal::OperationLog(_) | Modal::Help(_)) => return self.handle_pager_key(key),
             Some(Modal::Confirmation(_)) => return self.handle_confirmation_key(key),
             Some(Modal::NoteChooser(_)) => return self.handle_note_chooser_key(key),
@@ -136,13 +139,13 @@ impl App {
                     // prompt closes so the views stay usable and `q` asks again afterwards.
                     Some(ConfirmKey::Accept) => {
                         if self.quit_blocked() {
-                            self.foreground = Foreground::None;
+                            self.app.foreground = Foreground::None;
                         } else {
-                            self.quit = true;
+                            self.app.quit = true;
                         }
                     }
                     Some(ConfirmKey::Decline | ConfirmKey::Dismiss) => {
-                        self.foreground = Foreground::None;
+                        self.app.foreground = Foreground::None;
                     }
                     None => return false,
                 }
@@ -152,8 +155,8 @@ impl App {
         }
         let global = keymap::global(key);
         if matches!(global, Some(GlobalKey::Help)) {
-            self.notes.pending_navigation = None;
-            self.foreground = Foreground::Pager(Pager::Help(0));
+            self.app.notes.pending_navigation = None;
+            self.app.foreground = Foreground::Pager(Pager::Help(0));
             return true;
         }
         if let Some(handled) = self.handle_preview_shortcut(key) {
@@ -164,17 +167,17 @@ impl App {
         }
         match global {
             Some(GlobalKey::OperationLog) => {
-                if self.operations.current.is_none() {
+                if self.app.operations.current.is_none() {
                     return false;
                 }
-                self.foreground = Foreground::Pager(Pager::OperationLog(u16::MAX));
+                self.app.foreground = Foreground::Pager(Pager::OperationLog(u16::MAX));
                 return true;
             }
             Some(GlobalKey::Quit) => return self.request_quit(),
             Some(GlobalKey::ShowView(view)) => return self.show_view(view),
             Some(GlobalKey::Help) | None => {}
         }
-        match self.view {
+        match self.app.view {
             View::History => self.handle_history_key(key),
             View::Files => self.handle_files_key(key),
             View::Status => self.handle_status_key(key),
@@ -185,22 +188,22 @@ impl App {
         if self.quit_blocked() {
             return true;
         }
-        if self.review.dirty() {
-            self.foreground = Foreground::Prompt(Prompt::Quit);
-            self.chrome.message = None;
+        if self.app.review.dirty() {
+            self.app.foreground = Foreground::Prompt(Prompt::Quit);
+            self.app.chrome.message = None;
             return true;
         }
-        self.quit = true;
+        self.app.quit = true;
         false
     }
 
     /// Whether an unanswered write forbids quitting now, which a direct quit and an accepted
     /// discard both check; it says why in the footer.
     fn quit_blocked(&mut self) -> bool {
-        if !self.operations.writing() {
+        if !self.app.operations.writing() {
             return false;
         }
-        self.chrome.message = Some(if self.operations.has_queued_writes() {
+        self.app.chrome.message = Some(if self.app.operations.has_queued_writes() {
             "Repository change still running; wait to quit".into()
         } else {
             "Operation still running · O show output".into()
@@ -209,16 +212,16 @@ impl App {
     }
 
     fn show_view(&mut self, view: View) -> bool {
-        let changed = self.view != view;
-        self.view = view;
+        let changed = self.app.view != view;
+        self.app.view = view;
         if changed {
-            self.diff.fullscreen = false;
-            self.diff.visual_anchor = None;
-            self.files.visual = None;
-            self.chrome.pending_g = false;
-            self.notes.active = None;
-            self.notes.pending_delete = false;
-            self.notes.pending_navigation = None;
+            self.app.diff.fullscreen = false;
+            self.app.diff.visual_anchor = None;
+            self.app.files.visual = None;
+            self.app.chrome.pending_g = false;
+            self.app.notes.active = None;
+            self.app.notes.pending_delete = false;
+            self.app.notes.pending_navigation = None;
             match view {
                 View::Files => self.reload_files(),
                 View::Status => self.request_selected_diff(),
@@ -229,8 +232,9 @@ impl App {
             }
         }
         if view == View::History
-            && (self.history.generation != Some(self.refresh.generation)
-                || (self.history.entries.is_empty() && self.history.page != PageLoad::Loading))
+            && (self.app.history.generation != Some(self.app.refresh.generation)
+                || (self.app.history.entries.is_empty()
+                    && self.app.history.page != PageLoad::Loading))
         {
             self.request_history();
         }

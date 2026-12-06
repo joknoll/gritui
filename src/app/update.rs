@@ -137,13 +137,45 @@ impl App {
         repository_slots: usize,
         metrics: RenderMetrics,
     ) -> Update {
-        self.context.now = now;
-        self.context.metrics = metrics;
-        self.context.repository_slots = repository_slots;
-        let changed = match message {
+        let mut reducer = Reducer::new(self, now, repository_slots, metrics);
+        let changed = reducer.reduce(message);
+        Update {
+            changed,
+            effects: reducer.effects,
+        }
+    }
+}
+
+/// The runtime inputs and queued effects of one update, borrowing the durable state in place.
+pub(super) struct Reducer<'a> {
+    pub(super) app: &'a mut App,
+    pub(super) now: Instant,
+    repository_slots: usize,
+    pub(super) metrics: RenderMetrics,
+    pub(super) effects: Vec<Effect>,
+}
+
+impl<'a> Reducer<'a> {
+    pub(super) const fn new(
+        app: &'a mut App,
+        now: Instant,
+        repository_slots: usize,
+        metrics: RenderMetrics,
+    ) -> Self {
+        Self {
+            app,
+            now,
+            repository_slots,
+            metrics,
+            effects: Vec::new(),
+        }
+    }
+
+    fn reduce(&mut self, message: Message) -> bool {
+        match message {
             Message::Start => {
                 self.reload();
-                if self.view == View::History {
+                if self.app.view == View::History {
                     self.request_history();
                     self.request_branches();
                 }
@@ -151,7 +183,7 @@ impl App {
             }
             Message::Input(input) => match input {
                 Input::Key(key) => {
-                    let dismissed = self.chrome.message.take().is_some();
+                    let dismissed = self.app.chrome.message.take().is_some();
                     self.handle_key(key) || dismissed
                 }
                 Input::Paste(text) => self.handle_paste(&text),
@@ -163,7 +195,7 @@ impl App {
                 true
             }
             Message::Repository(RepositoryMessage::WatchFailed(error)) => {
-                self.chrome.message = Some(error_summary(&error));
+                self.app.chrome.message = Some(error_summary(&error));
                 true
             }
             Message::Files(reply) => self.complete_files(reply),
@@ -173,25 +205,17 @@ impl App {
                 true
             }
             Message::Tick => self.tick(),
-        };
-        Update {
-            changed,
-            effects: self.take_effects(),
         }
-    }
-
-    pub(super) fn take_effects(&mut self) -> Vec<Effect> {
-        std::mem::take(&mut self.context.effects)
     }
 
     /// Queues a command into a slot the runtime reported free, or tells the user the queue is full.
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
-        let Some(slots) = self.context.repository_slots.checked_sub(1) else {
-            self.chrome.message = Some(QUEUE_FULL.into());
+        let Some(slots) = self.repository_slots.checked_sub(1) else {
+            self.app.chrome.message = Some(QUEUE_FULL.into());
             return Err(QueueFull);
         };
-        self.context.repository_slots = slots;
-        self.context.effects.push(Effect::Repository(command));
+        self.repository_slots = slots;
+        self.effects.push(Effect::Repository(command));
         Ok(())
     }
 
@@ -205,31 +229,29 @@ impl App {
 
     /// The configured external editor; without one, tells the user how to set it.
     pub(super) fn editor_command(&mut self) -> Option<String> {
-        if self.settings.editor.is_none() {
-            self.chrome.message =
+        if self.app.settings.editor.is_none() {
+            self.app.chrome.message =
                 Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
         }
-        self.settings.editor.clone()
+        self.app.settings.editor.clone()
     }
 
     pub(super) fn reload_files(&mut self) {
-        self.context
-            .effects
-            .push(Effect::Files(self.files.reload()));
+        self.effects.push(Effect::Files(self.app.files.reload()));
     }
 
     pub(super) fn copy_review(&mut self) -> bool {
-        let text = match review::markdown(self.review.draft()) {
+        let text = match review::markdown(self.app.review.draft()) {
             Ok(text) => text,
             Err(error) => {
-                self.chrome.message = Some(error_summary(&error));
+                self.app.chrome.message = Some(error_summary(&error));
                 return true;
             }
         };
-        self.context.effects.push(Effect::CopyReview {
-            command: self.settings.clipboard.clone(),
+        self.effects.push(Effect::CopyReview {
+            command: self.app.settings.clipboard.clone(),
             text,
-            draft: self.review.draft().clone(),
+            draft: self.app.review.draft().clone(),
         });
         true
     }

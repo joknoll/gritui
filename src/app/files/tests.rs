@@ -1,6 +1,7 @@
 use crate::app::diff::{DiffPreview, DiffTarget};
 use crate::app::review::{ReviewPath, Target};
-use crate::app::tests::{TestApp, unopened_settings};
+
+use crate::app::tests::{TestApp, reducer, unopened_settings};
 use crate::app::ui::files::*;
 use crate::app::widgets;
 use crate::app::{App, Effect, Highlighted, SyntaxTarget, View, review};
@@ -20,13 +21,16 @@ use crossterm::event::KeyModifiers;
 use ratatui::style::Color;
 use std::time::Instant;
 
-fn file_loaded(app: &mut App, path: &[u8], content: Content) {
-    assert!(app.complete_files(FilesCompletion::Loaded {
-        request: app.files.request.clone(),
+fn file_loaded(app: &mut App, path: &[u8], content: Content, slots: usize) -> Vec<Effect> {
+    let request = app.files.request.clone();
+    let mut update = reducer(app, slots);
+    assert!(update.complete_files(FilesCompletion::Loaded {
+        request,
         paths: vec![path.to_vec()],
         path: Some(path.to_vec()),
         content,
     }));
+    update.effects
 }
 
 fn commit(ch: &str, subject: &str) -> FileCommit {
@@ -37,8 +41,8 @@ fn commit(ch: &str, subject: &str) -> FileCommit {
     }
 }
 
-fn queued_history_diff(app: &mut App) -> (u64, String, String) {
-    let mut effects = app.take_effects().into_iter().filter_map(|effect| {
+fn queued_history_diff(effects: Vec<Effect>) -> (u64, String, String) {
+    let mut effects = effects.into_iter().filter_map(|effect| {
         if let Effect::Repository(Command::CommitFileDiff {
             origin: DiffOrigin::FileHistory,
             revision,
@@ -61,7 +65,7 @@ fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
     init_repo(dir.path());
     let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
     let request = app.files.request.clone();
-    app.complete_files(FilesCompletion::Loaded {
+    reducer(&mut app, 0).complete_files(FilesCompletion::Loaded {
         request,
         paths: vec!["a/nested/file".into(), "a/root".into(), "z/file".into()],
         path: Some("a/nested/file".into()),
@@ -75,13 +79,13 @@ fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
     );
     assert_eq!(app.files.tree.rows(0, 100).count(), 2);
     let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-    app.handle_files_key(key('G'));
+    reducer(&mut app, 0).handle_files_key(key('G'));
     assert_eq!(app.files.tree.selection().0, 1);
-    app.handle_files_key(key('g'));
+    reducer(&mut app, 0).handle_files_key(key('g'));
     assert_eq!(app.files.tree.selection().0, 1);
-    app.handle_files_key(key('g'));
+    reducer(&mut app, 0).handle_files_key(key('g'));
     assert_eq!(app.files.tree.selection().0, 0);
-    app.handle_files_key(key('l'));
+    reducer(&mut app, 0).handle_files_key(key('l'));
     assert!(
         app.files.tree.rows(0, 100).any(|row| row.label == b"nested"
             && matches!(row.kind, RowKind::Directory { collapsed: true }))
@@ -99,12 +103,14 @@ fn refresh_loads_the_leaf_at_the_previous_visual_position() {
     );
     app.files.tree.select_file(b"c");
     let request = app.files.reload();
-    assert!(app.complete_files(FilesCompletion::Loaded {
-        request,
-        paths: vec![b"a".to_vec(), b"b".to_vec(), b"d".to_vec()],
-        path: Some(b"a".to_vec()),
-        content: Content::Unavailable("fallback file".into()),
-    }));
+    assert!(
+        reducer(&mut app, 0).complete_files(FilesCompletion::Loaded {
+            request,
+            paths: vec![b"a".to_vec(), b"b".to_vec(), b"d".to_vec()],
+            path: Some(b"a".to_vec()),
+            content: Content::Unavailable("fallback file".into()),
+        })
+    );
     assert_eq!(app.files.tree.selection(), (2, 3));
     assert_eq!(app.files.request.path.as_deref(), Some(b"d".as_slice()));
     assert!(app.files.path().is_none());
@@ -150,7 +156,7 @@ fn line_notes_work_in_every_diff_view() {
         app.view = view;
         app.diff.open(preview);
         app.diff.selected = 1;
-        assert!(app.open_note());
+        assert!(reducer(&mut app, 0).open_note());
         assert!(matches!(
             app.foreground.take_note_editor().unwrap().target,
             Target::Lines { lines, .. } if lines.location().1.bounds() == (1, 1)
@@ -159,22 +165,22 @@ fn line_notes_work_in_every_diff_view() {
     app.view = View::Files;
     app.files.request.mode = Mode::History;
     app.files.source_focus = true;
-    app.context.repository_slots = 1;
-    file_loaded(
+    let effects = file_loaded(
         &mut app,
         b"a",
         Content::History(vec![commit("a", "subject")]),
+        1,
     );
-    let (revision, id, path) = queued_history_diff(&mut app);
-    assert!(app.complete_file_history_diff(revision, &id, &path, Ok(diff)));
+    let (revision, id, path) = queued_history_diff(effects);
+    assert!(reducer(&mut app, 0).complete_file_history_diff(revision, &id, &path, Ok(diff)));
     app.files.set_selected(1);
-    app.handle_files_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+    reducer(&mut app, 0).handle_files_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
     let editor = app.foreground.note_editor_mut().unwrap();
     assert!(
         matches!(&editor.target, Target::Lines { path: ReviewPath::Commit { id, path }, lines } if id == &"a".repeat(40) && path == "a" && lines.location().1.bounds() == (1, 1))
     );
     editor.replace_text("line feedback".into());
-    app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    reducer(&mut app, 0).handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_ne!(app.matching_note_ids().len(), 0);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
     terminal
@@ -216,7 +222,9 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
             },
         )
         .unwrap();
-    app.handle_files_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    app.reduce(|reducer| {
+        reducer.handle_files_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    });
     app.complete_clipboard();
     assert!(!app.review.dirty());
     assert_eq!(
@@ -252,15 +260,14 @@ fn source_range_notes_mark_every_line_and_render_multiline_text() {
             text: "one\ntwo\nthree".into(),
             snapshot: 1,
         }),
+        0,
     );
     app.review
         .add("first comment line\nsecond comment line".into(), target)
         .unwrap();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
     terminal
-        .draw(|frame| {
-            app.draw_source_view(frame, frame.area());
-        })
+        .draw(|frame| app.draw_source_view(frame, frame.area()))
         .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(39, 1)].symbol(), "│");
@@ -290,17 +297,19 @@ fn stale_source_and_highlight_cannot_replace_selection() {
         path: Some("old".into()),
         mode: Mode::Source,
     };
-    assert!(!app.complete_files(FilesCompletion::Loaded {
-        request: stale.clone(),
-        paths: vec![],
-        path: Some("old".into()),
-        content: Content::Source(Source {
-            lines: vec!["old".into()],
-            text: "old".into(),
-            snapshot: 1
+    assert!(
+        !reducer(&mut app, 0).complete_files(FilesCompletion::Loaded {
+            request: stale.clone(),
+            paths: vec![],
+            path: Some("old".into()),
+            content: Content::Source(Source {
+                lines: vec!["old".into()],
+                text: "old".into(),
+                snapshot: 1
+            })
         })
-    }));
-    assert!(!app.apply_syntax(Highlighted {
+    );
+    assert!(!reducer(&mut app, 0).apply_syntax(Highlighted {
         target: SyntaxTarget::Source {
             request: stale,
             path: "old".into(),
@@ -323,7 +332,7 @@ fn source_highlight_requires_the_latest_request_exact_path_and_snapshot() {
         })
     };
     let request = app.files.reload();
-    file_loaded(&mut app, &raw, content(1));
+    file_loaded(&mut app, &raw, content(1), 0);
     let stored = storage_string(&raw);
     assert_eq!(app.files.path(), Some(stored.as_str()));
     let highlighted = |request, path, snapshot| Highlighted {
@@ -334,21 +343,25 @@ fn source_highlight_requires_the_latest_request_exact_path_and_snapshot() {
         },
         syntax: vec![Vec::new()],
     };
-    assert!(!app.apply_syntax(highlighted(request.clone(), stored.into_bytes(), 1)));
-    assert!(!app.apply_syntax(highlighted(request.clone(), raw.to_vec(), 2)));
+    assert!(!reducer(&mut app, 0).apply_syntax(highlighted(
+        request.clone(),
+        stored.into_bytes(),
+        1
+    )));
+    assert!(!reducer(&mut app, 0).apply_syntax(highlighted(request.clone(), raw.to_vec(), 2)));
     let mut wrong_request = request.clone();
     wrong_request.path = Some(b"different".to_vec());
-    assert!(!app.apply_syntax(highlighted(wrong_request, raw.to_vec(), 1)));
-    assert!(app.apply_syntax(highlighted(request.clone(), raw.to_vec(), 1)));
+    assert!(!reducer(&mut app, 0).apply_syntax(highlighted(wrong_request, raw.to_vec(), 1)));
+    assert!(reducer(&mut app, 0).apply_syntax(highlighted(request.clone(), raw.to_vec(), 1)));
     assert_eq!(app.files.source().unwrap().syntax.len(), 1);
 
     let latest = app.files.reload();
     assert_eq!(latest.path.as_deref(), Some(raw.as_slice()));
-    assert!(!app.apply_syntax(highlighted(latest.clone(), raw.to_vec(), 1)));
-    file_loaded(&mut app, &raw, content(1));
-    assert!(!app.apply_syntax(highlighted(request, raw.to_vec(), 1)));
+    assert!(!reducer(&mut app, 0).apply_syntax(highlighted(latest.clone(), raw.to_vec(), 1)));
+    file_loaded(&mut app, &raw, content(1), 0);
+    assert!(!reducer(&mut app, 0).apply_syntax(highlighted(request, raw.to_vec(), 1)));
     assert!(app.files.source().unwrap().syntax.is_empty());
-    assert!(app.apply_syntax(highlighted(latest, raw.to_vec(), 1)));
+    assert!(reducer(&mut app, 0).apply_syntax(highlighted(latest, raw.to_vec(), 1)));
 }
 
 #[test]
@@ -361,15 +374,15 @@ fn source_refresh_clamps_the_saved_row_and_preserves_horizontal_scroll() {
             snapshot: 1,
         })
     };
-    file_loaded(&mut app, b"a", content(12));
+    file_loaded(&mut app, b"a", content(12), 0);
     app.files.source_focus = true;
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    assert!(app.handle_files_key(key(KeyCode::PageDown)));
-    assert!(app.handle_files_key(key(KeyCode::Char('l'))));
+    assert!(reducer(&mut app, 0).handle_files_key(key(KeyCode::PageDown)));
+    assert!(reducer(&mut app, 0).handle_files_key(key(KeyCode::Char('l'))));
     assert_eq!((app.files.selected(), app.files.horizontal()), (10, 4));
     app.files.visual = Some(2);
-    assert!(!app.request_status_refresh());
-    file_loaded(&mut app, b"a", content(3));
+    assert!(!reducer(&mut app, 0).request_status_refresh());
+    file_loaded(&mut app, b"a", content(3), 0);
     assert_eq!((app.files.selected(), app.files.horizontal()), (2, 4));
     assert_eq!(app.files.visual, None);
 }
@@ -380,15 +393,15 @@ fn unavailable_source_keeps_its_file_note_target_but_cannot_accept_syntax() {
     let request = app.files.reload();
     app.files.source_focus = true;
     let error = "binary content; file notes only";
-    file_loaded(&mut app, b"binary", Content::Unavailable(error.into()));
+    file_loaded(&mut app, b"binary", Content::Unavailable(error.into()), 0);
     assert_eq!(app.files.message(), Some(error));
     assert!(app.files.source().is_none());
     assert!(
         !app.files
             .apply_source_syntax(&request, b"binary", 1, vec![])
     );
-    assert!(!app.open_source_note(false));
-    assert!(app.open_source_note(true));
+    assert!(!reducer(&mut app, 0).open_source_note(false));
+    assert!(reducer(&mut app, 0).open_source_note(true));
     assert!(
         matches!(&app.foreground.note_editor().unwrap().target, Target::SourceFile { path } if path == "binary")
     );
@@ -400,29 +413,55 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
     init_repo(dir.path());
     let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
     app.files.request.mode = Mode::History;
-    app.context.repository_slots = 2;
-    file_loaded(
+    let effects = file_loaded(
         &mut app,
         b"a",
         Content::History(vec![commit("a", "new"), commit("b", "old")]),
+        1,
     );
-    let (obsolete, old_id, _) = queued_history_diff(&mut app);
+    let (obsolete, old_id, _) = queued_history_diff(effects);
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    app.handle_files_key(key(KeyCode::Char('j')));
+    let mut update = reducer(&mut app, 1);
+    update.handle_files_key(key(KeyCode::Char('j')));
+    let (revision, id, path) = queued_history_diff(update.effects);
     assert_eq!(app.files.history_selected(), 1);
-    let (revision, id, path) = queued_history_diff(&mut app);
     let error = |message| {
         Err(rootcause::Report::new(
             crate::repository::RepositoryError::Operation(message),
         ))
     };
-    assert!(!app.complete_file_history_diff(obsolete, &id, &path, error("obsolete")));
-    assert!(!app.complete_file_history_diff(revision, &old_id, &path, error("wrong commit")));
-    assert!(!app.complete_file_history_diff(revision, &id, "other", error("wrong path")));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        obsolete,
+        &id,
+        &path,
+        error("obsolete")
+    ));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        revision,
+        &old_id,
+        &path,
+        error("wrong commit")
+    ));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        revision,
+        &id,
+        "other",
+        error("wrong path")
+    ));
     assert!(app.files.history_error().is_none());
-    assert!(app.complete_file_history_diff(revision, &id, &path, error("current error")));
+    assert!(reducer(&mut app, 0).complete_file_history_diff(
+        revision,
+        &id,
+        &path,
+        error("current error")
+    ));
     assert_eq!(app.files.history_error(), Some("current error"));
-    assert!(!app.complete_file_history_diff(revision, &id, &path, Ok(FileDiff::default())));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        revision,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
     assert!(!app.files.apply_history_syntax(revision, &id, &path, vec![]));
     let backend = ratatui::backend::TestBackend::new(100, 20);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -445,11 +484,11 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
         buffer[(1, 4)].bg,
         widgets::selection_style(true).bg.unwrap()
     );
-    app.handle_files_key(key(KeyCode::Tab));
+    reducer(&mut app, 0).handle_files_key(key(KeyCode::Tab));
     assert!(app.files.source_focus);
-    app.handle_files_key(key(KeyCode::Esc));
+    reducer(&mut app, 0).handle_files_key(key(KeyCode::Esc));
     assert_eq!(app.files.request.mode, Mode::History);
-    app.handle_files_key(key(KeyCode::Esc));
+    reducer(&mut app, 0).handle_files_key(key(KeyCode::Esc));
     assert_eq!(app.files.request.mode, Mode::Source);
     assert_eq!(app.files.tree.selected_file().unwrap().0, b"a");
 }
@@ -458,42 +497,63 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
 fn denied_history_selection_retires_old_target_without_publishing_a_revision() {
     let mut app = App::new(unopened_settings(), View::Files, Instant::now());
     app.files.request.mode = Mode::History;
-    app.context.repository_slots = 1;
-    file_loaded(
+    let effects = file_loaded(
         &mut app,
         b"a",
         Content::History(vec![commit("a", "new"), commit("b", "old")]),
+        1,
     );
-    let (first, id, path) = queued_history_diff(&mut app);
+    let (first, id, path) = queued_history_diff(effects);
     let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-    assert!(app.handle_files_key(key('j')));
+    let mut update = reducer(&mut app, 0);
+    assert!(update.handle_files_key(key('j')));
+    assert!(update.effects.is_empty());
     assert_eq!(
         app.files.history_error(),
         Some("Repository queue full; press R to retry")
     );
-    assert!(app.take_effects().is_empty());
-    assert!(!app.complete_file_history_diff(first, &id, &path, Ok(FileDiff::default())));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        first,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
     let (denied_id, _) = app.files.selected_history_commit().unwrap();
     let denied_id = denied_id.to_owned();
-    assert!(!app.complete_file_history_diff(
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
         first.wrapping_add(1),
         &denied_id,
         &path,
         Ok(FileDiff::default())
     ));
 
-    app.context.repository_slots = 1;
-    assert!(app.handle_files_key(key('k')));
-    let (latest, latest_id, latest_path) = queued_history_diff(&mut app);
+    let mut update = reducer(&mut app, 1);
+    assert!(update.handle_files_key(key('k')));
+    let (latest, latest_id, latest_path) = queued_history_diff(update.effects);
     assert_eq!(
         (latest, &latest_id, &latest_path),
         (first.wrapping_add(1), &id, &path)
     );
     assert!(app.files.history_error().is_none());
-    assert!(!app.complete_file_history_diff(first, &id, &path, Ok(FileDiff::default())));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        first,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
     assert!(!app.files.apply_history_syntax(latest, &id, &path, vec![]));
-    assert!(app.complete_file_history_diff(latest, &id, &path, Ok(FileDiff::default())));
-    assert!(!app.complete_file_history_diff(latest, &id, &path, Ok(FileDiff::default())));
+    assert!(reducer(&mut app, 0).complete_file_history_diff(
+        latest,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        latest,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
     assert!(!app.files.apply_history_syntax(first, &id, &path, vec![]));
     assert!(!app.files.apply_history_syntax(latest, &id, "other", vec![]));
     assert!(
@@ -511,32 +571,45 @@ fn denied_history_selection_retires_old_target_without_publishing_a_revision() {
 fn status_reload_retires_ready_history_diff_and_restores_its_list_cursor() {
     let mut app = App::new(unopened_settings(), View::Files, Instant::now());
     app.files.request.mode = Mode::History;
-    app.context.repository_slots = 2;
     let history = || Content::History(vec![commit("a", "new"), commit("b", "old")]);
-    file_loaded(&mut app, b"a", history());
-    queued_history_diff(&mut app);
-    assert!(app.handle_files_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)));
-    let (revision, id, path) = queued_history_diff(&mut app);
-    assert!(app.complete_file_history_diff(revision, &id, &path, Ok(FileDiff::default())));
+    queued_history_diff(file_loaded(&mut app, b"a", history(), 1));
+    let mut update = reducer(&mut app, 1);
+    assert!(update.handle_files_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)));
+    let (revision, id, path) = queued_history_diff(update.effects);
+    assert!(reducer(&mut app, 0).complete_file_history_diff(
+        revision,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
     assert!(app.files.history_diff().is_some());
-    app.take_effects();
 
     // Files still invalidates its preview even when the status command is denied.
-    assert!(!app.request_status_refresh());
-    assert_eq!(app.files.message(), Some("Loading"));
+    let mut update = reducer(&mut app, 0);
+    assert!(!update.request_status_refresh());
     assert!(
-        matches!(app.take_effects().as_slice(), [Effect::Files(request)] if request.path.as_deref() == Some(b"a"))
+        matches!(update.effects.as_slice(), [Effect::Files(request)] if request.path.as_deref() == Some(b"a"))
     );
+    assert_eq!(app.files.message(), Some("Loading"));
     assert!(app.files.history_diff().is_none());
     assert!(!app.files.apply_history_syntax(revision, &id, &path, vec![]));
-    app.context.repository_slots = 1;
-    file_loaded(&mut app, b"a", history());
-    let (latest, latest_id, latest_path) = queued_history_diff(&mut app);
+    let (latest, latest_id, latest_path) =
+        queued_history_diff(file_loaded(&mut app, b"a", history(), 1));
     assert_eq!(app.files.history_selected(), 1);
     assert_eq!((latest_id, latest_path), (id.clone(), path.clone()));
     assert_ne!(revision, latest);
-    assert!(!app.complete_file_history_diff(revision, &id, &path, Ok(FileDiff::default())));
-    assert!(app.complete_file_history_diff(latest, &id, &path, Ok(FileDiff::default())));
+    assert!(!reducer(&mut app, 0).complete_file_history_diff(
+        revision,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
+    assert!(reducer(&mut app, 0).complete_file_history_diff(
+        latest,
+        &id,
+        &path,
+        Ok(FileDiff::default())
+    ));
 }
 
 #[test]

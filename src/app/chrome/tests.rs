@@ -1,9 +1,10 @@
 use crate::app::{
-    RenderState, View,
+    RenderMetrics, RenderState, View,
     chrome::Pager,
     input::Modal,
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
-    tests::{TestApp, loaded_status_diff},
+    tests::{TestApp, loaded_status_diff, reducer},
+    update::Reducer,
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{CommitKind, Completion, FileDiff, MutationOutcome, OperationKind};
@@ -156,8 +157,10 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
         kind: CommitKind::Normal,
         message: "initial commit draft".into(),
     });
-    assert!(app.prepare_commit(true));
-    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.reduce(|reducer| {
+        assert!(reducer.prepare_commit(true));
+        reducer.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    });
     app.complete(Completion::RefreshFailed {
         generation: app.refresh.generation,
         error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
@@ -238,7 +241,7 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
             .unwrap();
         app.complete(completion);
     }
-    assert!(!app.handle_paste("unexpected paste"));
+    assert!(!reducer(&mut app, 0).handle_paste("unexpected paste"));
     assert_eq!(
         app.operations.commit_editor.as_ref().unwrap().message,
         "preserved message"
@@ -249,8 +252,12 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
 fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     app.foreground = crate::app::input::Foreground::Pager(Pager::Help(50));
-    app.context.metrics.pager_max_scroll = 5;
-    app.handle_pager_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let metrics = RenderMetrics {
+        pager_max_scroll: 5,
+        ..RenderMetrics::default()
+    };
+    Reducer::new(&mut app, Instant::now(), 0, metrics)
+        .handle_pager_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert!(matches!(
         app.foreground,
         crate::app::input::Foreground::Pager(Pager::Help(4))
@@ -347,7 +354,7 @@ fn status_file_switch_clears_old_diff_before_completion() {
     app.status.unstaged_tree.select_file(b"new");
     app.diff
         .open(loaded_status_diff("old", FileDiff::default()));
-    app.request_selected_diff();
+    reducer(&mut app, 1).request_selected_diff();
     assert!(app.diff.file().is_none());
     assert_eq!(app.diff.status_key().unwrap().path, "new");
 }
@@ -370,7 +377,7 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
             .unwrap();
         app.complete(completion);
     }
-    assert!(app.enter_diff(false));
+    assert!(reducer(&mut app, 1).enter_diff(false));
     app.diff.selected = 0;
     assert!(app.handle(Event::Key(KeyEvent::new(
         KeyCode::Enter,
@@ -396,18 +403,18 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
 #[test]
 fn activity_line_reports_running_finished_and_failed_work() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    let started = app.context.now;
+    let started = Instant::now();
+    let now = started.checked_add(Duration::from_secs(3)).unwrap();
     app.operations.current = Some(OperationState {
         phase: OperationPhase::Running(OperationKind::Push),
         started,
         output: Vec::new(),
         ansi_escape: false,
     });
-    app.context.now = started + Duration::from_secs(3);
     let line = |app: &crate::app::App| {
         let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
         terminal
-            .draw(|frame| app.draw_activity(frame, frame.area()))
+            .draw(|frame| app.draw_activity(frame, frame.area(), now))
             .unwrap();
         terminal
             .backend()

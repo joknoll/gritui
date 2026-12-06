@@ -1,5 +1,5 @@
 //! The frame around every view: the header, the activity line, the footer and the pager.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::app::{App, View, input::Modal, operations::OperationPhase, style, ui::widgets::fit};
 use crate::repository::{OperationKind, REVERT_IN_PROGRESS, RevertStatus};
@@ -49,17 +49,14 @@ impl App {
     }
 
     /// What is running, how it ended, or the latest message, one line above the footer.
-    pub(in crate::app) fn draw_activity(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_activity(&self, frame: &mut Frame, area: Rect, now: Instant) {
         let width = usize::from(area.width);
         let mut spans = vec![Span::raw(" ")];
         let operation = self.operations.current.as_ref();
         if let Some(operation) = operation
             && let Some(label) = running_label(&operation.phase)
         {
-            let elapsed = self
-                .context
-                .now
-                .saturating_duration_since(operation.started);
+            let elapsed = now.saturating_duration_since(operation.started);
             spans.push(style::spinner(elapsed));
             spans.push(Span::raw(" "));
             spans.extend(style::shimmer(label, elapsed));

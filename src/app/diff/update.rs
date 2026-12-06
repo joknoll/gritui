@@ -1,14 +1,15 @@
+use crate::app::update::Reducer;
 use crate::app::{App, Effect, SyntaxJob, SyntaxTarget, View, status::Focus};
 use crate::repository::FileDiff;
 use crate::repository::path::worktree_abs;
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
-impl App {
+impl Reducer<'_> {
     /// Opens the shown diff's worktree file in the editor, at the selected line in a diff.
     pub(in crate::app) fn open_selected_file(&mut self) -> bool {
-        let path = if self.view == View::History {
-            let Some((_, path)) = self.diff.loaded().and_then(super::LoadedDiff::commit) else {
+        let path = if self.app.view == View::History {
+            let Some((_, path)) = self.app.diff.loaded().and_then(super::LoadedDiff::commit) else {
                 return false;
             };
             path.to_owned()
@@ -18,9 +19,10 @@ impl App {
             };
             key.path
         };
-        let (path, relative) = crate::paths::worktree_file(&self.settings.root, &path);
-        let line = if self.view == View::History || self.status.focus == Focus::Diff {
-            self.selected_review_line()
+        let (path, relative) = crate::paths::worktree_file(&self.app.settings.root, &path);
+        let line = if self.app.view == View::History || self.app.status.focus == Focus::Diff {
+            self.app
+                .selected_review_line()
                 .and_then(|line| line.position.new_lineno)
         } else {
             None
@@ -28,7 +30,7 @@ impl App {
         let Some(command) = self.editor_command() else {
             return true;
         };
-        self.context.effects.push(Effect::EditWorktree {
+        self.effects.push(Effect::EditWorktree {
             command,
             path,
             relative,
@@ -38,15 +40,18 @@ impl App {
     }
 
     pub(in crate::app) fn move_diff_selection(&mut self, amount: isize) -> bool {
-        let old = self.diff.selected;
-        self.diff.selected = self
+        let old = self.app.diff.selected;
+        self.app.diff.selected = self
+            .app
             .diff
             .selected
             .saturating_add_signed(amount)
-            .min(self.diff_len().saturating_sub(1));
-        old != self.diff.selected
+            .min(self.app.diff_len().saturating_sub(1));
+        old != self.app.diff.selected
     }
+}
 
+impl App {
     pub(in crate::app) fn diff_len(&self) -> usize {
         self.diff.file().map_or(0, |diff| diff.lines)
     }

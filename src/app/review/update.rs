@@ -1,5 +1,6 @@
 use crate::app::keymap;
 use crate::app::keymap::PreviewKey;
+use crate::app::update::Reducer;
 use crate::app::{
     App, View,
     history::HistoryFocus,
@@ -179,31 +180,37 @@ impl App {
         *visual = visual.xor(Some(selected));
         true
     }
+}
 
+impl Reducer<'_> {
     pub(in crate::app) fn handle_preview_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
         // Let a bracket sequence consume its next key (and never let an incomplete sequence
         // stage or push).
-        if !self.preview_focused() || self.notes.pending_navigation.is_some() {
+        if !self.app.preview_focused() || self.app.notes.pending_navigation.is_some() {
             return None;
         }
         match keymap::preview(key)? {
-            PreviewKey::Collapse => self.set_preview_selection(self.preview_cursor(), None),
+            PreviewKey::Collapse => self
+                .app
+                .set_preview_selection(self.app.preview_cursor(), None),
             PreviewKey::ClearSelection => {
-                self.preview_selection()?;
-                self.set_preview_selection(self.preview_cursor(), None);
+                self.app.preview_selection()?;
+                self.app
+                    .set_preview_selection(self.app.preview_cursor(), None);
             }
             PreviewKey::Scroll(amount) => {
                 let cursor = self
+                    .app
                     .preview_cursor()
                     .saturating_add_signed(amount)
-                    .min(self.preview_len().saturating_sub(1));
-                self.notes.pending_delete = false;
-                self.set_preview_cursor(cursor);
-                self.notes.active = None;
+                    .min(self.app.preview_len().saturating_sub(1));
+                self.app.notes.pending_delete = false;
+                self.app.set_preview_cursor(cursor);
+                self.app.notes.active = None;
                 return Some(true);
             }
         }
-        self.notes.pending_delete = false;
+        self.app.notes.pending_delete = false;
         Some(true)
     }
 }

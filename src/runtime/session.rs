@@ -63,6 +63,7 @@ pub(crate) struct Runtime {
     syntax: SyntaxWorker,
     watcher: RepositoryWatcher,
     render: RenderState,
+    last_update: Instant,
     input: Arc<InputGate>,
     editor_returned: bool,
     clipboard: ClipboardWorker,
@@ -89,6 +90,7 @@ impl Runtime {
             syntax: SyntaxWorker::start(),
             watcher: RepositoryWatcher::start(root),
             render: RenderState::default(),
+            last_update: Instant::now(),
             input: Arc::new(InputGate::default()),
             editor_returned: false,
             clipboard: ClipboardWorker::start(),
@@ -170,6 +172,7 @@ impl Runtime {
     }
 
     fn draw(&mut self, screen: &mut AlternateScreen, app: &App) -> RuntimeResult<()> {
+        self.render.now = Some(self.last_update);
         self.render.unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -191,9 +194,10 @@ impl Runtime {
         message: Message,
         reserved: usize,
     ) -> RuntimeResult<bool> {
+        self.last_update = Instant::now();
         let update = app.update(
             message,
-            Instant::now(),
+            self.last_update,
             (reserved..self.available_repository_slots()).len(),
             self.render.metrics,
         );

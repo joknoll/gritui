@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::app::history::graph::GraphRow;
 use crate::app::history::{HistoryAction, PageLoad};
+
 use crate::app::tests::TestApp;
 use crate::app::tests::unopened_settings;
 use crate::app::ui::history::*;
@@ -53,7 +54,7 @@ pub(in crate::app::history) fn app() -> (tempfile::TempDir, TestApp) {
         cells: vec!['●'],
         lane: 0,
     }];
-    app.sync_history_tree();
+    app.reduce(crate::app::update::Reducer::sync_history_tree);
     (temp, app)
 }
 

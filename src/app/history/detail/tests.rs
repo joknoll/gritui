@@ -1,5 +1,8 @@
 use crate::app::history::HistoryFocus;
+
+use crate::app::tests::reducer;
 use crate::app::ui::history::{commit::*, relative_age};
+use crate::app::update::Reducer;
 use crate::app::{App, Effect, SyntaxJob, SyntaxTarget};
 use crate::repository::Completion;
 use crate::repository::DiffOrigin;
@@ -7,6 +10,7 @@ use crate::repository::FileDiff;
 use crate::repository::RepositoryError;
 use crossterm::event::KeyCode;
 use rootcause::Report;
+use std::time::Instant;
 
 use crate::app::history::tests::{app, entry, key, render};
 
@@ -14,29 +18,31 @@ use crate::app::history::tests::{app, entry, key, render};
 fn history_details_focus_scroll_and_file_selection_survive_reentry() {
     let (_temp, mut app) = app();
     app.history.detail.tree.select_file(b"file-20.rs");
-    assert!(app.handle_history_key(key(KeyCode::Enter)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Enter)));
     assert_eq!(app.history.detail.focus, HistoryFocus::Files);
     let rendered = render(&app, 80, 24);
     assert!(rendered.contains("file-20.rs"));
     assert!(!rendered.contains("author@example.com"));
-    assert!(app.handle_history_key(key(KeyCode::Tab)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Tab)));
     assert_eq!(app.history.detail.focus, HistoryFocus::Diff);
-    assert!(app.handle_history_key(key(KeyCode::Tab)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Tab)));
     assert_eq!(app.history.detail.focus, HistoryFocus::Commit);
     let mut rendered = crate::app::RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal
         .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
         .unwrap();
-    app.context.metrics = rendered.metrics;
-    assert!(app.handle_history_key(key(KeyCode::PageDown)));
+    assert!(
+        Reducer::new(&mut app, Instant::now(), 0, rendered.metrics)
+            .handle_history_key(key(KeyCode::PageDown))
+    );
     let scroll = app.history.detail.commit_scroll;
     assert!(scroll > 0);
-    assert!(app.handle_history_key(key(KeyCode::Esc)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Esc)));
     assert_eq!(app.history.detail.focus, HistoryFocus::Files);
-    assert!(app.handle_history_key(key(KeyCode::Esc)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Esc)));
     assert!(!app.history.detail.open);
-    assert!(app.handle_history_key(key(KeyCode::Char('l'))));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Char('l'))));
     let assert_position = |app: &App| {
         assert_eq!(
             app.history.detail.tree.selected_file().unwrap().0,
@@ -45,16 +51,16 @@ fn history_details_focus_scroll_and_file_selection_survive_reentry() {
         assert_eq!(app.history.detail.commit_scroll, scroll);
     };
     assert_position(&app);
-    assert!(app.handle_history_key(key(KeyCode::BackTab)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::BackTab)));
     assert_eq!(app.history.detail.focus, HistoryFocus::Commit);
     for width in [80, 120, 160, 80] {
         render(&app, width, 24);
         assert_position(&app);
     }
-    assert!(app.handle_history_key(key(KeyCode::BackTab)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::BackTab)));
     assert_eq!(app.history.detail.focus, HistoryFocus::Diff);
     app.diff.fullscreen = true;
-    assert!(app.handle_history_key(key(KeyCode::Esc)));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Esc)));
     assert!(!app.diff.fullscreen);
     assert_eq!(app.history.detail.focus, HistoryFocus::Diff);
 }
@@ -63,7 +69,7 @@ fn history_details_focus_scroll_and_file_selection_survive_reentry() {
 fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     let (_temp, mut app) = app();
     app.history.detail.open = true;
-    assert!(app.request_history_diff());
+    assert!(reducer(&mut app, 1).request_history_diff());
     let request = app.history.detail.diff_request.clone().unwrap();
     app.complete(Completion::CommitFileDiff {
         origin: DiffOrigin::History,
@@ -74,17 +80,17 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     });
     assert!(app.diff.file().is_some());
     // Shown again without a highlight, for example after visiting Files, the diff asks again.
-    assert!(app.request_history_diff());
+    let mut update = reducer(&mut app, 1);
+    assert!(update.request_history_diff());
     assert!(matches!(
-        app.context.effects.as_slice(),
+        update.effects.as_slice(),
         [Effect::Highlight(SyntaxJob {
             target: SyntaxTarget::History { .. },
             ..
         })]
     ));
-    app.context.effects.clear();
     let generation = app.refresh.generation;
-    assert!(!app.apply_syntax(crate::app::Highlighted {
+    assert!(!reducer(&mut app, 0).apply_syntax(crate::app::Highlighted {
         target: SyntaxTarget::History {
             generation,
             revision: 0,
@@ -93,7 +99,7 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         },
         syntax: vec![Vec::new()],
     }));
-    assert!(app.apply_syntax(crate::app::Highlighted {
+    assert!(reducer(&mut app, 0).apply_syntax(crate::app::Highlighted {
         target: SyntaxTarget::History {
             generation,
             revision: request.revision,
@@ -102,16 +108,17 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
         },
         syntax: vec![Vec::new()],
     }));
-    assert!(app.request_history_diff());
-    assert!(app.context.effects.is_empty());
+    let mut update = reducer(&mut app, 1);
+    assert!(update.request_history_diff());
+    assert!(update.effects.is_empty());
     app.diff.selected = 17;
     app.diff.horizontal = 9;
-    assert!(app.request_history_diff());
+    assert!(reducer(&mut app, 1).request_history_diff());
     assert_eq!(app.diff.selected, 17);
     assert_eq!(app.diff.horizontal, 9);
     assert!(app.history.detail.diff_request.is_none());
     app.history.detail.tree.select_file(b"file-01.rs");
-    assert!(app.request_history_diff());
+    assert!(reducer(&mut app, 1).request_history_diff());
     assert!(app.diff.file().is_none());
     assert_eq!(app.diff.selected, 0);
     app.complete(Completion::CommitFileDiff {
@@ -142,13 +149,19 @@ fn reselected_history_file_is_answered_only_by_its_latest_request() {
             .revision
     };
     // file-00 (A), then file-01 (B), then A again, all in one refresh generation.
-    assert!(app.request_history_diff());
+    assert!(reducer(&mut app, 1).request_history_diff());
     let first = revision(&app);
-    assert!(app.handle_history_key(key(KeyCode::Char('j'))));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Char('j'))));
     let other = revision(&app);
-    assert!(app.handle_history_key(key(KeyCode::Char('k'))));
+    assert!(reducer(&mut app, 1).handle_history_key(key(KeyCode::Char('k'))));
     let latest = revision(&app);
-    let id = app.history.entries[0].id.clone();
+    let id = app
+        .history
+        .entries
+        .first()
+        .expect("fixture commit")
+        .id
+        .clone();
     let reply = |revision, path: &str, result| Completion::CommitFileDiff {
         origin: DiffOrigin::History,
         revision,
@@ -198,7 +211,11 @@ fn history_commit_wrap_exposes_complete_metadata_and_message() {
 #[test]
 fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
     let (_temp, mut app) = app();
-    app.history.entries[0].message = "Long commit body with useful context\n".repeat(10_000);
+    app.history
+        .entries
+        .first_mut()
+        .expect("fixture commit")
+        .message = "Long commit body with useful context\n".repeat(10_000);
     app.history.detail.open = true;
     app.history.detail.focus = HistoryFocus::Commit;
     let mut rendered = crate::app::RenderState::default();
@@ -212,13 +229,12 @@ fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
         .unwrap()
         .rows
         .as_ptr();
-    app.context.metrics = rendered.metrics;
-    app.handle_history_key(key(KeyCode::PageDown));
+    Reducer::new(&mut app, Instant::now(), 0, rendered.metrics)
+        .handle_history_key(key(KeyCode::PageDown));
     terminal
         .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
         .unwrap();
-    let cached = &rendered.history_commit_layout;
-    let layout = cached.as_ref().unwrap();
+    let layout = rendered.history_commit_layout.as_ref().unwrap();
     assert_eq!(layout.rows.as_ptr(), pointer);
     let visible = layout.visible_lines(app.history.detail.commit_scroll, 22);
     assert_eq!(visible.len(), 22);

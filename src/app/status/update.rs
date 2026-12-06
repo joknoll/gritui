@@ -1,10 +1,11 @@
 use crate::app::{
-    App, Effect, SyntaxTarget, View,
+    Effect, SyntaxTarget, View,
     diff::{self, DiffPreview, DiffRow, DiffTarget},
     keymap::{self, Nav, StatusKey},
     operations::{ConfirmAction, Confirmation},
     review::line_anchor,
     status::Focus,
+    update::Reducer,
 };
 use crate::config::clamp_status_pane;
 use crate::paths::MoveSelection;
@@ -24,21 +25,21 @@ const DIFF_SCROLL_COLUMNS: u16 = 4;
 /// Percentage points `<`/`>` move the Status pane divider.
 const PANE_STEP: u16 = 2;
 
-impl App {
+impl Reducer<'_> {
     pub(in crate::app) fn handle_status_key(&mut self, key: KeyEvent) -> bool {
         let action = keymap::status(key);
         let handled = action.is_some_and(|action| self.apply_status_key(action));
         if !matches!(action, Some(StatusKey::Move(Nav::GPrefix))) {
-            self.chrome.pending_g = false;
+            self.app.chrome.pending_g = false;
         }
         handled
     }
 
     fn apply_status_key(&mut self, action: StatusKey) -> bool {
-        let diff_focus = self.status.focus == Focus::Diff;
+        let diff_focus = self.app.status.focus == Focus::Diff;
         match action {
             StatusKey::SwitchList => {
-                self.status.focus = match self.status.focus {
+                self.app.status.focus = match self.app.status.focus {
                     Focus::Unstaged => Focus::Staged,
                     Focus::Staged | Focus::Diff => Focus::Unstaged,
                 };
@@ -47,35 +48,37 @@ impl App {
             }
             StatusKey::Move(Nav::Left) if !diff_focus => self.move_tree(MoveSelection::Left),
             StatusKey::Move(Nav::Right) if !diff_focus => {
-                self.move_tree_right() || self.enter_diff(self.status.focus == Focus::Staged)
+                self.move_tree_right() || self.enter_diff(self.app.status.focus == Focus::Staged)
             }
             StatusKey::Move(Nav::Left) => {
-                let old = self.diff.horizontal;
-                self.diff.horizontal = self.diff.horizontal.saturating_sub(DIFF_SCROLL_COLUMNS);
-                old != self.diff.horizontal
+                let old = self.app.diff.horizontal;
+                self.app.diff.horizontal =
+                    self.app.diff.horizontal.saturating_sub(DIFF_SCROLL_COLUMNS);
+                old != self.app.diff.horizontal
             }
-            StatusKey::Move(Nav::Right) if !self.diff.fullscreen => {
-                self.diff.fullscreen = true;
+            StatusKey::Move(Nav::Right) if !self.app.diff.fullscreen => {
+                self.app.diff.fullscreen = true;
                 true
             }
             StatusKey::Move(Nav::Right) => {
-                let old = self.diff.horizontal;
-                self.diff.horizontal = self
+                let old = self.app.diff.horizontal;
+                self.app.diff.horizontal = self
+                    .app
                     .diff
                     .horizontal
                     .saturating_add(DIFF_SCROLL_COLUMNS)
                     .min(
-                        u16::try_from(self.diff.loaded().map_or(0, |diff| diff.max_width))
+                        u16::try_from(self.app.diff.loaded().map_or(0, |diff| diff.max_width))
                             .unwrap_or(u16::MAX),
                     );
-                old != self.diff.horizontal
+                old != self.app.diff.horizontal
             }
-            StatusKey::NextPane => match self.status.focus {
+            StatusKey::NextPane => match self.app.status.focus {
                 Focus::Staged => self.enter_diff(true),
                 Focus::Unstaged => self.focus_list(Focus::Staged),
                 Focus::Diff => self.focus_list(Focus::Unstaged),
             },
-            StatusKey::PreviousPane => match self.status.focus {
+            StatusKey::PreviousPane => match self.app.status.focus {
                 Focus::Unstaged => self.enter_diff(false),
                 Focus::Staged => self.focus_list(Focus::Unstaged),
                 Focus::Diff => self.focus_list(Focus::Staged),
@@ -86,11 +89,11 @@ impl App {
             StatusKey::Move(Nav::PageUp) => self.move_selection(-PAGE_ROWS),
             StatusKey::Move(Nav::Bottom) => self.move_to_edge(true),
             StatusKey::Move(Nav::GPrefix) => {
-                if self.chrome.pending_g {
+                if self.app.chrome.pending_g {
                     self.move_to_edge(false);
-                    self.chrome.pending_g = false;
+                    self.app.chrome.pending_g = false;
                 } else {
-                    self.chrome.pending_g = true;
+                    self.app.chrome.pending_g = true;
                 }
                 true
             }
@@ -98,8 +101,8 @@ impl App {
             StatusKey::Stage => self.stage_selected(),
             StatusKey::Discard => self.confirm_discard(),
             StatusKey::Commit
-                if self.operations.revert != RevertStatus::None
-                    || self.status.focus == Focus::Staged =>
+                if self.app.operations.revert != RevertStatus::None
+                    || self.app.status.focus == Focus::Staged =>
             {
                 self.prepare_commit(false)
             }
@@ -108,8 +111,8 @@ impl App {
             StatusKey::Push => self.start_operation(RemoteOperation::Push),
             StatusKey::OpenFile => self.open_selected_file(),
             StatusKey::Back if diff_focus => {
-                self.diff.fullscreen = false;
-                self.status.focus = if self.diff.staged {
+                self.app.diff.fullscreen = false;
+                self.app.status.focus = if self.app.diff.staged {
                     Focus::Staged
                 } else {
                     Focus::Unstaged
@@ -122,32 +125,40 @@ impl App {
                 true
             }
             StatusKey::ShrinkPane => {
-                self.settings.status_pane_percent =
-                    clamp_status_pane(self.settings.status_pane_percent.saturating_sub(PANE_STEP));
+                self.app.settings.status_pane_percent = clamp_status_pane(
+                    self.app
+                        .settings
+                        .status_pane_percent
+                        .saturating_sub(PANE_STEP),
+                );
                 true
             }
             StatusKey::GrowPane => {
-                self.settings.status_pane_percent =
-                    clamp_status_pane(self.settings.status_pane_percent.saturating_add(PANE_STEP));
+                self.app.settings.status_pane_percent = clamp_status_pane(
+                    self.app
+                        .settings
+                        .status_pane_percent
+                        .saturating_add(PANE_STEP),
+                );
                 true
             }
         }
     }
 
     fn focus_list(&mut self, focus: Focus) -> bool {
-        self.status.focus = focus;
+        self.app.status.focus = focus;
         self.request_selected_diff();
         true
     }
 
     pub(in crate::app) fn request_selected_diff(&mut self) {
         let Some(key) = self.selected_key() else {
-            self.diff.open(DiffPreview::Empty);
+            self.app.diff.open(DiffPreview::Empty);
             return;
         };
         let request = StatusDiffRequest {
-            generation: self.refresh.generation,
-            revision: self.diff.status_revision.wrapping_add(1),
+            generation: self.app.refresh.generation,
+            revision: self.app.diff.status_revision.wrapping_add(1),
             key,
         };
         if self
@@ -156,18 +167,19 @@ impl App {
         {
             // Keep an accepted request for the same selection eligible to complete.
             if !self
+                .app
                 .diff
                 .pending_status()
                 .is_some_and(|pending| pending.key == request.key)
             {
-                self.diff.open(DiffPreview::Empty);
+                self.app.diff.open(DiffPreview::Empty);
             }
             return;
         }
-        if self.diff.status_key() != Some(&request.key) {
-            self.notes.active = None;
+        if self.app.diff.status_key() != Some(&request.key) {
+            self.app.notes.active = None;
         }
-        self.diff.begin_status_request(request);
+        self.app.diff.begin_status_request(request);
     }
 
     /// Applies a reply only to the accepted request it answers, even after reselecting a file.
@@ -176,22 +188,24 @@ impl App {
         request: StatusDiffRequest,
         result: RepositoryResult<Box<StatusDiff>>,
     ) -> bool {
-        if self.diff.pending_status() != Some(&request) {
+        if self.app.diff.pending_status() != Some(&request) {
             return false;
         }
-        if self.view != View::Status
-            || request.generation != self.refresh.generation
+        if self.app.view != View::Status
+            || request.generation != self.app.refresh.generation
             || self.selected_key().as_ref() != Some(&request.key)
         {
-            self.diff.retire_status_request();
+            self.app.diff.retire_status_request();
             return false;
         }
         match result {
             Ok(status_diff) => self.install_status_diff(request, *status_diff),
             Err(error) => {
-                self.review.mark_content_unavailable(&request.key.path);
-                self.diff.open(DiffPreview::UnavailableStatus(request.key));
-                self.chrome.message = Some(error_summary(&error));
+                self.app.review.mark_content_unavailable(&request.key.path);
+                self.app
+                    .diff
+                    .open(DiffPreview::UnavailableStatus(request.key));
+                self.app.chrome.message = Some(error_summary(&error));
             }
         }
         true
@@ -209,7 +223,7 @@ impl App {
         let path = &request.key.path;
         let target = SyntaxTarget::Status(request.clone());
         let job = diff::syntax_job(target, path, &diff);
-        self.context.effects.push(Effect::Highlight(job));
+        self.effects.push(Effect::Highlight(job));
         let anchors = diff
             .diff_lines()
             .filter_map(|line| {
@@ -218,9 +232,9 @@ impl App {
             })
             .collect::<Vec<_>>();
         if anchors.is_empty() {
-            self.review.mark_content_unavailable(path);
+            self.app.review.mark_content_unavailable(path);
         } else {
-            self.review.reconcile(path, &anchors);
+            self.app.review.reconcile(path, &anchors);
         }
         let discard_approval = discard_snapshot.map(|snapshot| DiscardApproval {
             generation: request.generation,
@@ -231,19 +245,19 @@ impl App {
             stage_snapshot,
             discard_approval,
         };
-        self.diff.open(DiffPreview::loaded(target, diff));
+        self.app.diff.open(DiffPreview::loaded(target, diff));
     }
 
     pub(in crate::app) fn selected_key(&self) -> Option<DiffKey> {
-        let staged = match self.status.focus {
+        let staged = match self.app.status.focus {
             Focus::Unstaged => false,
             Focus::Staged => true,
-            Focus::Diff => self.diff.staged,
+            Focus::Diff => self.app.diff.staged,
         };
         let tree = if staged {
-            &self.status.staged_tree
+            &self.app.status.staged_tree
         } else {
-            &self.status.unstaged_tree
+            &self.app.status.unstaged_tree
         };
         Some(DiffKey {
             path: storage_string(tree.selected_file()?.0),
@@ -255,10 +269,10 @@ impl App {
         if self.selected_status(staged).is_none() {
             return false;
         }
-        self.diff.staged = staged;
-        self.status.focus = Focus::Diff;
-        if self.selected_key().as_ref() != self.diff.status_key()
-            || matches!(self.diff.preview, DiffPreview::UnavailableStatus(_))
+        self.app.diff.staged = staged;
+        self.app.status.focus = Focus::Diff;
+        if self.selected_key().as_ref() != self.app.diff.status_key()
+            || matches!(self.app.diff.preview, DiffPreview::UnavailableStatus(_))
         {
             self.request_selected_diff();
         }
@@ -267,8 +281,8 @@ impl App {
 
     /// Opens a directory or steps into it; on a file the caller opens the diff instead.
     pub(in crate::app) fn move_tree_right(&mut self) -> bool {
-        let staged = self.status.focus == Focus::Staged;
-        if self.status.focus == Focus::Diff || self.selected_status(staged).is_some() {
+        let staged = self.app.status.focus == Focus::Staged;
+        if self.app.status.focus == Focus::Diff || self.selected_status(staged).is_some() {
             return false;
         }
         self.move_tree(MoveSelection::Right)
@@ -278,9 +292,9 @@ impl App {
     /// so collapsing or expanding a directory keeps it.
     fn move_tree(&mut self, movement: MoveSelection) -> bool {
         let before = self.selected_key();
-        let changed = match self.status.focus {
-            Focus::Unstaged => self.status.unstaged_tree.move_selection(movement),
-            Focus::Staged => self.status.staged_tree.move_selection(movement),
+        let changed = match self.app.status.focus {
+            Focus::Unstaged => self.app.status.unstaged_tree.move_selection(movement),
+            Focus::Staged => self.app.status.staged_tree.move_selection(movement),
             Focus::Diff => return false,
         };
         if changed && self.selected_key() != before {
@@ -291,17 +305,17 @@ impl App {
 
     fn selected_status(&self, staged: bool) -> Option<(&[u8], StatusItemType)> {
         let tree = if staged {
-            &self.status.staged_tree
+            &self.app.status.staged_tree
         } else {
-            &self.status.unstaged_tree
+            &self.app.status.unstaged_tree
         };
         tree.selected_file().map(|(path, &status)| (path, status))
     }
 
     pub(in crate::app) fn move_selection(&mut self, amount: isize) -> bool {
-        let height = match self.status.focus {
-            Focus::Unstaged => self.context.metrics.unstaged_height,
-            Focus::Staged => self.context.metrics.staged_height,
+        let height = match self.app.status.focus {
+            Focus::Unstaged => self.metrics.unstaged_height,
+            Focus::Staged => self.metrics.staged_height,
             Focus::Diff => None,
         }
         .unwrap_or_default();
@@ -312,12 +326,12 @@ impl App {
             1 => MoveSelection::Down,
             2.. => MoveSelection::PageDown(height),
         };
-        let changed = match self.status.focus {
-            Focus::Unstaged => self.status.unstaged_tree.move_selection(direction),
-            Focus::Staged => self.status.staged_tree.move_selection(direction),
+        let changed = match self.app.status.focus {
+            Focus::Unstaged => self.app.status.unstaged_tree.move_selection(direction),
+            Focus::Staged => self.app.status.staged_tree.move_selection(direction),
             Focus::Diff => self.move_diff_selection(amount),
         };
-        if changed && self.status.focus != Focus::Diff {
+        if changed && self.app.status.focus != Focus::Diff {
             self.request_selected_diff();
         }
         changed
@@ -330,12 +344,12 @@ impl App {
         } else {
             MoveSelection::Top
         };
-        match self.status.focus {
-            Focus::Unstaged => self.status.unstaged_tree.move_selection(movement),
-            Focus::Staged => self.status.staged_tree.move_selection(movement),
+        match self.app.status.focus {
+            Focus::Unstaged => self.app.status.unstaged_tree.move_selection(movement),
+            Focus::Staged => self.app.status.staged_tree.move_selection(movement),
             Focus::Diff => {
-                self.diff.selected = if end {
-                    self.diff_len().saturating_sub(1)
+                self.app.diff.selected = if end {
+                    self.app.diff_len().saturating_sub(1)
                 } else {
                     0
                 };
@@ -350,10 +364,11 @@ impl App {
         if self.status_edits_wait() {
             return false;
         }
-        let mutation = match self.status.focus {
+        let mutation = match self.app.status.focus {
             Focus::Unstaged => self.selected_status(false).map_or_else(
                 || {
-                    self.status
+                    self.app
+                        .status
                         .unstaged_tree
                         .selected_directory()
                         .map(|path| Mutation::StageBulk(PathScope::Directory(storage_string(path))))
@@ -369,9 +384,13 @@ impl App {
             ),
             Focus::Staged => self.selected_status(true).map_or_else(
                 || {
-                    self.status.staged_tree.selected_directory().map(|path| {
-                        Mutation::UnstageBulk(PathScope::Directory(storage_string(path)))
-                    })
+                    self.app
+                        .status
+                        .staged_tree
+                        .selected_directory()
+                        .map(|path| {
+                            Mutation::UnstageBulk(PathScope::Directory(storage_string(path)))
+                        })
                 },
                 |(path, _)| Some(file_edit(path, EditAction::Unstage)),
             ),
@@ -388,11 +407,11 @@ impl App {
         if self.status_edits_wait() {
             return false;
         }
-        let mutation = match self.status.focus {
-            Focus::Unstaged if self.status.unstaged_tree.file_count() != 0 => {
+        let mutation = match self.app.status.focus {
+            Focus::Unstaged if self.app.status.unstaged_tree.file_count() != 0 => {
                 Some(Mutation::StageBulk(PathScope::All))
             }
-            Focus::Staged if self.status.staged_tree.file_count() != 0 => {
+            Focus::Staged if self.app.status.staged_tree.file_count() != 0 => {
                 Some(Mutation::UnstageBulk(PathScope::All))
             }
             Focus::Unstaged | Focus::Staged | Focus::Diff => None,
@@ -409,41 +428,42 @@ impl App {
         if self.status_edits_wait() {
             return false;
         }
-        let mutation = match self.status.focus {
-            Focus::Unstaged => self.selected_status(false).map(|(path, _)| {
-                file_edit(
-                    path,
-                    EditAction::Discard {
-                        opening_generation: self.refresh.generation,
-                    },
-                )
-            }),
-            Focus::Staged => None,
-            Focus::Diff => {
-                let mutation = self.diff_edit(true);
-                if mutation.is_none()
-                    && self
-                        .diff
-                        .status_key()
-                        .is_some_and(|key| !key.staged && self.selected_key().as_ref() == Some(key))
-                    && matches!(
-                        self.selected_diff_row(),
-                        Some(
-                            DiffRow::Header(_)
-                                | DiffRow::Line(_, DiffLineType::Add | DiffLineType::Delete)
-                        )
+        let mutation =
+            match self.app.status.focus {
+                Focus::Unstaged => self.selected_status(false).map(|(path, _)| {
+                    file_edit(
+                        path,
+                        EditAction::Discard {
+                            opening_generation: self.app.refresh.generation,
+                        },
                     )
-                {
-                    self.chrome.message = Some("Cannot safely discard part of this diff".into());
-                    return true;
+                }),
+                Focus::Staged => None,
+                Focus::Diff => {
+                    let mutation = self.diff_edit(true);
+                    if mutation.is_none()
+                        && self.app.diff.status_key().is_some_and(|key| {
+                            !key.staged && self.selected_key().as_ref() == Some(key)
+                        })
+                        && matches!(
+                            self.selected_diff_row(),
+                            Some(
+                                DiffRow::Header(_)
+                                    | DiffRow::Line(_, DiffLineType::Add | DiffLineType::Delete)
+                            )
+                        )
+                    {
+                        self.app.chrome.message =
+                            Some("Cannot safely discard part of this diff".into());
+                        return true;
+                    }
+                    mutation
                 }
-                mutation
-            }
-        };
+            };
         let Some(mutation) = mutation else {
             return false;
         };
-        self.show_confirmation(Confirmation {
+        self.app.show_confirmation(Confirmation {
             title: "Discard change",
             prompt: "Discard the selected working-tree change?".into(),
             action: ConfirmAction::Mutation(mutation),
@@ -454,15 +474,15 @@ impl App {
     /// Status edits act on the shown snapshot, so they wait for its refresh and for earlier
     /// edits; a running commit, fetch or push is reported when the edit is sent.
     fn status_edits_wait(&self) -> bool {
-        self.refresh.status_in_flight
-            || self.operations.has_queued_writes()
-            || self.operations.revert_pending()
+        self.app.refresh.status_in_flight
+            || self.app.operations.has_queued_writes()
+            || self.app.operations.revert_pending()
     }
 
     /// The exact edit of the hunk or line under the diff cursor; the shown side decides
     /// between staging and unstaging, and only the worktree side can be discarded.
     fn diff_edit(&self, discard: bool) -> Option<Mutation> {
-        let loaded = self.diff.loaded()?;
+        let loaded = self.app.diff.loaded()?;
         let DiffTarget::Status {
             request,
             stage_snapshot,
@@ -482,7 +502,7 @@ impl App {
             }
             DiffRow::Line(_, DiffLineType::None | DiffLineType::Header) => return None,
         };
-        let current = |generation: u64| generation == self.refresh.generation;
+        let current = |generation: u64| generation == self.app.refresh.generation;
         let action = if discard {
             EditAction::DiscardPart {
                 selection,
@@ -509,12 +529,12 @@ impl App {
     }
 
     pub(in crate::app) fn selected_diff_row(&self) -> Option<DiffRow> {
-        let diff = self.diff.file()?;
+        let diff = self.app.diff.file()?;
         let (hunk, line) = diff
             .hunks
             .iter()
             .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)))
-            .nth(self.diff.selected)?;
+            .nth(self.app.diff.selected)?;
         Some(if line.line_type == DiffLineType::Header {
             DiffRow::Header(hunk.header_hash)
         } else {

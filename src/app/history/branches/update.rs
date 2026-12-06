@@ -3,21 +3,22 @@ use crate::app::keymap;
 use crate::app::keymap::BranchKey;
 use crate::app::keymap::Nav;
 use crate::app::{
-    App,
     history::{HistoryInput, HistoryInputKind},
     operations::{ConfirmAction, Confirmation},
+    update::Reducer,
 };
 use crate::report::error_summary;
 use crate::repository::{BranchEntry, CheckoutSelection, Command, Mutation, RepositoryResult};
 use crossterm::event::KeyEvent;
 
-impl App {
+impl Reducer<'_> {
     pub(in crate::app::history) fn handle_branch_key(&mut self, key: KeyEvent) -> bool {
-        let len = self.history.branches.entries.len();
+        let len = self.app.history.branches.entries.len();
         match keymap::branches(key) {
-            Some(BranchKey::Close) => self.history.branches.open = false,
+            Some(BranchKey::Close) => self.app.history.branches.open = false,
             Some(BranchKey::Move(Nav::Down)) => {
-                self.history.branches.selected = self
+                self.app.history.branches.selected = self
+                    .app
                     .history
                     .branches
                     .selected
@@ -25,10 +26,11 @@ impl App {
                     .min(len.saturating_sub(1));
             }
             Some(BranchKey::Move(Nav::Up)) => {
-                self.history.branches.selected = self.history.branches.selected.saturating_sub(1);
+                self.app.history.branches.selected =
+                    self.app.history.branches.selected.saturating_sub(1);
             }
             Some(BranchKey::Search) => {
-                self.foreground = Foreground::HistoryInput(HistoryInput {
+                self.app.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Search branches",
                     value: String::new(),
                     kind: HistoryInputKind::BranchSearch,
@@ -38,10 +40,11 @@ impl App {
             Some(BranchKey::PreviousMatch) => return self.move_branch_match(-1),
             Some(BranchKey::Checkout) => {
                 let Some(branch) = self
+                    .app
                     .history
                     .branches
                     .entries
-                    .get(self.history.branches.selected)
+                    .get(self.app.history.branches.selected)
                 else {
                     return false;
                 };
@@ -59,7 +62,7 @@ impl App {
                         .split_once('/')
                         .map_or(branch.name.as_str(), |(_, name)| name)
                         .to_owned();
-                    self.show_confirmation(Confirmation {
+                    self.app.show_confirmation(Confirmation {
                         title: "Track remote branch",
                         prompt: format!("Create and check out local branch {name}?"),
                         action: ConfirmAction::Mutation(Mutation::CreateBranch {
@@ -73,14 +76,15 @@ impl App {
             }
             Some(BranchKey::Create) => {
                 let Some(target) = self
+                    .app
                     .history
                     .entries
-                    .get(self.history.selected)
+                    .get(self.app.history.selected)
                     .map(|entry| entry.id.clone())
                 else {
                     return false;
                 };
-                self.foreground = Foreground::HistoryInput(HistoryInput {
+                self.app.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Create branch",
                     value: String::new(),
                     kind: HistoryInputKind::CreateBranch { target },
@@ -88,15 +92,16 @@ impl App {
             }
             Some(BranchKey::Rename) => {
                 let Some(branch) = self
+                    .app
                     .history
                     .branches
                     .entries
-                    .get(self.history.branches.selected)
+                    .get(self.app.history.branches.selected)
                     .filter(|branch| branch.is_local)
                 else {
                     return false;
                 };
-                self.foreground = Foreground::HistoryInput(HistoryInput {
+                self.app.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Rename branch",
                     value: branch.name.clone(),
                     kind: HistoryInputKind::RenameBranch {
@@ -106,15 +111,16 @@ impl App {
             }
             Some(BranchKey::Delete) => {
                 let Some(branch) = self
+                    .app
                     .history
                     .branches
                     .entries
-                    .get(self.history.branches.selected)
+                    .get(self.app.history.branches.selected)
                     .filter(|branch| branch.is_local && !branch.is_head)
                 else {
                     return false;
                 };
-                self.show_confirmation(Confirmation {
+                self.app.show_confirmation(Confirmation {
                     title: "Delete branch",
                     prompt: format!(
                         "Delete {} at {}? Recover with: git branch {} {}",
@@ -137,7 +143,7 @@ impl App {
     pub(in crate::app) fn request_branches(&mut self) {
         // A full queue is reported by `queue_repository`; the next refresh asks again.
         self.offer_read(Command::Branches {
-            generation: self.refresh.generation,
+            generation: self.app.refresh.generation,
         });
     }
 
@@ -147,30 +153,32 @@ impl App {
         generation: u64,
         entries: RepositoryResult<Vec<BranchEntry>>,
     ) -> bool {
-        if generation != self.refresh.generation {
+        if generation != self.app.refresh.generation {
             return false;
         }
         match entries {
             Ok(entries) => {
                 let selected = self
+                    .app
                     .history
                     .branches
                     .entries
-                    .get(self.history.branches.selected)
+                    .get(self.app.history.branches.selected)
                     .map(|branch| branch.reference.clone());
-                self.history.branches.entries = entries;
-                self.history.branches.selected = selected
+                self.app.history.branches.entries = entries;
+                self.app.history.branches.selected = selected
                     .and_then(|reference| {
-                        self.history
+                        self.app
+                            .history
                             .branches
                             .entries
                             .iter()
                             .position(|branch| branch.reference == reference)
                     })
                     .unwrap_or(0)
-                    .min(self.history.branches.entries.len().saturating_sub(1));
+                    .min(self.app.history.branches.entries.len().saturating_sub(1));
             }
-            Err(error) => self.chrome.message = Some(error_summary(&error)),
+            Err(error) => self.app.chrome.message = Some(error_summary(&error)),
         }
         true
     }
@@ -180,22 +188,24 @@ impl App {
             return;
         }
         if let Some(index) = self
+            .app
             .history
             .branches
             .entries
             .iter()
             .position(|branch| branch.name.to_lowercase().contains(&query.to_lowercase()))
         {
-            self.history.branches.selected = index;
+            self.app.history.branches.selected = index;
         }
     }
 
     fn move_branch_match(&mut self, amount: isize) -> bool {
-        let query = self.history.branches.query.as_str();
-        if query.is_empty() || self.history.branches.entries.is_empty() {
+        let query = self.app.history.branches.query.as_str();
+        if query.is_empty() || self.app.history.branches.entries.is_empty() {
             return false;
         }
         let matches = self
+            .app
             .history
             .branches
             .entries
@@ -211,7 +221,7 @@ impl App {
             .collect::<Vec<_>>();
         let Some(position) = matches
             .iter()
-            .position(|index| *index == self.history.branches.selected)
+            .position(|index| *index == self.app.history.branches.selected)
         else {
             return false;
         };
@@ -219,7 +229,7 @@ impl App {
         let Some(&selected) = matches.get(next).or_else(|| matches.last()) else {
             return false;
         };
-        self.history.branches.selected = selected;
+        self.app.history.branches.selected = selected;
         true
     }
 }

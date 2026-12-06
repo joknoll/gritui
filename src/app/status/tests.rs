@@ -39,9 +39,11 @@ fn diff_reply(request: &StatusDiffRequest) -> Message {
 fn requested_diff(effects: &[Effect]) -> &StatusDiffRequest {
     effects
         .iter()
-        .find_map(|effect| match effect {
-            Effect::Repository(Command::Diff(request)) => Some(request),
-            _ => None,
+        .find_map(|effect| {
+            let Effect::Repository(Command::Diff(request)) = effect else {
+                return None;
+            };
+            Some(request)
         })
         .expect("Status diff request")
 }
@@ -150,12 +152,20 @@ fn reselected_status_diff_and_highlight_require_the_latest_request() {
     // A refused repeat leaves the accepted request eligible to complete.
     assert!(!send(&mut app, diff_reply(latest)).is_empty());
     assert!(app.diff.file().is_some());
-    assert!(!app.apply_syntax(Highlighted {
-        target: SyntaxTarget::Status(first.clone()),
-        syntax: vec![Vec::new()],
-    }));
-    assert!(app.apply_syntax(Highlighted {
-        target: SyntaxTarget::Status(latest.clone()),
-        syntax: vec![Vec::new()],
-    }));
+    let highlight = |request| {
+        Message::Highlighted(Highlighted {
+            target: SyntaxTarget::Status(request),
+            syntax: vec![Vec::new()],
+        })
+    };
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+    assert!(
+        !app.update(highlight(first.clone()), now, 0, metrics)
+            .changed
+    );
+    assert!(
+        app.update(highlight(latest.clone()), now, 0, metrics)
+            .changed
+    );
 }

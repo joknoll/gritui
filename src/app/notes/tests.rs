@@ -5,8 +5,9 @@ use crate::app::keymap::TextEdit;
 use crate::app::review::Side;
 use crate::app::review::{ReviewPath, Target};
 use crate::app::status::Focus;
-use crate::app::tests::TestApp;
+
 use crate::app::tests::loaded_status_diff;
+use crate::app::tests::{TestApp, reducer};
 use crate::app::ui::notes::RowProjection;
 use crate::app::ui::notes::card::note_editor_projection;
 use crate::app::{App, View, review};
@@ -104,14 +105,17 @@ fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-fn load_file_preview(app: &mut App, mode: Mode, content: Content) {
+fn load_file_preview(app: &mut App, mode: Mode, content: Content) -> Vec<crate::app::Effect> {
     app.files.request.mode = mode;
-    assert!(app.complete_files(FileLoad::Loaded {
-        request: app.files.request.clone(),
+    let request = app.files.request.clone();
+    let mut update = reducer(app, 1);
+    assert!(update.complete_files(FileLoad::Loaded {
+        request,
         paths: vec![b"a".to_vec()],
         path: Some(b"a".to_vec()),
         content,
     }));
+    update.effects
 }
 
 #[test]
@@ -138,15 +142,15 @@ fn cursor_rejects_bad_boundaries_and_external_edit_replaces_text() {
     use crate::app::update::{EditTarget, ExternalReply};
 
     let (_dir, mut app) = app();
-    assert!(app.open_note());
-    app.paste_note("é");
+    assert!(reducer(&mut app, 0).open_note());
+    reducer(&mut app, 0).paste_note("é");
     let editor = app.foreground.note_editor_mut().unwrap();
     assert!(!editor.move_to(1));
     assert!(!editor.move_to(3));
     assert_eq!(editor.cursor_parts(), ("é", ""));
     assert!(editor.move_to(0));
     editor.error = Some("previous error".into());
-    app.complete_external(ExternalReply::Edited {
+    reducer(&mut app, 0).complete_external(ExternalReply::Edited {
         target: EditTarget::Note,
         result: Ok("β\n界".into()),
     });
@@ -162,9 +166,9 @@ fn cursor_rejects_bad_boundaries_and_external_edit_replaces_text() {
 #[test]
 fn uncertain_diff_relocation_marks_card_and_export_but_keeps_marker() {
     let (_dir, mut app) = app();
-    assert!(app.open_note());
-    app.paste_note("line feedback");
-    app.save_note_editor();
+    assert!(reducer(&mut app, 0).open_note());
+    reducer(&mut app, 0).paste_note("line feedback");
+    reducer(&mut app, 0).save_note_editor();
 
     let rendered = |app: &App| {
         let mut terminal =
@@ -203,19 +207,20 @@ fn uncertain_diff_relocation_marks_card_and_export_but_keeps_marker() {
 #[test]
 fn note_paste_and_shift_enter_do_not_save_and_invalid_save_keeps_editor() {
     let (_dir, mut app) = app();
-    app.open_note();
-    app.handle_note_editor_key(key(KeyCode::Enter));
+    reducer(&mut app, 0).open_note();
+    reducer(&mut app, 0).handle_note_editor_key(key(KeyCode::Enter));
     assert!(app.foreground.note_editor().unwrap().error.is_some());
     assert_eq!(app.review.notes().len(), 0);
     assert!(app.handle(Event::Paste("first\r\nsecond\u{1b}".into())));
-    app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
-    app.handle_note_editor_key(key(KeyCode::Char('x')));
+    reducer(&mut app, 0).handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    reducer(&mut app, 0).handle_note_editor_key(key(KeyCode::Char('x')));
     assert_eq!(
         app.foreground.note_editor().unwrap().text(),
         "first\nsecond\nx"
     );
     assert_eq!(app.review.notes().len(), 0);
-    app.handle_note_editor_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    reducer(&mut app, 0)
+        .handle_note_editor_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
     assert!(app.foreground.note_editor().is_none());
     assert_eq!(app.review.notes().first().unwrap().text, "first\nsecond\nx");
 }
@@ -223,14 +228,14 @@ fn note_paste_and_shift_enter_do_not_save_and_invalid_save_keeps_editor() {
 #[test]
 fn cancelling_changed_comment_requires_confirmation() {
     let (_dir, mut app) = app();
-    app.open_note();
-    app.paste_note("keep me");
-    app.handle_note_editor_key(key(KeyCode::Esc));
+    reducer(&mut app, 0).open_note();
+    reducer(&mut app, 0).paste_note("keep me");
+    reducer(&mut app, 0).handle_note_editor_key(key(KeyCode::Esc));
     assert!(app.foreground.note_editor().unwrap().discard_confirmation);
-    app.handle_note_editor_key(key(KeyCode::Char('n')));
+    reducer(&mut app, 0).handle_note_editor_key(key(KeyCode::Char('n')));
     assert_eq!(app.foreground.note_editor().unwrap().text(), "keep me");
-    app.handle_note_editor_key(key(KeyCode::Esc));
-    app.handle_note_editor_key(key(KeyCode::Char('y')));
+    reducer(&mut app, 0).handle_note_editor_key(key(KeyCode::Esc));
+    reducer(&mut app, 0).handle_note_editor_key(key(KeyCode::Char('y')));
     assert!(app.foreground.note_editor().is_none());
 }
 
@@ -252,11 +257,11 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
         )
         .unwrap();
     assert_eq!(app.matching_note_ids(), vec![1, 2]);
-    app.choose_note(NoteAction::Edit);
+    reducer(&mut app, 0).choose_note(NoteAction::Edit);
     assert!(
         matches!(&app.foreground, crate::app::input::Foreground::NoteChooser(chooser) if chooser.ids == [1, 2])
     );
-    app.handle_note_chooser_key(key(KeyCode::Enter));
+    reducer(&mut app, 0).handle_note_chooser_key(key(KeyCode::Enter));
     assert_eq!(app.foreground.note_editor().unwrap().text(), "new note");
 }
 
@@ -298,9 +303,9 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
         },
         diff,
     ));
-    assert!(app.open_file_note());
-    app.paste_note("commit comment");
-    app.save_note_editor();
+    assert!(reducer(&mut app, 0).open_file_note());
+    reducer(&mut app, 0).paste_note("commit comment");
+    reducer(&mut app, 0).save_note_editor();
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
@@ -317,7 +322,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
-    load_file_preview(
+    let effects = load_file_preview(
         &mut app,
         Mode::History,
         Content::History(vec![FileCommit {
@@ -326,8 +331,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
             subject: "s".into(),
         }]),
     );
-    let (origin, revision, id, path) = app
-        .take_effects()
+    let (origin, revision, id, path) = effects
         .into_iter()
         .find_map(|effect| {
             let crate::app::Effect::Repository(Command::CommitFileDiff {
@@ -351,7 +355,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
         result: Ok(diff),
     });
     app.files.set_selected(1);
-    assert!(app.open_note());
+    assert!(reducer(&mut app, 0).open_note());
     let target = app.foreground.take_note_editor().unwrap().target;
     app.review.add("history".into(), target).unwrap();
     app.handle_key(key(KeyCode::Char('d')));
@@ -383,8 +387,8 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
 #[test]
 fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
     let (_dir, mut app) = app();
-    app.open_note();
-    app.paste_note(&"long line words\n".repeat(20_000));
+    reducer(&mut app, 0).open_note();
+    reducer(&mut app, 0).paste_note(&"long line words\n".repeat(20_000));
     for (width, height) in [(32, 8), (100, 20), (12, 4)] {
         let editor = app.foreground.note_editor().unwrap();
         let (rows, cursor) = note_editor_projection(editor, width, height);
@@ -457,8 +461,8 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     ));
     app.diff.selected = 2;
     app.diff.visual_anchor = Some(80);
-    assert!(app.open_note());
-    app.paste_note("range comment");
+    assert!(reducer(&mut app, 0).open_note());
+    reducer(&mut app, 0).paste_note("range comment");
     let render = |app: &App| {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(64, 10)).unwrap();
@@ -479,8 +483,8 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     app.foreground = crate::app::input::Foreground::None;
     let key = app.diff.status_key().unwrap().clone();
     app.diff.open(DiffPreview::UnavailableStatus(key));
-    app.open_file_note();
-    app.paste_note("file comment");
+    reducer(&mut app, 0).open_file_note();
+    reducer(&mut app, 0).paste_note("file comment");
     assert!(render(&app).contains("file comment▏"));
 }
 

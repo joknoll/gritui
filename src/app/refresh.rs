@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::repository::path::storage_bytes;
 use rootcause::Report;
 
-use crate::app::{App, View, diff::DiffPreview, history::PageLoad};
+use crate::app::{View, diff::DiffPreview, history::PageLoad, update::Reducer};
 use crate::paths::Expansion;
 use crate::report::error_summary;
 use crate::repository::{Command, REVERT_IN_PROGRESS, RepositoryError, RevertStatus, StatusItem};
@@ -33,73 +33,75 @@ impl RefreshState {
     }
 }
 
-impl App {
+impl Reducer<'_> {
     pub(in crate::app) fn reload(&mut self) {
         if !self.request_status_refresh() {
             return;
         }
-        self.refresh.last_fallback = self.context.now;
-        self.diff.open(DiffPreview::Empty);
+        self.app.refresh.last_fallback = self.now;
+        self.app.diff.open(DiffPreview::Empty);
     }
 
     /// Queues a status refresh under the next generation. Only an accepted refresh publishes
     /// that generation; a full queue keeps the current one, so its reply still completes it.
     pub(in crate::app) fn request_status_refresh(&mut self) -> bool {
-        if self.view == View::Files {
+        if self.app.view == View::Files {
             self.reload_files();
         }
-        let generation = self.refresh.generation.wrapping_add(1);
+        let generation = self.app.refresh.generation.wrapping_add(1);
         if self
             .queue_repository(Command::Refresh { generation })
             .is_err()
         {
             return false;
         }
-        self.refresh.generation = generation;
-        self.diff.retire_status_request();
-        self.refresh.status_in_flight = true;
+        self.app.refresh.generation = generation;
+        self.app.diff.retire_status_request();
+        self.app.refresh.status_in_flight = true;
         // A page still loading belongs to the previous generation; its reply is dropped.
-        if self.history.page == PageLoad::Loading {
-            self.history.page = PageLoad::Idle;
+        if self.app.history.page == PageLoad::Loading {
+            self.app.history.page = PageLoad::Idle;
         }
         true
     }
 
     pub(in crate::app) fn schedule_external_refresh(&mut self, refresh: RefreshScope) {
-        self.refresh.pending.merge(refresh);
+        self.app.refresh.pending.merge(refresh);
         self.flush_external_refresh();
     }
 
     pub(in crate::app) fn flush_external_refresh(&mut self) {
-        if self.refresh.status_in_flight || matches!(self.refresh.pending, RefreshScope::None) {
+        if self.app.refresh.status_in_flight
+            || matches!(self.app.refresh.pending, RefreshScope::None)
+        {
             return;
         }
-        let refresh = std::mem::take(&mut self.refresh.pending);
+        let refresh = std::mem::take(&mut self.app.refresh.pending);
         let refresh_history = matches!(refresh, RefreshScope::History)
-            && (self.view == View::History || !self.history.entries.is_empty());
+            && (self.app.view == View::History || !self.app.history.entries.is_empty());
         if self.request_status_refresh() {
             if refresh_history {
                 self.request_history();
             }
             // The refresh advances the generation and can obsolete a branch
             // list already requested by the checkout completion.
-            if self.history.branches.open {
+            if self.app.history.branches.open {
                 self.request_branches();
             }
         } else {
-            self.refresh.pending.merge(refresh);
+            self.app.refresh.pending.merge(refresh);
         }
     }
 
     pub(in crate::app) fn tick(&mut self) -> bool {
-        let operation_active = self.operations.running();
-        let fallback_due = self.context.now.duration_since(self.refresh.last_fallback)
-            >= FALLBACK_REFRESH_INTERVAL;
+        let operation_active = self.app.operations.running();
+        let fallback_due =
+            self.now.duration_since(self.app.refresh.last_fallback) >= FALLBACK_REFRESH_INTERVAL;
         if fallback_due {
-            self.refresh.last_fallback = self.context.now;
+            self.app.refresh.last_fallback = self.now;
             self.schedule_external_refresh(RefreshScope::History);
         }
-        self.reveal_confirmation() || operation_active || fallback_due
+        self.app.reveal_confirmation() || operation_active || fallback_due
     }
 
     /// Installs the current refresh's Status rows, then reloads what the shown view needs.
@@ -110,7 +112,7 @@ impl App {
         staged: Vec<StatusItem>,
         revert: RevertStatus,
     ) -> bool {
-        if generation != self.refresh.generation {
+        if generation != self.app.refresh.generation {
             return false;
         }
         let entries = |items: Vec<StatusItem>| {
@@ -118,28 +120,32 @@ impl App {
                 .into_iter()
                 .map(|item| (storage_bytes(&item.path).into_owned(), item.status))
         };
-        self.status
+        self.app
+            .status
             .unstaged_tree
             .replace(entries(unstaged), Expansion::Expanded);
-        self.status
+        self.app
+            .status
             .staged_tree
             .replace(entries(staged), Expansion::Expanded);
-        self.operations.revert = revert;
+        self.app.operations.revert = revert;
         if revert != RevertStatus::InProgress
-            && self.chrome.message.as_deref() == Some(REVERT_IN_PROGRESS)
+            && self.app.chrome.message.as_deref() == Some(REVERT_IN_PROGRESS)
         {
-            self.chrome.message = None;
+            self.app.chrome.message = None;
         }
-        self.refresh.status_in_flight = false;
-        match self.view {
+        self.app.refresh.status_in_flight = false;
+        match self.app.view {
             View::Status => self.request_selected_diff(),
-            View::History if self.history.detail.open => {
+            View::History if self.app.history.detail.open => {
                 self.request_history_diff();
             }
             View::History | View::Files => {}
         }
         self.flush_external_refresh();
-        if self.view == View::History && self.history.generation != Some(self.refresh.generation) {
+        if self.app.view == View::History
+            && self.app.history.generation != Some(self.app.refresh.generation)
+        {
             self.request_history();
         }
         true
@@ -150,11 +156,11 @@ impl App {
         generation: u64,
         error: &Report<RepositoryError>,
     ) -> bool {
-        if generation != self.refresh.generation {
+        if generation != self.app.refresh.generation {
             return false;
         }
-        self.refresh.status_in_flight = false;
-        self.chrome.message = Some(error_summary(error));
+        self.app.refresh.status_in_flight = false;
+        self.app.chrome.message = Some(error_summary(error));
         self.flush_external_refresh();
         true
     }

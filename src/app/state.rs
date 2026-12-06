@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Instant};
 
 use crate::{
     app::{
-        Effect, View, chrome::ChromeState, diff::DiffState, files, history::HistoryState,
+        View, chrome::ChromeState, diff::DiffState, files, history::HistoryState,
         input::Foreground, notes::NotesState, operations::OperationsState, refresh::RefreshState,
         review::Review, status::StatusState,
     },
@@ -40,19 +40,10 @@ pub(crate) struct Settings {
     pub(crate) status_pane_percent: u16,
 }
 
-/// What one `update` call receives from the runtime and the effects it hands back.
-pub(in crate::app) struct UpdateContext {
-    pub(in crate::app) now: Instant,
-    pub(in crate::app) repository_slots: usize,
-    pub(in crate::app) metrics: RenderMetrics,
-    pub(in crate::app) effects: Vec<Effect>,
-}
-
 pub(crate) struct App {
     pub(crate) view: View,
     pub(crate) quit: bool,
     pub(crate) settings: Settings,
-    pub(in crate::app) context: UpdateContext,
     pub(in crate::app) refresh: RefreshState,
     pub(in crate::app) chrome: ChromeState,
     pub(in crate::app) foreground: Foreground,
@@ -73,12 +64,6 @@ impl App {
             settings: Settings {
                 status_pane_percent: clamp_status_pane(settings.status_pane_percent),
                 ..settings
-            },
-            context: UpdateContext {
-                now,
-                repository_slots: 0,
-                metrics: RenderMetrics::default(),
-                effects: Vec::new(),
             },
             refresh: RefreshState::new(now),
             chrome: ChromeState::default(),

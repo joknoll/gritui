@@ -14,7 +14,7 @@ use crate::{
     fixture::init_repo,
     repository::{
         Command, CommitKind, Completion, EditAction, FileEdit, Mutation, OperationKind,
-        RevertStatus, StatusItem, StatusItemType,
+        RemoteOperation, RevertStatus, StatusItem, StatusItemType,
     },
 };
 
@@ -30,13 +30,18 @@ fn operation_output_is_sanitized_and_bounded() {
         ansi_escape: false,
     });
 
-    app.append_operation_output(b"plain\x1b[31mred\x1b[0m\0\n");
+    app.complete(Completion::OperationOutput(
+        b"plain\x1b[31mred\x1b[0m\0\n".to_vec(),
+    ));
     assert_eq!(
         app.operations.current.as_ref().expect("operation").output,
         b"plainred\n"
     );
 
-    app.append_operation_output(&vec![b'x'; OPERATION_OUTPUT_LIMIT + 64]);
+    app.complete(Completion::OperationOutput(vec![
+        b'x';
+        OPERATION_OUTPUT_LIMIT + 64
+    ]));
     assert_eq!(
         app.operations
             .current
@@ -70,6 +75,42 @@ fn fetch_waits_for_operations_but_not_for_a_refresh() {
         app.chrome.message.as_deref(),
         Some("Wait for the current operation before fetching")
     );
+}
+
+#[test]
+fn operation_updates_use_their_own_budget_and_time() {
+    let now = Instant::now();
+    let mut app = App::new(unopened_settings(), View::Status, now);
+    let metrics = RenderMetrics::default();
+    let fetch = || key(KeyCode::Char('f'));
+    assert!(app.update(fetch(), now, 0, metrics).effects.is_empty());
+    assert!(app.operations.current.is_none());
+
+    let started = now.checked_add(std::time::Duration::from_secs(1)).unwrap();
+    let accepted = app.update(fetch(), started, 1, metrics);
+    assert!(matches!(
+        accepted.effects.as_slice(),
+        [Effect::Repository(Command::Operate(RemoteOperation::Fetch))]
+    ));
+    assert_eq!(app.operations.current.as_ref().unwrap().started, started);
+
+    let finished = started
+        .checked_add(std::time::Duration::from_secs(2))
+        .unwrap();
+    let completed = app.update(
+        completed(Completion::OperationFinished {
+            kind: OperationKind::Fetch,
+            result: Ok(()),
+        }),
+        finished,
+        0,
+        metrics,
+    );
+    assert!(completed.effects.is_empty());
+    assert!(matches!(
+        app.operations.current.as_ref().unwrap().phase,
+        OperationPhase::Finished { at, .. } if at == finished
+    ));
 }
 
 #[test]

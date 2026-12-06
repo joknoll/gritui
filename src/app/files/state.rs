@@ -208,10 +208,10 @@ impl State {
     }
 
     pub(in crate::app) const fn source(&self) -> Option<&LoadedSource> {
-        match &self.preview {
-            Preview::Source(loaded) => Some(loaded),
-            _ => None,
-        }
+        let Preview::Source(loaded) = &self.preview else {
+            return None;
+        };
+        Some(loaded)
     }
 
     pub(in crate::app) fn apply_source_syntax(
@@ -233,10 +233,10 @@ impl State {
     }
 
     pub(in crate::app) fn history_entries(&self) -> &[FileCommit] {
-        match &self.preview {
-            Preview::History(loaded) => &loaded.entries,
-            _ => &[],
-        }
+        let Preview::History(loaded) = &self.preview else {
+            return &[];
+        };
+        &loaded.entries
     }
 
     /// The commit and stored path selected in the history list, even without a loaded diff.
@@ -252,13 +252,13 @@ impl State {
     }
 
     pub(in crate::app) const fn history_diff(&self) -> Option<&LoadedHistoryDiff> {
-        match &self.preview {
-            Preview::History(LoadedHistory {
-                diff: HistoryDiff::Ready(loaded),
-                ..
-            }) => Some(loaded),
-            _ => None,
-        }
+        let Preview::History(history) = &self.preview else {
+            return None;
+        };
+        let HistoryDiff::Ready(loaded) = &history.diff else {
+            return None;
+        };
+        Some(loaded)
     }
 
     pub(in crate::app) fn history_error(&self) -> Option<&str> {
@@ -272,7 +272,10 @@ impl State {
             {
                 Some(message)
             }
-            _ => None,
+            HistoryDiff::Empty
+            | HistoryDiff::Queued(_)
+            | HistoryDiff::Ready(_)
+            | HistoryDiff::Failed { .. } => None,
         }
     }
 
@@ -327,7 +330,11 @@ impl State {
                     message: error_summary(&error),
                 },
             },
-            previous => {
+            previous @ (HistoryDiff::Empty
+            | HistoryDiff::Queued(_)
+            | HistoryDiff::Ready(_)
+            | HistoryDiff::Failed { .. }
+            | HistoryDiff::QueueDenied) => {
                 loaded.diff = previous;
                 return false;
             }

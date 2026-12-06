@@ -1,12 +1,12 @@
 //! Replies that span features: repository completions are routed to the feature that sent
 //! the request; highlights and external commands are applied here.
 use crate::app::update::EditTarget;
-use crate::app::{App, View, diff::DiffTarget};
 use crate::app::{ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
+use crate::app::{View, diff::DiffTarget, update::Reducer};
 use crate::report::error_summary;
 use crate::repository::{Completion, DiffOrigin};
 
-impl App {
+impl Reducer<'_> {
     /// Routes a repository reply to the feature that sent its request; it returns whether
     /// the reply still applied.
     pub(super) fn complete(&mut self, completion: Completion) -> bool {
@@ -20,7 +20,7 @@ impl App {
             } => {
                 let applied = self.complete_refresh(generation, unstaged, staged, revert);
                 if applied {
-                    self.status.head = head;
+                    self.app.status.head = head;
                 }
                 return applied;
             }
@@ -81,9 +81,9 @@ impl App {
     ) -> bool {
         match target {
             SyntaxTarget::Status(request)
-                if self.view == View::Status
-                    && request.generation == self.refresh.generation
-                    && let Some(loaded) = self.diff.loaded_mut()
+                if self.app.view == View::Status
+                    && request.generation == self.app.refresh.generation
+                    && let Some(loaded) = self.app.diff.loaded_mut()
                     && matches!(&loaded.target, DiffTarget::Status { request: current, .. } if *current == request) =>
             {
                 loaded.syntax = syntax;
@@ -93,9 +93,9 @@ impl App {
                 revision,
                 id,
                 path,
-            } if self.view == View::History
-                && generation == self.refresh.generation
-                && let Some(loaded) = self.diff.loaded_mut()
+            } if self.app.view == View::History
+                && generation == self.app.refresh.generation
+                && let Some(loaded) = self.app.diff.loaded_mut()
                 && loaded.commit_revision() == Some(revision)
                 && loaded.commit() == Some((&id, &path)) =>
             {
@@ -103,6 +103,7 @@ impl App {
             }
             SyntaxTarget::FileHistory { revision, id, path } => {
                 return self
+                    .app
                     .files
                     .apply_history_syntax(revision, &id, &path, syntax);
             }
@@ -112,6 +113,7 @@ impl App {
                 snapshot,
             } => {
                 return self
+                    .app
                     .files
                     .apply_source_syntax(&request, &path, snapshot, syntax);
             }
@@ -126,7 +128,7 @@ impl App {
                 target: EditTarget::Note,
                 result,
             } => {
-                if let Some(editor) = self.foreground.note_editor_mut() {
+                if let Some(editor) = self.app.foreground.note_editor_mut() {
                     match result {
                         Ok(text) => editor.replace_text(text),
                         Err(error) => {
@@ -144,14 +146,14 @@ impl App {
                 result,
             } => match result {
                 Ok(message) if message.trim().is_empty() => {
-                    self.chrome.message = Some("commit message is empty".into());
+                    self.app.chrome.message = Some("commit message is empty".into());
                 }
                 Ok(message) if message.trim_end() != previous_message.trim_end() => {
                     self.prepare_reword(id, message);
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.chrome.message = Some(error_summary(&error));
+                    self.app.chrome.message = Some(error_summary(&error));
                 }
             },
             ExternalReply::WorktreeEdited(result) => {
@@ -160,7 +162,7 @@ impl App {
                         error.current_context(),
                         ExternalError::WorktreeUnavailable(_)
                     );
-                    self.chrome.message = Some(error_summary(&error));
+                    self.app.chrome.message = Some(error_summary(&error));
                     if missing {
                         return;
                     }
@@ -169,10 +171,10 @@ impl App {
             }
             ExternalReply::ReviewCopied { draft, result } => match result {
                 Ok(()) => {
-                    self.review.mark_exported(draft);
-                    self.chrome.message = Some("Comments copied".into());
+                    self.app.review.mark_exported(draft);
+                    self.app.chrome.message = Some("Comments copied".into());
                 }
-                Err(error) => self.chrome.message = Some(error_summary(&error)),
+                Err(error) => self.app.chrome.message = Some(error_summary(&error)),
             },
         }
     }

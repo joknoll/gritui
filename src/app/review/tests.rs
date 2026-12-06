@@ -216,7 +216,7 @@ mod update {
     use crate::app::View;
     use crate::app::review::source_line;
     use crate::app::status::Focus;
-    use crate::app::tests::TestApp;
+    use crate::app::tests::{TestApp, reducer};
     use crate::repository::Completion;
     use crate::repository::DiffLine;
     use crate::repository::DiffLinePosition;
@@ -318,7 +318,7 @@ mod update {
         app.view = View::Files;
         app.files.source_focus = true;
         let request = app.files.request.clone();
-        assert!(app.complete_files(FileLoad::Loaded {
+        assert!(reducer(&mut app, 0).complete_files(FileLoad::Loaded {
             request,
             paths: vec![b"notes.md".to_vec()],
             path: Some(b"notes.md".to_vec()),
@@ -353,7 +353,7 @@ mod update {
             crate::paths::Expansion::Expanded,
         );
         let refresh = |app: &mut TestApp| {
-            app.request_selected_diff();
+            reducer(app, 1).request_selected_diff();
             app.complete(Completion::Diff {
                 request: app.diff.pending_status().unwrap().clone(),
                 result: Ok(Box::new(StatusDiff {

@@ -9,6 +9,8 @@ mod status;
 pub(crate) mod style;
 pub(super) mod widgets;
 
+use std::time::Instant;
+
 use crate::app::{App, RenderMetrics, View, input::Modal};
 
 #[derive(Default)]
@@ -16,6 +18,7 @@ pub(crate) struct RenderState {
     pub(crate) metrics: RenderMetrics,
     pub(in crate::app) history_commit_layout: Option<history::commit::CommitLayout>,
     pub(crate) unix_seconds: u64,
+    pub(crate) now: Option<Instant>,
 }
 use ratatui::{
     Frame,
@@ -37,7 +40,7 @@ impl App {
             View::History => self.draw_history(frame, body, render),
             View::Files => self.draw_source_view(frame, body),
         }
-        self.draw_activity(frame, activity);
+        self.draw_activity(frame, activity, render.now.unwrap_or_else(Instant::now));
         self.draw_footer(frame, footer);
         // Only the layer that takes keys is drawn, so sheets never stack.
         match self.modal() {
