@@ -15,7 +15,10 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{RepositoryError, RepositoryResult, discovery::discover, signing::signing_repository};
+use super::{
+    RepositoryError, RepositoryResult, discovery::discover, log::short_commit_id,
+    signing::signing_repository,
+};
 
 /// Starting a revert; finishing a conflicted or empty one is left to Git.
 pub(crate) enum RevertCommand {
@@ -101,8 +104,8 @@ impl RevertWorker {
         let branch = head.branch_name().unwrap_or("detached HEAD");
         let prompt = format!(
             "Revert {} on {branch} ({})?\nA clean revert creates a commit immediately.",
-            &source[..8],
-            &tip[..8]
+            short_commit_id(source),
+            short_commit_id(&tip)
         );
         self.serial = self.serial.wrapping_add(1);
         self.approval = Some((self.serial, Approval { head, source: oid }));

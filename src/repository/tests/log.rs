@@ -216,8 +216,13 @@ fn history_cursors_reject_wrong_generations_sessions_and_replays() {
     assert!(traversal.page(3, Some(cursor)).is_err());
     let mut refreshed = HistoryTraversal::new(repository, 4, 9).expect("refreshed traversal");
     assert!(refreshed.page(4, Some(cursor)).is_err());
+    let refreshed_first = refreshed.page(4, None).expect("new first page");
     assert_eq!(
-        refreshed.page(4, None).expect("new first page").entries[0].id,
-        first.entries[0].id
+        refreshed_first
+            .entries
+            .first()
+            .expect("refreshed commit")
+            .id,
+        first.entries.first().expect("original commit").id
     );
 }

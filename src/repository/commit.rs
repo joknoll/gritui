@@ -76,26 +76,25 @@ pub(in crate::repository) fn submit(
 }
 
 fn record_error(err: grit_lib::error::Error) -> Report<RepositoryError> {
-    let context = match &err {
-        grit_lib::error::Error::Hook(hook) => {
-            hook.output().filter(|output| !output.is_empty()).map_or(
-                RepositoryError::Operation("recording staged commit"),
-                |output| {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    RepositoryError::CommitHook(format!("{stdout}{stderr}").trim().to_owned())
-                },
-            )
-        }
-        _ => RepositoryError::Operation("recording staged commit"),
-    };
-    let signing_detail = match &err {
-        grit_lib::error::Error::Commit(CommitError::Signing {
+    if let grit_lib::error::Error::Hook(hook) = &err
+        && let Some(output) = hook.output().filter(|output| !output.is_empty())
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let context = RepositoryError::CommitHook(format!("{stdout}{stderr}").trim().to_owned());
+        return Report::<grit_lib::error::Error>::new(err).context(context);
+    }
+    let signing_detail =
+        if let grit_lib::error::Error::Commit(CommitError::Signing {
             program, stderr, ..
-        }) => Some(format!("{program}: {stderr}")),
-        _ => None,
-    };
-    let report = Report::<grit_lib::error::Error>::new(err).context(context);
+        }) = &err
+        {
+            Some(format!("{program}: {stderr}"))
+        } else {
+            None
+        };
+    let report = Report::<grit_lib::error::Error>::new(err)
+        .context(RepositoryError::Operation("recording staged commit"));
     if let Some(detail) = signing_detail {
         report.attach(detail)
     } else {

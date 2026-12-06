@@ -49,7 +49,12 @@ fn stage_deletion_stages_only_a_missing_file() {
 fn hunk_stage_and_unstage() {
     let fixture = Fixture::new();
     fixture.write("one\ninserted\ntwo\nthree\n");
-    let hash = fixture.diff(false).hunks[0].header_hash;
+    let hash = fixture
+        .diff(false)
+        .hunks
+        .first()
+        .expect("unstaged hunk")
+        .header_hash;
 
     mutate(
         &fixture.path,
@@ -64,13 +69,14 @@ fn hunk_stage_and_unstage() {
     .expect("stage hunk");
     let staged = fixture.diff(true);
     assert_eq!(staged.hunks.len(), 1);
+    let staged_hash = staged.hunks.first().expect("staged hunk").header_hash;
 
     mutate(
         &fixture.path,
         edit(
             "file.txt",
             EditAction::UnstagePart {
-                selection: PartialSelection::Hunk(staged.hunks[0].header_hash),
+                selection: PartialSelection::Hunk(staged_hash),
                 snapshot: status_diff_snapshot(&staged),
             },
         ),

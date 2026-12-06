@@ -37,10 +37,9 @@ pub(super) fn signing_repository(
     };
     let path = std::path::PathBuf::from(home).join(relative.trim_start_matches('/'));
     let resolved = path
-        .into_os_string()
-        .into_string()
-        .map_err(|_| fail("SSH signing key path is not UTF-8"))?;
-    let setting = ConfigOverride::new("user.signingkey", Some(resolved))
+        .to_str()
+        .ok_or_else(|| fail("SSH signing key path is not UTF-8"))?;
+    let setting = ConfigOverride::new("user.signingkey", Some(resolved.to_owned()))
         .context(RepositoryError::Operation("resolving SSH signing key"))?;
     environment.push_config_override(&setting);
     let root = repo

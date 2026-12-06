@@ -164,10 +164,10 @@ fn wait_for(path: &Path) -> String {
 }
 
 fn read_when_written(path: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = Instant::now();
     while !path.exists() {
         assert!(
-            Instant::now() < deadline,
+            started.elapsed() < Duration::from_secs(10),
             "{} was not written",
             path.display()
         );

@@ -93,10 +93,9 @@ impl ClipboardWorker {
 }
 
 /// Pipes `text` to the clipboard command and waits for it to exit, both within
-/// `timeout`. On every return the pipe is closed and the command itself has been
-/// reaped, so nothing outlives the copy except helpers the command started. A
-/// clipboard command may legitimately leave one behind to serve the selection, so
-/// those are not killed.
+/// `timeout`. Close the pipe before waiting for the command and try to kill and
+/// reap it on failures that leave it running. A clipboard command may legitimately
+/// leave helpers behind to serve the selection, so those are not killed.
 pub(super) fn copy_review(
     command: &str,
     text: &str,
@@ -112,8 +111,8 @@ pub(super) fn copy_review(
         .stdin
         .take()
         .expect("child stdin was configured as piped");
-    let deadline = Instant::now() + timeout;
-    let written = write_input(&input, text.as_bytes(), deadline);
+    let started = Instant::now();
+    let written = write_input(&input, text.as_bytes(), started, timeout);
     // Closing the pipe ends the command's input whether the write finished, failed,
     // or ran out of time; a helper that inherited it sees end of input too.
     drop(input);
@@ -122,7 +121,7 @@ pub(super) fn copy_review(
         return Err(Report::new(ClipboardError::TimedOut(timeout)))
             .attach_with(|| command.to_owned());
     };
-    let status = match wait_until(&mut child, deadline) {
+    let status = match wait_until(&mut child, started, timeout) {
         Ok(Some(status)) => status,
         Ok(None) => {
             stop(&mut child);
@@ -143,26 +142,35 @@ pub(super) fn copy_review(
     Ok(())
 }
 
-/// Writes all of `text` without blocking past `deadline`. Returns `None` when the
-/// deadline passes first: the command, or a helper that inherited its input, holds
-/// the pipe without reading it.
+fn time_remaining(started: Instant, timeout: Duration) -> Option<Duration> {
+    timeout
+        .checked_sub(started.elapsed())
+        .filter(|time| !time.is_zero())
+}
+
+/// Returns `None` if the time budget runs out before the write finishes.
 fn write_input(
     mut input: &ChildStdin,
     mut text: &[u8],
-    deadline: Instant,
+    started: Instant,
+    timeout: Duration,
 ) -> Option<io::Result<()>> {
     // Only this process holds the write end, so the command's input stays blocking.
     if let Err(error) = ioctl_fionbio(input, true) {
         return Some(Err(error.into()));
     }
     while !text.is_empty() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
+        let remaining = time_remaining(started, timeout)?;
         match input.write(text) {
             Ok(0) => return Some(Err(ErrorKind::WriteZero.into())),
-            Ok(written) => text = &text[written..],
+            Ok(written) => {
+                let Some(rest) = text.get(written..) else {
+                    return Some(Err(io::Error::other(
+                        "clipboard write exceeded input length",
+                    )));
+                };
+                text = rest;
+            }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 if let Err(error) = wait_writable(input, remaining) {
                     return Some(Err(error));
@@ -186,23 +194,26 @@ fn wait_writable(input: &ChildStdin, timeout: Duration) -> io::Result<()> {
     }
 }
 
-/// Returns `None` when the command is still running at `deadline`.
-fn wait_until(child: &mut Child, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+/// Returns `None` when the command is still running after the time budget runs out.
+fn wait_until(
+    child: &mut Child,
+    started: Instant,
+    timeout: Duration,
+) -> io::Result<Option<ExitStatus>> {
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        let Some(remaining) = time_remaining(started, timeout) else {
             return Ok(None);
-        }
+        };
         thread::sleep(remaining.min(COPY_POLL));
     }
 }
 
-/// Kills and reaps the command itself; the kill keeps the wait short. Its process
-/// group is left alone so helpers it started survive.
+/// Best-effort cleanup: reap even if killing fails, and leave the process group
+/// alone so helpers survive. Neither failure replaces the original copy error.
 fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child.kill());
+    drop(child.wait());
 }

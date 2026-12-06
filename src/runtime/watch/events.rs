@@ -55,9 +55,12 @@ impl RepositoryWatcher {
 
 impl Drop for RepositoryWatcher {
     fn drop(&mut self) {
-        let _ = self.stop.try_send(());
+        // Full already means a stop is queued; disconnected means the watcher exited.
+        match self.stop.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(()) | TrySendError::Disconnected(())) => {}
+        }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            drop(thread.join());
         }
     }
 }
@@ -123,7 +126,8 @@ fn open_watcher(
     raw: Sender<notify::Result<Event>>,
 ) -> Result<(RecommendedWatcher, WatchTopology), Report<WatchError>> {
     let forward = move |event: notify::Result<Event>| {
-        let _ = raw.send(event);
+        // The channel is unbounded, so failure means the watcher is already gone.
+        drop(raw.send(event));
     };
     let watcher =
         RecommendedWatcher::new(forward, Config::default()).context(WatchError::Unavailable)?;
@@ -137,9 +141,9 @@ fn collect_batch(
     git_dir: &Path,
     common_dir: &Path,
 ) -> BatchOutcome {
-    let deadline = Instant::now() + DEBOUNCE;
+    let started = Instant::now();
     let mut outcome = classify_result(first, git_dir, common_dir);
-    while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+    while let Some(wait) = DEBOUNCE.checked_sub(started.elapsed()) {
         match raw.recv_timeout(wait) {
             Ok(event) => outcome.merge(classify_result(event, git_dir, common_dir)),
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,

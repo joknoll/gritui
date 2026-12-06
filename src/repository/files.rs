@@ -22,6 +22,8 @@ use std::{
 
 const SOURCE_LIMIT_MIB: u64 = 2;
 pub(super) const SOURCE_LIMIT: u64 = SOURCE_LIMIT_MIB * 1024 * 1024;
+// Read one extra byte to detect growth after checking the metadata.
+const SOURCE_READ_LIMIT: u64 = SOURCE_LIMIT + 1;
 
 #[derive(Debug, Error)]
 pub(crate) enum FilesError {
@@ -84,6 +86,7 @@ pub(crate) enum FileLoad {
     },
 }
 
+/// The runtime detects worker exit through `completions`, not the replaceable read queue.
 pub(crate) struct TrackedFileWorker {
     sender: Sender<Request>,
     pending: Receiver<Request>,
@@ -123,9 +126,10 @@ impl TrackedFileWorker {
     }
 
     pub(crate) fn request(&self, request: Request) {
-        // Single replaceable read request, independent of the mutation queue.
-        let _ = self.pending.try_recv();
-        let _ = self.sender.try_send(request);
+        // Evict any pending read. Only the runtime submits requests, so the slot
+        // is free even if the worker took the previous request first.
+        drop(self.pending.try_recv());
+        drop(self.sender.try_send(request));
     }
 }
 
@@ -184,10 +188,11 @@ pub(super) fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
         return Err(Report::new(FilesError::TooLarge));
     }
     let mut bytes = Vec::new();
-    file.take(SOURCE_LIMIT + 1)
+    let mut reader = file.take(SOURCE_READ_LIMIT);
+    reader
         .read_to_end(&mut bytes)
         .context(FilesError::Operation("reading source file"))?;
-    if bytes.len() as u64 > SOURCE_LIMIT {
+    if reader.limit() == 0 {
         return Err(Report::new(FilesError::TooLarge));
     }
     if bytes.contains(&0) {

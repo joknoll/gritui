@@ -123,7 +123,8 @@ fn replace_watches(
     for watch in additions {
         if let Err(error) = watcher.watch(&watch.path, watch.mode) {
             for watch in added {
-                let _ = watcher.unwatch(&watch.path);
+                // Return the install failure; rolling back earlier additions is best-effort.
+                drop(watcher.unwatch(&watch.path));
             }
             return Err(error)
                 .context(WatchError::Rebuild)
