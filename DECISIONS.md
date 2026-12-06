@@ -18,4 +18,12 @@ An ambiguous status diff relocation can display a stale card/export while retain
 
 ## D5. Migrate the foreground with the feature state
 
-The note editor now carries its validated target and cursor in the foreground owner. Moving that owner separately would leave two writable places for the same editor between commits. The feature-state commit therefore also moves foreground ownership; key decoding remains a separate input-boundary commit. Rendering consumers migrate as needed to read the new state, before moving the renderer itself.
+The note editor now carries its validated target and cursor in the foreground owner. Moving that owner separately would leave two writable places for the same editor between commits. The feature-state commit therefore also moves foreground ownership; key decoding remains a separate input-boundary commit. Rendering consumers migrate as needed to read the new state, before moving the renderer itself. An open commit draft may sit under Help; explicitly hiding it is a separate state. The operation phase alone decides whether an open draft can be edited.
+
+## D6. Keep defined narrow-terminal and Unicode rendering
+
+Keep the original byte budget for the footer's Help hint and the hanging indent in the pager, even when the label column is too narrow. Keep the original scalar-width cutoff after a full string fails to fit, including for joined emoji. The ordinary walkthrough missed both differences. Bounds checks and checked arithmetic should fix geometry at the cause without replacing its display policy.
+
+## D7. Move update time out with the reducer
+
+The reducer borrows durable state for one message and owns its queue budget and effects. Runtime retains the last update's monotonic clock reading for operation animation, which used to read that timestamp from App, and separately samples wall time for History when drawing. Each frame reports only the bounds it measured; a successful presentation merges them into the previous bounds. No input reads partially measured bounds.

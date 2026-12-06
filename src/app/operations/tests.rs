@@ -325,7 +325,7 @@ fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
         }),
     );
     assert!(!app.operations.running());
-    assert!(app.operations.commit_editor.is_some());
+    assert!(app.operations.commit_draft.exists());
     send(&mut app, key(KeyCode::Char('x')));
     let submitted = send(
         &mut app,

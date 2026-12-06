@@ -21,7 +21,7 @@ impl Reducer<'_> {
                 if self.app.operations.running() {
                     return false;
                 }
-                let Some(editor) = &mut self.app.operations.commit_editor else {
+                let Some(editor) = self.app.operations.commit_draft.open_editor_mut() else {
                     return false;
                 };
                 editor.message.push_str(&text);

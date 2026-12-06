@@ -396,17 +396,31 @@ mod tests {
 
     #[test]
     fn commit_dates_keep_signed_minutes_and_reject_invalid_offsets() {
-        assert_eq!(commit_date(b"Grit <g@example.org> 17000000000 -0330"), (17_000_000_000, -210));
+        assert_eq!(
+            commit_date(b"Grit <g@example.org> 17000000000 -0330"),
+            (17_000_000_000, -210)
+        );
         assert_eq!(commit_date(b"> 123 +0545"), (123, 345));
-        for malformed in [b"> 123 +1500".as_slice(), b"> 123 -1260", b"> 123 +\xff", b"> 123 0001"] {
+        for malformed in [
+            b"> 123 +1500".as_slice(),
+            b"> 123 -1260",
+            b"> 123 +\xff",
+            b"> 123 0001",
+        ] {
             assert_eq!(commit_date(malformed), (123, 0));
         }
     }
 
     #[test]
     fn history_text_keeps_legacy_byte_boundaries() {
-        assert_eq!(subject(b"  first\x0b\n\t second  \r\n\nbody").as_deref(), Some("  first second"));
-        assert_eq!(author_contact(b" Name, < a@example.org > 123 -0330"), (Some("Name"), Some("a@example.org")));
+        assert_eq!(
+            subject(b"  first\x0b\n\t second  \r\n\nbody").as_deref(),
+            Some("  first second")
+        );
+        assert_eq!(
+            author_contact(b" Name, < a@example.org > 123 -0330"),
+            (Some("Name"), Some("a@example.org"))
+        );
         assert_eq!(author_contact(b"Name >123 <a@example.org"), (None, None));
         assert_eq!(short_commit_id("abcdef012345"), "abcdef01");
         assert_eq!(short_commit_id("abcdefgétail"), "abcdefgétail");

@@ -620,7 +620,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     assert_eq!(status, RevertStatus::InProgress);
     app.complete(Completion::Revert(RevertEvent::Finished(Ok(status))));
     finish_revert_status_refresh(&mut app);
-    assert!(app.operations.commit_editor.is_none());
+    assert!(!app.operations.commit_draft.exists());
     assert!(!app.operations.changing());
     (temp, app, head)
 }
@@ -636,7 +636,7 @@ fn conflicted_revert_is_left_for_git() {
     app.status.focus = Focus::Staged;
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)));
     assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
-    assert!(app.operations.commit_editor.is_none());
+    assert!(!app.operations.commit_draft.exists());
     assert!(!app.operations.changing());
     app.chrome.message = None;
     assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source: head })));

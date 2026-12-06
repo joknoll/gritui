@@ -3,7 +3,9 @@ use crate::app::{
     chrome::{Pager, Prompt},
     input::{Foreground, Modal},
     keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
-    operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
+    operations::{
+        CommitDraft, CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState,
+    },
     status::Focus,
     update::Reducer,
 };
@@ -27,9 +29,7 @@ impl Reducer<'_> {
             });
         let action = keymap::commit_editor(key, committing);
         if let Some(CommitEditorKey::Hide | CommitEditorKey::HideAndForward) = action {
-            if let Some(editor) = &mut self.app.operations.commit_editor {
-                editor.visible = false;
-            }
+            self.app.operations.commit_draft.hide();
             if matches!(action, Some(CommitEditorKey::HideAndForward)) {
                 self.handle_key(key);
             }
@@ -41,12 +41,12 @@ impl Reducer<'_> {
         }
         match action {
             Some(CommitEditorKey::Close) => {
-                self.app.operations.commit_editor = None;
+                self.app.operations.commit_draft = CommitDraft::Empty;
                 true
             }
             Some(CommitEditorKey::Amend) => self.prepare_commit(true),
             Some(CommitEditorKey::Commit) => {
-                let Some(editor) = &self.app.operations.commit_editor else {
+                let Some(editor) = self.app.operations.commit_draft.open_editor() else {
                     return false;
                 };
                 if editor.message.trim().is_empty() {
@@ -61,7 +61,7 @@ impl Reducer<'_> {
                 true
             }
             Some(CommitEditorKey::Edit(edit)) => {
-                let Some(editor) = &mut self.app.operations.commit_editor else {
+                let Some(editor) = self.app.operations.commit_draft.open_editor_mut() else {
                     return false;
                 };
                 match edit {
@@ -171,7 +171,7 @@ impl Reducer<'_> {
         if matches!(
             command,
             crate::repository::RevertCommand::PreviewPrepare { .. }
-        ) && self.app.operations.commit_editor.is_some()
+        ) && self.app.operations.commit_draft.exists()
         {
             self.app.chrome.message =
                 Some("Close the existing commit editor before preparing a revert".into());
@@ -345,11 +345,7 @@ impl Reducer<'_> {
             return;
         }
         self.app.chrome.message = None;
-        self.app.operations.commit_editor = Some(CommitEditor {
-            kind,
-            message,
-            visible: true,
-        });
+        self.app.operations.commit_draft = CommitDraft::Open(CommitEditor { kind, message });
     }
 
     pub(in crate::app) fn fail_commit_preparation(&mut self, error: &Report<RepositoryError>) {
@@ -357,7 +353,7 @@ impl Reducer<'_> {
         if !self.finish_commit_preparation() {
             return;
         }
-        self.restore_commit_editor();
+        self.app.operations.commit_draft.reopen();
         self.append_operation_output(format!("{message}\n").as_bytes());
         self.app.chrome.message = Some(message);
     }
@@ -371,12 +367,6 @@ impl Reducer<'_> {
         }
         operation.phase = OperationPhase::LogOnlyCommit;
         true
-    }
-
-    const fn restore_commit_editor(&mut self) {
-        if let Some(editor) = &mut self.app.operations.commit_editor {
-            editor.visible = true;
-        }
     }
 
     pub(in crate::app) fn prepare_reword(&mut self, id: String, message: String) {
@@ -475,9 +465,9 @@ impl Reducer<'_> {
             outcome,
         };
         if refresh_history {
-            self.app.operations.commit_editor = None;
+            self.app.operations.commit_draft = CommitDraft::Empty;
         } else if kind == OperationKind::Commit {
-            self.restore_commit_editor();
+            self.app.operations.commit_draft.reopen();
         }
         self.append_operation_output(summary.as_bytes());
         self.reload();

@@ -2,7 +2,9 @@ use crate::app::{
     RenderMetrics, RenderState, View,
     chrome::Pager,
     input::Modal,
-    operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
+    operations::{
+        CommitDraft, CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState,
+    },
     style::Palette,
     tests::{TestApp, loaded_status_diff, reducer},
     update::Reducer,
@@ -78,14 +80,13 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
     app.handle(Event::Paste("q\n2\nf".into()));
     assert!(!app.quit);
     assert_eq!(app.view, View::Status);
-    app.operations.commit_editor = Some(CommitEditor {
-        visible: true,
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: String::new(),
     });
     app.handle(Event::Paste("subject\r\n\r\nbody\u{1b}".into()));
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "subject\n\nbody"
     );
     assert!(!app.operations.changing());
@@ -94,8 +95,7 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
 #[test]
 fn running_commit_allows_browsing_and_restores_failed_message() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.operations.commit_editor = Some(CommitEditor {
-        visible: true,
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "keep this message".into(),
     });
@@ -110,7 +110,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::History);
-    assert!(!app.operations.commit_editor.as_ref().unwrap().visible);
+    assert!(app.operations.commit_draft.open_editor().is_none());
     app.handle(Event::Paste("must not edit a running commit".into()));
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('q'),
@@ -118,7 +118,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
     )));
     assert!(!app.quit);
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "keep this message"
     );
     app.complete(Completion::OperationFinished {
@@ -127,18 +127,18 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
             crate::repository::RepositoryError::Operation("hook rejected commit"),
         )),
     });
-    assert!(app.operations.commit_editor.as_ref().unwrap().visible);
+    assert!(app.operations.commit_draft.open_editor().is_some());
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "keep this message"
     );
     app.operations.current.as_mut().unwrap().phase = OperationPhase::Running(OperationKind::Commit);
-    app.operations.commit_editor.as_mut().unwrap().visible = false;
+    app.operations.commit_draft.hide();
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
         result: Ok(()),
     });
-    assert!(app.operations.commit_editor.is_none());
+    assert!(!app.operations.commit_draft.exists());
 }
 
 #[test]
@@ -153,8 +153,7 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
             .unwrap();
         app.complete(completion);
     }
-    app.operations.commit_editor = Some(CommitEditor {
-        visible: true,
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "initial commit draft".into(),
     });
@@ -179,9 +178,9 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
         app.complete(completion);
     }
     assert!(!app.operations.changing());
-    assert!(app.operations.commit_editor.as_ref().unwrap().visible);
+    assert!(app.operations.commit_draft.open_editor().is_some());
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "initial commit draft"
     );
     assert!(
@@ -199,12 +198,11 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
 #[test]
 fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.operations.commit_editor = Some(CommitEditor {
-        visible: true,
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "preserved message".into(),
     });
-    app.operations.commit_editor.as_mut().unwrap().visible = false;
+    app.operations.commit_draft.hide();
     app.operations.current = Some(OperationState {
         phase: OperationPhase::Running(OperationKind::Commit),
         started: Instant::now(),
@@ -244,7 +242,7 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
     }
     assert!(!reducer(&mut app, 0).handle_paste("unexpected paste"));
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "preserved message"
     );
 }
@@ -264,8 +262,7 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
         crate::app::input::Foreground::Pager(Pager::Help(4))
     ));
     app.foreground = crate::app::input::Foreground::None;
-    app.operations.commit_editor = Some(CommitEditor {
-        visible: true,
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: String::new(),
     });
@@ -501,8 +498,7 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
     assert_eq!(row(20), "    2. No  (n)");
     assert_eq!(row(21), "");
     app.foreground = crate::app::input::Foreground::None;
-    app.operations.commit_editor = Some(CommitEditor {
-        visible: true,
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "A subject that is quite a lot longer than fifty chars\n\nbody".into(),
     });

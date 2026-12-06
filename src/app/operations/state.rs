@@ -57,7 +57,59 @@ impl OperationPhase {
 pub(in crate::app) struct CommitEditor {
     pub(in crate::app) kind: CommitKind,
     pub(in crate::app) message: String,
-    pub(in crate::app) visible: bool,
+}
+
+/// A draft can stay open under another foreground layer or be explicitly hidden.
+#[derive(Default)]
+pub(in crate::app) enum CommitDraft {
+    #[default]
+    Empty,
+    Open(CommitEditor),
+    Hidden(CommitEditor),
+}
+
+impl CommitDraft {
+    pub(in crate::app) const fn exists(&self) -> bool {
+        !matches!(self, Self::Empty)
+    }
+
+    pub(in crate::app) const fn open_editor(&self) -> Option<&CommitEditor> {
+        let Self::Open(editor) = self else {
+            return None;
+        };
+        Some(editor)
+    }
+
+    pub(in crate::app) const fn open_editor_mut(&mut self) -> Option<&mut CommitEditor> {
+        let Self::Open(editor) = self else {
+            return None;
+        };
+        Some(editor)
+    }
+
+    pub(in crate::app) fn hide(&mut self) {
+        if let Self::Open(_) = self
+            && let Self::Open(editor) = std::mem::take(self)
+        {
+            *self = Self::Hidden(editor);
+        }
+    }
+
+    pub(super) fn reopen(&mut self) {
+        if let Self::Hidden(_) = self
+            && let Self::Hidden(editor) = std::mem::take(self)
+        {
+            *self = Self::Open(editor);
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) const fn editor(&self) -> Option<&CommitEditor> {
+        match self {
+            Self::Open(editor) | Self::Hidden(editor) => Some(editor),
+            Self::Empty => None,
+        }
+    }
 }
 
 pub(in crate::app) struct Confirmation {
@@ -90,7 +142,7 @@ pub(in crate::app) struct OperationsState {
     pub(in crate::app) revert_preview_pending: bool,
     pub(super) reword_revision: u64,
     pub(super) pending_reword: Option<u64>,
-    pub(in crate::app) commit_editor: Option<CommitEditor>,
+    pub(in crate::app) commit_draft: CommitDraft,
     pub(in crate::app) current: Option<OperationState>,
 }
 

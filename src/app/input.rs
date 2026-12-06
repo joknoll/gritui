@@ -89,9 +89,8 @@ impl App {
             Foreground::None => {
                 return self
                     .operations
-                    .commit_editor
-                    .as_ref()
-                    .filter(|editor| editor.visible)
+                    .commit_draft
+                    .open_editor()
                     .map(Modal::CommitEditor);
             }
         };
