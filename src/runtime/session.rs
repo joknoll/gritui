@@ -376,3 +376,54 @@ fn watch_message(event: WatchEvent) -> RepositoryMessage {
         WatchEvent::Failed(error) => RepositoryMessage::WatchFailed(error.into_dynamic()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{EditTarget, Settings, View},
+        fixture::init_repo,
+        repository::Completion,
+    };
+
+    #[test]
+    fn immediate_reply_cannot_spend_an_outer_effects_reserved_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        init_repo(temp.path());
+        let root = temp.path().to_path_buf();
+        let mut runtime = Runtime::start(root.clone());
+        let mut app = App::new(
+            Settings {
+                root,
+                clipboard: String::new(),
+                editor: None,
+                status_pane_percent: 32,
+            },
+            View::Status,
+            Instant::now(),
+        );
+        let edited = || {
+            Message::External(ExternalReply::Edited {
+                target: EditTarget::Commit {
+                    id: "fixture".into(),
+                    previous_message: "subject".into(),
+                },
+                result: Ok("new subject".into()),
+            })
+        };
+        let preview = || {
+            Message::Repository(RepositoryMessage::Completed(Completion::RewordPrepared {
+                revision: 1,
+                result: Ok("Rewrite the subject?".into()),
+            }))
+        };
+        let reserved = runtime.available_repository_slots();
+        assert!(reserved > 0);
+        runtime
+            .dispatch_with_reservations(&mut app, edited(), reserved)
+            .unwrap();
+        assert!(!runtime.dispatch(&mut app, preview()).unwrap());
+        runtime.dispatch(&mut app, edited()).unwrap();
+        assert!(runtime.dispatch(&mut app, preview()).unwrap());
+    }
+}

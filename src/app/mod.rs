@@ -29,6 +29,8 @@ pub(crate) use review::Draft;
 pub(crate) use state::{App, RenderMetrics, Settings};
 #[cfg(test)]
 pub(crate) use ui::RenderState;
+#[cfg(test)]
+pub(crate) use update::EditTarget;
 pub(crate) use update::{
     Effect, ExternalError, ExternalReply, ExternalResult, Highlighted, Input, Message,
     RepositoryMessage, SyntaxJob, SyntaxTarget,

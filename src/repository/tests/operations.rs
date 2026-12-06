@@ -24,10 +24,13 @@ fn reword_applies_only_the_preview_matching_its_request_revision() {
         id: original.clone(),
         message: "updated message".into(),
     });
+    let short = original
+        .get(..8)
+        .expect("Git returned a hexadecimal object ID");
     assert!(matches!(preview, Completion::RewordPrepared {
         revision: 42,
         result: Ok(prompt),
-    } if prompt.contains(&original[..8])));
+    } if prompt.contains(short)));
 
     let receipt = super::super::WriteReceipt::default()
         .next()

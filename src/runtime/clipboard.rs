@@ -107,10 +107,13 @@ pub(super) fn copy_review(
         .spawn()
         .context(ClipboardError::Operation("starting clipboard command"))
         .attach_with(|| command.to_owned())?;
-    let input = child
-        .stdin
-        .take()
-        .expect("child stdin was configured as piped");
+    let Some(input) = child.stdin.take() else {
+        stop(&mut child);
+        return Err(Report::new(ClipboardError::Operation(
+            "opening input to clipboard command",
+        )))
+        .attach_with(|| command.to_owned());
+    };
     let started = Instant::now();
     let written = write_input(&input, text.as_bytes(), started, timeout);
     // Closing the pipe ends the command's input whether the write finished, failed,
