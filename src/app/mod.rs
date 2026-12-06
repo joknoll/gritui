@@ -6,6 +6,8 @@ mod input;
 mod keymap;
 mod notes;
 mod operations;
+#[cfg(test)]
+mod parity;
 mod refresh;
 mod replies;
 mod review;
