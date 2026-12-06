@@ -135,22 +135,25 @@ fn hex_digit(byte: u8) -> Option<u8> {
     u8::try_from(char::from(byte).to_digit(16)?).ok()
 }
 
-fn parse_hex(hex: &[u8]) -> Option<Rgb> {
+fn parse_hex(hex: &str) -> Option<Rgb> {
     let expand = |digit| {
         let digit = hex_digit(digit)?;
         Some((digit << 4) | digit)
     };
-    let pair = |high, low| Some((hex_digit(high)? << 4) | hex_digit(low)?);
-    match *hex {
+    match *hex.as_bytes() {
         [r, g, b] => Some((expand(r)?, expand(g)?, expand(b)?)),
-        [rh, rl, gh, gl, bh, bl] => Some((pair(rh, rl)?, pair(gh, gl)?, pair(bh, bl)?)),
+        [_, _, _, _, _, _] => Some((
+            u8::from_str_radix(hex.get(..2)?, 16).ok()?,
+            u8::from_str_radix(hex.get(2..4)?, 16).ok()?,
+            u8::from_str_radix(hex.get(4..6)?, 16).ok()?,
+        )),
         _ => None,
     }
 }
 
 fn parse_color(value: &str) -> Option<Rgb> {
     if let Some(hex) = value.strip_prefix('#') {
-        return parse_hex(hex.as_bytes());
+        return parse_hex(hex);
     }
     Some(match value {
         "black" => (0, 0, 0),

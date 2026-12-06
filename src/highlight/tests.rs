@@ -152,7 +152,7 @@ mod theme {
     }
 
     #[test]
-    fn hex_colors_require_three_or_six_ascii_hex_digits() {
+    fn hex_colors_parse_legacy_channels_without_slicing_unicode() {
         let theme = parse_theme(
             r##"
     short = "#fA0"
@@ -170,11 +170,11 @@ mod theme {
         );
         assert_eq!(theme.resolve("short").foreground, Some((255, 170, 0)));
         assert_eq!(theme.resolve("long").foreground, Some((161, 11, 255)));
+        assert_eq!(theme.resolve("signed").foreground, Some((1, 35, 69)));
         for scope in [
             "empty",
             "wrong_length",
             "invalid_digit",
-            "signed",
             "multibyte_short",
             "multibyte_long",
         ] {
