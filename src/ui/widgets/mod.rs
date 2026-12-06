@@ -8,7 +8,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::style;
 use crate::paths::{RowKind, Tree, byte_path_label};
@@ -213,34 +213,31 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let mut line = String::new();
-        // `None` means a single wide glyph occupies more than the entire line.
-        let mut room = Some(width);
+        let mut used = 0_usize;
         for word in paragraph.split(' ') {
             let word = clean_text(word);
             let size = UnicodeWidthStr::width(word.as_str());
-            if room != Some(width) {
-                if let Some(after_space) = room
-                    .and_then(|room| room.checked_sub(1))
-                    .filter(|&room| size <= room)
-                {
+            if used > 0 {
+                if let Some(after_space) = used.checked_add(1).filter(|&after_space| {
+                    after_space.checked_add(size).is_some_and(|end| end <= width)
+                }) {
                     line.push(' ');
-                    room = Some(after_space);
+                    used = after_space;
                 } else {
                     lines.push(std::mem::take(&mut line));
-                    room = Some(width);
+                    used = 0;
                 }
             }
-            let span = Span::raw(word.as_str());
-            for glyph in span.styled_graphemes(Style::default()).map(|g| g.symbol) {
-                let columns = UnicodeWidthStr::width(glyph);
-                let next = room.and_then(|room| room.checked_sub(columns));
-                if next.is_none() && room != Some(width) {
+            for ch in word.chars() {
+                let columns = ch.width().unwrap_or_default();
+                let next = used.checked_add(columns);
+                if used > 0 && next.is_none_or(|end| end > width) {
                     lines.push(std::mem::take(&mut line));
-                    room = width.checked_sub(columns);
+                    used = columns;
                 } else {
-                    room = next;
+                    used = next.unwrap_or(columns);
                 }
-                line.push_str(glyph);
+                line.push(ch);
             }
         }
         lines.push(line);
@@ -409,21 +406,21 @@ fn remaining_width(width: usize, items: impl IntoIterator<Item = usize>) -> Opti
 }
 
 pub(in crate::app) fn fit(text: &str, width: usize) -> String {
-    let Some(mut room) = width.checked_sub(1) else {
-        return String::new();
-    };
     let clean = clean_text(text);
     if UnicodeWidthStr::width(clean.as_str()) <= width {
         return clean;
     }
-    let span = Span::raw(clean.as_str());
+    let Some(mut room) = width.checked_sub(1) else {
+        return String::new();
+    };
+    // Preserve the original scalar-width cutoff once a full string does not fit.
     let mut result = String::new();
-    for glyph in span.styled_graphemes(Style::default()).map(|g| g.symbol) {
-        let Some(left) = room.checked_sub(UnicodeWidthStr::width(glyph)) else {
+    for ch in clean.chars() {
+        let Some(left) = room.checked_sub(ch.width().unwrap_or_default()) else {
             break;
         };
         room = left;
-        result.push_str(glyph);
+        result.push(ch);
     }
     result.push('…');
     result
