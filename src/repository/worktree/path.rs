@@ -30,7 +30,8 @@ pub(super) fn literal(path: &[u8]) -> String {
 pub(super) fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
         .enumerate()
-        .filter_map(|(i, &byte)| (byte == b'/').then_some(&path[..i]))
+        .filter(|&(_, &byte)| byte == b'/')
+        .filter_map(|(i, _)| path.get(..i))
 }
 
 pub(super) fn is_below(path: &[u8], dir: &[u8]) -> bool {
@@ -100,8 +101,8 @@ pub(super) fn remove_untracked(root: &Path, path: &[u8]) -> RepositoryResult<()>
 
 pub(super) fn worktree_metadata(worktree: &Path, path: &[u8]) -> std::io::Result<Option<Metadata>> {
     // Treat paths hidden by a replaced parent as absent, never read through its symlink.
-    for (end, _) in path.iter().enumerate().filter(|&(_, b)| *b == b'/') {
-        let parent = worktree_path_from_index_rel(worktree, &path[..end]);
+    for parent in parents(path) {
+        let parent = worktree_path_from_index_rel(worktree, parent);
         if !metadata_if_present(&parent)?.is_some_and(|metadata| metadata.is_dir()) {
             return Ok(None);
         }

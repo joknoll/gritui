@@ -4,8 +4,8 @@ use crate::app::update::EditTarget;
 use crate::app::{App, View, diff::DiffTarget};
 use crate::app::{ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
 use crate::report::error_summary;
+use crate::repository::path::storage_bytes;
 use crate::repository::{Completion, DiffOrigin, files::Content};
-use grit_lib::repo_relpath::storage_bytes;
 
 impl App {
     /// Routes a repository reply to the feature that sent its request; it returns whether

@@ -1,5 +1,4 @@
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
-use grit_lib::repo::Repository;
 use notify::{Config, Event, EventKind, RecommendedWatcher, Watcher};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
@@ -11,7 +10,7 @@ use std::{
 use thiserror::Error;
 
 use super::paths::update_watches;
-use crate::{app::RefreshScope, repository::discovery::discover};
+use crate::repository::{RefreshScope, WatchTopology, classify_path};
 
 const EVENT_CAPACITY: usize = 1;
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -122,13 +121,13 @@ fn run(root: &Path, events: Sender<WatchEvent>, stop: &Receiver<()>) {
 fn open_watcher(
     root: &Path,
     raw: Sender<notify::Result<Event>>,
-) -> Result<(RecommendedWatcher, Repository), Report<WatchError>> {
+) -> Result<(RecommendedWatcher, WatchTopology), Report<WatchError>> {
     let forward = move |event: notify::Result<Event>| {
         let _ = raw.send(event);
     };
     let watcher =
         RecommendedWatcher::new(forward, Config::default()).context(WatchError::Unavailable)?;
-    let repository = discover(root).context(WatchError::Unavailable)?;
+    let repository = WatchTopology::open(root).context(WatchError::Unavailable)?;
     Ok((watcher, repository))
 }
 
@@ -234,36 +233,9 @@ fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
         ..BatchOutcome::default()
     };
     for path in &event.paths {
-        if path.file_name().is_some_and(|name| name == ".gitignore")
-            || path == &common_dir.join("config")
-            || path == &common_dir.join("info/exclude")
-            || path == &git_dir.join("config.worktree")
-        {
-            outcome.rebuild = true;
-        }
-        let scope = if path == &git_dir.join("index") {
-            outcome.rebuild = true;
-            RefreshScope::Status
-        } else if path.starts_with(git_dir) || path.starts_with(common_dir) {
-            let relative = path
-                .strip_prefix(common_dir)
-                .or_else(|_| path.strip_prefix(git_dir))
-                .ok();
-            if path == &git_dir.join("HEAD")
-                || relative.is_some_and(|path| {
-                    path == Path::new("HEAD")
-                        || path == Path::new("packed-refs")
-                        || path.starts_with("refs")
-                })
-            {
-                RefreshScope::History
-            } else {
-                RefreshScope::Status
-            }
-        } else {
-            RefreshScope::Status
-        };
-        outcome.scope.merge(scope);
+        let change = classify_path(path, git_dir, common_dir);
+        outcome.rebuild |= change.rebuild;
+        outcome.scope.merge(change.scope);
     }
     outcome
 }

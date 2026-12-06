@@ -1,7 +1,7 @@
 use crate::app::widgets::{self, Pane};
 use crate::app::{App, history::HistoryFocus, style};
 use crate::repository::HistoryEntry;
-use grit_lib::repo_relpath::storage_bytes;
+use crate::repository::path::storage_bytes;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};

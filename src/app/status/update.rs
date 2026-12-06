@@ -9,13 +9,13 @@ use crate::app::{
 use crate::config::clamp_status_pane;
 use crate::paths::MoveSelection;
 use crate::report::error_summary;
+use crate::repository::path::storage_string;
 use crate::repository::{
     Command, DiffKey, DiffLineType, DiscardApproval, EditAction, FileEdit, Mutation,
     PartialSelection, PathScope, RemoteOperation, RepositoryResult, RevertStatus, StatusDiff,
     StatusDiffRequest, StatusItemType, status_diff_snapshot,
 };
 use crossterm::event::KeyEvent;
-use grit_lib::repo_relpath::storage_string;
 
 /// Rows moved by PageUp/PageDown in the Status lists and diff.
 const PAGE_ROWS: isize = 10;

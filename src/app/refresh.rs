@@ -2,7 +2,7 @@
 //! changes, the fallback timer, and what a finished refresh reloads in each view.
 use std::time::{Duration, Instant};
 
-use grit_lib::repo_relpath::storage_bytes;
+use crate::repository::path::storage_bytes;
 use rootcause::Report;
 
 use crate::app::{App, View, diff::DiffPreview, history::PageLoad};
@@ -12,22 +12,7 @@ use crate::repository::{Command, REVERT_IN_PROGRESS, RepositoryError, RevertStat
 
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
-/// How much of the repository changed. Merging keeps the larger scope.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd)]
-pub(crate) enum RefreshScope {
-    #[default]
-    None,
-    Status,
-    History,
-}
-
-impl RefreshScope {
-    pub(crate) fn merge(&mut self, other: Self) {
-        if other > *self {
-            *self = other;
-        }
-    }
-}
+pub(crate) use crate::repository::RefreshScope;
 
 /// Repository refresh bookkeeping; the generation retires replies to older refreshes.
 pub(in crate::app) struct RefreshState {

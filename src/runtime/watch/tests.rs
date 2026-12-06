@@ -5,7 +5,7 @@ use notify::RecursiveMode;
 use super::paths::{WatchSpec, add_worktree_watches, metadata_watches};
 use crate::app::RefreshScope;
 use crate::fixture::{git, init_repo};
-use crate::repository::discovery::discover;
+use crate::repository::WatchTopology;
 
 #[test]
 fn refresh_scope_only_upgrades() {
@@ -44,7 +44,7 @@ fn worktree_watches_include_visible_paths_and_exclude_ignored_trees() {
     std::fs::write(root.join("node_modules/package/file"), "").expect("ignored file");
     git(root, &["add", "--", ".gitignore", "src/lib.rs"]);
 
-    let repository = discover(root).expect("discover repository");
+    let repository = WatchTopology::open(root).expect("discover repository");
     let mut watches = HashSet::new();
     add_worktree_watches(&repository, root, &mut watches).expect("discover watches");
 

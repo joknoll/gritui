@@ -57,8 +57,8 @@ impl PartialSelection {
         match self {
             Self::Hunk(_) => true,
             Self::Line(position) => {
-                line.old == position.old_lineno.map(|n| n as usize)
-                    && line.new == position.new_lineno.map(|n| n as usize)
+                line.old.map(u32::try_from).transpose() == Ok(position.old_lineno)
+                    && line.new.map(u32::try_from).transpose() == Ok(position.new_lineno)
             }
         }
     }

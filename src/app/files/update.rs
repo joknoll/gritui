@@ -18,10 +18,7 @@ use crate::{
 };
 use crossterm::event::KeyEvent;
 
-use grit_lib::{
-    index::worktree_path_from_index_rel,
-    repo_relpath::{storage_bytes, storage_string},
-};
+use crate::repository::path::{storage_bytes, storage_string, worktree_path_from_index_rel};
 use std::path::Path;
 
 /// Lines moved by PageUp/PageDown in Files panes.

@@ -1,4 +1,5 @@
 use crate::highlight::StyledSpan;
+use crate::repository::path::storage_bytes;
 use crate::{
     paths::Tree,
     repository::{
@@ -6,7 +7,6 @@ use crate::{
         files::{Content, Mode, Request},
     },
 };
-use grit_lib::repo_relpath::storage_bytes;
 
 pub(in crate::app) struct State {
     pub(in crate::app) tree: Tree<()>,

@@ -23,7 +23,9 @@ use rootcause::prelude::ResultExt;
 
 use super::{
     bulk::BulkUnstageTargets,
-    index::{FileState, HeadSnapshot, from_head, load_edit_index, status_untracked_mode},
+    index::{
+        FileState, HeadSnapshot, from_head, load_edit_index, stage_slot, status_untracked_mode,
+    },
     patch::{self, DiscardApproval, StageSnapshot},
     path::{self, check_path, is_below},
     selection::{PartialSelection, PathScope},
@@ -74,7 +76,11 @@ impl EditAction {
         match self {
             Self::Discard { opening_generation } => Some(*opening_generation),
             Self::DiscardPart { approval, .. } => Some(approval.generation),
-            _ => None,
+            Self::Stage
+            | Self::StageDeletion
+            | Self::StagePart { .. }
+            | Self::Unstage
+            | Self::UnstagePart { .. } => None,
         }
     }
 
@@ -132,14 +138,20 @@ impl FileEditTargets {
             (observed == present).then_some(observed)
         };
         let unstaged = model.unstaged.iter().filter_map(|row| {
-            let change = match row.status {
-                DiffStatus::Deleted => WorktreeChange::Deleted,
+            let change = if row.status == DiffStatus::Deleted {
+                WorktreeChange::Deleted
+            } else if matches!(
+                row.status,
                 DiffStatus::Modified
-                | DiffStatus::TypeChanged
-                | DiffStatus::Added
-                | DiffStatus::Renamed
-                | DiffStatus::Copied => WorktreeChange::Contents,
-                _ => return None,
+                    | DiffStatus::TypeChanged
+                    | DiffStatus::Added
+                    | DiffStatus::Renamed
+                    | DiffStatus::Copied
+            ) {
+                WorktreeChange::Contents
+            } else {
+                // Conflicts are captured separately; unknown statuses are not edit targets.
+                return None;
             };
             Some((
                 row.path().to_owned(),
@@ -511,7 +523,7 @@ fn exact_index_state(index: &Index, path: &[u8]) -> RepositoryResult<SelectedInd
             }
         }
         if entry.path == path
-            && stages[usize::from(entry.stage())]
+            && stage_slot(&mut stages, entry.stage())?
                 .replace(FileState::from(entry))
                 .is_some()
         {

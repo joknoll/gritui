@@ -1,6 +1,6 @@
 use crate::app::{App, Effect, SyntaxJob, SyntaxTarget, View, status::Focus};
 use crate::repository::FileDiff;
-use grit_lib::repo_relpath::worktree_abs;
+use crate::repository::path::worktree_abs;
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 

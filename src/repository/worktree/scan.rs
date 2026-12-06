@@ -16,7 +16,8 @@ use super::{
     index::status_untracked_mode,
 };
 use crate::repository::{
-    DiffKey, FileDiff, RepositoryError, RepositoryResult, diff::tree, discovery::discover, revert,
+    DiffKey, FileDiff, RepositoryError, RepositoryResult, diff::tree, discovery::discover,
+    log::short_commit_id, revert,
 };
 
 /// One Status file diff with the snapshots that partial staging and discarding check.
@@ -123,7 +124,7 @@ pub(in crate::repository) fn status(
     };
     let head = match &model.head {
         HeadState::Branch { short_name, .. } => short_name.clone(),
-        HeadState::Detached { oid } => format!("detached at {}", &oid.to_hex()[..8]),
+        HeadState::Detached { oid } => format!("detached at {}", short_commit_id(&oid.to_hex())),
         HeadState::Invalid => String::new(),
     };
     Ok((
@@ -168,16 +169,24 @@ fn status_rows(entries: &[DiffEntry], staged: bool) -> Vec<StatusItem> {
     entries
         .iter()
         .filter_map(|entry| {
-            let status = match entry.status {
-                DiffStatus::Deleted => StatusItemType::Deleted,
-                DiffStatus::Modified => StatusItemType::Modified,
-                DiffStatus::Copied | DiffStatus::Renamed | DiffStatus::TypeChanged if staged => {
-                    StatusItemType::Modified
-                }
-                DiffStatus::Added | DiffStatus::Copied => StatusItemType::New,
-                DiffStatus::Renamed => StatusItemType::Renamed,
-                DiffStatus::TypeChanged => StatusItemType::Typechange,
-                _ => return None,
+            let status = if staged
+                && matches!(
+                    entry.status,
+                    DiffStatus::Copied | DiffStatus::Renamed | DiffStatus::TypeChanged
+                ) {
+                StatusItemType::Modified
+            } else {
+                // Conflicts come from the separate status list, not diff entries.
+                [
+                    (DiffStatus::Deleted, StatusItemType::Deleted),
+                    (DiffStatus::Modified, StatusItemType::Modified),
+                    (DiffStatus::Added, StatusItemType::New),
+                    (DiffStatus::Copied, StatusItemType::New),
+                    (DiffStatus::Renamed, StatusItemType::Renamed),
+                    (DiffStatus::TypeChanged, StatusItemType::Typechange),
+                ]
+                .into_iter()
+                .find_map(|(known, status)| (entry.status == known).then_some(status))?
             };
             Some(StatusItem {
                 path: entry.path().to_owned(),

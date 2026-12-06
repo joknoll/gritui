@@ -16,7 +16,7 @@ use crate::repository::DiffOrigin;
 use crate::repository::{FileDiff, RepositoryResult};
 use crossterm::event::KeyEvent;
 
-use grit_lib::repo_relpath::{storage_bytes, storage_string};
+use crate::repository::path::{storage_bytes, storage_string};
 
 /// Diff rows moved by PageUp/PageDown in the History diff.
 const PAGE_ROWS: isize = 10;
