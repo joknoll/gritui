@@ -54,7 +54,7 @@ impl App {
         selected: HistoryAction,
         palette: &Palette,
     ) {
-        let Some(entry) = self.history.entries.get(self.history.selected) else {
+        let Some(entry) = self.history.selected_entry() else {
             return;
         };
         let branch = if self.status.head.is_empty() {
@@ -166,7 +166,7 @@ impl App {
     }
 
     fn draw_history_list(&self, frame: &mut Frame, area: Rect, now: u64, palette: &Palette) {
-        let count = self.history.entries.len();
+        let count = self.history.rows().len();
         let detail = if self.history.page == PageLoad::Loading {
             format!("{count} loaded · loading…")
         } else if self.history.query.is_empty() {
@@ -194,16 +194,16 @@ impl App {
         let visible = height.min(count.saturating_sub(start));
         let graph_width = self
             .history
-            .graph
+            .rows()
             .iter()
             .skip(start)
             .take(visible)
-            .map(|row| row.cells.len())
+            .map(|row| row.graph.cells.len())
             .max()
             .unwrap_or(1)
             .min(9)
             .min(text_width.saturating_sub(2));
-        let lines = if self.history.entries.is_empty() {
+        let lines = if self.history.rows().is_empty() {
             vec![widgets::empty_row(
                 palette,
                 if self.history.page == PageLoad::Loading {
@@ -214,17 +214,17 @@ impl App {
             )]
         } else {
             self.history
-                .entries
+                .rows()
                 .iter()
                 .enumerate()
                 .skip(start)
                 .take(height)
-                .map(|(index, entry)| {
+                .map(|(index, row)| {
                     widgets::list_row(
                         palette,
                         history_row(
-                            entry,
-                            self.history.graph.get(index),
+                            &row.entry,
+                            &row.graph,
                             graph_width,
                             text_width,
                             now,
@@ -244,7 +244,7 @@ impl App {
 /// as fits.
 pub(in crate::app) fn history_row(
     entry: &HistoryEntry,
-    graph: Option<&GraphRow>,
+    graph: &GraphRow,
     graph_width: usize,
     width: usize,
     now: u64,
@@ -321,18 +321,13 @@ pub(in crate::app) fn relative_age(time: i64, now: u64) -> String {
 }
 
 pub(in crate::app) fn graph_spans(
-    row: Option<&GraphRow>,
+    row: &GraphRow,
     width: usize,
     palette: &Palette,
 ) -> Vec<Span<'static>> {
     if width == 0 {
         return Vec::new();
     }
-    let fallback = GraphRow {
-        cells: vec!['●'],
-        lane: 0,
-    };
-    let row = row.unwrap_or(&fallback);
     let node_column = row.lane.checked_mul(2);
     let node = node_column
         .and_then(|column| row.cells.get(column))
@@ -432,7 +427,7 @@ mod tests {
     fn history_redraw_uses_frame_palette_and_time_without_rewrapping() {
         let now = Instant::now();
         let mut app = App::new(unopened_settings(), View::History, now);
-        app.history.entries.push(entry());
+        app.history.append_entries([entry()]);
         let mut render = RenderState::default();
         let mut terminal = Terminal::new(TestBackend::new(160, 24)).unwrap();
         let truecolor = Palette::for_test();
@@ -470,7 +465,7 @@ mod tests {
     #[test]
     fn tiny_history_panes_clip_and_keep_body_height_metrics() {
         let mut app = App::new(unopened_settings(), View::History, Instant::now());
-        app.history.entries.push(entry());
+        app.history.append_entries([entry()]);
         let mut render = RenderState::default();
         let palette = Palette::for_test();
         let draw = |terminal: &mut Terminal<TestBackend>, app: &App, render: &mut RenderState| {

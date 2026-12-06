@@ -26,6 +26,7 @@ pub(in crate::app) struct Graph {
 }
 
 impl Graph {
+    #[cfg(test)]
     pub(in crate::app) fn append<'a>(
         &mut self,
         commits: impl IntoIterator<Item = GraphCommit<'a>>,
@@ -36,7 +37,7 @@ impl Graph {
             .collect()
     }
 
-    fn push(&mut self, commit: GraphCommit<'_>) -> GraphRow {
+    pub(super) fn push(&mut self, commit: GraphCommit<'_>) -> GraphRow {
         let (source, first) = self.follow_commit(commit);
         // Octopus merges project only their first two parents.
         let second = match commit.parents {

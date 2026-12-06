@@ -328,11 +328,30 @@ fn complete_history_page(app: &mut TestApp) {
 fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
     let (_temp, mut app) = history_app(201);
     complete_history_page(&mut app);
-    assert_eq!(app.history.entries.len(), 200);
-    let first = app.history.entries.first().expect("first entry").id.clone();
-    let graph = app.history.graph.clone();
+    assert_eq!(app.history.rows().len(), 200);
+    let first = app
+        .history
+        .rows()
+        .first()
+        .expect("first entry")
+        .entry
+        .id
+        .clone();
+    let graph = app
+        .history
+        .rows()
+        .iter()
+        .map(|row| row.graph.clone())
+        .collect::<Vec<_>>();
     app.history.selected = 120;
-    let selected = app.history.entries.get(120).expect("entry 120").id.clone();
+    let selected = app
+        .history
+        .rows()
+        .get(120)
+        .expect("entry 120")
+        .entry
+        .id
+        .clone();
     let cursor = app.history.cursor;
     assert!(cursor.is_some());
     app.request_history();
@@ -349,22 +368,26 @@ fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
             }),
         });
         assert!(app.history.page == PageLoad::Loading);
-        assert_eq!(app.history.entries.len(), 200);
+        assert_eq!(app.history.rows().len(), 200);
     }
     complete_history_page(&mut app);
-    assert_eq!(app.history.entries.len(), 201);
+    assert_eq!(app.history.rows().len(), 201);
     assert_eq!(
-        app.history.entries.first().map(|entry| entry.id.as_str()),
+        app.history.rows().first().map(|row| row.entry.id.as_str()),
         Some(first.as_str())
     );
     assert_eq!(
-        app.history
-            .entries
-            .get(app.history.selected)
-            .map(|entry| entry.id.as_str()),
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
         Some(selected.as_str())
     );
-    assert_eq!(app.history.graph.get(..200), Some(graph.as_slice()));
+    assert!(
+        app.history
+            .rows()
+            .iter()
+            .take(200)
+            .map(|row| &row.graph)
+            .eq(&graph)
+    );
     assert!(app.history.page == PageLoad::Exhausted);
     app.history.matches = vec!["missing search result".into()];
     app.reduce(Reducer::select_history_match);
@@ -379,7 +402,14 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
     app.request_history();
     complete_history_page(&mut app);
     app.history.selected = 200;
-    let selected = app.history.entries.get(200).expect("entry 200").id.clone();
+    let selected = app
+        .history
+        .rows()
+        .get(200)
+        .expect("entry 200")
+        .entry
+        .id
+        .clone();
     let generation = app.refresh.generation;
     app.reduce(|reducer| {
         assert!(reducer.request_status_refresh());
@@ -395,15 +425,12 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
     });
     assert!(app.history.page == PageLoad::Loading);
     complete_history_page(&mut app);
-    assert_eq!(app.history.entries.len(), 200);
+    assert_eq!(app.history.rows().len(), 200);
     assert!(app.history.page == PageLoad::Loading);
     complete_history_page(&mut app);
     assert_eq!(app.history.selected, 200);
     assert_eq!(
-        app.history
-            .entries
-            .get(app.history.selected)
-            .map(|entry| entry.id.as_str()),
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
         Some(selected.as_str())
     );
     assert!(app.history.restore.is_none());
@@ -422,10 +449,7 @@ fn history_search_loads_pages_until_the_target_is_found() {
     assert!(app.history.page == PageLoad::Loading);
     complete_history_page(&mut app);
     assert_eq!(
-        app.history
-            .entries
-            .get(app.history.selected)
-            .map(|entry| entry.id.as_str()),
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
         Some(target.as_str())
     );
     assert!(app.history.page != PageLoad::Loading);

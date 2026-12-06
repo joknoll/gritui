@@ -78,8 +78,7 @@ impl Reducer<'_> {
                 let Some(target) = self
                     .app
                     .history
-                    .entries
-                    .get(self.app.history.selected)
+                    .selected_entry()
                     .map(|entry| entry.id.clone())
                 else {
                     return false;

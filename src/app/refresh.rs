@@ -78,7 +78,7 @@ impl Reducer<'_> {
         }
         let refresh = std::mem::take(&mut self.app.refresh.pending);
         let refresh_history = matches!(refresh, RefreshScope::History)
-            && (self.app.view == View::History || !self.app.history.entries.is_empty());
+            && (self.app.view == View::History || !self.app.history.rows().is_empty());
         if self.request_status_refresh() {
             if refresh_history {
                 self.request_history();

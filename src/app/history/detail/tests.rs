@@ -162,8 +162,7 @@ fn reselected_history_file_is_answered_only_by_its_latest_request() {
     let latest = revision(&app);
     let id = app
         .history
-        .entries
-        .first()
+        .selected_entry()
         .expect("fixture commit")
         .id
         .clone();
@@ -218,8 +217,7 @@ fn history_commit_wrap_exposes_complete_metadata_and_message() {
 fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
     let (_temp, mut app) = app();
     app.history
-        .entries
-        .first_mut()
+        .first_entry_mut()
         .expect("fixture commit")
         .message = "Long commit body with useful context\n".repeat(10_000);
     app.history.detail.open = true;

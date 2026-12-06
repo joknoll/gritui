@@ -53,8 +53,7 @@ impl App {
     ) {
         let current = self
             .history
-            .entries
-            .get(self.history.selected)
+            .selected_entry()
             .zip(self.history.detail.tree.selected_file());
         if self
             .diff
@@ -96,7 +95,7 @@ impl App {
         palette: &Palette,
     ) {
         let focused = self.history.detail.open && self.history.detail.focus == HistoryFocus::Commit;
-        let Some(entry) = self.history.entries.get(self.history.selected) else {
+        let Some(entry) = self.history.selected_entry() else {
             let body = Pane::new(palette, "Commit", focused).render(frame, area);
             frame.render_widget(
                 Paragraph::new(widgets::empty_row(palette, "No commit selected")),

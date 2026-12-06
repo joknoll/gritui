@@ -49,11 +49,7 @@ pub(in crate::app::history) fn app() -> (tempfile::TempDir, TestApp) {
     init_repo(temp.path());
     let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
     app.view = View::History;
-    app.history.entries = vec![entry()];
-    app.history.graph = vec![GraphRow {
-        cells: vec!['●'],
-        lane: 0,
-    }];
+    app.history.append_entries([entry()]);
     app.reduce(crate::app::update::Reducer::sync_history_tree);
     (temp, app)
 }
@@ -119,15 +115,12 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     complete_until(&mut app, |app| {
         !app.refresh.status_in_flight
             && app.history.page != PageLoad::Loading
-            && !app.history.entries.is_empty()
+            && !app.history.rows().is_empty()
             && !app.history.branches.entries.is_empty()
     });
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(
-        app.history
-            .entries
-            .get(app.history.selected)
-            .map(|entry| entry.id.as_str()),
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
         Some(base.as_str())
     );
     app.handle_key(key(KeyCode::Char('a')));
@@ -229,13 +222,21 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     assert_eq!(state.history.generation, Some(2));
     assert!(state.history.page == PageLoad::Loading);
     assert_eq!(
-        state.history.entries.first().map(|entry| entry.id.as_str()),
+        state
+            .history
+            .rows()
+            .first()
+            .map(|row| row.entry.id.as_str()),
         Some("old")
     );
 
     state.update(page(2, "new"), now, 3, metrics);
     assert_eq!(
-        state.history.entries.first().map(|entry| entry.id.as_str()),
+        state
+            .history
+            .rows()
+            .first()
+            .map(|row| row.entry.id.as_str()),
         Some("new")
     );
     assert!(state.history.page == PageLoad::Exhausted);
@@ -252,7 +253,7 @@ fn history_rows_prioritize_subject_and_fit_unicode_at_each_width() {
     for width in [1usize, 2, 10, 38, 58, 78, 118, 158] {
         let row = Line::from(history_row(
             &entry,
-            Some(&graph),
+            &graph,
             3.min(width.saturating_sub(2)),
             width,
             200,
@@ -283,7 +284,7 @@ fn history_graph_overflow_keeps_every_commit_marker() {
         *cells.iter_mut().step_by(2).nth(lane).expect("lane cell") = marker;
         let row = GraphRow { cells, lane };
         for width in [1, 2, 3, 9] {
-            let rendered = Line::from(graph_spans(Some(&row), width, &palette));
+            let rendered = Line::from(graph_spans(&row, width, &palette));
             assert_eq!(rendered.width(), width);
             let text = rendered.to_string();
             assert!(text.contains(marker));
@@ -297,10 +298,15 @@ fn history_graph_overflow_keeps_every_commit_marker() {
 #[test]
 fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
     let (_temp, mut app) = app();
-    app.history.graph.extend((0..100).map(|_| GraphRow {
-        cells: vec!['│'; 99],
-        lane: 0,
-    }));
+    let mut narrow = entry();
+    narrow.id = "root".into();
+    app.history.append_entries([narrow]);
+    app.history
+        .append_entries((0..100).map(|index| HistoryEntry {
+            id: format!("merge-{index}"),
+            parents: vec![format!("left-{index}"), format!("right-{index}")],
+            ..entry()
+        }));
     let palette = Palette::for_test();
     for (width, height) in [(80, 24), (120, 32), (160, 48), (3, 2)] {
         let rendered = render(&app, width, height);
@@ -349,14 +355,6 @@ fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
             }
         }
     }
-    app.history.graph = vec![GraphRow {
-        cells: vec!['●'],
-        lane: 0,
-    }];
-    app.history.graph.extend((0..100).map(|_| GraphRow {
-        cells: vec!['│'; 99],
-        lane: 0,
-    }));
     let rendered = render(&app, 80, 3);
     assert!(rendered.contains("● Readable subject"));
 }

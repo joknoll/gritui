@@ -6,10 +6,7 @@ use crate::app::keymap::MenuKey;
 use crate::app::keymap::Nav;
 use crate::app::keymap::TextEdit;
 use crate::app::{
-    history::{
-        HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind,
-        graph::{Graph, GraphCommit},
-    },
+    history::{HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind},
     input::Foreground,
     operations::{ConfirmAction, Confirmation},
     update::Reducer,
@@ -32,7 +29,7 @@ impl Reducer<'_> {
             return self.handle_history_detail_key(key);
         }
         let action = keymap::history(key);
-        if matches!(action, Some(HistoryKey::Open)) && !self.app.history.entries.is_empty() {
+        if matches!(action, Some(HistoryKey::Open)) && !self.app.history.rows().is_empty() {
             self.app.history.detail.open = true;
             self.app.history.detail.focus = HistoryFocus::Files;
             self.app.diff.fullscreen = false;
@@ -41,7 +38,7 @@ impl Reducer<'_> {
             return true;
         }
         let old = self.app.history.selected;
-        let last = self.app.history.entries.len().saturating_sub(1);
+        let last = self.app.history.rows().len().saturating_sub(1);
         match action {
             Some(HistoryKey::Branches) => {
                 self.app.history.branches.open = true;
@@ -114,15 +111,14 @@ impl Reducer<'_> {
             {
                 self.app
                     .history
-                    .entries
-                    .get(self.app.history.selected)
+                    .selected_entry()
                     .map(|entry| entry.id.clone())
             } else {
                 None
             };
             self.app.history.reword_index = None;
         }
-        if self.app.history.selected.saturating_add(40) >= self.app.history.entries.len() {
+        if self.app.history.selected.saturating_add(40) >= self.app.history.rows().len() {
             self.request_history();
         }
         changed
@@ -271,28 +267,17 @@ impl Reducer<'_> {
     fn append_history_page(&mut self, cursor: Option<HistoryCursor>, page: HistoryPage) {
         let previous_selection = self.app.history.selected;
         if cursor.is_none() {
-            self.app.history.entries.clear();
-            self.app.history.graph.clear();
-            self.app.history.lanes = Graph::default();
+            self.app.history.clear_rows();
             self.app.history.selected = 0;
         }
-        let rows = self
-            .app
-            .history
-            .lanes
-            .append(page.entries.iter().map(|entry| GraphCommit {
-                id: &entry.id,
-                parents: &entry.parents,
-            }));
-        self.app.history.graph.extend(rows);
         if let Some(id) = &self.app.history.restore
             && let Some(index) = page.entries.iter().position(|entry| &entry.id == id)
-            && let Some(selected) = self.app.history.entries.len().checked_add(index)
+            && let Some(selected) = self.app.history.rows().len().checked_add(index)
         {
             self.app.history.selected = selected;
             self.app.history.restore = None;
         }
-        self.app.history.entries.extend(page.entries);
+        self.app.history.append_entries(page.entries);
         self.app.history.cursor = page.next;
         self.app.history.page = if page.next.is_none() {
             PageLoad::Exhausted
@@ -300,10 +285,10 @@ impl Reducer<'_> {
             PageLoad::Idle
         };
         if let Some(index) = self.app.history.reword_index
-            && (index < self.app.history.entries.len()
+            && (index < self.app.history.rows().len()
                 || self.app.history.page == PageLoad::Exhausted)
         {
-            self.app.history.selected = index.min(self.app.history.entries.len().saturating_sub(1));
+            self.app.history.selected = index.min(self.app.history.rows().len().saturating_sub(1));
             self.app.history.reword_index = None;
         }
         if self.app.history.page == PageLoad::Exhausted {
@@ -332,8 +317,7 @@ impl Reducer<'_> {
                 self.app.history.restore = self
                     .app
                     .history
-                    .entries
-                    .get(self.app.history.selected)
+                    .selected_entry()
                     .map(|entry| entry.id.clone());
             }
         }
@@ -373,9 +357,9 @@ impl Reducer<'_> {
         if let Some(index) = self
             .app
             .history
-            .entries
+            .rows()
             .iter()
-            .position(|entry| &entry.id == id)
+            .position(|row| &row.entry.id == id)
         {
             self.app.history.restore = None;
             self.app.history.reword_index = None;
@@ -403,13 +387,7 @@ impl Reducer<'_> {
     }
 
     fn run_history_action(&mut self, action: HistoryAction) -> bool {
-        let Some(entry) = self
-            .app
-            .history
-            .entries
-            .get(self.app.history.selected)
-            .cloned()
-        else {
+        let Some(entry) = self.app.history.selected_entry().cloned() else {
             return false;
         };
         if matches!(action, HistoryAction::Reword) {

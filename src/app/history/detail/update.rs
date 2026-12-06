@@ -140,8 +140,7 @@ impl Reducer<'_> {
         let Some(id) = self
             .app
             .history
-            .entries
-            .get(self.app.history.selected)
+            .selected_entry()
             .map(|entry| entry.id.clone())
         else {
             self.clear_history_diff();
@@ -240,8 +239,7 @@ impl Reducer<'_> {
             && self
                 .app
                 .history
-                .entries
-                .get(self.app.history.selected)
+                .selected_entry()
                 .is_some_and(|entry| entry.id == id)
             && self
                 .app
@@ -280,8 +278,7 @@ impl Reducer<'_> {
         let id = self
             .app
             .history
-            .entries
-            .get(self.app.history.selected)
+            .selected_entry()
             .map(|entry| entry.id.clone());
         let changed = self.app.history.detail.id != id;
         if changed {
@@ -298,19 +295,14 @@ impl Reducer<'_> {
                 self.clear_history_diff();
             }
         }
-        let paths = self
-            .app
-            .history
-            .entries
-            .get(self.app.history.selected)
+        let history = &mut self.app.history;
+        let paths = history
+            .rows
+            .get(history.selected)
             .into_iter()
-            .flat_map(|entry| &entry.files)
+            .flat_map(|row| &row.entry.files)
             .map(|file| (file.path.clone(), file.status));
-        self.app
-            .history
-            .detail
-            .tree
-            .replace(paths, Expansion::Expanded);
+        history.detail.tree.replace(paths, Expansion::Expanded);
         if changed {
             self.ensure_history_file_selected();
         }
@@ -328,15 +320,14 @@ impl Reducer<'_> {
     }
 
     fn ensure_history_file_selected(&mut self) {
-        if self.app.history.detail.tree.selected_file().is_none()
-            && let Some(path) = self
-                .app
-                .history
-                .entries
-                .get(self.app.history.selected)
-                .and_then(|entry| entry.files.first())
+        let history = &mut self.app.history;
+        if history.detail.tree.selected_file().is_none()
+            && let Some(path) = history
+                .rows
+                .get(history.selected)
+                .and_then(|row| row.entry.files.first())
         {
-            self.app.history.detail.tree.select_file(&path.path);
+            history.detail.tree.select_file(&path.path);
         }
     }
 
@@ -357,7 +348,7 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app::history) fn edit_history_message(&mut self) -> bool {
-        let Some(entry) = self.app.history.entries.get(self.app.history.selected) else {
+        let Some(entry) = self.app.history.selected_entry() else {
             return false;
         };
         if entry.parents.len() > 1 {

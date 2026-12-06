@@ -1,6 +1,5 @@
+use super::graph::{Graph, GraphCommit, GraphRow};
 use super::{branches::BranchesState, detail::DetailState};
-use crate::app::history::graph::Graph;
-use crate::app::history::graph::GraphRow;
 use crate::repository::{HistoryCursor, HistoryEntry};
 
 #[derive(Default, PartialEq)]
@@ -13,20 +12,57 @@ pub(in crate::app) enum PageLoad {
 
 #[derive(Default)]
 pub(in crate::app) struct HistoryState {
-    pub(in crate::app) entries: Vec<HistoryEntry>,
-    pub(in crate::app) graph: Vec<GraphRow>,
+    pub(super) rows: Vec<HistoryRow>,
     pub(in crate::app) selected: usize,
     pub(in crate::app) reword_index: Option<usize>,
     pub(in crate::app) page: PageLoad,
     pub(in crate::app) generation: Option<u64>,
     pub(in crate::app) cursor: Option<HistoryCursor>,
     pub(in crate::app) restore: Option<String>,
-    pub(in crate::app) lanes: Graph,
+    lanes: Graph,
     pub(in crate::app) detail: DetailState,
     pub(in crate::app) branches: BranchesState,
     pub(in crate::app) query: String,
     pub(in crate::app) matches: Vec<String>,
     pub(in crate::app) match_index: usize,
+}
+
+pub(in crate::app) struct HistoryRow {
+    pub(in crate::app) entry: HistoryEntry,
+    pub(in crate::app) graph: GraphRow,
+}
+
+impl HistoryState {
+    pub(in crate::app) fn rows(&self) -> &[HistoryRow] {
+        &self.rows
+    }
+
+    pub(in crate::app) fn selected_entry(&self) -> Option<&HistoryEntry> {
+        self.rows.get(self.selected).map(|row| &row.entry)
+    }
+
+    pub(super) fn clear_rows(&mut self) {
+        self.rows.clear();
+        self.lanes = Graph::default();
+    }
+
+    pub(in crate::app) fn append_entries(
+        &mut self,
+        entries: impl IntoIterator<Item = HistoryEntry>,
+    ) {
+        self.rows.extend(entries.into_iter().map(|entry| {
+            let graph = self.lanes.push(GraphCommit {
+                id: &entry.id,
+                parents: &entry.parents,
+            });
+            HistoryRow { entry, graph }
+        }));
+    }
+
+    #[cfg(test)]
+    pub(super) fn first_entry_mut(&mut self) -> Option<&mut HistoryEntry> {
+        self.rows.first_mut().map(|row| &mut row.entry)
+    }
 }
 
 #[derive(Clone)]
