@@ -11,6 +11,7 @@ use crate::app::{
         HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind,
         graph::{Graph, GraphCommit},
     },
+    input::Foreground,
     operations::{ConfirmAction, Confirmation},
 };
 use crate::report::error_summary;
@@ -48,7 +49,7 @@ impl App {
                 return true;
             }
             Some(HistoryKey::Search) => {
-                self.history.input = Some(HistoryInput {
+                self.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Search history",
                     value: self.history.query.clone(),
                     kind: HistoryInputKind::Search,
@@ -64,7 +65,7 @@ impl App {
                 return true;
             }
             Some(HistoryKey::Actions) => {
-                self.history.action_menu = Some(0);
+                self.foreground = Foreground::HistoryActions(HistoryAction::Reword);
                 return true;
             }
             Some(HistoryKey::Move(Nav::Down)) => {
@@ -121,13 +122,16 @@ impl App {
     }
 
     pub(in crate::app) fn handle_history_input_key(&mut self, key: KeyEvent) -> bool {
+        if !matches!(self.foreground, Foreground::HistoryInput(_)) {
+            return false;
+        }
         let action = keymap::line_input(key);
         if matches!(action, Some(LineKey::Cancel)) {
-            self.history.input = None;
+            self.foreground = Foreground::None;
             return true;
         }
         if matches!(action, Some(LineKey::Submit)) {
-            let Some(input) = self.history.input.take() else {
+            let Foreground::HistoryInput(input) = std::mem::take(&mut self.foreground) else {
                 return false;
             };
             let value = input.value.trim().to_owned();
@@ -138,7 +142,10 @@ impl App {
                 HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
                     self.show_confirmation(Confirmation {
                         title: "Create branch",
-                        prompt: format!("Create {value} at {} and check it out?", &target[..8]),
+                        prompt: format!(
+                            "Create {value} at {} and check it out?",
+                            crate::repository::path::short_commit(&target)
+                        ),
                         action: ConfirmAction::CreateBranch {
                             name: value,
                             target,
@@ -150,11 +157,11 @@ impl App {
                         reference,
                         name: value,
                     }),
-                _ => {}
+                HistoryInputKind::CreateBranch { .. } | HistoryInputKind::RenameBranch { .. } => {}
             }
             return true;
         }
-        let Some(input) = &mut self.history.input else {
+        let Foreground::HistoryInput(input) = &mut self.foreground else {
             return false;
         };
         match action {
@@ -182,30 +189,33 @@ impl App {
     }
 
     pub(in crate::app) fn handle_history_action_key(&mut self, key: KeyEvent) -> bool {
-        let Some(selected) = &mut self.history.action_menu else {
+        let Foreground::HistoryActions(selected) = &mut self.foreground else {
             return false;
         };
-        match keymap::menu(key) {
+        let action = match keymap::menu(key) {
             Some(MenuKey::Close) => {
-                self.history.action_menu = None;
+                self.foreground = Foreground::None;
                 return true;
             }
             Some(MenuKey::Down) => {
-                *selected = selected.saturating_add(1).min(HistoryAction::ALL.len() - 1);
+                *selected = selected.adjacent(true);
+                return true;
             }
-            Some(MenuKey::Up) => *selected = selected.saturating_sub(1),
-            Some(MenuKey::Pick(index)) if index >= HistoryAction::ALL.len() => return false,
-            Some(choice @ (MenuKey::Choose | MenuKey::Pick(_))) => {
-                if let MenuKey::Pick(index) = choice {
-                    *selected = index;
-                }
-                let action = HistoryAction::ALL[*selected];
-                self.history.action_menu = None;
-                return self.run_history_action(action);
+            Some(MenuKey::Up) => {
+                *selected = selected.adjacent(false);
+                return true;
+            }
+            Some(MenuKey::Choose) => *selected,
+            Some(MenuKey::Pick(index)) => {
+                let Some(&action) = HistoryAction::ALL.get(index) else {
+                    return false;
+                };
+                action
             }
             None => return false,
-        }
-        true
+        };
+        self.foreground = Foreground::None;
+        self.run_history_action(action)
     }
 
     /// Applies a reply to `request_history` if it answers the page still loading.
@@ -269,8 +279,9 @@ impl App {
         self.history.graph.extend(rows);
         if let Some(id) = &self.history.restore
             && let Some(index) = page.entries.iter().position(|entry| &entry.id == id)
+            && let Some(selected) = self.history.entries.len().checked_add(index)
         {
-            self.history.selected = self.history.entries.len() + index;
+            self.history.selected = selected;
             self.history.restore = None;
         }
         self.history.entries.extend(page.entries);
@@ -338,7 +349,7 @@ impl App {
             self.history.match_index = 0;
         } else {
             // A full queue is reported by `queue_repository`; typing again retries.
-            let _ = self.queue_repository(Command::HistorySearch {
+            self.offer_read(Command::HistorySearch {
                 generation: self.refresh.generation,
                 query,
             });
@@ -367,14 +378,14 @@ impl App {
     }
 
     fn move_history_match(&mut self, amount: isize) -> bool {
-        if self.history.matches.is_empty() {
+        let Some(last) = self.history.matches.len().checked_sub(1) else {
             return false;
-        }
+        };
         self.history.match_index = self
             .history
             .match_index
             .saturating_add_signed(amount)
-            .min(self.history.matches.len() - 1);
+            .min(last);
         self.select_history_match();
         true
     }
@@ -405,7 +416,7 @@ impl App {
             self.chrome.message = Some(format!("{mode} requires an attached local branch"));
             return true;
         };
-        let short = &target[..8];
+        let short = crate::repository::path::short_commit(&target);
         // `git reset --mixed` replaces the index with the target tree.
         let prompt = if soft {
             format!(

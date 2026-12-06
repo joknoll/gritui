@@ -1,7 +1,7 @@
 use crate::app::{
     App, View,
     chrome::{Pager, Prompt},
-    input::Modal,
+    input::{Foreground, Modal},
     keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
     status::Focus,
@@ -64,7 +64,14 @@ impl App {
                     TextEdit::Backspace => {
                         editor.message.pop();
                     }
-                    _ => return false,
+                    TextEdit::Indent
+                    | TextEdit::Left
+                    | TextEdit::Right
+                    | TextEdit::Home
+                    | TextEdit::End
+                    | TextEdit::Up
+                    | TextEdit::Down
+                    | TextEdit::Delete => return false,
                 }
                 true
             }
@@ -86,7 +93,7 @@ impl App {
                     );
                     return true;
                 }
-                let Some(Prompt::Repository(confirmation)) = self.chrome.prompt.take() else {
+                let Some(Prompt::Repository(confirmation)) = self.foreground.take_prompt() else {
                     return false;
                 };
                 match confirmation.action {
@@ -117,7 +124,7 @@ impl App {
                 }
             }
             ConfirmKey::Decline | ConfirmKey::Dismiss => {
-                let Some(Prompt::Repository(confirmation)) = self.chrome.prompt.take() else {
+                let Some(Prompt::Repository(confirmation)) = self.foreground.take_prompt() else {
                     return matches!(action, ConfirmKey::Dismiss);
                 };
                 match confirmation.action {
@@ -131,7 +138,11 @@ impl App {
                             upstream: None,
                         });
                     }
-                    _ => (),
+                    ConfirmAction::CreateBranch { .. }
+                    | ConfirmAction::Mutation(_)
+                    | ConfirmAction::ApproveRevert(_)
+                    | ConfirmAction::ApprovePush
+                    | ConfirmAction::Reword { .. } => (),
                 }
             }
         }
@@ -305,12 +316,11 @@ impl App {
                 _ => {}
             }
         }
-        if operation.output.len() > OPERATION_OUTPUT_LIMIT {
-            let excess = operation.output.len() - OPERATION_OUTPUT_LIMIT;
+        if let Some(excess @ 1..) = operation.output.len().checked_sub(OPERATION_OUTPUT_LIMIT) {
             operation.output.drain(..excess);
         }
         // An open log at its end keeps following new output.
-        if let Some(Pager::OperationLog(scroll)) = &mut self.chrome.pager
+        if let Foreground::Pager(Pager::OperationLog(scroll)) = &mut self.foreground
             && *scroll >= self.context.metrics.pager_max_scroll
         {
             *scroll = u16::MAX;

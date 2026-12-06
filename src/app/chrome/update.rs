@@ -1,7 +1,7 @@
 use crate::app::{
     App, RenderMetrics,
     chrome::Pager,
-    input::Modal,
+    input::{Foreground, Modal},
     keymap::{self, Nav, PagerKey},
 };
 use crossterm::event::KeyEvent;
@@ -27,7 +27,7 @@ impl App {
                 true
             }
             Some(Modal::HistoryInput(_)) => {
-                let Some(input) = &mut self.history.input else {
+                let Foreground::HistoryInput(input) = &mut self.foreground else {
                     return false;
                 };
                 input.value.push_str(&text.replace(['\n', '\t'], " "));
@@ -40,12 +40,14 @@ impl App {
     }
 
     pub(in crate::app) fn handle_pager_key(&mut self, key: KeyEvent) -> bool {
-        let Some(Pager::Help(scroll) | Pager::OperationLog(scroll)) = &mut self.chrome.pager else {
+        let Foreground::Pager(Pager::Help(scroll) | Pager::OperationLog(scroll)) =
+            &mut self.foreground
+        else {
             return false;
         };
         match page(scroll, key, self.context.metrics) {
             Some(true) => {}
-            Some(false) => self.chrome.pager = None,
+            Some(false) => self.foreground = Foreground::None,
             None => return false,
         }
         true

@@ -7,69 +7,56 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-pub(super) fn note_scope(target: &Target) -> String {
-    match target {
-        Target::File { .. } | Target::Source { range: None, .. } => "File".into(),
-        Target::Lines {
-            start, end, side, ..
-        } => {
-            let side = if *side == Side::Old { "old" } else { "new" };
-            if start == end {
-                format!("Line {start} · {side}")
-            } else {
-                format!("Lines {start}–{end} · {side}")
-            }
-        }
-        Target::Source {
-            range: Some((start, end)),
-            ..
-        } => {
-            if start == end {
-                format!("Line {start}")
-            } else {
-                format!("Lines {start}–{end}")
-            }
-        }
+fn line_scope(target: &Target) -> Option<((u32, u32), Option<Side>)> {
+    if let Target::Lines { lines, .. } = target {
+        let (side, range) = lines.location();
+        return Some((range.bounds(), Some(side)));
     }
+    let (_, range) = target.source_location()?;
+    Some((range?.bounds(), None))
+}
+
+pub(super) fn note_scope(target: &Target) -> String {
+    let Some(((start, end), side)) = line_scope(target) else {
+        return "File".into();
+    };
+    let side = match side {
+        Some(Side::Old) => " · old",
+        Some(Side::New) => " · new",
+        None => "",
+    };
+    if start == end {
+        return format!("Line {start}{side}");
+    }
+    format!("Lines {start}–{end}{side}")
 }
 
 pub(super) const COMMENT_CARD_MAX_WIDTH: usize = 96;
 
 /// The bar down a comment's left edge, in the colour reserved for comments.
 const BAR: &str = "▌";
+const CURSOR: char = '▏';
 
 fn comment_heading(target: &Target) -> String {
-    match target {
-        Target::File { .. } | Target::Source { range: None, .. } => "Comment on this file".into(),
-        Target::Lines {
-            start, end, side, ..
-        } => {
-            let old = if *side == Side::Old { "old " } else { "" };
-            if start == end {
-                format!("Comment on {old}line {start}")
-            } else {
-                format!("Comment on {old}lines {start}–{end}")
-            }
-        }
-        Target::Source {
-            range: Some((start, end)),
-            ..
-        } => {
-            if start == end {
-                format!("Comment on line {start}")
-            } else {
-                format!("Comment on lines {start}–{end}")
-            }
-        }
+    let Some(((start, end), side)) = line_scope(target) else {
+        return "Comment on this file".into();
+    };
+    let old = if side == Some(Side::Old) { "old " } else { "" };
+    if start == end {
+        return format!("Comment on {old}line {start}");
     }
+    format!("Comment on {old}lines {start}–{end}")
+}
+
+fn framed_width(width: usize) -> Option<usize> {
+    width.checked_sub(3).filter(|&content| content > 0)
 }
 
 /// The indent before a comment block, its width, and the width left for text after the bar.
 fn comment_card_dimensions(width: usize) -> (usize, usize, usize) {
     let indent = if width >= 20 { 2 } else { 0 };
     let card = width.saturating_sub(indent).min(COMMENT_CARD_MAX_WIDTH);
-    let content = if card < 4 { card } else { card - 3 };
-    (indent, card, content)
+    (indent, card, framed_width(card).unwrap_or(card))
 }
 
 /// Wrap a bounded portion of a comment. These are content rows; the card owns
@@ -80,7 +67,7 @@ fn comment_lines(text: &str, width: usize, max_rows: usize) -> (Vec<Line<'static
     }
     let mut rows = Vec::new();
     let mut row = String::new();
-    let mut used = 0;
+    let mut room = width;
     let character_budget = width.saturating_mul(max_rows).saturating_mul(4).max(1);
     for (index, ch) in text.chars().enumerate() {
         if index >= character_budget {
@@ -99,19 +86,22 @@ fn comment_lines(text: &str, width: usize, max_rows: usize) -> (Vec<Line<'static
             ch = '�';
             columns = 1;
         }
-        if ch == '\n' || used + columns > width {
+        if ch == '\n' || columns > room {
             rows.push(Line::raw(row));
             if rows.len() >= max_rows {
                 return (rows, true);
             }
             row = String::new();
-            used = 0;
+            room = width;
             if ch == '\n' {
                 continue;
             }
         }
+        let Some(remaining) = room.checked_sub(columns) else {
+            break;
+        };
         row.push(ch);
-        used += columns;
+        room = remaining;
     }
     if rows.len() < max_rows {
         rows.push(Line::raw(row));
@@ -124,16 +114,14 @@ fn comment_card_row(body: Line<'static>, indent: usize, width: usize) -> Line<'s
     let tint = style::surface();
     let text_style = tint.patch(body.style);
     let mut spans = vec![Span::raw(" ".repeat(indent))];
-    let content_width = if width < 4 {
-        width
-    } else {
+    let mut room = width;
+    let framed = framed_width(width);
+    if let Some(content) = framed {
         spans.push(Span::styled(BAR, tint.fg(style::palette().comment)));
         spans.push(Span::styled(" ", tint));
-        width - 3
-    };
-    let mut used = 0;
+        room = content;
+    }
     for span in body.spans {
-        let room = content_width - used;
         if room == 0 {
             break;
         }
@@ -142,14 +130,48 @@ fn comment_card_row(body: Line<'static>, indent: usize, width: usize) -> Line<'s
         } else {
             span.content.into_owned()
         };
-        used += UnicodeWidthStr::width(content.as_str());
+        let Some(remaining) = room.checked_sub(content.width()) else {
+            break;
+        };
+        room = remaining;
         spans.push(Span::styled(content, text_style.patch(span.style)));
     }
-    spans.push(Span::styled(
-        " ".repeat(content_width.saturating_sub(used) + usize::from(width >= 4)),
-        tint,
-    ));
+    let mut padding = " ".repeat(room);
+    if framed.is_some() {
+        padding.push(' ');
+    }
+    spans.push(Span::styled(padding, tint));
     Line::from(spans)
+}
+
+fn nearby_chars(
+    chars: impl Iterator<Item = (usize, char)>,
+    budget: usize,
+    max_lines: usize,
+) -> impl Iterator<Item = (usize, char)> {
+    let mut breaks = 1..max_lines;
+    chars
+        .take(budget)
+        .take_while(move |&(_, ch)| ch != '\n' || breaks.next().is_some())
+}
+
+fn style_cursor(row: &mut Line<'static>, byte: usize) {
+    if let Some(span) = row.spans.first()
+        && let Some((before, after)) = span.content.split_at_checked(byte)
+        && let Some(after) = after.strip_prefix(CURSOR)
+    {
+        *row = Line::from(vec![
+            Span::raw(before.to_owned()),
+            Span::styled(
+                "▏",
+                Style::default()
+                    .fg(style::palette().on_accent())
+                    .bg(style::palette().accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(after.to_owned()),
+        ]);
+    }
 }
 
 pub(super) fn note_editor_projection(
@@ -171,62 +193,33 @@ pub(super) fn note_editor_projection(
         .saturating_sub(error_height)
         .max(1);
     let min_body = max_body.min(3);
-    let cursor = editor.cursor.min(editor.text.len());
-    let budget = content_width.saturating_mul(max_body + 1).max(1);
-    let mut start = cursor;
-    let mut line_breaks = 0;
-    for (index, ch) in editor.text[..cursor].char_indices().rev().take(budget) {
-        if ch == '\n' {
-            line_breaks += 1;
-        }
-        if line_breaks >= max_body {
-            break;
-        }
-        start = index;
-    }
-    let mut end = cursor;
-    line_breaks = 0;
-    for (index, ch) in editor.text[cursor..].char_indices().take(budget) {
-        if ch == '\n' {
-            line_breaks += 1;
-        }
-        if line_breaks >= max_body {
-            break;
-        }
-        end = cursor + index + ch.len_utf8();
-    }
-    let prefix = format!("{}▏", &editor.text[start..cursor]);
-    let text = format!("{prefix}{}", &editor.text[cursor..end]);
-    let prefix_rows = comment_lines(&prefix, content_width, budget + 1).0;
+    let (before, after) = editor.cursor_parts();
+    let budget = content_width
+        .saturating_mul(max_body.saturating_add(1))
+        .max(1);
+    let start = nearby_chars(before.char_indices().rev(), budget, max_body)
+        .last()
+        .map_or(before.len(), |(byte, _)| byte);
+    let end = nearby_chars(after.char_indices(), budget, max_body)
+        .last()
+        .and_then(|(byte, ch)| byte.checked_add(ch.len_utf8()))
+        .unwrap_or(0);
+    // These bounds come from char_indices on the two halves of the editor text.
+    let prefix = format!("{}{CURSOR}", before.split_at(start).1);
+    let text = format!("{prefix}{}", after.split_at(end).0);
+    let prefix_rows = comment_lines(&prefix, content_width, budget.saturating_add(1)).0;
     let cursor_row = prefix_rows.len().saturating_sub(1);
     let cursor_byte = prefix_rows
         .last()
         .and_then(|line| line.spans.first())
-        .map_or(0, |span| span.content.len().saturating_sub('▏'.len_utf8()));
-    let mut body = comment_lines(&text, content_width, budget.saturating_mul(2) + 1).0;
+        .and_then(|span| span.content.strip_suffix(CURSOR))
+        .map_or(0, str::len);
+    let max_rows = budget.saturating_mul(2).saturating_add(1);
+    let mut body = comment_lines(&text, content_width, max_rows).0;
     if let Some(row) = body.get_mut(cursor_row) {
-        let text = row
-            .spans
-            .first()
-            .map_or_default(|span| span.content.to_string());
-        if text
-            .get(cursor_byte..)
-            .is_some_and(|text| text.starts_with('▏'))
-        {
-            *row = Line::from(vec![
-                Span::raw(text[..cursor_byte].to_owned()),
-                Span::styled(
-                    "▏",
-                    Style::default()
-                        .fg(style::palette().on_accent())
-                        .bg(style::palette().accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(text[cursor_byte + '▏'.len_utf8()..].to_owned()),
-            ]);
-        }
+        style_cursor(row, cursor_byte);
     }
-    if editor.text.is_empty() {
+    if editor.text().is_empty() {
         let placeholder = widgets::fit("Write a comment…", content_width.saturating_sub(1));
         if let Some(row) = body.first_mut() {
             row.spans.push(Span::styled(
@@ -269,7 +262,7 @@ pub(super) fn note_editor_projection(
         };
         rows.push(comment_card_row(heading, indent, card_width));
     }
-    let cursor_row = rows.len() + visible_cursor;
+    let cursor_row = rows.len().saturating_add(visible_cursor);
     for row in visible {
         rows.push(comment_card_row(row, indent, card_width));
     }
@@ -301,7 +294,7 @@ pub(in crate::app) fn note_lines(
         return Vec::new();
     }
     let (indent, card_width, content_width) = comment_card_dimensions(width);
-    let card_height = (height / 2 + 1).clamp(3, 10).min(height);
+    let card_height = (height / 2).saturating_add(1).clamp(3, 10).min(height);
     let framed = card_width >= 4 && card_height >= 3;
     // The heading and a possible "read more" row take two rows of a framed block.
     let (body, clipped) = comment_lines(
@@ -311,7 +304,7 @@ pub(in crate::app) fn note_lines(
             .saturating_sub(if framed { 2 } else { 0 })
             .max(1),
     );
-    let stale = note.stale || note.anchor.as_ref().is_some_and(|anchor| anchor.stale);
+    let stale = note.is_stale();
     let muted = style::muted();
     let mut rows = Vec::new();
     if framed {

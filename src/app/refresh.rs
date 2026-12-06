@@ -136,7 +136,7 @@ impl App {
             View::History if self.history.detail.open => {
                 self.request_history_diff();
             }
-            _ => {}
+            View::History | View::Files => {}
         }
         self.flush_external_refresh();
         if self.view == View::History && self.history.generation != Some(self.refresh.generation) {

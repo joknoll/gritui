@@ -395,7 +395,7 @@ impl App {
             Focus::Staged if self.status.staged_tree.file_count() != 0 => {
                 Some(Mutation::UnstageBulk(PathScope::All))
             }
-            _ => None,
+            Focus::Unstaged | Focus::Staged | Focus::Diff => None,
         };
         let Some(mutation) = mutation else {
             return false;
@@ -510,20 +510,16 @@ impl App {
 
     pub(in crate::app) fn selected_diff_row(&self) -> Option<DiffRow> {
         let diff = self.diff.file()?;
-        let mut index = 0;
-        for hunk in &diff.hunks {
-            for line in &hunk.lines {
-                if index == self.diff.selected {
-                    return Some(if line.line_type == DiffLineType::Header {
-                        DiffRow::Header(hunk.header_hash)
-                    } else {
-                        DiffRow::Line(line.position, line.line_type)
-                    });
-                }
-                index += 1;
-            }
-        }
-        None
+        let (hunk, line) = diff
+            .hunks
+            .iter()
+            .flat_map(|hunk| hunk.lines.iter().map(move |line| (hunk, line)))
+            .nth(self.diff.selected)?;
+        Some(if line.line_type == DiffLineType::Header {
+            DiffRow::Header(hunk.header_hash)
+        } else {
+            DiffRow::Line(line.position, line.line_type)
+        })
     }
 }
 

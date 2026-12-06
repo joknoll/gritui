@@ -18,35 +18,35 @@ use ratatui::{
     widgets::Paragraph,
 };
 use similar::{ChangeTag, TextDiff};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 pub(in crate::app) fn prepare_emphasis(diff: &FileDiff) -> Vec<Vec<(usize, usize)>> {
     let mut result = Vec::new();
     for hunk in &diff.hunks {
-        let offset = result.len();
-        result.resize(offset + hunk.lines.len(), Vec::new());
-        let mut index = 0;
-        while index < hunk.lines.len() {
-            if hunk.lines[index].line_type != DiffLineType::Delete {
-                index += 1;
-                continue;
-            }
-            let delete_start = index;
-            while index < hunk.lines.len() && hunk.lines[index].line_type == DiffLineType::Delete {
-                index += 1;
-            }
-            let delete_end = index;
-            let add_start = index;
-            while index < hunk.lines.len() && hunk.lines[index].line_type == DiffLineType::Add {
-                index += 1;
-            }
-            for pair in 0..(delete_end - delete_start).min(index - add_start) {
-                let delete = delete_start + pair;
-                let add = add_start + pair;
-                let (deleted, added) =
-                    changed_word_ranges(&hunk.lines[delete].content, &hunk.lines[add].content);
-                result[offset + delete] = deleted;
-                result[offset + add] = added;
+        let start = result.len();
+        result.extend(std::iter::repeat_with(Vec::new).take(hunk.lines.len()));
+        let Some(mut slots) = result.get_mut(start..) else {
+            break;
+        };
+        let mut deletions = None;
+        // Pair adjacent deletion and addition runs within a hunk, leaving one slot per row.
+        for run in hunk.lines.chunk_by(|a, b| a.line_type == b.line_type) {
+            let (Some(first), Some(run_ranges)) = (run.first(), slots.split_off_mut(..run.len()))
+            else {
+                break;
+            };
+            let entries = run.iter().zip(run_ranges);
+            match first.line_type {
+                DiffLineType::Delete => deletions = Some(entries),
+                DiffLineType::Add => {
+                    if let Some(deletions) = deletions.take() {
+                        for ((old, deleted), (new, added)) in deletions.zip(entries) {
+                            (*deleted, *added) =
+                                changed_word_ranges(&old.content, &new.content).unwrap_or_default();
+                        }
+                    }
+                }
+                DiffLineType::Header | DiffLineType::None => deletions = None,
             }
         }
     }
@@ -55,40 +55,36 @@ pub(in crate::app) fn prepare_emphasis(diff: &FileDiff) -> Vec<Vec<(usize, usize
 
 type WordRanges = Vec<(usize, usize)>;
 
-fn changed_word_ranges(old: &str, new: &str) -> (WordRanges, WordRanges) {
+fn changed_word_ranges(old: &str, new: &str) -> Option<(WordRanges, WordRanges)> {
     const SIMILARITY_DENOMINATOR: usize = 5;
     let diff = TextDiff::configure().diff_words(old, new);
-    let (mut deleted, mut added, mut old_at, mut new_at, mut unchanged) =
-        (Vec::new(), Vec::new(), 0, 0, 0);
+    let (mut deleted, mut added) = (Vec::new(), Vec::new());
+    let (mut old_at, mut new_at, mut unchanged) = (0_usize, 0_usize, 0_usize);
     for change in diff.iter_all_changes() {
-        let len = change.value().len();
+        let value = change.value();
         match change.tag() {
             ChangeTag::Equal => {
-                if change
-                    .value()
-                    .chars()
-                    .any(|character| !character.is_whitespace())
-                {
-                    unchanged += change.value().trim().len();
-                }
-                old_at += len;
-                new_at += len;
+                unchanged = unchanged.checked_add(value.trim().len())?;
+                old_at = old_at.checked_add(value.len())?;
+                new_at = new_at.checked_add(value.len())?;
             }
             ChangeTag::Delete => {
-                deleted.push((old_at, old_at + len));
-                old_at += len;
+                let end = old_at.checked_add(value.len())?;
+                deleted.push((old_at, end));
+                old_at = end;
             }
             ChangeTag::Insert => {
-                added.push((new_at, new_at + len));
-                new_at += len;
+                let end = new_at.checked_add(value.len())?;
+                added.push((new_at, end));
+                new_at = end;
             }
         }
     }
     let total = old.trim().len().max(new.trim().len());
     if total == 0 || unchanged < total.div_ceil(SIMILARITY_DENOMINATOR) {
-        (Vec::new(), Vec::new())
+        None
     } else {
-        (deleted, added)
+        Some((deleted, added))
     }
 }
 
@@ -99,7 +95,8 @@ fn hunk_header_line(content: &str, width: usize, selected: bool) -> Line<'_> {
     } else {
         palette.surface
     });
-    let mut spans = vec![Span::styled("           ", base)];
+    let gutter = "           ";
+    let mut spans = vec![Span::styled(gutter, base)];
     for token in content.split_inclusive(' ') {
         let style = if token.starts_with('-') {
             base.fg(palette.deleted)
@@ -117,9 +114,12 @@ fn hunk_header_line(content: &str, width: usize, selected: bool) -> Line<'_> {
         };
         spans.push(Span::styled(token, style));
     }
-    let used = 11 + content.trim_end_matches(['\r', '\n']).chars().count();
-    if used < width {
-        spans.push(Span::styled(" ".repeat(width - used), base));
+    if let Some(room) = width.checked_sub(gutter.len())
+        && let Some(padding) =
+            room.checked_sub(content.trim_end_matches(['\r', '\n']).chars().count())
+        && padding > 0
+    {
+        spans.push(Span::styled(" ".repeat(padding), base));
     }
     Line::from(spans)
 }
@@ -167,15 +167,21 @@ pub(in crate::app) fn diff_line<'a>(
         gutter_style = gutter_style.fg(palette.accent).add_modifier(Modifier::BOLD);
     }
     let gutter = format!("{old:>4} {new:>4}  ");
+    let gutter_width = gutter.len();
+    let mut spans = vec![Span::styled(gutter, gutter_style)];
+    let Some(code_width) = width.checked_sub(gutter_width).filter(|&room| room > 0) else {
+        return Line::from(spans);
+    };
+
     let content = line.content.as_ref();
-    let mut content_spans = Vec::new();
     let mut cuts = vec![0, content.len()];
     cuts.extend(syntax.iter().flat_map(|span| [span.start, span.end]));
     cuts.extend(emphasis.iter().copied().flat_map(<[usize; 2]>::from));
     cuts.retain(|offset| *offset <= content.len() && content.is_char_boundary(*offset));
     cuts.sort_unstable();
     cuts.dedup();
-    for &[start, end] in cuts.array_windows() {
+    let content_spans = cuts.array_windows().filter_map(|&[start, end]| {
+        let fragment = content.get(start..end)?;
         let mut style = syntax
             .iter()
             .find(|span| span.start <= start && end <= span.end)
@@ -191,59 +197,64 @@ pub(in crate::app) fn diff_line<'a>(
                 .bg(match line.line_type {
                     DiffLineType::Add => palette.added_word,
                     DiffLineType::Delete => palette.deleted_word,
-                    _ => background,
+                    DiffLineType::Header | DiffLineType::None => background,
                 })
                 .add_modifier(Modifier::BOLD);
         }
-        content_spans.push(Span::styled(&content[start..end], style));
-    }
-    let code_width = width.saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
-    let mut spans = vec![Span::styled(gutter, gutter_style)];
-    let mut visible = clip_spans(content_spans, horizontal, code_width);
-    let used = visible
-        .iter()
-        .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
-        .sum::<usize>();
-    spans.append(&mut visible);
-    if used < code_width {
+        Some(Span::styled(fragment, style))
+    });
+    let visible = clip_spans(content_spans, horizontal, code_width);
+    let used = visible.iter().map(Span::width).sum::<usize>();
+    spans.extend(visible);
+    if let Some(padding) = code_width.checked_sub(used)
+        && padding > 0
+    {
         spans.push(Span::styled(
-            " ".repeat(code_width - used),
+            " ".repeat(padding),
             Style::default().bg(background),
         ));
     }
     Line::from(spans)
 }
 
-fn clip_spans(spans: Vec<Span<'_>>, mut skip: usize, width: usize) -> Vec<Span<'_>> {
-    let mut remaining = width;
+fn clip_spans<'a>(
+    spans: impl IntoIterator<Item = Span<'a>>,
+    mut skip: usize,
+    mut remaining: usize,
+) -> Vec<Span<'a>> {
     let mut result = Vec::new();
+    if remaining == 0 {
+        return result;
+    }
     for span in spans {
-        if remaining == 0 {
-            break;
-        }
         let mut text = String::new();
         for character in span.content.chars() {
             let columns = UnicodeWidthChar::width(character).unwrap_or(0);
-            if skip >= columns {
-                skip -= columns;
+            if let Some(after) = skip.checked_sub(columns) {
+                skip = after;
                 continue;
             }
-            if skip > 0 {
+            // A wide character intersecting the left edge leaves one styled blank cell.
+            let (character, columns) = if skip > 0 {
                 skip = 0;
-                if remaining > 0 {
-                    text.push(' ');
-                    remaining -= 1;
-                }
-                continue;
-            }
-            if columns > remaining {
+                (' ', 1)
+            } else {
+                (character, columns)
+            };
+            let Some(after) = remaining.checked_sub(columns) else {
+                break;
+            };
+            text.push(character);
+            remaining = after;
+            if remaining == 0 {
                 break;
             }
-            text.push(character);
-            remaining -= columns;
         }
         if !text.is_empty() {
             result.push(Span::styled(text, span.style));
+        }
+        if remaining == 0 {
+            break;
         }
     }
     result
@@ -296,11 +307,13 @@ impl App {
                 let current = diff
                     .lines_with_hunk()
                     .nth(self.diff.selected)
-                    .map_or(0, |(_, hunk)| hunk);
-                position.push(format!("hunk {} of {hunks}", current + 1));
+                    .and_then(|(_, hunk)| hunk.checked_add(1))
+                    .unwrap_or(1);
+                position.push(format!("hunk {current} of {hunks}"));
             }
         }
         let inner = pane.right(position.join(" · ")).render(frame, area);
+        let (width, height) = (usize::from(inner.width), usize::from(inner.height));
         let rows = if let (Some(loaded), Some(path)) = (loaded, &path) {
             self.annotated_diff_rows(DiffProjection {
                 diff: &loaded.file,
@@ -308,42 +321,39 @@ impl App {
                 syntax: &loaded.syntax,
                 emphasis: &loaded.emphasis,
                 selected: self.diff.selected,
-                horizontal: self.diff.horizontal as usize,
+                horizontal: usize::from(self.diff.horizontal),
                 visual: self.diff.visual_anchor,
                 focused,
-                width: inner.width as usize,
-                height: inner.height as usize,
+                width,
+                height,
             })
         } else {
-            let mut rows = notes::RowProjection::new(inner.height as usize);
+            let mut rows = notes::RowProjection::new(height);
             rows.focus_here(0);
             if let Some(path) = &path {
                 for note in self.review.notes() {
                     if matches!(&note.target, Target::File { path: target } if target == path)
                         && self
-                            .notes
-                            .editor
-                            .as_ref()
+                            .foreground
+                            .note_editor()
                             .is_none_or(|editor| editor.id != Some(note.id))
                     {
-                        rows.extend(note_lines(
-                            note,
-                            inner.width as usize,
-                            inner.height as usize,
-                        ));
+                        rows.extend(note_lines(note, width, height));
                     }
                 }
-                if let Some(editor) = &self.notes.editor
+                if let Some(editor) = self.foreground.note_editor()
                     && editor.target.diff_path() == Some(path)
                 {
-                    rows.push_editor(editor, inner.width as usize, inner.height as usize);
+                    rows.push_editor(editor, width, height);
                 }
             }
             if rows.is_empty() {
                 rows.push(widgets::empty_row(match self.diff.preview {
                     DiffPreview::LoadingStatus { .. } => "Loading diff…",
                     DiffPreview::UnavailableStatus(_) => "Diff unavailable",
-                    _ => "Select a file to inspect its changes",
+                    DiffPreview::Empty | DiffPreview::Loaded(_) => {
+                        "Select a file to inspect its changes"
+                    }
                 }));
             }
             rows.finish()
@@ -354,13 +364,16 @@ impl App {
 
 /// `+added −deleted` for a diff pane title.
 fn change_counts(diff: &FileDiff) -> Vec<Span<'static>> {
-    let (mut added, mut deleted) = (0, 0);
+    let (mut added, mut deleted) = (0_usize, 0_usize);
     for line in diff.diff_lines() {
-        match line.line_type {
-            DiffLineType::Add => added += 1,
-            DiffLineType::Delete => deleted += 1,
-            DiffLineType::None | DiffLineType::Header => {}
-        }
+        let count = match line.line_type {
+            DiffLineType::Add => &mut added,
+            DiffLineType::Delete => &mut deleted,
+            DiffLineType::None | DiffLineType::Header => continue,
+        };
+        *count = count
+            .checked_add(1)
+            .expect("the count fits in the number of lines");
     }
     let palette = style::palette();
     let mut spans = Vec::new();
@@ -380,4 +393,107 @@ fn change_counts(diff: &FileDiff) -> Vec<Span<'static>> {
         ));
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::Hunk;
+
+    fn row(line_type: DiffLineType, content: &str) -> DiffLine {
+        DiffLine {
+            line_type,
+            content: content.into(),
+            ..DiffLine::default()
+        }
+    }
+
+    #[test]
+    fn emphasis_pairs_adjacent_runs_within_each_hunk() {
+        use DiffLineType::{Add, Delete, Header, None};
+
+        let diff = FileDiff {
+            hunks: vec![
+                Hunk {
+                    header_hash: 0,
+                    lines: vec![
+                        row(Header, "hunk"),
+                        row(Delete, "café = old\r\n"),
+                        row(Delete, "café = extra"),
+                        row(Add, "café = 新\r\n"),
+                        row(None, "context"),
+                        row(Delete, "café = last"),
+                    ],
+                },
+                Hunk {
+                    header_hash: 1,
+                    lines: vec![
+                        row(Add, "café = first"),
+                        row(Delete, "one two"),
+                        row(Add, "新 規"),
+                    ],
+                },
+            ],
+            ..FileDiff::default()
+        };
+        assert_eq!(
+            prepare_emphasis(&diff),
+            [
+                vec![],
+                vec![(8, 11)],
+                vec![],
+                vec![(8, 11)],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![]
+            ]
+        );
+    }
+
+    #[test]
+    fn diff_clipping_preserves_the_gutter_and_word_styles() {
+        let diff = row(DiffLineType::Add, "界é z\r\n");
+        let syntax = [StyledSpan {
+            start: 0,
+            end: 5,
+            style: SyntaxStyle {
+                italic: true,
+                ..SyntaxStyle::default()
+            },
+        }];
+        let line = diff_line(&diff, &syntax, &[(3, 5)], 15, 1, true);
+        let [gutter, clipped, emphasized, plain] = line.spans.as_slice() else {
+            panic!("expected a gutter and three visible spans: {line:?}");
+        };
+        assert_eq!(gutter.content, "           ");
+        assert_eq!(clipped.content, " ");
+        assert_eq!(clipped.style.bg, Some(style::palette().selection));
+        assert_eq!(emphasized.content, "é");
+        assert_eq!(emphasized.style.bg, Some(style::palette().added_word));
+        assert!(
+            emphasized
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD | Modifier::ITALIC)
+        );
+        assert_eq!(plain.content, " z");
+        assert_eq!(
+            diff_line(&diff, &syntax, &[], 10, 0, true).spans.as_slice(),
+            std::slice::from_ref(gutter)
+        );
+    }
+
+    #[test]
+    fn hunk_header_preserves_crlf_tokens_and_padding() {
+        let line = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true);
+        assert_eq!(
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<Vec<_>>(),
+            ["           ", "@@ ", "-1 ", "+1 ", "@@ ", "界\r\n", "  "]
+        );
+    }
 }

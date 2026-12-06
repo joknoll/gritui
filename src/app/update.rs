@@ -195,6 +195,14 @@ impl App {
         Ok(())
     }
 
+    /// Offer a read whose caller keeps the previous data if the queue is full.
+    /// Admission already posts the reason; the feature's existing trigger retries it.
+    pub(super) fn offer_read(&mut self, command: Command) {
+        match self.queue_repository(command) {
+            Ok(()) | Err(QueueFull) => (),
+        }
+    }
+
     /// The configured external editor; without one, tells the user how to set it.
     pub(super) fn editor_command(&mut self) -> Option<String> {
         if self.settings.editor.is_none() {

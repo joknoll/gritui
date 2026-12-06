@@ -15,3 +15,7 @@ A full repository queue does not publish an accepted generation. Some selections
 ## D4. Comment freshness has more than two observable states
 
 An ambiguous status diff relocation can display a stale card/export while retaining the last line marker. An invalid target is different. Preserve those distinctions, location, and draft/export equality rather than applying a new relocation policy from the older plan.
+
+## D5. Migrate the foreground with the feature state
+
+The note editor now carries its validated target and cursor in the foreground owner. Moving that owner separately would leave two writable places for the same editor between commits. The feature-state commit therefore also moves foreground ownership; key decoding remains a separate input-boundary commit. Rendering consumers migrate as needed to read the new state, before moving the renderer itself.

@@ -2,16 +2,11 @@ use crate::app::keymap;
 use crate::app::keymap::FilesKey;
 use crate::app::keymap::Nav;
 use crate::app::keymap::ReviewKey;
-use crate::app::{
-    App,
-    notes::NoteEditor,
-    review::{Anchor, Side, Target, source_line},
-};
+use crate::app::{App, input::Foreground, notes::NoteEditor, review::Target};
 use crate::app::{Effect, SyntaxJob, SyntaxTarget, diff};
 use crate::paths::MoveSelection;
 use crate::report::error_summary;
-use crate::repository::DiffOrigin;
-use crate::repository::{Command, FileDiff};
+use crate::repository::{FileDiff, RepositoryResult};
 use crate::{
     paths::Expansion,
     repository::files::{Content, FileLoad as FilesCompletion, Mode},
@@ -22,9 +17,9 @@ use crate::repository::path::{storage_bytes, storage_string, worktree_path_from_
 use std::path::Path;
 
 /// Lines moved by PageUp/PageDown in Files panes.
-const PAGE_ROWS: usize = 10;
+const PAGE_ROWS: isize = 10;
 /// Columns a Files pane scrolls sideways per `h`/`l`.
-const HORIZONTAL_COLUMNS: usize = 4;
+const HORIZONTAL_COLUMNS: isize = 4;
 
 impl App {
     pub(in crate::app) fn complete_files(&mut self, completion: FilesCompletion) -> bool {
@@ -70,24 +65,20 @@ impl App {
                             text: source.text.clone(),
                         }));
                     }
-                    self.files.path = path.as_deref().map(storage_string);
-                    self.files.content = content;
+                    self.files.load(file.to_vec(), content);
                 } else {
-                    self.files.path = None;
-                    self.files.content = Content::Unavailable("Select a tracked file".into());
+                    self.files.show_empty();
                 }
-                self.files.selected = self.files.selected.min(self.files.len().saturating_sub(1));
+                self.files.set_selected(self.files.selected());
                 if request.mode == Mode::History {
-                    self.files.history_selected = self
-                        .files
-                        .history_selected
-                        .min(self.files.len().saturating_sub(1));
+                    self.files
+                        .set_history_selected(self.files.history_selected());
                     self.request_file_history_diff();
                 }
                 true
             }
             FilesCompletion::Failed { request, error } if request == self.files.request => {
-                self.files.content = Content::Unavailable(error_summary(&error));
+                self.files.load_failed(error_summary(&error));
                 true
             }
             _ => false,
@@ -114,7 +105,7 @@ impl App {
                     return false;
                 }
                 self.files.source_focus = false;
-                self.files.history_selected = 0;
+                self.files.set_history_selected(0);
                 self.show_files_mode(Mode::History);
             }
             FilesKey::ShowSource => self.show_files_mode(Mode::Source),
@@ -123,40 +114,20 @@ impl App {
                 return self.move_files_tree(action, g);
             }
             FilesKey::Move(nav) => {
-                let selected = self.files.selected;
-                match nav {
-                    Nav::Down => self.files.selected = selected.saturating_add(1),
-                    Nav::Up => self.files.selected = selected.saturating_sub(1),
-                    Nav::PageDown => self.files.selected = selected.saturating_add(PAGE_ROWS),
-                    Nav::PageUp => self.files.selected = selected.saturating_sub(PAGE_ROWS),
-                    Nav::Bottom => self.files.selected = self.files.len().saturating_sub(1),
-                    Nav::GPrefix if g => self.files.selected = 0,
-                    Nav::GPrefix => self.chrome.pending_g = true,
-                    Nav::Left => {
-                        self.files.horizontal =
-                            self.files.horizontal.saturating_sub(HORIZONTAL_COLUMNS);
-                    }
-                    Nav::Right => {
-                        self.files.horizontal =
-                            self.files.horizontal.saturating_add(HORIZONTAL_COLUMNS);
-                    }
-                    Nav::Top => return false,
+                if !self.move_files_cursor(nav, g, false) {
+                    return false;
                 }
             }
             FilesKey::Open => return false,
         }
-        self.clamp_files_selection();
+        self.files.set_selected(self.files.selected());
         true
     }
 
     fn show_files_mode(&mut self, mode: Mode) {
         self.files.request.mode = mode;
-        self.files.selected = 0;
+        self.files.set_selected(0);
         self.reload_files();
-    }
-
-    fn clamp_files_selection(&mut self) {
-        self.files.selected = self.files.selected.min(self.files.len().saturating_sub(1));
     }
 
     fn move_files_tree(&mut self, action: FilesKey, g: bool) -> bool {
@@ -181,66 +152,26 @@ impl App {
         let moved = self.files.tree.move_selection(movement);
         let selected = self.files.tree.selected_file().map(|(path, ())| path);
         if selected != previous.as_deref() {
-            self.files.selected = 0;
-            self.files.horizontal = 0;
-            if selected.is_some() {
+            let has_file = selected.is_some();
+            self.files.reset_preview_cursor();
+            if has_file {
                 self.reload_files();
             } else {
-                self.files.request.revision = self.files.request.revision.wrapping_add(1);
-                self.files.path = None;
-                self.files.content = Content::Unavailable("Select a tracked file".into());
-                self.files.syntax.clear();
+                self.files.deselect();
             }
         } else if !moved && matches!(movement, MoveSelection::Right) {
             self.files.source_focus = true;
         }
-        self.clamp_files_selection();
+        self.files.set_selected(self.files.selected());
         true
     }
 
-    pub(in crate::app) fn request_file_history_diff(&mut self) {
-        self.files.visual = None;
-        self.files.history_diff_revision = self.files.history_diff_revision.wrapping_add(1);
-        self.files.history_diff = None;
-        self.files.history_syntax.clear();
-        self.files.history_error = None;
-        self.files.selected = 0;
-        self.files.horizontal = 0;
-        let Content::History(entries) = &self.files.content else {
+    fn request_file_history_diff(&mut self) {
+        let Some(request) = self.files.prepare_history_diff() else {
             return;
         };
-        let Some(entry) = entries.get(self.files.history_selected) else {
-            return;
-        };
-        let Some(path) = self.files.path.clone() else {
-            return;
-        };
-        if self
-            .queue_repository(Command::CommitFileDiff {
-                origin: DiffOrigin::FileHistory,
-                revision: self.files.history_diff_revision,
-                id: entry.id.clone(),
-                path,
-            })
-            .is_err()
-        {
-            self.files.history_error = Some("Repository queue full; press R to retry".into());
-        }
-    }
-
-    /// Whether a file-history diff reply, or its highlighting, belongs to the commit and
-    /// path that file history still shows.
-    pub(in crate::app) fn file_history_is_current(
-        &self,
-        revision: u64,
-        id: &str,
-        path: &str,
-    ) -> bool {
-        self.files.request.mode == Mode::History
-            && revision == self.files.history_diff_revision
-            && self.files.path.as_deref() == Some(path)
-            && matches!(&self.files.content, Content::History(entries)
-                if entries.get(self.files.history_selected).is_some_and(|entry| entry.id == id))
+        let accepted = self.queue_repository(request.command()).is_ok();
+        self.files.record_history_dispatch(request, accepted);
     }
 
     pub(in crate::app) fn complete_file_history_diff(
@@ -248,25 +179,19 @@ impl App {
         revision: u64,
         id: &str,
         path: &str,
-        result: crate::repository::RepositoryResult<FileDiff>,
+        result: RepositoryResult<FileDiff>,
     ) -> bool {
-        if !self.file_history_is_current(revision, id, path) {
+        if !self.files.finish_history_diff(revision, id, path, result) {
             return false;
         }
-        match result {
-            Ok(diff) => {
-                let target = SyntaxTarget::FileHistory {
-                    revision,
-                    id: id.to_owned(),
-                    path: path.to_owned(),
-                };
-                self.context
-                    .effects
-                    .push(Effect::Highlight(diff::syntax_job(target, path, &diff)));
-                self.files.history_diff = Some(diff);
-                self.files.history_syntax.clear();
-            }
-            Err(error) => self.files.history_error = Some(error_summary(&error)),
+        if let Some(loaded) = self.files.history_diff() {
+            let target = SyntaxTarget::FileHistory {
+                revision,
+                id: id.to_owned(),
+                path: path.to_owned(),
+            };
+            let job = diff::syntax_job(target, path, &loaded.file);
+            self.context.effects.push(Effect::Highlight(job));
         }
         true
     }
@@ -299,98 +224,83 @@ impl App {
                 self.reload_files();
                 return true;
             }
-            Some(FilesKey::Move(Nav::Left)) if source_focus => {
-                self.files.horizontal = self.files.horizontal.saturating_sub(HORIZONTAL_COLUMNS);
-                return true;
-            }
-            Some(FilesKey::Move(Nav::Right)) if source_focus => {
-                self.files.horizontal = self.files.horizontal.saturating_add(HORIZONTAL_COLUMNS);
-                return true;
-            }
+            Some(FilesKey::Move(nav)) => return self.move_files_cursor(nav, g, !source_focus),
             _ => {}
         }
-        let len = if source_focus {
-            self.files
-                .history_diff
-                .as_ref()
-                .map_or(0, |diff| diff.lines)
+        false
+    }
+
+    fn move_files_cursor(&mut self, nav: Nav, g: bool, history_list: bool) -> bool {
+        let (row, len) = if history_list {
+            (
+                self.files.history_selected(),
+                self.files.history_entries().len(),
+            )
         } else {
-            self.files.len()
+            (self.files.selected(), self.files.preview_len())
         };
-        let selection = if source_focus {
-            &mut self.files.selected
-        } else {
-            &mut self.files.history_selected
-        };
-        let previous = *selection;
-        match action {
-            Some(FilesKey::Move(Nav::Down)) => *selection = selection.saturating_add(1),
-            Some(FilesKey::Move(Nav::Up)) => *selection = selection.saturating_sub(1),
-            Some(FilesKey::Move(Nav::PageDown)) => *selection = selection.saturating_add(PAGE_ROWS),
-            Some(FilesKey::Move(Nav::PageUp)) => *selection = selection.saturating_sub(PAGE_ROWS),
-            Some(FilesKey::Move(Nav::Bottom)) => *selection = len.saturating_sub(1),
-            Some(FilesKey::Move(Nav::GPrefix)) if g => *selection = 0,
-            Some(FilesKey::Move(Nav::GPrefix)) => {
+        let next = match nav {
+            Nav::Down => row.saturating_add(1),
+            Nav::Up => row.saturating_sub(1),
+            Nav::PageDown => row.saturating_add_signed(PAGE_ROWS),
+            Nav::PageUp => row.saturating_add_signed(-PAGE_ROWS),
+            Nav::Bottom => len.saturating_sub(1),
+            Nav::GPrefix if g => 0,
+            Nav::GPrefix => {
                 self.chrome.pending_g = true;
                 return true;
             }
-            _ => return false,
-        }
-        *selection = (*selection).min(len.saturating_sub(1));
-        if previous != *selection && !source_focus {
-            self.request_file_history_diff();
+            Nav::Left if !history_list => {
+                self.files.scroll_preview(-HORIZONTAL_COLUMNS);
+                return true;
+            }
+            Nav::Right if !history_list => {
+                self.files.scroll_preview(HORIZONTAL_COLUMNS);
+                return true;
+            }
+            Nav::Top | Nav::Left | Nav::Right => return false,
+        };
+        if history_list {
+            if self.files.set_history_selected(next) {
+                self.request_file_history_diff();
+            }
+        } else {
+            self.files.set_selected(next);
         }
         true
     }
 
     /// Opens a note on the Files source; callers have checked that Source is shown.
     pub(in crate::app) fn open_source_note(&mut self, file: bool) -> bool {
-        let Some(path) = self.files.path.clone() else {
+        let Some(path) = self.files.path().map(str::to_owned) else {
             return false;
         };
-        let (range, anchor) = if file {
-            (None, None)
+        let target = if file {
+            Target::SourceFile { path }
         } else {
             if !self.files.source_focus {
                 return false;
             }
-            let Content::Source(source) = &self.files.content else {
+            let Some(loaded) = self.files.source() else {
                 return false;
             };
-            if source.lines.is_empty() {
+            let lines = &loaded.source.lines;
+            if lines.is_empty() {
                 return false;
             }
-            let selected = self.files.selected;
+            let selected = self.files.selected();
             let visual = self.files.visual.unwrap_or(selected);
             let start = visual.min(selected);
             let end = visual.max(selected);
-            let Some(excerpt) = source.lines.get(start..=end) else {
+            let Some(target) = Target::source_lines(path, lines, start, end) else {
                 self.chrome.message =
                     Some("Selection is no longer available; clear it and select again".into());
                 return true;
             };
-            let anchor = Anchor {
-                side: Side::New,
-                start: source_line(start),
-                end: source_line(end),
-                excerpt: excerpt.join("\n"),
-                excerpt_offset: 0,
-                context_before: start
-                    .checked_sub(1)
-                    .and_then(|i| source.lines.get(i))
-                    .cloned(),
-                context_after: source.lines.get(end + 1).cloned(),
-                stale: false,
-            };
-            (Some((anchor.start, anchor.end)), Some(anchor))
+            target
         };
         self.files.visual = None;
-        self.notes.editor = Some(NoteEditor::new(
-            None,
-            Target::Source { path, range },
-            anchor,
-            String::new(),
-        ));
+        self.foreground = Foreground::NoteEditor(NoteEditor::new(None, target, String::new()));
         true
     }
 }

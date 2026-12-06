@@ -1,4 +1,5 @@
 use super::state::{NoteAction, NoteChooser};
+use crate::app::input::Foreground;
 use crate::app::keymap;
 use crate::app::keymap::ConfirmKey;
 use crate::app::keymap::MenuKey;
@@ -20,7 +21,7 @@ use crossterm::event::KeyEvent;
 impl App {
     /// Inserts pasted text that `handle_paste` has already normalized.
     pub(in crate::app) fn paste_note(&mut self, text: &str) -> bool {
-        let Some(editor) = &mut self.notes.editor else {
+        let Some(editor) = self.foreground.note_editor_mut() else {
             return false;
         };
         if editor.discard_confirmation {
@@ -92,9 +93,14 @@ impl App {
     fn note_matches_location(&self, note: &review::Note) -> bool {
         if self.view == View::Files {
             if self.files.request.mode == Mode::Source {
-                return matches!(&note.target, Target::Source { path, range }
-                    if Some(path) == self.files.path.as_ref() && range.is_none_or(|(start, end)|
-                        self.files.source_focus && (source_line(self.files.selected)) >= start && (source_line(self.files.selected)) <= end));
+                return note.target.source_location().is_some_and(|(path, range)| {
+                    Some(path) == self.files.path()
+                        && range.is_none_or(|range| {
+                            self.files.source_focus
+                                && source_line(self.files.selected())
+                                    .is_some_and(|number| range.contains(number))
+                        })
+                });
             }
             if !self.files.source_focus {
                 return false;
@@ -139,11 +145,14 @@ impl App {
             .notes
             .active
             .filter(|id| ids.contains(id))
-            .or_else(|| (ids.len() == 1).then(|| ids[0]))
+            .or(match ids.as_slice() {
+                [id] => Some(*id),
+                [] | [_, _, ..] => None,
+            })
         {
             return self.apply_note_action(id, action);
         }
-        self.notes.chooser = Some(NoteChooser {
+        self.foreground = Foreground::NoteChooser(NoteChooser {
             ids,
             selected: 0,
             action,
@@ -161,10 +170,9 @@ impl App {
         let Some(note) = self.review.notes().iter().find(|note| note.id == id) else {
             return false;
         };
-        self.notes.editor = Some(NoteEditor::new(
+        self.foreground = Foreground::NoteEditor(NoteEditor::new(
             Some(id),
             note.target.clone(),
-            note.anchor.clone(),
             note.text.clone(),
         ));
         if let Some((index, _)) = self
@@ -172,7 +180,7 @@ impl App {
             .into_iter()
             .find(|(_, note)| *note == id)
         {
-            *self.preview_rows_mut().0 = index;
+            self.set_preview_cursor(index);
         }
         if matches!(action, NoteAction::External) {
             self.run_note_external_editor();
@@ -184,27 +192,33 @@ impl App {
         let Some(command) = self.editor_command() else {
             return;
         };
-        let Some(editor) = &self.notes.editor else {
+        let Some(editor) = self.foreground.note_editor() else {
             return;
         };
         self.context.effects.push(crate::app::Effect::EditText {
             command,
-            text: editor.text.clone(),
+            text: editor.text().to_owned(),
             target: crate::app::update::EditTarget::Note,
         });
     }
 
     pub(in crate::app) fn handle_note_chooser_key(&mut self, key: KeyEvent) -> bool {
-        let Some(chooser) = self.notes.chooser.as_mut() else {
+        let Foreground::NoteChooser(chooser) = &mut self.foreground else {
             return false;
         };
         match keymap::menu(key) {
-            Some(MenuKey::Close) => self.notes.chooser = None,
+            Some(MenuKey::Close) => self.foreground = Foreground::None,
             Some(MenuKey::Up) => {
                 chooser.selected = chooser.selected.saturating_sub(1);
             }
             Some(MenuKey::Down) => {
-                chooser.selected = (chooser.selected + 1).min(chooser.ids.len().saturating_sub(1));
+                if let Some(next) = chooser
+                    .selected
+                    .checked_add(1)
+                    .filter(|&next| next < chooser.ids.len())
+                {
+                    chooser.selected = next;
+                }
             }
             Some(MenuKey::Pick(index)) if index >= chooser.ids.len() => return false,
             Some(choice @ (MenuKey::Choose | MenuKey::Pick(_))) => {
@@ -215,7 +229,7 @@ impl App {
                     return false;
                 };
                 let action = chooser.action;
-                self.notes.chooser = None;
+                self.foreground = Foreground::None;
                 return self.apply_note_action(id, action);
             }
             None => return false,
@@ -229,16 +243,22 @@ impl App {
                 .review
                 .notes()
                 .iter()
-                .filter_map(|note| match &note.target {
-                    Target::Source { path, range } if Some(path) == self.files.path.as_ref() => {
-                        Some((
-                            range
-                                .map_or(0, |(_, end)| end.saturating_sub(1) as usize)
-                                .min(self.files.len().saturating_sub(1)),
-                            note.id,
-                        ))
+                .filter_map(|note| {
+                    let (path, range) = note.target.source_location()?;
+                    if Some(path) != self.files.path() {
+                        return None;
                     }
-                    _ => None,
+                    // A stale comment beyond the current source still lands on the last row.
+                    let last_row = self.files.preview_len().saturating_sub(1);
+                    let row = range.map_or(0, |range| {
+                        range
+                            .bounds()
+                            .1
+                            .checked_sub(1)
+                            .and_then(|row| usize::try_from(row).ok())
+                            .map_or(last_row, |row| row.min(last_row))
+                    });
+                    Some((row, note.id))
                 })
                 .collect();
         }
@@ -259,8 +279,12 @@ impl App {
                     return None;
                 }
                 let index = lines.iter().position(|line| match &note.target {
-                    Target::Lines { side, end, .. } => line_anchor(line) == (*side, Some(*end)),
-                    Target::File { .. } | Target::Source { .. } => true,
+                    Target::Lines { lines, .. } => {
+                        let (side, range) = lines.location();
+                        line_anchor(line) == (side, Some(range.bounds().1))
+                    }
+                    Target::File { .. } => true,
+                    Target::SourceFile { .. } | Target::SourceLines { .. } => false,
                 });
                 Some((index.unwrap_or(0), note.id))
             })
@@ -276,7 +300,9 @@ impl App {
             .active
             .and_then(|id| positions.iter().position(|(_, note)| *note == id));
         let target = match (direction, active) {
-            (HunkDirection::Next, Some(active)) => positions.get(active + 1),
+            (HunkDirection::Next, Some(active)) => {
+                active.checked_add(1).and_then(|index| positions.get(index))
+            }
             (HunkDirection::Previous, Some(active)) => {
                 active.checked_sub(1).and_then(|index| positions.get(index))
             }
@@ -289,7 +315,7 @@ impl App {
             self.chrome.message = Some("No more comments in this file".into());
             return true;
         };
-        *self.preview_rows_mut().0 = index;
+        self.set_preview_cursor(index);
         self.notes.active = Some(id);
         self.chrome.message = Some("Comment selected · e edit · E editor · dd delete".into());
         true
@@ -317,19 +343,19 @@ impl App {
         let Some(target) = target else {
             return false;
         };
-        *self.preview_rows_mut().0 = target;
+        self.set_preview_cursor(target);
         true
     }
 }
 
 impl App {
     pub(in crate::app) fn handle_note_editor_key(&mut self, key: KeyEvent) -> bool {
-        let Some(editor) = self.notes.editor.as_mut() else {
+        let Some(editor) = self.foreground.note_editor_mut() else {
             return false;
         };
         if editor.discard_confirmation {
             match keymap::confirm(key) {
-                Some(ConfirmKey::Accept) => self.notes.editor = None,
+                Some(ConfirmKey::Accept) => self.foreground = Foreground::None,
                 Some(ConfirmKey::Decline | ConfirmKey::Dismiss) => {
                     editor.discard_confirmation = false;
                 }
@@ -342,7 +368,7 @@ impl App {
                 if editor.dirty() {
                     editor.discard_confirmation = true;
                 } else {
-                    self.notes.editor = None;
+                    self.foreground = Foreground::None;
                 }
                 true
             }
@@ -356,17 +382,21 @@ impl App {
     }
 
     pub(in crate::app) fn save_note_editor(&mut self) -> bool {
-        let Some(mut editor) = self.notes.editor.take() else {
+        let Some(mut editor) = self.foreground.take_note_editor() else {
             return false;
         };
-        if editor.text.trim().is_empty() {
+        if editor.text().trim().is_empty() {
             editor.error = Some("Comment cannot be blank".into());
-            self.notes.editor = Some(editor);
+            self.foreground = Foreground::NoteEditor(editor);
             return true;
         }
-        match editor.id {
-            Some(id) => self.review.edit(id, editor.text),
-            None => self.review.add(editor.text, editor.target, editor.anchor),
+        let id = editor.id;
+        let (text, target) = editor.into_parts();
+        if let Some(id) = id {
+            self.review.edit(id, text);
+        } else if let Err(error) = self.review.add(text, target) {
+            self.chrome.message = Some(error.current_context().to_string());
+            return true;
         }
         self.chrome.message = Some("Comment saved · y copies all comments".into());
         true
@@ -379,12 +409,8 @@ impl App {
         let Some(path) = self.review_diff_path() else {
             return false;
         };
-        self.notes.editor = Some(NoteEditor::new(
-            None,
-            Target::File { path },
-            None,
-            String::new(),
-        ));
+        self.foreground =
+            Foreground::NoteEditor(NoteEditor::new(None, Target::File { path }, String::new()));
         true
     }
 
@@ -400,10 +426,11 @@ impl App {
         };
         let (selected, visual) = self.preview_rows();
         match review::diff_note(diff, path, selected, visual) {
-            Ok((target, anchor)) => {
+            Ok(target) => {
                 self.diff.visual_anchor = None;
                 self.files.visual = None;
-                self.notes.editor = Some(NoteEditor::new(None, target, anchor, String::new()));
+                self.foreground =
+                    Foreground::NoteEditor(NoteEditor::new(None, target, String::new()));
             }
             Err(rejection) => self.chrome.message = Some(rejection.message().into()),
         }

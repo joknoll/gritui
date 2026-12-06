@@ -36,8 +36,6 @@ impl View {
 #[derive(Default)]
 pub(in crate::app) struct ChromeState {
     pub(in crate::app) message: Option<String>,
-    pub(in crate::app) pager: Option<Pager>,
-    pub(in crate::app) prompt: Option<Prompt>,
     pub(in crate::app) deferred_confirmations: VecDeque<Confirmation>,
     pub(in crate::app) pending_g: bool,
 }

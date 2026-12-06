@@ -43,7 +43,13 @@ impl OperationPhase {
                 outcome: Err(error),
                 ..
             } => Some(error),
-            _ => None,
+            Self::PreparingCommit
+            | Self::Running(_)
+            | Self::Reverting
+            | Self::LogOnlyCommit
+            | Self::Finished {
+                outcome: Ok(()), ..
+            } => None,
         }
     }
 }

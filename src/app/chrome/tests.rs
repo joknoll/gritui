@@ -1,14 +1,19 @@
 use crate::app::{
-    View,
+    RenderState, View,
     chrome::Pager,
     input::Modal,
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
     tests::{TestApp, loaded_status_diff},
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
-use crate::repository::{CommitKind, Completion, FileDiff, OperationKind};
+use crate::repository::{CommitKind, Completion, FileDiff, MutationOutcome, OperationKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::{Buffer, Cell},
+    text::Line,
+};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -17,14 +22,10 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
     for (width, height) in [(80, 24), (120, 32), (160, 48), (5, 3), (1, 1)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| app.draw(frame, &mut super::super::RenderState::default()))
+            .draw(|frame| app.draw(frame, &mut RenderState::default()))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let text: String = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
+        let text: String = buffer.content().iter().map(Cell::symbol).collect();
         assert!(!text.contains("Worktrees"));
         assert!(!text.contains(&app.settings.root.display().to_string()));
         if width >= 80 {
@@ -52,14 +53,20 @@ fn help_is_modal_and_legacy_view_falls_back_to_status() {
         KeyCode::Char('?'),
         KeyModifiers::NONE,
     )));
-    assert!(matches!(app.chrome.pager, Some(Pager::Help(_))));
+    assert!(matches!(
+        app.foreground,
+        crate::app::input::Foreground::Pager(Pager::Help(_))
+    ));
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('2'),
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::Status);
     app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
-    assert!(app.chrome.pager.is_none());
+    assert!(matches!(
+        app.foreground,
+        crate::app::input::Foreground::None
+    ));
     assert!(!app.quit);
 }
 
@@ -214,8 +221,8 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
             .unwrap()
             .contains("Wait for the current operation")
     );
-    app.chrome.prompt = None;
-    app.history.action_menu = Some(0);
+    app.foreground =
+        crate::app::input::Foreground::HistoryActions(crate::app::history::HistoryAction::Reword);
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
         result: Err(rootcause::Report::new(
@@ -241,11 +248,14 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
 #[test]
 fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.chrome.pager = Some(Pager::Help(50));
+    app.foreground = crate::app::input::Foreground::Pager(Pager::Help(50));
     app.context.metrics.pager_max_scroll = 5;
     app.handle_pager_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert!(matches!(app.chrome.pager, Some(Pager::Help(4))));
-    app.chrome.pager = None;
+    assert!(matches!(
+        app.foreground,
+        crate::app::input::Foreground::Pager(Pager::Help(4))
+    ));
+    app.foreground = crate::app::input::Foreground::None;
     app.operations.commit_editor = Some(CommitEditor {
         visible: true,
         kind: CommitKind::Normal,
@@ -260,10 +270,66 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
         .buffer()
         .content
         .iter()
-        .map(ratatui::buffer::Cell::symbol)
+        .map(Cell::symbol)
         .collect();
     assert!(text.contains("ctrl-s commit"));
     assert!(!text.contains("? all keys"));
+}
+
+#[test]
+fn help_preserves_the_hanging_indent_when_the_terminal_is_narrow() {
+    let (_temp, app) = super::super::tests::history_app(0);
+    let sizes: [(u16, &[&str], u16); 2] = [
+        (80, &["    enter              stage"], 4),
+        (20, &["    enter"], 4),
+    ];
+    for (width, expected, key_x) in sizes {
+        let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+        terminal
+            .draw(|frame| app.draw_help(frame, &mut RenderState::default(), 0))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = screen_rows(buffer);
+        assert!(
+            rows.windows(expected.len()).any(|rows| rows == expected),
+            "{rows:?}"
+        );
+        let key = buffer
+            .cell((key_x, 3))
+            .expect("the first Help key is on screen");
+        assert_eq!(key.symbol(), "e");
+        assert_eq!(key.fg, crate::app::style::palette().accent);
+    }
+}
+
+#[test]
+fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
+    let mut render = RenderState::default();
+    for (width, height) in [(1, 1), (20, 4)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                super::view::draw_pager(
+                    frame,
+                    frame.area(),
+                    "log",
+                    ["first", "second", "last"].map(Line::raw).into(),
+                    u16::MAX,
+                    &mut render,
+                );
+            })
+            .unwrap();
+        assert_eq!(render.metrics.pager_page_height, 1);
+        assert_eq!(render.metrics.pager_max_scroll, 2);
+        if width == 20 {
+            let rows = screen_rows(terminal.backend().buffer());
+            assert_eq!(rows.get(1).map(String::as_str), Some("last"));
+            assert_eq!(
+                rows.get(2).map(String::as_str),
+                Some("───────────── 100% ─")
+            );
+        }
+    }
 }
 
 #[test]
@@ -317,8 +383,9 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
             .completions
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
-        if let Completion::Mutation { result, .. } = &completion {
-            assert!(result.is_ok(), "{result:?}");
+        if let Completion::Mutation { result, .. } = completion {
+            let outcome = result.expect("staging the selected hunk should succeed");
+            assert!(matches!(outcome, MutationOutcome::Applied), "{outcome:?}");
             break;
         }
         app.complete(completion);
@@ -347,7 +414,7 @@ fn activity_line_reports_running_finished_and_failed_work() {
             .buffer()
             .content
             .iter()
-            .map(ratatui::buffer::Cell::symbol)
+            .map(Cell::symbol)
             .collect::<String>()
     };
     assert!(line(&app).contains("Pushing (3s · O log)"));
@@ -381,18 +448,9 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
     let screen = |app: &crate::app::App| {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
-            .draw(|frame| app.draw(frame, &mut super::super::RenderState::default()))
+            .draw(|frame| app.draw(frame, &mut RenderState::default()))
             .unwrap();
-        let buffer = terminal.backend().buffer().clone();
-        (0..24)
-            .map(|y| {
-                (0..80)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect::<Vec<_>>()
+        screen_rows(terminal.backend().buffer())
     };
     app.show_confirmation(Confirmation {
         title: "Confirm push",
@@ -401,15 +459,16 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
     });
     let rows = screen(&app);
     // The sheet ends with a blank row right above the activity line.
-    assert_eq!(rows[16], "  Confirm push");
+    let row = |index| rows.get(index).expect("the confirmation row is on screen");
+    assert_eq!(row(16), "  Confirm push");
     assert_eq!(
-        rows[17],
+        row(17),
         "  Push using this repository's configured remote and refspecs?"
     );
-    assert_eq!(rows[19], "  › 1. Yes  (y)");
-    assert_eq!(rows[20], "    2. No  (n)");
-    assert_eq!(rows[21], "");
-    app.chrome.prompt = None;
+    assert_eq!(row(19), "  › 1. Yes  (y)");
+    assert_eq!(row(20), "    2. No  (n)");
+    assert_eq!(row(21), "");
+    app.foreground = crate::app::input::Foreground::None;
     app.operations.commit_editor = Some(CommitEditor {
         visible: true,
         kind: CommitKind::Normal,
@@ -422,5 +481,25 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
             .any(|row| row == "  › A subject that is quite a lot longer than fifty chars")
     );
     assert!(rows.iter().any(|row| row == "    body▏"));
-    assert!(rows[23].ends_with("subject 53 / 50"));
+    assert!(
+        rows.get(23)
+            .expect("the footer is on screen")
+            .ends_with("subject 53 / 50")
+    );
+}
+
+fn screen_rows(buffer: &Buffer) -> Vec<String> {
+    let width = usize::from(buffer.area.width);
+    assert!(width > 0, "the test screen has at least one column");
+    buffer
+        .content()
+        .chunks_exact(width)
+        .map(|row| {
+            row.iter()
+                .map(Cell::symbol)
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
 }

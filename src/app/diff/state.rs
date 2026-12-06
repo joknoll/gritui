@@ -92,7 +92,7 @@ impl DiffState {
             match std::mem::take(&mut self.preview) {
                 DiffPreview::Loaded(diff) => Some(diff),
                 DiffPreview::LoadingStatus { previous, .. } => previous,
-                _ => None,
+                DiffPreview::Empty | DiffPreview::UnavailableStatus(_) => None,
             }
         } else {
             self.reset_position();
@@ -105,7 +105,7 @@ impl DiffState {
     pub(in crate::app) const fn pending_status(&self) -> Option<&StatusDiffRequest> {
         match &self.preview {
             DiffPreview::LoadingStatus { request, .. } => Some(request),
-            _ => None,
+            DiffPreview::Empty | DiffPreview::UnavailableStatus(_) | DiffPreview::Loaded(_) => None,
         }
     }
 
@@ -127,7 +127,7 @@ impl DiffState {
         match &self.preview {
             DiffPreview::Loaded(loaded) => Some(loaded),
             DiffPreview::LoadingStatus { previous, .. } => previous.as_deref(),
-            _ => None,
+            DiffPreview::Empty | DiffPreview::UnavailableStatus(_) => None,
         }
     }
 
@@ -135,7 +135,7 @@ impl DiffState {
         match &mut self.preview {
             DiffPreview::Loaded(loaded) => Some(loaded),
             DiffPreview::LoadingStatus { previous, .. } => previous.as_deref_mut(),
-            _ => None,
+            DiffPreview::Empty | DiffPreview::UnavailableStatus(_) => None,
         }
     }
 

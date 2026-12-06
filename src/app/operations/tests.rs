@@ -177,13 +177,14 @@ fn app_with_review_draft() -> App {
             revert: RevertStatus::None,
         }),
     );
-    app.review.add(
-        "keep".into(),
-        Target::File {
-            path: ReviewPath::Status("file.txt".into()),
-        },
-        None,
-    );
+    app.review
+        .add(
+            "keep".into(),
+            Target::File {
+                path: ReviewPath::Status("file.txt".into()),
+            },
+        )
+        .unwrap();
     assert!(app.review.dirty());
     app
 }

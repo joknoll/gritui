@@ -1,6 +1,6 @@
 use crate::repository::DiffLine;
 use crate::repository::DiffLineType;
-use std::fmt::Write as _;
+use std::num::NonZeroU32;
 
 use rootcause::Report;
 use thiserror::Error;
@@ -9,6 +9,8 @@ use thiserror::Error;
 pub(crate) enum ReviewError {
     #[error("there are no comments to copy")]
     EmptyReview,
+    #[error("no more comment IDs are available")]
+    NoteIdsExhausted,
 }
 
 type ReviewResult<T> = Result<T, Report<ReviewError>>;
@@ -53,60 +55,247 @@ impl ReviewPath {
     }
 }
 
+/// A nonempty, ordered range of one-based line numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct LineRange {
+    start: NonZeroU32,
+    end: NonZeroU32,
+}
+
+impl LineRange {
+    fn new(start: u32, end: u32) -> Option<Self> {
+        if start > end {
+            return None;
+        }
+        Some(Self {
+            start: NonZeroU32::new(start)?,
+            end: NonZeroU32::new(end)?,
+        })
+    }
+
+    pub(in crate::app) const fn bounds(self) -> (u32, u32) {
+        (self.start.get(), self.end.get())
+    }
+
+    pub(in crate::app) fn contains(self, number: u32) -> bool {
+        (self.start.get()..=self.end.get()).contains(&number)
+    }
+
+    fn moved_to(self, start: u32) -> Option<Self> {
+        let width = self.end.get().checked_sub(self.start.get())?;
+        Self::new(start, start.checked_add(width)?)
+    }
+
+    fn label(self) -> String {
+        let (start, end) = self.bounds();
+        if start == end {
+            return start.to_string();
+        }
+        format!("{start}-{end}")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LineContext {
+    before: Option<String>,
+    after: Option<String>,
+}
+
+impl LineContext {
+    fn matches(&self, before: Option<&String>, after: Option<&String>) -> bool {
+        self.before.as_ref().is_none_or(|text| before == Some(text))
+            && self.after.as_ref().is_none_or(|text| after == Some(text))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct DiffLines {
+    side: Side,
+    range: LineRange,
+    excerpt: String,
+    excerpt_offset: u32,
+    context: LineContext,
+}
+
+impl DiffLines {
+    pub(in crate::app) const fn location(&self) -> (Side, LineRange) {
+        (self.side, self.range)
+    }
+
+    fn relocate(&self, lines: &[(Side, u32, String)]) -> Option<LineRange> {
+        let text_at = |index: usize| lines.get(index).map(|(_, _, text)| text);
+        let matches = lines.iter().enumerate().filter(|(index, (side, _, text))| {
+            *side == self.side
+                && text == &self.excerpt
+                && self.context.matches(
+                    index.checked_sub(1).and_then(text_at),
+                    index.checked_add(1).and_then(text_at),
+                )
+        });
+        let (_, (_, number, _)) = only_match(matches)?;
+        self.range
+            .moved_to(number.checked_sub(self.excerpt_offset)?)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct SourceLines {
+    range: LineRange,
+    excerpt: Vec<String>,
+    context: LineContext,
+}
+
+impl SourceLines {
+    fn relocate(&self, lines: &[String]) -> Option<LineRange> {
+        let matches = lines
+            .windows(self.excerpt.len())
+            .enumerate()
+            .filter(|(start, window)| {
+                *window == self.excerpt
+                    && self.context.matches(
+                        start.checked_sub(1).and_then(|index| lines.get(index)),
+                        start
+                            .checked_add(window.len())
+                            .and_then(|index| lines.get(index)),
+                    )
+            });
+        let (start, _) = only_match(matches)?;
+        self.range.moved_to(source_line(start)?)
+    }
+}
+
+fn only_match<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let found = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(found)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Target {
     File {
         path: ReviewPath,
     },
-    /// Worktree source, distinct from a staged/unstaged diff target.
-    Source {
-        path: String,
-        range: Option<(u32, u32)>,
-    },
     Lines {
         path: ReviewPath,
-        side: Side,
-        start: u32,
-        end: u32,
+        lines: DiffLines,
+    },
+    /// Worktree source, distinct from a staged/unstaged diff target.
+    SourceFile {
+        path: String,
+    },
+    SourceLines {
+        path: String,
+        lines: SourceLines,
     },
 }
 
 impl Target {
+    pub(super) fn diff_lines(
+        path: ReviewPath,
+        side: Side,
+        range: (u32, u32),
+        excerpt_line: u32,
+        excerpt: String,
+        before: Option<String>,
+        after: Option<String>,
+    ) -> Option<Self> {
+        let range = LineRange::new(range.0, range.1)?;
+        if !range.contains(excerpt_line) {
+            return None;
+        }
+        Some(Self::Lines {
+            path,
+            lines: DiffLines {
+                side,
+                range,
+                excerpt,
+                excerpt_offset: excerpt_line.checked_sub(range.start.get())?,
+                context: LineContext { before, after },
+            },
+        })
+    }
+
+    /// Captures a range and the full excerpt from the same source snapshot.
+    pub(in crate::app) fn source_lines(
+        path: String,
+        source: &[String],
+        first_row: usize,
+        last_row: usize,
+    ) -> Option<Self> {
+        let range = LineRange::new(source_line(first_row)?, source_line(last_row)?)?;
+        let excerpt = source.get(first_row..=last_row)?.to_vec();
+        let before = first_row
+            .checked_sub(1)
+            .and_then(|index| source.get(index))
+            .cloned();
+        let after = last_row
+            .checked_add(1)
+            .and_then(|index| source.get(index))
+            .cloned();
+        Some(Self::SourceLines {
+            path,
+            lines: SourceLines {
+                range,
+                excerpt,
+                context: LineContext { before, after },
+            },
+        })
+    }
+
     /// The path of the diff the target is in; worktree source targets are in none.
     pub(in crate::app) const fn diff_path(&self) -> Option<&ReviewPath> {
         match self {
             Self::File { path } | Self::Lines { path, .. } => Some(path),
-            Self::Source { .. } => None,
+            Self::SourceFile { .. } | Self::SourceLines { .. } => None,
+        }
+    }
+
+    pub(in crate::app) fn source_location(&self) -> Option<(&str, Option<LineRange>)> {
+        match self {
+            Self::SourceFile { path } => Some((path, None)),
+            Self::SourceLines { path, lines } => Some((path, Some(lines.range))),
+            Self::File { .. } | Self::Lines { .. } => None,
         }
     }
 
     /// Whether the target is a line range holding the diff line.
     pub(in crate::app) fn covers(&self, side: Side, number: Option<u32>) -> bool {
         match self {
-            Self::Lines {
-                side: target_side,
-                start,
-                end,
-                ..
-            } => {
-                *target_side == side
-                    && number.is_some_and(|number| (*start..=*end).contains(&number))
+            Self::Lines { lines, .. } => {
+                lines.side == side && number.is_some_and(|number| lines.range.contains(number))
             }
-            Self::File { .. } | Self::Source { .. } => false,
+            Self::File { .. } | Self::SourceFile { .. } | Self::SourceLines { .. } => false,
+        }
+    }
+
+    fn markdown_label(&self) -> String {
+        match self {
+            Self::File { path } => format!("`{}`", path.label()),
+            Self::Lines { path, lines } => {
+                let side = if lines.side == Side::Old {
+                    " (old)"
+                } else {
+                    ""
+                };
+                format!("`{}:{}{side}`", path.label(), lines.range.label())
+            }
+            Self::SourceFile { path } => format!("`{path}` (source)"),
+            Self::SourceLines { path, lines } => {
+                format!("`{path}:{}` (source)", lines.range.label())
+            }
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct Anchor {
-    pub(in crate::app) side: Side,
-    pub(in crate::app) start: u32,
-    pub(in crate::app) end: u32,
-    pub(in crate::app) excerpt: String,
-    pub(in crate::app) excerpt_offset: u32,
-    pub(in crate::app) context_before: Option<String>,
-    pub(in crate::app) context_after: Option<String>,
-    pub(in crate::app) stale: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Freshness {
+    Current,
+    /// Diff relocation could not be verified. Keep marking the last known range.
+    Uncertain,
+    /// The old range no longer marks live lines.
+    Stale,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,13 +303,22 @@ pub(in crate::app) struct Note {
     pub(in crate::app) id: u64,
     pub(in crate::app) text: String,
     pub(in crate::app) target: Target,
-    pub(in crate::app) anchor: Option<Anchor>,
-    pub(in crate::app) stale: bool,
+    freshness: Freshness,
+}
+
+impl Note {
+    pub(in crate::app) const fn is_stale(&self) -> bool {
+        !matches!(self.freshness, Freshness::Current)
+    }
+
+    pub(in crate::app) const fn marks_lines(&self) -> bool {
+        !matches!(self.freshness, Freshness::Stale)
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Draft {
-    pub(in crate::app) notes: Vec<Note>,
+    notes: Vec<Note>,
 }
 
 #[derive(Default)]
@@ -143,16 +341,18 @@ impl Review {
         self.draft != self.exported
     }
 
-    pub(in crate::app) fn add(&mut self, text: String, target: Target, anchor: Option<Anchor>) {
+    pub(in crate::app) fn add(&mut self, text: String, target: Target) -> ReviewResult<()> {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id
+            .checked_add(1)
+            .ok_or_else(|| Report::new(ReviewError::NoteIdsExhausted))?;
         self.draft.notes.push(Note {
             id,
             text,
             target,
-            anchor,
-            stale: false,
+            freshness: Freshness::Current,
         });
+        Ok(())
     }
 
     pub(in crate::app) fn edit(&mut self, id: u64, text: String) {
@@ -164,6 +364,7 @@ impl Review {
     pub(in crate::app) fn delete(&mut self, id: u64) {
         self.draft.notes.retain(|note| note.id != id);
     }
+
     pub(in crate::app) fn mark_exported(&mut self, draft: Draft) {
         self.exported = draft;
     }
@@ -172,25 +373,16 @@ impl Review {
         for note in &mut self.draft.notes {
             if matches!(note.target.diff_path(), Some(ReviewPath::Commit { id, .. }) if id == commit)
             {
-                note.stale = true;
-                if let Some(anchor) = &mut note.anchor {
-                    anchor.stale = true;
-                }
+                note.freshness = Freshness::Stale;
             }
         }
     }
 
     pub(in crate::app) fn mark_content_unavailable(&mut self, path: &str) {
         for note in &mut self.draft.notes {
-            let note_path = match &note.target {
-                Target::Source { .. } | Target::File { .. } => continue,
-                Target::Lines { path, .. } => path,
-            };
-            if matches!(note_path, ReviewPath::Status(current) if current == path) {
-                note.stale = true;
-                if let Some(anchor) = &mut note.anchor {
-                    anchor.stale = true;
-                }
+            if matches!(&note.target, Target::Lines { path: ReviewPath::Status(current), .. } if current == path)
+            {
+                note.freshness = Freshness::Stale;
             }
         }
     }
@@ -198,109 +390,54 @@ impl Review {
     /// Marks source notes stale when their path left the tracked file set.
     pub(in crate::app) fn mark_untracked_sources(&mut self, tracked: impl Fn(&str) -> bool) {
         for note in &mut self.draft.notes {
-            if let Target::Source { path, .. } = &note.target
-                && !tracked(path)
+            if note
+                .target
+                .source_location()
+                .is_some_and(|(path, _)| !tracked(path))
             {
-                note.stale = true;
-                if let Some(anchor) = &mut note.anchor {
-                    anchor.stale = true;
-                }
+                note.freshness = Freshness::Stale;
             }
         }
     }
 
     pub(in crate::app) fn reconcile_source(&mut self, path: &str, source: Option<&[String]>) {
         for note in &mut self.draft.notes {
-            let Target::Source {
+            let Target::SourceLines {
                 path: target_path,
-                range,
+                lines,
             } = &mut note.target
             else {
                 continue;
             };
-            if target_path != path || range.is_none() {
+            if target_path != path {
                 continue;
             }
-            let Some(anchor) = &mut note.anchor else {
-                continue;
-            };
-            let mut matched = None;
-            if let Some(lines) = source {
-                let excerpt = anchor.excerpt.split('\n').collect::<Vec<_>>();
-                for (start, window) in lines.windows(excerpt.len()).enumerate() {
-                    if window
-                        .iter()
-                        .map(String::as_str)
-                        .eq(excerpt.iter().copied())
-                        && anchor.context_before.as_ref().is_none_or(|text| {
-                            start.checked_sub(1).and_then(|i| lines.get(i)) == Some(text)
-                        })
-                        && anchor
-                            .context_after
-                            .as_ref()
-                            .is_none_or(|text| lines.get(start + excerpt.len()) == Some(text))
-                    {
-                        if matched.is_some() {
-                            matched = None;
-                            break;
-                        }
-                        matched = Some(start);
-                    }
-                }
+            if let Some(range) = source.and_then(|source| lines.relocate(source)) {
+                lines.range = range;
+                note.freshness = Freshness::Current;
+            } else {
+                note.freshness = Freshness::Stale;
             }
-            if let Some(start) = matched {
-                let width = anchor.end - anchor.start;
-                anchor.start = u32::try_from(start.saturating_add(1)).unwrap_or(u32::MAX);
-                anchor.end = anchor.start.saturating_add(width);
-                *range = Some((anchor.start, anchor.end));
-            }
-            anchor.stale = matched.is_none();
-            note.stale = anchor.stale;
         }
     }
 
-    pub(in crate::app) fn reconcile(&mut self, path: &str, lines: &[(Side, u32, String)]) {
+    pub(in crate::app) fn reconcile(&mut self, path: &str, diff: &[(Side, u32, String)]) {
         for note in &mut self.draft.notes {
-            if !matches!(note.target.diff_path(), Some(ReviewPath::Status(current)) if current == path)
-            {
-                continue;
-            }
-            let Some(anchor) = &mut note.anchor else {
+            let Target::Lines {
+                path: ReviewPath::Status(current),
+                lines,
+            } = &mut note.target
+            else {
                 continue;
             };
-            let matches = lines
-                .iter()
-                .enumerate()
-                .filter(|(index, (side, _, text))| {
-                    *side == anchor.side
-                        && text == &anchor.excerpt
-                        && anchor.context_before.as_ref().is_none_or(|expected| {
-                            index
-                                .checked_sub(1)
-                                .and_then(|previous| lines.get(previous))
-                                .is_some_and(|(_, _, text)| text == expected)
-                        })
-                        && anchor.context_after.as_ref().is_none_or(|expected| {
-                            lines
-                                .get(index + 1)
-                                .is_some_and(|(_, _, text)| text == expected)
-                        })
-                })
-                .map(|(_, line)| line)
-                .collect::<Vec<_>>();
-            if matches.len() == 1 {
-                let (_, number, _) = matches[0];
-                let width = anchor.end - anchor.start;
-                anchor.start = number.saturating_sub(anchor.excerpt_offset);
-                anchor.end = anchor.start.saturating_add(width);
-                anchor.stale = false;
-                note.stale = false;
-                if let Target::Lines { start, end, .. } = &mut note.target {
-                    *start = anchor.start;
-                    *end = anchor.end;
-                }
-            } else {
-                anchor.stale = true;
+            if current != path {
+                continue;
+            }
+            if let Some(range) = lines.relocate(diff) {
+                lines.range = range;
+                note.freshness = Freshness::Current;
+            } else if note.freshness == Freshness::Current {
+                note.freshness = Freshness::Uncertain;
             }
         }
     }
@@ -311,46 +448,24 @@ pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
         return Err(Report::new(ReviewError::EmptyReview));
     }
     let mut output = String::from("## Review notes\n\n");
-    for (index, note) in draft.notes.iter().enumerate() {
-        let target = match &note.target {
-            Target::Source { path, range } => match range {
-                Some((start, end)) if start != end => format!("`{path}:{start}-{end}` (source)"),
-                Some((start, _)) => format!("`{path}:{start}` (source)"),
-                None => format!("`{path}` (source)"),
-            },
-            Target::File { path } => format!("`{}`", path.label()),
-            Target::Lines {
-                path,
-                side,
-                start,
-                end,
-            } => format!(
-                "`{}:{start}{}{}`",
-                path.label(),
-                if start == end {
-                    String::new()
-                } else {
-                    format!("-{end}")
-                },
-                if *side == Side::Old { " (old)" } else { "" }
-            ),
-        };
-        let stale = if note.stale || note.anchor.as_ref().is_some_and(|anchor| anchor.stale) {
-            " (stale)"
-        } else {
-            ""
-        };
-        let _ = writeln!(
-            output,
-            "{}. **{target}{stale}** {}",
-            index + 1,
-            note.text.trim().replace('\n', "\n   ")
-        );
+    for (number, note) in (1_usize..).zip(&draft.notes) {
+        let target = note.target.markdown_label();
+        let stale = if note.is_stale() { " (stale)" } else { "" };
+        let text = note.text.trim().replace('\n', "\n   ");
+        output.extend([
+            number.to_string().as_str(),
+            ". **",
+            &target,
+            stale,
+            "** ",
+            &text,
+            "\n",
+        ]);
     }
     Ok(output)
 }
 
-/// One-based line number for a zero-based row index.
-pub(crate) fn source_line(index: usize) -> u32 {
-    u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX)
+/// One-based line number for a zero-based row index, if the number is representable.
+pub(in crate::app) fn source_line(index: usize) -> Option<u32> {
+    u32::try_from(index).ok()?.checked_add(1)
 }

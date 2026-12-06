@@ -9,7 +9,7 @@ use crate::app::review::{ReviewPath, Target};
 use crate::app::status::Focus;
 use crate::app::tests::TestApp;
 use crate::app::tests::loaded_status_diff;
-use crate::app::*;
+use crate::app::{App, View, review};
 use crate::repository::DiffLine;
 use crate::repository::DiffLinePosition;
 use crate::repository::DiffLineType;
@@ -21,8 +21,8 @@ use crossterm::event::KeyModifiers;
 use ratatui::text::Line;
 
 use crate::fixture::init_repo;
-use crate::repository::Hunk;
-use crate::repository::files::{Content, Mode};
+use crate::repository::files::{Content, FileCommit, FileLoad, Mode, Source};
+use crate::repository::{Command, Completion, Hunk};
 
 fn editor(text: &str) -> NoteEditor {
     NoteEditor::new(
@@ -30,9 +30,32 @@ fn editor(text: &str) -> NoteEditor {
         Target::File {
             path: ReviewPath::Status("a".into()),
         },
-        None,
         text.into(),
     )
+}
+
+fn line_target(path: &str, side: Side, number: u32) -> Target {
+    let (line_type, old_lineno, new_lineno) = match side {
+        Side::Old => (DiffLineType::Delete, Some(number), None),
+        Side::New => (DiffLineType::Add, None, Some(number)),
+    };
+    let diff = FileDiff {
+        hunks: vec![Hunk {
+            header_hash: 42,
+            lines: vec![DiffLine {
+                line_type,
+                content: "line".into(),
+                position: DiffLinePosition {
+                    old_lineno,
+                    new_lineno,
+                },
+            }],
+        }],
+        lines: 1,
+        ..Default::default()
+    };
+    review::diff_note(&diff, ReviewPath::Status(path.into()), 0, None)
+        .unwrap_or_else(|rejection| panic!("{}", rejection.message()))
 }
 
 fn app() -> (tempfile::TempDir, TestApp) {
@@ -81,23 +104,100 @@ fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
+fn load_file_preview(app: &mut App, mode: Mode, content: Content) {
+    app.files.request.mode = mode;
+    assert!(app.complete_files(FileLoad::Loaded {
+        request: app.files.request.clone(),
+        paths: vec![b"a".to_vec()],
+        path: Some(b"a".to_vec()),
+        content,
+    }));
+}
+
 #[test]
 fn note_cursor_edits_unicode_and_moves_across_lines() {
     let mut editor = editor("a界b\néx");
     editor.edit(TextEdit::Home);
     editor.edit(TextEdit::Right);
     editor.edit(TextEdit::Insert('!'));
-    assert_eq!(editor.text, "a界b\né!x");
+    assert_eq!(editor.text(), "a界b\né!x");
     editor.edit(TextEdit::Backspace);
     editor.edit(TextEdit::Delete);
-    assert_eq!(editor.text, "a界b\né");
+    assert_eq!(editor.text(), "a界b\né");
     editor.edit(TextEdit::Up);
-    assert_eq!(editor.cursor, 1);
+    assert_eq!(editor.cursor_parts(), ("a", "界b\né"));
     editor.edit(TextEdit::Delete);
-    assert_eq!(editor.text, "ab\né");
+    assert_eq!(editor.text(), "ab\né");
     editor.edit(TextEdit::End);
     editor.edit(TextEdit::Down);
-    assert_eq!(editor.cursor, editor.text.len());
+    assert_eq!(editor.cursor_parts(), ("ab\né", ""));
+}
+
+#[test]
+fn cursor_rejects_bad_boundaries_and_external_edit_replaces_text() {
+    use crate::app::update::{EditTarget, ExternalReply};
+
+    let (_dir, mut app) = app();
+    assert!(app.open_note());
+    app.paste_note("é");
+    let editor = app.foreground.note_editor_mut().unwrap();
+    assert!(!editor.move_to(1));
+    assert!(!editor.move_to(3));
+    assert_eq!(editor.cursor_parts(), ("é", ""));
+    assert!(editor.move_to(0));
+    editor.error = Some("previous error".into());
+    app.complete_external(ExternalReply::Edited {
+        target: EditTarget::Note,
+        result: Ok("β\n界".into()),
+    });
+    let editor = app.foreground.note_editor_mut().unwrap();
+    assert_eq!(editor.cursor_parts(), ("β\n界", ""));
+    assert!(editor.error.is_none());
+    assert!(editor.dirty());
+    editor.edit(TextEdit::Backspace);
+    editor.edit(TextEdit::Up);
+    assert_eq!(editor.cursor_parts(), ("", "β\n"));
+}
+
+#[test]
+fn uncertain_diff_relocation_marks_card_and_export_but_keeps_marker() {
+    let (_dir, mut app) = app();
+    assert!(app.open_note());
+    app.paste_note("line feedback");
+    app.save_note_editor();
+
+    let rendered = |app: &App| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(72, 20)).unwrap();
+        terminal
+            .draw(|frame| app.draw_diff(frame, frame.area()))
+            .unwrap();
+        let cells = &terminal.backend().buffer().content;
+        let text = cells
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        let marker = cells
+            .iter()
+            .any(|cell| cell.symbol() == "│" && cell.fg == crate::app::style::palette().comment);
+        (text.contains("stale · Comment on line 1"), marker)
+    };
+    assert_eq!(rendered(&app), (false, true));
+    let positions = app.note_positions();
+    app.review.reconcile("a", &[]);
+    assert_eq!(app.note_positions(), positions);
+    assert_eq!(rendered(&app), (true, true));
+    assert_eq!(
+        review::markdown(app.review.draft()).unwrap(),
+        "## Review notes\n\n1. **`a:1` (stale)** line feedback\n"
+    );
+    app.review.mark_content_unavailable("a");
+    assert_eq!(rendered(&app), (true, false));
+    app.review.reconcile(
+        "a",
+        &[(Side::Old, 1, "old".into()), (Side::New, 1, "new".into())],
+    );
+    assert_eq!(rendered(&app), (false, true));
 }
 
 #[test]
@@ -105,16 +205,19 @@ fn note_paste_and_shift_enter_do_not_save_and_invalid_save_keeps_editor() {
     let (_dir, mut app) = app();
     app.open_note();
     app.handle_note_editor_key(key(KeyCode::Enter));
-    assert!(app.notes.editor.as_ref().unwrap().error.is_some());
+    assert!(app.foreground.note_editor().unwrap().error.is_some());
     assert_eq!(app.review.notes().len(), 0);
     assert!(app.handle(Event::Paste("first\r\nsecond\u{1b}".into())));
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
     app.handle_note_editor_key(key(KeyCode::Char('x')));
-    assert_eq!(app.notes.editor.as_ref().unwrap().text, "first\nsecond\nx");
+    assert_eq!(
+        app.foreground.note_editor().unwrap().text(),
+        "first\nsecond\nx"
+    );
     assert_eq!(app.review.notes().len(), 0);
     app.handle_note_editor_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
-    assert!(app.notes.editor.is_none());
-    assert_eq!(app.review.notes()[0].text, "first\nsecond\nx");
+    assert!(app.foreground.note_editor().is_none());
+    assert_eq!(app.review.notes().first().unwrap().text, "first\nsecond\nx");
 }
 
 #[test]
@@ -123,71 +226,54 @@ fn cancelling_changed_comment_requires_confirmation() {
     app.open_note();
     app.paste_note("keep me");
     app.handle_note_editor_key(key(KeyCode::Esc));
-    assert!(app.notes.editor.as_ref().unwrap().discard_confirmation);
+    assert!(app.foreground.note_editor().unwrap().discard_confirmation);
     app.handle_note_editor_key(key(KeyCode::Char('n')));
-    assert_eq!(app.notes.editor.as_ref().unwrap().text, "keep me");
+    assert_eq!(app.foreground.note_editor().unwrap().text(), "keep me");
     app.handle_note_editor_key(key(KeyCode::Esc));
     app.handle_note_editor_key(key(KeyCode::Char('y')));
-    assert!(app.notes.editor.is_none());
+    assert!(app.foreground.note_editor().is_none());
 }
 
 #[test]
 fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
     let (_dir, mut app) = app();
-    app.review.add(
-        "old note".into(),
-        Target::Lines {
-            path: ReviewPath::Status("a".into()),
-            side: Side::Old,
-            start: 1,
-            end: 1,
-        },
-        None,
-    );
-    app.review.add(
-        "new note".into(),
-        Target::Lines {
-            path: ReviewPath::Status("a".into()),
-            side: Side::New,
-            start: 1,
-            end: 1,
-        },
-        None,
-    );
-    app.review.add(
-        "file note".into(),
-        Target::File {
-            path: ReviewPath::Status("a".into()),
-        },
-        None,
-    );
+    app.review
+        .add("old note".into(), line_target("a", Side::Old, 1))
+        .unwrap();
+    app.review
+        .add("new note".into(), line_target("a", Side::New, 1))
+        .unwrap();
+    app.review
+        .add(
+            "file note".into(),
+            Target::File {
+                path: ReviewPath::Status("a".into()),
+            },
+        )
+        .unwrap();
     assert_eq!(app.matching_note_ids(), vec![1, 2]);
     app.choose_note(NoteAction::Edit);
-    assert_eq!(app.notes.chooser.as_ref().unwrap().ids, vec![1, 2]);
+    assert!(
+        matches!(&app.foreground, crate::app::input::Foreground::NoteChooser(chooser) if chooser.ids == [1, 2])
+    );
     app.handle_note_chooser_key(key(KeyCode::Enter));
-    assert_eq!(app.notes.editor.as_ref().unwrap().text, "new note");
+    assert_eq!(app.foreground.note_editor().unwrap().text(), "new note");
 }
 
 #[test]
 fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     let (_dir, mut app) = app();
-    app.review.add(
-        "one".into(),
-        Target::File {
-            path: ReviewPath::Status("a".into()),
-        },
-        None,
-    );
-    app.review.add(
-        "two".into(),
-        Target::Lines {
-            path: ReviewPath::Status("a".into()),
-            side: Side::New,
-            start: 1,
-            end: 1,
-        },
-        None,
-    );
+    app.review
+        .add(
+            "one".into(),
+            Target::File {
+                path: ReviewPath::Status("a".into()),
+            },
+        )
+        .unwrap();
+    app.review
+        .add("two".into(), line_target("a", Side::New, 1))
+        .unwrap();
     app.diff.selected = 0;
     for id in [0, 1] {
         app.handle_key(key(KeyCode::Char(']')));
@@ -198,7 +284,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     assert_eq!(app.review.notes().len(), 2);
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 1);
-    let id = app.review.notes()[0].id;
+    let id = app.review.notes().first().unwrap().id;
     app.review.delete(id);
     app.view = View::History;
     app.history.detail.open = true;
@@ -219,30 +305,55 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
     app.view = View::Files;
-    app.files.path = Some("a".into());
-    app.files.source_focus = true;
-    app.review.add(
-        "source".into(),
-        Target::Source {
-            path: "a".into(),
-            range: None,
-        },
-        None,
+    load_file_preview(
+        &mut app,
+        Mode::Source,
+        Content::Unavailable("No preview".into()),
     );
+    app.files.source_focus = true;
+    app.review
+        .add("source".into(), Target::SourceFile { path: "a".into() })
+        .unwrap();
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
-    app.files.request.mode = Mode::History;
-    app.files.history_diff = app.diff.file().cloned();
-    app.files.content = Content::History(vec![crate::repository::files::FileCommit {
-        id: "a".repeat(40),
-        author: "A".into(),
-        subject: "s".into(),
-    }]);
-    app.files.selected = 1;
+    load_file_preview(
+        &mut app,
+        Mode::History,
+        Content::History(vec![FileCommit {
+            id: "a".repeat(40),
+            author: "A".into(),
+            subject: "s".into(),
+        }]),
+    );
+    let (origin, revision, id, path) = app
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| {
+            let crate::app::Effect::Repository(Command::CommitFileDiff {
+                origin,
+                revision,
+                id,
+                path,
+            }) = effect
+            else {
+                return None;
+            };
+            Some((origin, revision, id, path))
+        })
+        .expect("history diff request");
+    let diff = app.diff.file().unwrap().clone();
+    app.complete(Completion::CommitFileDiff {
+        origin,
+        revision,
+        id,
+        path,
+        result: Ok(diff),
+    });
+    app.files.set_selected(1);
     assert!(app.open_note());
-    let target = app.notes.editor.take().unwrap().target;
-    app.review.add("history".into(), target, None);
+    let target = app.foreground.take_note_editor().unwrap().target;
+    app.review.add("history".into(), target).unwrap();
     app.handle_key(key(KeyCode::Char('d')));
     app.handle_key(key(KeyCode::Char('d')));
     assert_eq!(app.review.notes().len(), 0);
@@ -251,12 +362,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
 #[test]
 fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
     let (_dir, mut app) = app();
-    let lines = |side, line| Target::Lines {
-        path: ReviewPath::Status("a".into()),
-        side,
-        start: line,
-        end: line,
-    };
+    let lines = |side, line| line_target("a", side, line);
     for target in [
         lines(Side::New, 1),
         lines(Side::Old, 1),
@@ -264,12 +370,9 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
         Target::File {
             path: ReviewPath::Status("b".into()),
         },
-        Target::Source {
-            path: "a".into(),
-            range: None,
-        },
+        Target::SourceFile { path: "a".into() },
     ] {
-        app.review.add("note".into(), target, None);
+        app.review.add("note".into(), target).unwrap();
     }
     assert_eq!(app.note_positions(), [(2, 0), (1, 1), (0, 2)]);
     let key = app.diff.status_key().unwrap().clone();
@@ -283,12 +386,13 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
     app.open_note();
     app.paste_note(&"long line words\n".repeat(20_000));
     for (width, height) in [(32, 8), (100, 20), (12, 4)] {
-        let editor = app.notes.editor.as_ref().unwrap();
+        let editor = app.foreground.note_editor().unwrap();
         let (rows, cursor) = note_editor_projection(editor, width, height);
         assert!(rows.len() <= height.max(4));
         assert!(cursor < rows.len());
         assert!(
-            rows[cursor]
+            rows.get(cursor)
+                .unwrap()
                 .spans
                 .iter()
                 .any(|span| span.content.contains('▏'))
@@ -321,12 +425,11 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
         projection.push(Line::raw("after"));
         assert!(projection.rows.len() <= 5);
     }
-    assert!(
-        projection
-            .finish()
-            .iter()
-            .any(|line| line.spans[0].content == "selected")
-    );
+    assert!(projection.finish().iter().any(|line| {
+        line.spans
+            .first()
+            .is_some_and(|span| span.content == "selected")
+    }));
 }
 
 #[test]
@@ -373,7 +476,7 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     let text = render(&app);
     assert!(text.contains("range comment▏"));
     assert!(text.contains("Comment on lines 3–81"));
-    app.notes.editor = None;
+    app.foreground = crate::app::input::Foreground::None;
     let key = app.diff.status_key().unwrap().clone();
     app.diff.open(DiffPreview::UnavailableStatus(key));
     app.open_file_note();
@@ -385,35 +488,39 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
 fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
     let (_dir, mut app) = app();
     app.view = View::Files;
-    app.files.path = Some("a".into());
-    app.files.source_focus = true;
-    app.files.content = Content::Source(crate::repository::files::Source {
-        lines: vec!["remaining".into()],
-        text: "remaining".into(),
-        snapshot: 1,
-    });
-    app.review.add(
-        "stale comment".into(),
-        Target::Source {
-            path: "a".into(),
-            range: Some((90, 100)),
-        },
-        None,
+    load_file_preview(
+        &mut app,
+        Mode::Source,
+        Content::Source(Source {
+            lines: vec!["remaining".into()],
+            text: "remaining".into(),
+            snapshot: 1,
+        }),
     );
+    app.files.source_focus = true;
+    app.review
+        .add(
+            "stale comment".into(),
+            Target::source_lines("a".into(), &vec!["line".into(); 100], 89, 99).unwrap(),
+        )
+        .unwrap();
     app.review.mark_untracked_sources(|_| false);
     app.handle_key(key(KeyCode::Char(']')));
     app.handle_key(key(KeyCode::Char('n')));
-    assert_eq!(app.files.selected, 0);
+    assert_eq!(app.files.selected(), 0);
     assert_eq!(app.notes.active, Some(0));
     app.handle_key(key(KeyCode::Char('e')));
-    assert_eq!(app.notes.editor.as_ref().unwrap().text, "stale comment");
+    assert_eq!(
+        app.foreground.note_editor().unwrap().text(),
+        "stale comment"
+    );
 }
 
 mod card {
-    use crate::app::notes::NoteEditor;
-    use crate::app::notes::card::*;
-    use crate::app::review::{ReviewPath, Side, Target};
-    use crate::app::{notes, review};
+    use super::{NoteEditor, line_target};
+    use crate::app::notes::card::{COMMENT_CARD_MAX_WIDTH, note_editor_projection, note_lines};
+    use crate::app::review::{Review, ReviewPath, Side, Target};
+    use crate::app::{notes, style};
     use ratatui::style::Color;
     use ratatui::text::Line;
     use ratatui::widgets::Paragraph;
@@ -421,15 +528,11 @@ mod card {
     fn editor(text: &str) -> NoteEditor {
         NoteEditor::new(
             None,
-            Target::Lines {
-                path: ReviewPath::Status(
-                    "a/very/long/path/that/should/not/be/repeated/in/the/comment/card.rs".into(),
-                ),
-                side: Side::New,
-                start: 3,
-                end: 3,
-            },
-            None,
+            line_target(
+                "a/very/long/path/that/should/not/be/repeated/in/the/comment/card.rs",
+                Side::New,
+                3,
+            ),
             text.into(),
         )
     }
@@ -466,9 +569,9 @@ mod card {
                 .starts_with("  ▌ Comment on line 3")
         );
         assert!(contents.lines().all(|line| line.starts_with("  ▌ ")));
-        assert!(rows.iter().all(|row| row.spans[1].style.fg
-            == Some(crate::app::style::palette().comment)
-            && row.spans[1].style.bg == crate::app::style::surface().bg));
+        assert!(rows.iter().all(|row| row.spans.get(1).is_some_and(|bar| {
+            bar.style.fg == Some(style::palette().comment) && bar.style.bg == style::surface().bg
+        })));
 
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 8)).unwrap();
@@ -481,13 +584,13 @@ mod card {
             assert_eq!(buffer[(0, y)].bg, Color::Reset);
             for x in 2..80 {
                 if buffer[(x, y)].symbol() == "▏" {
-                    assert_eq!(buffer[(x, y)].bg, crate::app::style::palette().accent);
+                    assert_eq!(buffer[(x, y)].bg, style::palette().accent);
                 } else {
-                    assert_eq!(buffer[(x, y)].bg, crate::app::style::palette().surface);
+                    assert_eq!(buffer[(x, y)].bg, style::palette().surface);
                 }
             }
         }
-        assert_eq!(buffer[(2, 0)].fg, crate::app::style::palette().comment);
+        assert_eq!(buffer[(2, 0)].fg, style::palette().comment);
     }
 
     #[test]
@@ -505,7 +608,8 @@ mod card {
                 if width > 0 && height > 0 {
                     assert!(cursor < rows.len());
                     assert!(
-                        rows[cursor]
+                        rows.get(cursor)
+                            .unwrap()
                             .spans
                             .iter()
                             .any(|span| span.content.contains('▏'))
@@ -524,58 +628,73 @@ mod card {
     fn long_comment_keeps_cursor_visible_inside_bounded_card() {
         let content = "a long comment with Unicode 界 and multiple lines\n".repeat(50_000);
         let mut editor = editor(&content);
-        for cursor in [0, content.len() / 2, content.len()] {
-            editor.cursor = cursor;
-            while !editor.text.is_char_boundary(editor.cursor) {
-                editor.cursor -= 1;
-            }
+        for cursor in [
+            0,
+            content.floor_char_boundary(content.len() / 2),
+            content.len(),
+        ] {
+            assert!(editor.move_to(cursor));
             for (width, height) in [(80, 20), (32, 8), (12, 4)] {
                 let (rows, cursor_row) = note_editor_projection(&editor, width, height);
                 assert!(rows.len() <= height);
                 assert!(rows.iter().all(|row| row.width() <= width));
                 assert!(
-                    rows[cursor_row]
+                    rows.get(cursor_row)
+                        .unwrap()
                         .spans
                         .iter()
                         .any(|span| span.content.contains('▏'))
                 );
-                assert!(rows[cursor_row].spans.iter().any(|span| span.content == "▏"
-                    && span.style.bg == Some(crate::app::style::palette().accent)));
-                assert!(text(&rows).len() <= width * height * 4);
+                assert!(
+                    rows.get(cursor_row)
+                        .unwrap()
+                        .spans
+                        .iter()
+                        .any(|span| span.content == "▏"
+                            && span.style.bg == Some(style::palette().accent))
+                );
+                assert!(text(&rows).len() <= width.saturating_mul(height).saturating_mul(4));
             }
         }
     }
 
     #[test]
     fn saved_comment_card_is_muted_and_marks_stale_targets() {
-        let mut note = review::Note {
-            id: 1,
-            text: "Please simplify this expression.\nThe second line should remain visible.".into(),
-            target: Target::File {
-                path: ReviewPath::Status("do/not/repeat/me.rs".into()),
-            },
-            anchor: None,
-            stale: true,
-        };
-        let rows = note_lines(&note, 80, 20);
+        let mut review = Review::default();
+        let commit = "1".repeat(40);
+        review
+            .add(
+                "Please simplify this expression.\nThe second line should remain visible.".into(),
+                Target::File {
+                    path: ReviewPath::Commit {
+                        id: commit.clone(),
+                        path: "do/not/repeat/me.rs".into(),
+                    },
+                },
+            )
+            .unwrap();
+        review.mark_commit_stale(&commit);
+        let note = review.notes().first().unwrap();
+        let rows = note_lines(note, 80, 20);
         let contents = text(&rows);
         assert!(contents.contains("stale · Comment on this file"));
         assert!(contents.contains("second line should remain visible"));
         assert!(!contents.contains("do/not/repeat"));
         assert!(rows.iter().all(|row| row.width() == 80));
+        let heading = rows.first().unwrap();
         assert_eq!(
-            rows[0].spans[1].style.fg,
-            Some(crate::app::style::palette().comment)
+            heading.spans.get(1).unwrap().style.fg,
+            Some(style::palette().comment)
         );
         assert!(
-            rows[0]
+            heading
                 .spans
                 .iter()
                 .any(|span| span.content.contains("stale")
-                    && span.style.fg == Some(crate::app::style::palette().attention))
+                    && span.style.fg == Some(style::palette().attention))
         );
-        note.text = "long line ".repeat(100_000);
-        let rows = note_lines(&note, 80, 20);
+        review.edit(note.id, "long line ".repeat(100_000));
+        let rows = note_lines(review.notes().first().unwrap(), 80, 20);
         assert!(rows.len() <= 10);
         assert!(text(&rows).contains("e to read more"));
     }
@@ -592,7 +711,7 @@ mod card {
             rows.iter()
                 .flat_map(|row| &row.spans)
                 .any(|span| span.content.contains("cannot be blank")
-                    && span.style.fg == Some(crate::app::style::palette().deleted))
+                    && span.style.fg == Some(style::palette().deleted))
         );
         let last = text(&rows).lines().last().unwrap().to_owned();
         assert!(last.starts_with("  ▌ Comment cannot be blank"));
@@ -602,8 +721,8 @@ mod card {
     fn inline_card_frame_survives_code_viewport_projection() {
         for height in [3, 4, 5, 6, 7, 8, 9, 12, 20] {
             let mut editor = editor(&"line of comment text\n".repeat(100));
-            for position in [0, editor.text.len()] {
-                editor.cursor = position;
+            for position in [0, editor.text().len()] {
+                assert!(editor.move_to(position));
                 let (rows, cursor) = note_editor_projection(&editor, 80, height);
                 let mut projection = notes::RowProjection::new(height);
                 for _ in 0..100 {

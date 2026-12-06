@@ -1,14 +1,10 @@
 use crate::app::notes;
 use crate::app::widgets::{self, Pane};
 use crate::highlight::StyledSpan;
-use crate::repository::files::{Content, Mode};
+use crate::repository::files::Mode;
 use crate::{
     app::{
-        App,
-        diff::syntax_style,
-        notes::DiffProjection,
-        review::{Target, source_line},
-        style,
+        App, diff::syntax_style, notes::DiffProjection, review::source_line, style,
         widgets::viewport_start,
     },
     paths::stored_path_label,
@@ -22,16 +18,14 @@ use unicode_width::UnicodeWidthChar;
 
 impl App {
     fn draw_file_history(&self, frame: &mut Frame, list_area: Rect, diff_area: Rect) {
-        let entries = match &self.files.content {
-            Content::History(entries) => entries.as_slice(),
-            _ => &[],
-        };
+        let entries = self.files.history_entries();
+        let selection = self.files.history_selected();
         let list = Pane::new("File history", !self.files.source_focus)
             .detail(entries.len().to_string())
             .render(frame, list_area);
         let height = usize::from(list.height);
         let width = usize::from(list.width);
-        let start = viewport_start(self.files.history_selected, entries.len(), height);
+        let start = viewport_start(selection, entries.len(), height);
         let mut rows = entries
             .iter()
             .enumerate()
@@ -40,45 +34,45 @@ impl App {
             .map(|(index, entry)| {
                 widgets::list_row(
                     vec![
-                        Span::styled(entry.id[..8].to_owned(), style::muted()),
+                        Span::styled(displayed_commit_id(&entry.id).to_owned(), style::muted()),
                         Span::raw(format!(" {}  ", entry.subject)),
                         Span::styled(entry.author.clone(), style::muted()),
                     ],
                     width,
-                    index == self.files.history_selected && !self.files.source_focus,
+                    index == selection && !self.files.source_focus,
                 )
             })
             .collect::<Vec<_>>();
-        if let Content::Unavailable(error) = &self.files.content {
+        if let Some(error) = self.files.message() {
             rows.push(widgets::empty_row(error));
         } else if entries.is_empty() {
             rows.push(widgets::empty_row("No commits for this path"));
         }
         frame.render_widget(Paragraph::new(rows), list);
         let id = entries
-            .get(self.files.history_selected)
-            .map_or("", |entry| &entry.id[..8]);
-        let path = self.files.path.as_deref().map_or_default(stored_path_label);
+            .get(selection)
+            .map_or("", |entry| displayed_commit_id(&entry.id));
+        let path = self.files.path().map_or_default(stored_path_label);
         let inner = Pane::new(&path, self.files.source_focus)
             .detail(id)
             .render(frame, diff_area);
         let mut rows = Vec::new();
-        if let Some(error) = &self.files.history_error {
+        if let Some(error) = self.files.history_error() {
             rows.push(widgets::empty_row(error));
-        } else if let Some(diff) = &self.files.history_diff
+        } else if let Some(diff) = self.files.history_diff()
             && let Some(path) = self.review_diff_path()
         {
             rows = self.annotated_diff_rows(DiffProjection {
-                diff,
+                diff: &diff.file,
                 path: &path,
-                syntax: &self.files.history_syntax,
+                syntax: &diff.syntax,
                 emphasis: &[],
-                selected: self.files.selected,
-                horizontal: self.files.horizontal,
+                selected: self.files.selected(),
+                horizontal: self.files.horizontal(),
                 visual: self.files.visual,
                 focused: self.files.source_focus,
-                width: inner.width as usize,
-                height: inner.height as usize,
+                width: usize::from(inner.width),
+                height: usize::from(inner.height),
             });
         } else if !entries.is_empty() {
             rows.push(widgets::empty_row("Loading diff…"));
@@ -110,17 +104,14 @@ impl App {
             |()| Span::raw(" "),
         );
         frame.render_widget(Paragraph::new(rows), tree);
-        let path = self.files.path.as_deref().map_or_default(stored_path_label);
-        let lines = match &self.files.content {
-            Content::Source(source) => {
-                let count = source.lines.len();
-                format!(
-                    "source · {count} {}",
-                    if count == 1 { "line" } else { "lines" }
-                )
-            }
-            _ => String::new(),
-        };
+        let path = self.files.path().map_or_default(stored_path_label);
+        let lines = self.files.source().map_or_else(String::new, |loaded| {
+            let count = loaded.source.lines.len();
+            format!(
+                "source · {count} {}",
+                if count == 1 { "line" } else { "lines" }
+            )
+        });
         let inner = Pane::new(
             if path.is_empty() { "Source" } else { &path },
             self.files.source_focus,
@@ -132,65 +123,64 @@ impl App {
     }
 
     fn source_rows(&self, width: usize, height: usize) -> Vec<Line<'_>> {
+        if height == 0 {
+            return Vec::new();
+        }
         let mut rows = notes::RowProjection::new(height);
-        let notes = self
-            .review
-            .notes()
-            .iter()
-            .filter_map(|note| match &note.target {
-                Target::Source { path, range } if Some(path) == self.files.path.as_ref() => {
-                    Some((note, *range))
-                }
-                _ => None,
-            });
+        let path = self.files.path();
+        let notes = self.review.notes().iter().filter_map(|note| {
+            let (target_path, range) = note.target.source_location()?;
+            (Some(target_path) == path).then_some((note, range))
+        });
         for (note, _) in notes.clone().filter(|(_, range)| range.is_none()) {
             self.project_note(&mut rows, note, width, height);
         }
 
-        let editor = self.notes.editor.as_ref();
-        if let Some(editor) =
-            editor.filter(|editor| matches!(editor.target, Target::Source { range: None, .. }))
-        {
+        let editor = self.foreground.note_editor();
+        let source_editor =
+            editor.and_then(|editor| Some((editor, editor.target.source_location()?)));
+        if let Some((editor, (_, None))) = source_editor {
             rows.push_editor(editor, width, height);
         }
         let line_editor =
-            editor.filter(|editor| matches!(editor.target, Target::Source { range: Some(_), .. }));
-        let lines = match &self.files.content {
-            Content::Source(source) => source.lines.as_slice(),
-            Content::Unavailable(message) => {
-                rows.push(widgets::empty_row(message));
-                &[]
-            }
-            Content::History(_) => return rows.finish(),
+            source_editor.and_then(|(editor, (path, range))| Some((editor, path, range?)));
+        let (lines, syntax) = if let Some(loaded) = self.files.source() {
+            (loaded.source.lines.as_slice(), loaded.syntax.as_slice())
+        } else if let Some(message) = self.files.message() {
+            rows.push(widgets::empty_row(message));
+            (&[][..], &[][..])
+        } else {
+            return rows.finish();
         };
         if lines.is_empty() {
-            if let Some(editor) = line_editor {
+            if let Some((editor, _, _)) = line_editor {
                 rows.push_editor(editor, width, height);
             }
             return rows.finish();
         }
 
-        let selected = self.files.selected;
+        let selected = self.files.selected();
         let visual = self.preview_selection().map(|(start, end)| start..=end);
         let start = selected.saturating_sub(height);
-        let end = selected.saturating_add(height).saturating_add(1);
+        let nearby = lines
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(index, _)| index.abs_diff(selected) <= height);
         let line_notes = notes.filter_map(|(note, range)| Some((note, range?)));
-        let editor_range = line_editor.and_then(|editor| match &editor.target {
-            Target::Source {
-                path,
-                range: Some((start, end)),
-            } if Some(path) == self.files.path.as_ref() => Some(*start..=*end),
-            _ => None,
-        });
+        let editor_range = line_editor
+            .filter(|&(_, target_path, _)| Some(target_path) == path)
+            .map(|(_, _, range)| range);
         let palette = style::palette();
-        for (index, text) in lines.iter().enumerate().take(end).skip(start) {
+        let code_width = width.checked_sub(7);
+        for (index, text) in nearby {
+            let Some(number) = source_line(index) else {
+                break;
+            };
             if index == selected && editor.is_none() && self.notes.active.is_none() {
                 rows.focus_here(0);
             }
-            let number = source_line(index);
-            let targeted = editor_range
-                .as_ref()
-                .is_some_and(|range| range.contains(&number));
+            let targeted = editor_range.is_some_and(|range| range.contains(number));
             let in_visual = visual.as_ref().is_some_and(|range| range.contains(&index));
             let highlighted = targeted || editor.is_none() && in_visual;
             let focused = targeted
@@ -198,7 +188,7 @@ impl App {
             let background = widgets::selection_style(focused).bg.unwrap_or(Color::Reset);
             let annotated = line_notes
                 .clone()
-                .any(|(note, (start, end))| !note.stale && (start..=end).contains(&number));
+                .any(|(note, range)| note.marks_lines() && range.contains(number));
             let (marker, foreground) = if highlighted {
                 ("▌", palette.accent)
             } else if annotated {
@@ -210,25 +200,34 @@ impl App {
                 format!("{number:6}{marker}"),
                 Style::default().fg(foreground).bg(background),
             )];
-            spans.extend(source_spans(
-                text,
-                self.files.syntax.get(index).map_or_default(Vec::as_slice),
-                self.files.horizontal,
-                width.saturating_sub(7),
-                background,
-            ));
+            if let Some(code_width) = code_width {
+                spans.extend(source_spans(
+                    text,
+                    syntax.get(index).map_or_default(Vec::as_slice),
+                    self.files.horizontal(),
+                    code_width,
+                    background,
+                ));
+            }
             rows.push(Line::from(spans));
-            for (note, (_, end)) in line_notes.clone() {
+            for (note, range) in line_notes.clone() {
+                let (_, end) = range.bounds();
                 if end == number || self.notes.active == Some(note.id) && index == selected {
                     self.project_note(&mut rows, note, width, height);
                 }
             }
-            if let Some(editor) = line_editor.filter(|_| index == selected) {
+            if index == selected
+                && let Some((editor, _, _)) = line_editor
+            {
                 rows.push_editor(editor, width, height);
             }
         }
         rows.finish()
     }
+}
+
+fn displayed_commit_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
 }
 
 pub(super) fn source_spans<'a>(
@@ -238,18 +237,27 @@ pub(super) fn source_spans<'a>(
     width: usize,
     background: Color,
 ) -> Vec<Span<'a>> {
-    let mut column = 0;
     let mut spans = Vec::new();
+    if width == 0 {
+        return spans;
+    }
+    let mut column = 0_usize;
     for (byte, ch) in text.char_indices() {
         let cells = if ch == '\t' {
-            4 - column % 4
+            let Some(cells) = 4_usize.checked_sub(column % 4) else {
+                break;
+            };
+            cells
         } else {
             ch.width().unwrap_or(0)
         };
-        if column >= horizontal.saturating_add(width) {
-            break;
-        }
-        if column >= horizontal && column + cells <= horizontal.saturating_add(width) {
+        if let Some(used) = column.checked_sub(horizontal) {
+            let Some(room) = width.checked_sub(used) else {
+                break;
+            };
+            if room == 0 || cells > room {
+                break;
+            }
             let style = syntax
                 .iter()
                 .find(|span| byte >= span.start && byte < span.end)
@@ -259,11 +267,98 @@ pub(super) fn source_spans<'a>(
                 );
             if ch == '\t' {
                 spans.push(Span::styled(" ".repeat(cells), style));
-            } else if !ch.is_control() {
-                spans.push(Span::styled(&text[byte..byte + ch.len_utf8()], style));
+            } else if !ch.is_control()
+                && let Some(fragment) = byte
+                    .checked_add(ch.len_utf8())
+                    .and_then(|end| text.get(byte..end))
+            {
+                spans.push(Span::styled(fragment, style));
             }
         }
-        column += cells;
+        let Some(next) = column.checked_add(cells) else {
+            break;
+        };
+        column = next;
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{View, tests::unopened_settings},
+        highlight::SyntaxStyle,
+        repository::files::Source,
+    };
+    use std::time::Instant;
+
+    #[test]
+    fn source_clipping_uses_columns_but_keeps_syntax_byte_offsets() {
+        let source = "é\t界x\u{301}\r\n";
+        let syntax = [StyledSpan {
+            start: 3,
+            end: 6,
+            style: SyntaxStyle {
+                italic: true,
+                ..SyntaxStyle::default()
+            },
+        }];
+        let visible =
+            |horizontal, width| source_spans(source, &syntax, horizontal, width, Color::Reset);
+        assert_eq!(
+            visible(1, 3),
+            [Span::styled("   ", Style::default().bg(Color::Reset))]
+        );
+        assert_eq!(visible(1, 2), []);
+        assert_eq!(visible(0, 0), []);
+        assert_eq!(visible(usize::MAX, 2), []);
+
+        let spans = visible(2, 6);
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<Vec<_>>(),
+            ["界", "x", "\u{301}"]
+        );
+        assert_eq!(
+            spans.first().unwrap().style,
+            syntax_style(syntax.first().unwrap().style, Color::Reset)
+        );
+    }
+
+    #[test]
+    fn source_viewport_centers_and_clips_at_file_edges() {
+        let mut app = App::new(unopened_settings(), View::Files, Instant::now());
+        app.files.load(
+            b"fixture".to_vec(),
+            crate::repository::files::Content::Source(Source {
+                lines: (1..=12).map(|number| number.to_string()).collect(),
+                text: String::new(),
+                snapshot: 0,
+            }),
+        );
+        let rows = |app: &App, height| {
+            app.source_rows(16, height)
+                .iter()
+                .map(|row| {
+                    row.spans
+                        .iter()
+                        .skip(1)
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&app, 3), ["1", "2", "3"]);
+        app.files.set_selected(6);
+        assert_eq!(rows(&app, 3), ["6", "7", "8"]);
+        app.files.set_selected(11);
+        assert_eq!(rows(&app, 3), ["10", "11", "12"]);
+        let empty: [String; 0] = [];
+        assert_eq!(rows(&app, 0), empty);
+        app.files.set_selected(usize::MAX);
+        assert_eq!(rows(&app, 3), ["10", "11", "12"]);
+    }
 }

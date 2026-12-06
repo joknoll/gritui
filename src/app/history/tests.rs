@@ -116,7 +116,13 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(app.history.entries[app.history.selected].id, base);
     app.handle_key(key(KeyCode::Char('a')));
-    assert_eq!(app.history.action_menu, Some(0), "action menu");
+    assert!(
+        matches!(
+            app.foreground,
+            crate::app::input::Foreground::HistoryActions(HistoryAction::Reword)
+        ),
+        "action menu"
+    );
     let mixed = HistoryAction::ALL
         .iter()
         .position(|action| matches!(action, HistoryAction::MixedReset))

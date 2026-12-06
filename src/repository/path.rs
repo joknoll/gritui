@@ -11,6 +11,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The same eight-hex-digit abbreviation for both SHA-1 and SHA-256 IDs.
+pub(crate) fn short_commit(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
 /// Label for a stored path string, unescaping it when the bytes are valid UTF-8.
 pub(crate) fn stored_path_label(stored: &str) -> Cow<'_, str> {
     if let Cow::Owned(bytes) = storage_bytes(stored) {

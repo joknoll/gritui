@@ -133,7 +133,7 @@ impl App {
             ));
         }
         if let Some((start, end)) = self.preview_selection() {
-            let count = end - start + 1;
+            let count = end.saturating_sub(start).saturating_add(1);
             right.push(Span::styled(
                 format!(
                     "{count} {} selected",
@@ -162,12 +162,14 @@ impl App {
         }
         right.push(Span::raw(" "));
         let right_width = right.iter().map(Span::width).sum::<usize>();
-        let budget = usize::from(area.width).saturating_sub(right_width + 2);
+        let budget = usize::from(area.width)
+            .saturating_sub(right_width)
+            .saturating_sub(2);
         let mut shortcuts = self.context_shortcuts();
         shortcuts.truncate(FOOTER_HINTS);
-        // `?` opens help only when no modal layer takes the key; its hint always has room.
+        // Give the help hint first claim on the shortcut budget when no modal takes `?`.
         let help = self.modal().is_none();
-        let reserved = if help { " · ? all keys".len() } else { 0 };
+        let reserved = if help { " · ? all keys".width() } else { 0 };
         let mut left = hint_spans(&shortcuts, budget.saturating_sub(reserved));
         if help {
             if left.len() > 1 {
@@ -217,22 +219,25 @@ const fn running_label(phase: &OperationPhase) -> Option<&'static str> {
 /// left out.
 pub(super) fn hint_spans(shortcuts: &[Shortcut], width: usize) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
-    let mut used = 1;
+    let mut remaining = width.saturating_sub(1);
     for hint in shortcuts {
-        let separator = if used > 1 { 3 } else { 0 };
-        let size = UnicodeWidthStr::width(hint.keys) + 1 + UnicodeWidthStr::width(hint.label);
-        if used + separator + size > width {
+        let separator = if spans.len() > 1 { " · " } else { "" };
+        let size = [separator, hint.keys, " ", hint.label]
+            .into_iter()
+            .map(UnicodeWidthStr::width)
+            .sum();
+        let Some(room) = remaining.checked_sub(size) else {
             continue;
-        }
-        if separator > 0 {
-            spans.push(Span::styled(" · ", style::muted()));
+        };
+        remaining = room;
+        if !separator.is_empty() {
+            spans.push(Span::styled(separator, style::muted()));
         }
         spans.push(Span::styled(
             hint.keys,
             Style::default().add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(format!(" {}", hint.label), style::muted()));
-        used += separator + size;
     }
     spans
 }
@@ -253,11 +258,12 @@ pub(super) fn draw_pager(
         Constraint::Length(1),
     ])
     .areas(area);
+    let page_height = body.height.max(1);
     let maximum =
-        u16::try_from(lines.len().saturating_sub(usize::from(body.height))).unwrap_or(u16::MAX);
+        u16::try_from(lines.len().saturating_sub(usize::from(page_height))).unwrap_or(u16::MAX);
     let scroll = scroll.min(maximum);
     render.metrics.pager_max_scroll = maximum;
-    render.metrics.pager_page_height = body.height.max(1);
+    render.metrics.pager_page_height = page_height;
     frame.render_widget(Clear, area);
     let spaced: String = title
         .to_uppercase()
@@ -265,18 +271,16 @@ pub(super) fn draw_pager(
         .flat_map(|ch| [ch, ' '])
         .collect();
     let mut heading = format!("/ {spaced}  ");
-    while UnicodeWidthStr::width(heading.as_str()) + 2 <= usize::from(band.width) {
-        heading.push_str("/ ");
-    }
+    let strokes = usize::from(band.width).saturating_sub(heading.width()) / 2;
+    heading.push_str(&"/ ".repeat(strokes));
     frame.render_widget(Paragraph::new(Span::styled(heading, style::muted())), band);
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body);
-    let percent = if maximum == 0 {
-        100
-    } else {
-        u32::from(scroll) * 100 / u32::from(maximum)
-    };
+    let percent = u32::from(scroll)
+        .saturating_mul(100)
+        .checked_div(u32::from(maximum))
+        .unwrap_or(100);
     let position = format!(" {percent}% ─");
-    let line = "─".repeat(usize::from(rule.width).saturating_sub(position.len() - 2));
+    let line = "─".repeat(usize::from(rule.width).saturating_sub(position.width()));
     frame.render_widget(
         Paragraph::new(Span::styled(format!("{line}{position}"), style::faint())),
         rule,

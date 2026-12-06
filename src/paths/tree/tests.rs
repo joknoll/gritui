@@ -1,11 +1,10 @@
 use super::{Expansion, MoveSelection as Move, RowKind, Tree};
 
-fn entries<const N: usize>(paths: [&[u8]; N]) -> [(Vec<u8>, usize); N] {
-    let mut payload = 0;
-    paths.map(|path| {
-        payload += 1;
-        (path.to_vec(), payload)
-    })
+fn entries<const N: usize>(paths: [&[u8]; N]) -> impl Iterator<Item = (Vec<u8>, usize)> {
+    paths
+        .into_iter()
+        .zip(1..)
+        .map(|(path, payload)| (path.to_vec(), payload))
 }
 
 fn labels<T>(tree: &Tree<T>) -> Vec<(&[u8], usize)> {
@@ -88,6 +87,20 @@ fn motion_and_paging_use_visible_rows() {
 }
 
 #[test]
+fn paging_is_bounded_even_when_the_requested_step_exceeds_the_list() {
+    let mut tree = Tree::default();
+    tree.replace(entries([b"a", b"b", b"c", b"d"]), Expansion::Expanded);
+    tree.select_file(b"c");
+    assert!(!tree.move_selection(Move::PageDown(0)));
+    assert!(!tree.move_selection(Move::PageUp(1)));
+    assert_eq!(tree.selection(), (2, 4));
+    assert!(tree.move_selection(Move::PageDown(usize::MAX)));
+    assert_eq!(tree.selection(), (3, 4));
+    assert!(tree.move_selection(Move::PageUp(usize::MAX)));
+    assert_eq!(tree.selection(), (0, 4));
+}
+
+#[test]
 fn reveal_opens_just_ancestors_and_survives_rebuilds() {
     let mut tree = Tree::default();
     let paths: [&[u8]; 4] = [
@@ -156,6 +169,33 @@ fn missing_selection_keeps_visual_position_then_clamps_to_end_or_empty() {
     assert_eq!(tree.selection(), (0, 0));
     assert!(!tree.move_selection(Move::End));
     assert!(tree.selected_file().is_none());
+}
+
+#[test]
+fn restore_directory_selection_without_selecting_a_same_path_status_marker() {
+    let mut tree = Tree::default();
+    tree.replace(
+        entries([b"root/", b"root/sub/leaf", b"root/top"]),
+        Expansion::Collapsed,
+    );
+    assert!(tree.contains_file(b"root/"));
+    assert!(tree.move_selection(Move::Down));
+    assert_eq!(tree.selected_directory(), Some(b"root".as_slice()));
+
+    tree.replace(
+        entries([b"earlier", b"root/", b"root/sub/leaf", b"root/top"]),
+        Expansion::Collapsed,
+    );
+    assert_eq!(tree.selection(), (2, 3));
+    assert!(tree.rows(1, 2).any(|row| row.selected
+        && row.label == b"root"
+        && matches!(row.kind, RowKind::Directory { collapsed: true })));
+    assert!(tree.move_selection(Move::Up));
+    assert_eq!(tree.selected_file(), Some((b"root/".as_slice(), &2)));
+    assert!(
+        tree.rows(1, 1)
+            .any(|row| row.selected && matches!(row.kind, RowKind::File(&2)))
+    );
 }
 
 #[test]

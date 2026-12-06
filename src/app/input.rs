@@ -5,11 +5,59 @@ use crossterm::event::KeyEvent;
 use crate::app::{
     App, View,
     chrome::{Pager, Prompt},
-    history::{HistoryInput, PageLoad},
+    history::{HistoryAction, HistoryInput, PageLoad},
     keymap::{self, ConfirmKey, GlobalKey},
     notes::{NoteChooser, NoteEditor},
     operations::{CommitEditor, Confirmation},
 };
+
+/// A commit draft belongs to Operations because it can become visible while
+/// another surface, such as Help, owns input.
+#[derive(Default)]
+pub(in crate::app) enum Foreground {
+    #[default]
+    None,
+    Pager(Pager),
+    Prompt(Prompt),
+    HistoryInput(HistoryInput),
+    HistoryActions(HistoryAction),
+    NoteChooser(NoteChooser),
+    NoteEditor(NoteEditor),
+}
+
+impl Foreground {
+    pub(in crate::app) fn take_prompt(&mut self) -> Option<Prompt> {
+        if let Self::Prompt(_) = self
+            && let Self::Prompt(prompt) = std::mem::take(self)
+        {
+            return Some(prompt);
+        }
+        None
+    }
+
+    pub(in crate::app) const fn note_editor(&self) -> Option<&NoteEditor> {
+        if let Self::NoteEditor(editor) = self {
+            return Some(editor);
+        }
+        None
+    }
+
+    pub(in crate::app) const fn note_editor_mut(&mut self) -> Option<&mut NoteEditor> {
+        if let Self::NoteEditor(editor) = self {
+            return Some(editor);
+        }
+        None
+    }
+
+    pub(in crate::app) fn take_note_editor(&mut self) -> Option<NoteEditor> {
+        if let Self::NoteEditor(_) = self
+            && let Self::NoteEditor(editor) = std::mem::take(self)
+        {
+            return Some(editor);
+        }
+        None
+    }
+}
 
 /// What owns input and is drawn above the current view.
 pub(in crate::app) enum Modal<'a> {
@@ -17,7 +65,7 @@ pub(in crate::app) enum Modal<'a> {
     Confirmation(&'a Confirmation),
     NoteChooser(&'a NoteChooser),
     HistoryInput(&'a HistoryInput),
-    HistoryActions(usize),
+    HistoryActions(HistoryAction),
     NoteEditor(&'a NoteEditor),
     CommitEditor(&'a CommitEditor),
     Help(u16),
@@ -26,35 +74,27 @@ pub(in crate::app) enum Modal<'a> {
 
 impl App {
     pub(in crate::app) fn modal(&self) -> Option<Modal<'_>> {
-        if let Some(pager) = &self.chrome.pager {
-            return Some(match pager {
-                Pager::OperationLog(scroll) => Modal::OperationLog(*scroll),
-                Pager::Help(scroll) => Modal::Help(*scroll),
-            });
-        }
-        if let Some(prompt) = &self.chrome.prompt {
-            return Some(match prompt {
-                Prompt::Repository(confirmation) => Modal::Confirmation(confirmation),
-                Prompt::Quit => Modal::QuitConfirmation,
-            });
-        }
-        if let Some(chooser) = &self.notes.chooser {
-            return Some(Modal::NoteChooser(chooser));
-        }
-        if let Some(input) = &self.history.input {
-            return Some(Modal::HistoryInput(input));
-        }
-        if let Some(selected) = self.history.action_menu {
-            return Some(Modal::HistoryActions(selected));
-        }
-        if let Some(editor) = &self.notes.editor {
-            return Some(Modal::NoteEditor(editor));
-        }
-        self.operations
-            .commit_editor
-            .as_ref()
-            .filter(|editor| editor.visible)
-            .map(Modal::CommitEditor)
+        let modal = match &self.foreground {
+            Foreground::Pager(Pager::OperationLog(scroll)) => Modal::OperationLog(*scroll),
+            Foreground::Pager(Pager::Help(scroll)) => Modal::Help(*scroll),
+            Foreground::Prompt(Prompt::Repository(confirmation)) => {
+                Modal::Confirmation(confirmation)
+            }
+            Foreground::Prompt(Prompt::Quit) => Modal::QuitConfirmation,
+            Foreground::HistoryInput(input) => Modal::HistoryInput(input),
+            Foreground::HistoryActions(action) => Modal::HistoryActions(*action),
+            Foreground::NoteChooser(chooser) => Modal::NoteChooser(chooser),
+            Foreground::NoteEditor(editor) => Modal::NoteEditor(editor),
+            Foreground::None => {
+                return self
+                    .operations
+                    .commit_editor
+                    .as_ref()
+                    .filter(|editor| editor.visible)
+                    .map(Modal::CommitEditor);
+            }
+        };
+        Some(modal)
     }
 
     /// Keep a preview that arrives during input from changing the action a confirmation names.
@@ -67,7 +107,7 @@ impl App {
     }
 
     pub(in crate::app) fn show_confirmation(&mut self, confirmation: Confirmation) {
-        self.chrome.prompt = Some(Prompt::Repository(confirmation));
+        self.foreground = Foreground::Prompt(Prompt::Repository(confirmation));
     }
 
     /// Called after the input batch, so trailing keys cannot accept a newly revealed preview.
@@ -96,13 +136,13 @@ impl App {
                     // prompt closes so the views stay usable and `q` asks again afterwards.
                     Some(ConfirmKey::Accept) => {
                         if self.quit_blocked() {
-                            self.chrome.prompt = None;
+                            self.foreground = Foreground::None;
                         } else {
                             self.quit = true;
                         }
                     }
                     Some(ConfirmKey::Decline | ConfirmKey::Dismiss) => {
-                        self.chrome.prompt = None;
+                        self.foreground = Foreground::None;
                     }
                     None => return false,
                 }
@@ -113,7 +153,7 @@ impl App {
         let global = keymap::global(key);
         if matches!(global, Some(GlobalKey::Help)) {
             self.notes.pending_navigation = None;
-            self.chrome.pager = Some(Pager::Help(0));
+            self.foreground = Foreground::Pager(Pager::Help(0));
             return true;
         }
         if let Some(handled) = self.handle_preview_shortcut(key) {
@@ -127,7 +167,7 @@ impl App {
                 if self.operations.current.is_none() {
                     return false;
                 }
-                self.chrome.pager = Some(Pager::OperationLog(u16::MAX));
+                self.foreground = Foreground::Pager(Pager::OperationLog(u16::MAX));
                 return true;
             }
             Some(GlobalKey::Quit) => return self.request_quit(),
@@ -146,7 +186,7 @@ impl App {
             return true;
         }
         if self.review.dirty() {
-            self.chrome.prompt = Some(Prompt::Quit);
+            self.foreground = Foreground::Prompt(Prompt::Quit);
             self.chrome.message = None;
             return true;
         }

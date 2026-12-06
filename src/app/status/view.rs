@@ -17,12 +17,16 @@ impl App {
             self.draw_diff(frame, area);
             return;
         }
+        let files_percent = self.settings.status_pane_percent;
+        let Some(diff_percent) = 100u16.checked_sub(files_percent) else {
+            return;
+        };
         let [files, diff] = widgets::columns(
             frame,
             area,
             [
-                Constraint::Percentage(self.settings.status_pane_percent),
-                Constraint::Percentage(100 - self.settings.status_pane_percent),
+                Constraint::Percentage(files_percent),
+                Constraint::Percentage(diff_percent),
             ],
         );
         let (unstaged_height, staged_height) = match self.status.focus {

@@ -24,12 +24,9 @@ pub(in crate::app) struct HistoryState {
     pub(in crate::app) lanes: Graph,
     pub(in crate::app) detail: DetailState,
     pub(in crate::app) branches: BranchesState,
-    pub(in crate::app) input: Option<HistoryInput>,
     pub(in crate::app) query: String,
     pub(in crate::app) matches: Vec<String>,
     pub(in crate::app) match_index: usize,
-    /// The selected row of the open action menu, which lists `HistoryAction::ALL`.
-    pub(in crate::app) action_menu: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -46,7 +43,7 @@ pub(in crate::app) struct HistoryInput {
     pub(in crate::app) kind: HistoryInputKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum HistoryAction {
     Reword,
     Revert,
@@ -62,4 +59,20 @@ impl HistoryAction {
         Self::SoftReset,
         Self::MixedReset,
     ];
+
+    pub(in crate::app) fn adjacent(self, forward: bool) -> Self {
+        let next = Self::ALL
+            .iter()
+            .position(|&action| action == self)
+            .and_then(|index| {
+                if forward {
+                    index.checked_add(1)
+                } else {
+                    index.checked_sub(1)
+                }
+            });
+        next.and_then(|index| Self::ALL.get(index))
+            .copied()
+            .unwrap_or(self)
+    }
 }

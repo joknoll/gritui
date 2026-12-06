@@ -21,10 +21,21 @@ pub(crate) enum Expansion {
 
 pub(crate) struct Tree<T> {
     nodes: Vec<Node<T>>,
-    visible: Vec<usize>,
-    selected: usize,
+    visible: VisibleRows,
     collapsed: HashSet<Vec<u8>>,
     file_count: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct NodeId(usize);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct RowIndex(usize);
+
+#[derive(Default)]
+struct VisibleRows {
+    nodes: Vec<NodeId>,
+    selected: Option<RowIndex>,
 }
 
 struct Node<T> {
@@ -32,13 +43,13 @@ struct Node<T> {
     path: Vec<u8>,
     label_start: usize,
     depth: usize,
-    parent: Option<usize>,
+    parent: Option<NodeId>,
     kind: Kind<T>,
 }
 
 enum Kind<T> {
     File(T),
-    Directory { end: usize },
+    Directory { after_subtree: Option<NodeId> },
 }
 
 pub(crate) struct Row<'a, T> {
@@ -57,8 +68,7 @@ impl<T> Default for Tree<T> {
     fn default() -> Self {
         Self {
             nodes: Vec::new(),
-            visible: Vec::new(),
-            selected: 0,
+            visible: VisibleRows::default(),
             collapsed: HashSet::new(),
             file_count: 0,
         }
@@ -74,7 +84,7 @@ impl<T> Tree<T> {
         // The visible index is the fallback if the previous path was removed.
         let previous = self
             .selected_node()
-            .map(|node| (node.path.clone(), matches!(node.kind, Kind::File(_))));
+            .map(|node| (node.path.clone(), node.is_directory()));
         let first = self.nodes.is_empty();
         let old_nodes = mem::take(&mut self.nodes);
         let mut entries: Vec<_> = entries.into_iter().collect();
@@ -85,25 +95,25 @@ impl<T> Tree<T> {
             self.collapsed = self
                 .nodes
                 .iter()
-                .filter(|node| matches!(node.kind, Kind::Directory { .. }))
+                .filter(|node| node.is_directory())
                 .map(|node| node.path.clone())
                 .collect();
         }
         self.rebuild_visible();
-        if let Some((path, file)) = previous
+        if let Some((path, directory)) = previous
             && !self
                 .selected_node()
-                .is_some_and(|node| node.path == path && matches!(node.kind, Kind::File(_)) == file)
+                .is_some_and(|node| node.path == path && node.is_directory() == directory)
         {
-            if file {
-                self.select_file(&path);
-            } else {
-                let directory = self.nodes_at(&path).find_map(|(id, node)| {
-                    matches!(node.kind, Kind::Directory { .. }).then_some(id)
-                });
-                if let Some(index) = directory.and_then(|id| self.visible.binary_search(&id).ok()) {
-                    self.selected = index;
+            if directory {
+                let id = self
+                    .nodes_at(&path)
+                    .find_map(|(id, node)| node.is_directory().then_some(id));
+                if let Some(id) = id {
+                    self.visible.select(id);
                 }
+            } else {
+                self.select_file(&path);
             }
         }
     }
@@ -113,21 +123,18 @@ impl<T> Tree<T> {
     }
 
     pub(crate) const fn selection(&self) -> (usize, usize) {
-        (self.selected, self.visible.len())
+        self.visible.selection()
     }
 
     pub(crate) fn rows(&self, start: usize, height: usize) -> impl Iterator<Item = Row<'_, T>> {
         self.visible
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
-            .filter_map(move |(index, &id)| {
-                let node = self.nodes.get(id)?;
+            .window(RowIndex(start), height)
+            .filter_map(move |(id, selected)| {
+                let node = self.nodes.get(id.0)?;
                 Some(Row {
                     label: node.label(),
                     depth: node.depth,
-                    selected: self.selected == index,
+                    selected,
                     kind: match &node.kind {
                         Kind::File(value) => RowKind::File(value),
                         Kind::Directory { .. } => RowKind::Directory {
@@ -148,7 +155,7 @@ impl<T> Tree<T> {
 
     pub(crate) fn selected_directory(&self) -> Option<&[u8]> {
         let node = self.selected_node()?;
-        matches!(node.kind, Kind::Directory { .. }).then(|| without_final_slash(&node.path))
+        node.is_directory().then(|| without_final_slash(&node.path))
     }
 
     pub(crate) fn contains_file(&self, path: &[u8]) -> bool {
@@ -156,103 +163,181 @@ impl<T> Tree<T> {
     }
 
     pub(crate) fn select_file(&mut self, path: &[u8]) {
-        let Some(id) = self.find_file(path) else {
+        let Some((id, node)) = self.find_file(path) else {
             return;
         };
-        let mut parent = self.nodes.get(id).and_then(|node| node.parent);
+        let mut parent = node.parent;
         let mut revealed = false;
-        while let Some(node) = parent.and_then(|id| self.nodes.get(id)) {
+        while let Some(node) = parent.and_then(|id| self.nodes.get(id.0)) {
             revealed |= open_directory(node, &mut self.collapsed);
             parent = node.parent;
         }
         if revealed {
             self.rebuild_visible();
         }
-        if let Ok(index) = self.visible.binary_search(&id) {
-            self.selected = index;
-        }
+        self.visible.select(id);
     }
 
     pub(crate) fn move_selection(&mut self, movement: MoveSelection) -> bool {
-        let Some(node) = self
-            .visible
-            .get(self.selected)
-            .and_then(|&id| self.nodes.get(id))
-        else {
+        match movement {
+            MoveSelection::Up => self.visible.move_up(1),
+            MoveSelection::Down => self.visible.move_down(1),
+            MoveSelection::Top => self.visible.move_cursor(|_, _| RowIndex::FIRST),
+            MoveSelection::End => self.visible.move_cursor(|_, last| last),
+            // A page overlaps its neighboring page by one row.
+            MoveSelection::PageUp(height) => height
+                .checked_sub(1)
+                .is_some_and(|step| self.visible.move_up(step)),
+            MoveSelection::PageDown(height) => height
+                .checked_sub(1)
+                .is_some_and(|step| self.visible.move_down(step)),
+            MoveSelection::Left => self.move_left(),
+            MoveSelection::Right => self.move_right(),
+        }
+    }
+
+    fn move_left(&mut self) -> bool {
+        let Some(node) = self.selected_node() else {
             return false;
         };
-        let before = self.selected;
-        let last = self.visible.len().saturating_sub(1);
-        let next = match movement {
-            MoveSelection::Up => before.saturating_sub(1),
-            MoveSelection::Down => before.saturating_add(1),
-            MoveSelection::Top => 0,
-            MoveSelection::End => last,
-            // A page overlaps its neighboring page by one row.
-            MoveSelection::PageUp(height) => before.saturating_sub(height.saturating_sub(1)),
-            MoveSelection::PageDown(height) => before.saturating_add(height.saturating_sub(1)),
-            MoveSelection::Left
-                if matches!(node.kind, Kind::Directory { .. })
-                    && !directory_closed(node, &self.collapsed) =>
-            {
-                self.collapsed.insert(node.path.clone());
-                self.rebuild_visible();
-                return true;
-            }
-            MoveSelection::Left => node
-                .parent
-                .and_then(|parent| self.visible.binary_search(&parent).ok())
-                .unwrap_or(before),
-            MoveSelection::Right if matches!(node.kind, Kind::Directory { .. }) => {
-                if open_directory(node, &mut self.collapsed) {
-                    self.rebuild_visible();
-                    return true;
-                }
-                before.saturating_add(1)
-            }
-            MoveSelection::Right => before,
+        if node.is_directory() && !directory_closed(node, &self.collapsed) {
+            let path = node.path.clone();
+            self.collapsed.insert(path);
+            self.rebuild_visible();
+            return true;
+        }
+        let parent = node.parent;
+        parent.is_some_and(|id| self.visible.select(id))
+    }
+
+    fn move_right(&mut self) -> bool {
+        let Some(node) = self.visible.selected_node(&self.nodes) else {
+            return false;
         };
-        self.selected = next.min(last);
-        before != self.selected
+        if !node.is_directory() {
+            return false;
+        }
+        if open_directory(node, &mut self.collapsed) {
+            self.rebuild_visible();
+            return true;
+        }
+        self.visible.move_down(1)
     }
 
     fn selected_node(&self) -> Option<&Node<T>> {
-        self.visible
-            .get(self.selected)
-            .and_then(|&id| self.nodes.get(id))
+        self.visible.selected_node(&self.nodes)
     }
 
-    fn find_file(&self, path: &[u8]) -> Option<usize> {
+    fn find_file(&self, path: &[u8]) -> Option<(NodeId, &Node<T>)> {
         self.nodes_at(path)
-            .find_map(|(id, node)| matches!(node.kind, Kind::File(_)).then_some(id))
+            .find(|(_, node)| matches!(node.kind, Kind::File(_)))
     }
 
-    fn nodes_at<'a>(&'a self, path: &'a [u8]) -> impl Iterator<Item = (usize, &'a Node<T>)> {
-        let id = self
+    fn nodes_at<'a>(&'a self, path: &[u8]) -> impl Iterator<Item = (NodeId, &'a Node<T>)> {
+        let start = self
             .nodes
             .partition_point(|node| node.path.as_slice() < path);
         self.nodes
             .iter()
             .enumerate()
-            .skip(id)
+            .skip(start)
             .take_while(move |(_, node)| node.path == path)
+            .map(|(index, node)| (NodeId(index), node))
     }
 
     fn rebuild_visible(&mut self) {
-        self.visible.clear();
-        let mut id = 0;
-        while let Some(node) = self.nodes.get(id) {
-            self.visible.push(id);
-            id = match node.kind {
-                Kind::Directory { end } if directory_closed(node, &self.collapsed) => end,
-                _ => id + 1,
+        let mut next = Some(NodeId(0));
+        self.visible.replace(std::iter::from_fn(|| {
+            let id = next?;
+            let node = self.nodes.get(id.0)?;
+            next = match node.kind {
+                Kind::Directory { after_subtree } if directory_closed(node, &self.collapsed) => {
+                    after_subtree
+                }
+                Kind::Directory { .. } | Kind::File(_) => id.0.checked_add(1).map(NodeId),
             };
-        }
-        self.selected = self.selected.min(self.visible.len().saturating_sub(1));
+            Some(id)
+        }));
+    }
+}
+
+impl RowIndex {
+    const FIRST: Self = Self(0);
+}
+
+impl VisibleRows {
+    const fn selection(&self) -> (usize, usize) {
+        let index = match self.selected {
+            Some(index) => index.0,
+            None => 0,
+        };
+        (index, self.nodes.len())
+    }
+
+    fn window(&self, start: RowIndex, height: usize) -> impl Iterator<Item = (NodeId, bool)> + '_ {
+        self.nodes
+            .iter()
+            .copied()
+            .enumerate()
+            .skip(start.0)
+            .take(height)
+            .map(|(index, id)| (id, self.selected == Some(RowIndex(index))))
+    }
+
+    fn selected_node<'a, T>(&self, nodes: &'a [Node<T>]) -> Option<&'a Node<T>> {
+        let id = self.nodes.get(self.selected?.0)?;
+        nodes.get(id.0)
+    }
+
+    fn replace(&mut self, nodes: impl Iterator<Item = NodeId>) {
+        self.nodes.clear();
+        self.nodes.extend(nodes);
+        // If a path disappeared, keep its old visual position within the new list.
+        let preferred = self.selected.unwrap_or(RowIndex::FIRST);
+        self.selected = self.last_index().map(|last| preferred.min(last));
+    }
+
+    fn select(&mut self, id: NodeId) -> bool {
+        let Ok(index) = self.nodes.binary_search(&id) else {
+            return false;
+        };
+        self.set_selection(RowIndex(index))
+    }
+
+    fn move_up(&mut self, count: usize) -> bool {
+        self.move_cursor(|index, _| index.0.checked_sub(count).map_or(RowIndex::FIRST, RowIndex))
+    }
+
+    fn move_down(&mut self, count: usize) -> bool {
+        self.move_cursor(|index, last| {
+            index
+                .0
+                .checked_add(count)
+                .map_or(last, |end| RowIndex(end).min(last))
+        })
+    }
+
+    fn move_cursor(&mut self, choose: impl FnOnce(RowIndex, RowIndex) -> RowIndex) -> bool {
+        let (Some(index), Some(last)) = (self.selected, self.last_index()) else {
+            return false;
+        };
+        self.set_selection(choose(index, last))
+    }
+
+    fn last_index(&self) -> Option<RowIndex> {
+        self.nodes.len().checked_sub(1).map(RowIndex)
+    }
+
+    fn set_selection(&mut self, index: RowIndex) -> bool {
+        self.selected.replace(index) != Some(index)
     }
 }
 
 impl<T> Node<T> {
+    const fn is_directory(&self) -> bool {
+        matches!(self.kind, Kind::Directory { .. })
+    }
+
     fn label(&self) -> &[u8] {
         let path = without_final_slash(&self.path);
         path.get(self.label_start..).unwrap_or(path)
@@ -260,14 +345,12 @@ impl<T> Node<T> {
 
     fn directory_prefixes(&self) -> impl Iterator<Item = &[u8]> {
         // A collapsed path can become an intermediate component of a folded row.
-        let tail = self.path.get(self.label_start..).unwrap_or_default();
-        tail.iter().enumerate().filter_map(|(i, &byte)| {
-            if byte == b'/' {
-                self.path.get(..self.label_start + i + 1)
-            } else {
-                None
-            }
-        })
+        self.path
+            .iter()
+            .enumerate()
+            .skip(self.label_start)
+            .filter(|&(_, &byte)| byte == b'/')
+            .filter_map(|(slash, _)| self.path.get(..=slash))
     }
 }
 
@@ -284,36 +367,47 @@ fn open_directory<T>(node: &Node<T>, collapsed: &mut HashSet<Vec<u8>>) -> bool {
     changed
 }
 
+struct OpenDirectory {
+    id: NodeId,
+    prefix_len: usize,
+    remaining: usize,
+}
+
 fn build_nodes<T>(entries: Vec<(Vec<u8>, T)>, mut nodes: Vec<Node<T>>) -> Vec<Node<T>> {
     nodes.clear();
     nodes.reserve(entries.len());
     let mut entries = entries.into_iter();
     // Open directories close when the iterator reaches the end of their input range.
-    let mut open: Vec<(usize, usize)> = Vec::new();
-    loop {
-        while let Some(&(id, remaining)) = open.last() {
-            if entries.len() > remaining {
-                break;
+    let mut open: Vec<OpenDirectory> = Vec::new();
+    while !entries.as_slice().is_empty() {
+        let next = NodeId(nodes.len());
+        while let Some(directory) = open.pop_if(|directory| entries.len() == directory.remaining) {
+            if let Some(Node {
+                kind: Kind::Directory { after_subtree },
+                ..
+            }) = nodes.get_mut(directory.id.0)
+            {
+                *after_subtree = Some(next);
             }
-            let end = nodes.len();
-            if let Some(node) = nodes.get_mut(id) {
-                node.kind = Kind::Directory { end };
-            }
-            let _ = open.pop();
         }
-        let parent = open.last().map(|&(id, _)| id);
-        let label_start = parent
-            .and_then(|id| nodes.get(id))
-            .map_or(0, |node| node.path.len());
+        let parent = open.last().map(|directory| directory.id);
+        let label_start = open.last().map_or(0, |directory| directory.prefix_len);
         let depth = open.len();
-        if let Some((path, count)) = directory_span(entries.as_slice(), label_start) {
-            open.push((nodes.len(), entries.len() - count));
+        if let Some((path, remaining)) = directory_span(entries.as_slice(), label_start) {
+            open.push(OpenDirectory {
+                id: next,
+                prefix_len: path.len(),
+                remaining,
+            });
             nodes.push(Node {
                 path: path.to_vec(),
                 label_start,
                 depth,
                 parent,
-                kind: Kind::Directory { end: 0 },
+                // No jump target is needed if this subtree ends the tree.
+                kind: Kind::Directory {
+                    after_subtree: None,
+                },
             });
         } else if let Some((path, value)) = entries.next() {
             nodes.push(Node {
@@ -323,33 +417,36 @@ fn build_nodes<T>(entries: Vec<(Vec<u8>, T)>, mut nodes: Vec<Node<T>>) -> Vec<No
                 parent,
                 kind: Kind::File(value),
             });
-        } else {
-            return nodes;
         }
     }
+    nodes
 }
 
 fn directory_span<T>(entries: &[(Vec<u8>, T)], from: usize) -> Option<(&[u8], usize)> {
     let (first, _) = entries.first()?;
     // A final slash on an input leaf is a Status marker, not a subtree.
     let first = without_final_slash(first);
-    let slash = first.get(from..)?.iter().position(|&byte| byte == b'/')?;
-    let head = first.get(..from + slash + 1)?;
+    let (slash, _) = first
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|&(_, &byte)| byte == b'/')?;
+    let head = first.get(..=slash)?;
     let count = entries.partition_point(|(path, _)| path.starts_with(head));
-    let (last, _) = entries.get(count.checked_sub(1)?)?;
+    let (matching, rest) = entries.split_at_checked(count)?;
+    let (last, _) = matching.last()?;
     // Everything between the endpoints shares their prefix. Fold through the last
     // shared slash, but never include a leaf or its trailing Status marker.
-    let rest = first
-        .get(head.len()..)?
+    let end = first
         .iter()
-        .zip(without_final_slash(last).get(head.len()..)?);
-    let end = rest
+        .zip(without_final_slash(last))
         .enumerate()
+        .skip(head.len())
         .take_while(|(_, (a, b))| a == b)
-        .filter_map(|(i, (&byte, _))| (byte == b'/').then_some(head.len() + i + 1))
+        .filter(|&(_, (&byte, _))| byte == b'/')
         .last()
-        .unwrap_or(head.len());
-    Some((first.get(..end)?, count))
+        .map_or(slash, |(index, _)| index);
+    Some((first.get(..=end)?, rest.len()))
 }
 
 fn without_final_slash(path: &[u8]) -> &[u8] {

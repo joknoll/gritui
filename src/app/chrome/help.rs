@@ -220,7 +220,9 @@ impl App {
         render: &mut RenderState,
         scroll: u16,
     ) {
-        let width = usize::from(frame.area().width);
+        let area = frame.area();
+        let width = usize::from(area.width);
+        let accent = style::accent();
         let mut rows = vec![Line::raw("")];
         let mut section = |title: &str, shortcuts: &[Shortcut]| {
             rows.push(Line::styled(
@@ -229,14 +231,15 @@ impl App {
             ));
             for hint in shortcuts {
                 let keys = format!("    {:<18} ", hint.keys);
-                let indent = UnicodeWidthStr::width(keys.as_str());
-                for (index, label) in widgets::wrap(hint.label, width.saturating_sub(indent))
+                let indent = keys.width();
+                let label_width = (indent..width).len();
+                for (index, label) in widgets::wrap(hint.label, label_width)
                     .into_iter()
                     .enumerate()
                 {
                     rows.push(Line::from(vec![
                         if index == 0 {
-                            Span::styled(keys.clone(), style::accent())
+                            Span::styled(keys.clone(), accent)
                         } else {
                             Span::raw(" ".repeat(indent))
                         },
@@ -249,6 +252,6 @@ impl App {
         section(self.view.title(), &self.view_shortcuts());
         section("Everywhere", GLOBAL);
         section("Comments in source and diffs", NOTES);
-        super::view::draw_pager(frame, frame.area(), "keys", rows, scroll, render);
+        super::view::draw_pager(frame, area, "keys", rows, scroll, render);
     }
 }

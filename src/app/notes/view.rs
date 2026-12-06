@@ -44,7 +44,7 @@ impl App {
                     let preview = note.text.lines().next().unwrap_or_default();
                     let preview = widgets::fit(
                         preview,
-                        width.saturating_sub(UnicodeWidthStr::width(scope.as_str()) + 7),
+                        width.saturating_sub(7).saturating_sub(scope.width()),
                     );
                     Some(widgets::choice(
                         index,
@@ -94,7 +94,7 @@ impl<'a> RowProjection<'a> {
         }
     }
     pub(in crate::app) const fn focus_here(&mut self, offset: usize) {
-        self.focus = Some(self.rows.len() + offset);
+        self.focus = self.rows.len().checked_add(offset);
     }
     pub(in crate::app) const fn is_empty(&self) -> bool {
         self.rows.is_empty()
@@ -165,7 +165,7 @@ impl App {
         let start = selected.saturating_sub(height);
         let end = selected.saturating_add(height).saturating_add(1);
         let mut rows = RowProjection::new(height);
-        let editor = self.notes.editor.as_ref();
+        let editor = self.foreground.note_editor();
         let in_diff = |target: &Target| target.diff_path() == Some(path);
         let is_file = |target: &Target| matches!(target, Target::File { .. });
         for note in self.review.notes() {
@@ -205,7 +205,7 @@ impl App {
                 .review
                 .notes()
                 .iter()
-                .any(|note| !note.stale && covers(&note.target));
+                .any(|note| note.marks_lines() && covers(&note.target));
             if (annotated || marked)
                 && let Some(gutter) = row.spans.first_mut()
             {
@@ -226,12 +226,13 @@ impl App {
             for note in self.review.notes() {
                 // A card follows its range's last line.
                 let placed = match &note.target {
-                    Target::Lines {
-                        side: end_side,
-                        end,
-                        ..
-                    } => (*end_side, Some(*end)) == (side, number),
-                    Target::File { .. } | Target::Source { .. } => continue,
+                    Target::Lines { lines, .. } => {
+                        let (end_side, range) = lines.location();
+                        (end_side, Some(range.bounds().1)) == (side, number)
+                    }
+                    Target::File { .. }
+                    | Target::SourceFile { .. }
+                    | Target::SourceLines { .. } => continue,
                 };
                 if in_diff(&note.target)
                     && (placed || self.notes.active == Some(note.id) && index == selected)
@@ -273,7 +274,7 @@ impl App {
         width: usize,
         height: usize,
     ) {
-        let editing = self.notes.editor.as_ref();
+        let editing = self.foreground.note_editor();
         if self.notes.active == Some(note.id) && editing.is_none() {
             rows.focus_here(0);
         }

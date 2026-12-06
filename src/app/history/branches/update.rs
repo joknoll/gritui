@@ -1,3 +1,4 @@
+use crate::app::input::Foreground;
 use crate::app::keymap;
 use crate::app::keymap::BranchKey;
 use crate::app::keymap::Nav;
@@ -27,7 +28,7 @@ impl App {
                 self.history.branches.selected = self.history.branches.selected.saturating_sub(1);
             }
             Some(BranchKey::Search) => {
-                self.history.input = Some(HistoryInput {
+                self.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Search branches",
                     value: String::new(),
                     kind: HistoryInputKind::BranchSearch,
@@ -79,7 +80,7 @@ impl App {
                 else {
                     return false;
                 };
-                self.history.input = Some(HistoryInput {
+                self.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Create branch",
                     value: String::new(),
                     kind: HistoryInputKind::CreateBranch { target },
@@ -95,7 +96,7 @@ impl App {
                 else {
                     return false;
                 };
-                self.history.input = Some(HistoryInput {
+                self.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Rename branch",
                     value: branch.name.clone(),
                     kind: HistoryInputKind::RenameBranch {
@@ -118,7 +119,7 @@ impl App {
                     prompt: format!(
                         "Delete {} at {}? Recover with: git branch {} {}",
                         branch.name,
-                        &branch.id[..8],
+                        crate::repository::path::short_commit(&branch.id),
                         branch.name,
                         branch.id
                     ),
@@ -135,7 +136,7 @@ impl App {
 
     pub(in crate::app) fn request_branches(&mut self) {
         // A full queue is reported by `queue_repository`; the next refresh asks again.
-        let _ = self.queue_repository(Command::Branches {
+        self.offer_read(Command::Branches {
             generation: self.refresh.generation,
         });
     }
@@ -214,9 +215,11 @@ impl App {
         else {
             return false;
         };
-        self.history.branches.selected = matches[position
-            .saturating_add_signed(amount)
-            .min(matches.len().saturating_sub(1))];
+        let next = position.saturating_add_signed(amount);
+        let Some(&selected) = matches.get(next).or_else(|| matches.last()) else {
+            return false;
+        };
+        self.history.branches.selected = selected;
         true
     }
 }

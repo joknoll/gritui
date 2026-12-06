@@ -4,8 +4,7 @@ use crate::app::update::EditTarget;
 use crate::app::{App, View, diff::DiffTarget};
 use crate::app::{ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
 use crate::report::error_summary;
-use crate::repository::path::storage_bytes;
-use crate::repository::{Completion, DiffOrigin, files::Content};
+use crate::repository::{Completion, DiffOrigin};
 
 impl App {
     /// Routes a repository reply to the feature that sent its request; it returns whether
@@ -66,7 +65,9 @@ impl App {
             Completion::RewordPrepared { revision, result } => {
                 return self.complete_reword_preview(revision, result);
             }
-            Completion::Mutation { receipt, result } => return self.complete_mutation(receipt, result),
+            Completion::Mutation { receipt, result } => {
+                return self.complete_mutation(receipt, result);
+            }
             Completion::OperationOutput(output) => self.append_operation_output(&output),
             Completion::OperationFinished { kind, result } => self.complete_operation(kind, result),
             Completion::Revert(event) => self.complete_revert(event),
@@ -100,28 +101,21 @@ impl App {
             {
                 loaded.syntax = syntax;
             }
-            SyntaxTarget::FileHistory {
-                revision,
-                id,
-                path,
-            } if self.file_history_is_current(revision, &id, &path) => {
-                self.files.history_syntax = syntax;
+            SyntaxTarget::FileHistory { revision, id, path } => {
+                return self
+                    .files
+                    .apply_history_syntax(revision, &id, &path, syntax);
             }
             SyntaxTarget::Source {
                 request,
                 path,
                 snapshot,
-            } if request == self.files.request
-                && self
+            } => {
+                return self
                     .files
-                    .path
-                    .as_deref()
-                    .is_some_and(|current| storage_bytes(current).as_ref() == path)
-                && matches!(&self.files.content, Content::Source(source) if source.snapshot == snapshot) =>
-            {
-                self.files.syntax = syntax;
+                    .apply_source_syntax(&request, &path, snapshot, syntax);
             }
-            _ => return false,
+            SyntaxTarget::Status(_) | SyntaxTarget::History { .. } => return false,
         }
         true
     }
@@ -132,13 +126,9 @@ impl App {
                 target: EditTarget::Note,
                 result,
             } => {
-                if let Some(editor) = &mut self.notes.editor {
+                if let Some(editor) = self.foreground.note_editor_mut() {
                     match result {
-                        Ok(text) => {
-                            editor.cursor = text.len();
-                            editor.text = text;
-                            editor.error = None;
-                        }
+                        Ok(text) => editor.replace_text(text),
                         Err(error) => {
                             editor.error = Some(error_summary(&error));
                         }

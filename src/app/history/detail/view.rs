@@ -72,13 +72,9 @@ impl App {
             return;
         };
         // The pane is drawn after the layout so that its title can show the scroll position.
-        let inner = Rect {
-            y: area.y.saturating_add(1),
-            height: area.height.saturating_sub(1),
-            ..area
-        };
+        let width = usize::from(area.width);
+        let height = usize::from(area.height.saturating_sub(1));
         let cached = &mut render.history_commit_layout;
-        let width = usize::from(inner.width);
         if cached
             .as_ref()
             .is_some_and(|layout| layout.id != entry.id || layout.decorations != entry.decorations)
@@ -89,14 +85,12 @@ impl App {
         if layout.width != width {
             layout.wrap(width);
         }
-        let height = usize::from(inner.height);
         let max_scroll = layout.rows.len().saturating_sub(height);
         render.metrics.history_commit_viewport = (height, max_scroll);
         let scroll = self.history.detail.commit_scroll.min(max_scroll);
-        let position = if max_scroll > 0 {
-            format!("{} of {}", scroll + 1, max_scroll + 1)
-        } else {
-            String::new()
+        let position = match (scroll.checked_add(1), max_scroll.checked_add(1)) {
+            (Some(current), Some(total @ 2..)) => format!("{current} of {total}"),
+            _ => String::new(),
         };
         let body = Pane::new("Commit", focused)
             .right(position)
@@ -195,21 +189,24 @@ impl CommitLayout {
         self.width = width;
         self.rows.clear();
         let mut start = 0;
-        let mut used = 0;
-        for (index, ch) in self.text.char_indices() {
+        let mut used = 0usize;
+        let mut chars = self.text.char_indices();
+        while let Some((index, ch)) = chars.next() {
             if ch == '\n' {
                 self.rows.push(start..index);
-                start = index + 1;
+                start = chars.offset();
                 used = 0;
                 continue;
             }
             let columns = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if used > 0 && used + columns > width.max(1) {
+            let next_width = used.checked_add(columns);
+            if used > 0 && next_width.is_none_or(|next| next > width.max(1)) {
                 self.rows.push(start..index);
                 start = index;
-                used = 0;
+                used = columns;
+            } else {
+                used = next_width.unwrap_or(columns);
             }
-            used += columns;
         }
         self.rows.push(start..self.text.len());
     }
@@ -226,7 +223,12 @@ impl CommitLayout {
                     .filter_map(|(segment, style)| {
                         let from = segment.start.max(row.start);
                         let to = segment.end.min(row.end);
-                        (from < to).then(|| Span::styled(&self.text[from..to], *style))
+                        if from >= to {
+                            return None;
+                        }
+                        self.text
+                            .get(from..to)
+                            .map(|piece| Span::styled(piece, *style))
                     })
                     .collect::<Vec<_>>();
                 Line::from(spans)
@@ -236,18 +238,41 @@ impl CommitLayout {
 }
 
 pub(in crate::app) fn format_commit_date(seconds: i64, offset_minutes: i32) -> String {
-    let local_seconds = seconds.saturating_add(i64::from(offset_minutes) * 60);
-    let days = local_seconds.div_euclid(86_400);
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
+    let date = i64::from(offset_minutes)
+        .checked_mul(60)
+        .and_then(|offset| {
+            let local_seconds = seconds.saturating_add(offset);
+            civil_date(local_seconds.div_euclid(86_400))
+        });
+    let Some((year, month, day)) = date else {
+        return String::new();
+    };
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Gregorian date from Unix days, using 400-year cycles that start on March 1.
+fn civil_date(days: i64) -> Option<(i64, i64, i64)> {
+    let march_days = days.checked_add(719_468)?;
+    let era = march_days.div_euclid(146_097);
+    let day_of_era = march_days.rem_euclid(146_097);
+    let year_of_era = day_of_era
+        .checked_sub(day_of_era / 1_460)?
+        .checked_add(day_of_era / 36_524)?
+        .checked_sub(day_of_era / 146_096)?
+        / 365;
+    let march_year = era.checked_mul(400)?.checked_add(year_of_era)?;
+    let days_before_year = year_of_era
+        .checked_mul(365)?
+        .checked_add(year_of_era / 4)?
+        .checked_sub(year_of_era / 100)?;
+    let day_of_year = day_of_era.checked_sub(days_before_year)?;
+    let month_from_march = day_of_year.checked_mul(5)?.checked_add(2)? / 153;
+    let days_before_month = month_from_march.checked_mul(153)?.checked_add(2)? / 5;
+    let day = day_of_year.checked_sub(days_before_month)?.checked_add(1)?;
+    let (year, month) = if month_from_march < 10 {
+        (march_year, month_from_march.checked_add(3)?)
+    } else {
+        (march_year.checked_add(1)?, month_from_march.checked_sub(9)?)
+    };
+    Some((year, month, day))
 }
