@@ -556,6 +556,33 @@ mod card {
     }
 
     #[test]
+    fn narrow_saved_comment_paints_joined_emoji_with_legacy_cutoff() {
+        let mut review = Review::default();
+        review
+            .add(
+                "❤️a".into(),
+                Target::File {
+                    path: ReviewPath::Status("f".into()),
+                },
+            )
+            .unwrap();
+        let note = review.notes().first().unwrap();
+        let rows = note_lines(note, 5, 6, &Palette::for_test());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(5, 6)).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(Paragraph::new(rows), frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for (x, expected) in [(0, "▌"), (2, "❤️"), (4, "…")] {
+            assert_eq!(
+                buffer.cell((x, 1)).map(ratatui::buffer::Cell::symbol),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn empty_comment_block_has_a_heading_three_input_rows_and_placeholder() {
         let palette = Palette::for_test();
         let (rows, cursor) = note_editor_projection(&editor(""), 80, 20, &palette);

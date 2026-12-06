@@ -142,6 +142,34 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
 }
 
 #[test]
+fn outdated_history_reply_retires_its_loading_label_after_refresh_failure() {
+    let (_temp, mut app) = app();
+    app.history.detail.open = true;
+    assert!(reducer(&mut app, 1).request_history_diff());
+    let request = app.history.detail.diff_request.as_ref().unwrap().clone();
+    assert!(render(&app, 120, 32).contains("Loading commit diff"));
+    assert!(reducer(&mut app, 1).request_status_refresh());
+    let generation = app.refresh.generation;
+    assert_ne!(generation, request.generation);
+    app.complete(Completion::CommitFileDiff {
+        origin: DiffOrigin::History,
+        revision: request.revision,
+        id: request.id,
+        path: request.path,
+        result: Ok(FileDiff::default()),
+    });
+    app.complete(Completion::RefreshFailed {
+        generation,
+        error: Report::new(RepositoryError::Operation("fixture refresh failure")),
+    });
+    assert!(app.history.detail.diff_request.is_none());
+    assert!(app.diff.file().is_none());
+    let screen = render(&app, 120, 32);
+    assert!(!screen.contains("Loading commit diff"));
+    assert!(screen.contains("Select a file to view its diff"));
+}
+
+#[test]
 fn reselected_history_file_is_answered_only_by_its_latest_request() {
     let (_temp, mut app) = app();
     app.history.detail.open = true;

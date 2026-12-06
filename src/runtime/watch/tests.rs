@@ -31,6 +31,22 @@ fn metadata_watches_are_deduplicated_for_normal_worktrees() {
 }
 
 #[test]
+fn invalid_index_reports_the_watch_step_before_the_cause() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = directory.path();
+    init_repo(root);
+    std::fs::write(root.join(".git/index"), b"broken index").expect("invalid index fixture");
+    let repository = WatchTopology::open(root).expect("discover repository");
+    let error =
+        add_worktree_watches(&repository, root, &mut HashSet::new()).expect_err("invalid index");
+    let summary = crate::report::error_summary(&error);
+    assert!(
+        summary.starts_with("repository watcher path discovery failed (loading watcher index): "),
+        "{summary}"
+    );
+}
+
+#[test]
 fn worktree_watches_include_visible_paths_and_exclude_ignored_trees() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let root = directory.path();

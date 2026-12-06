@@ -135,10 +135,9 @@ fn comment_card_row(
         } else {
             span.content.into_owned()
         };
-        let Some(remaining) = room.checked_sub(content.width()) else {
-            break;
-        };
-        room = remaining;
+        // The scalar cutoff can leave a joined glyph wider than its budget.
+        // Keep the text for Ratatui to clip, without adding padding for nonexistent space.
+        room = (content.width()..room).len();
         spans.push(Span::styled(content, text_style.patch(span.style)));
     }
     let mut padding = " ".repeat(room);

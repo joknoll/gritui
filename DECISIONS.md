@@ -14,7 +14,7 @@ A full repository queue does not publish an accepted generation. Some selections
 
 ## D4. Comment freshness has more than two observable states
 
-An ambiguous status diff relocation can display a stale card/export while retaining the last line marker. An invalid target is different. Preserve those distinctions, location, and draft/export equality rather than applying a new relocation policy from the older plan.
+An ambiguous status diff relocation can display a stale card/export while retaining the last line marker. An invalid target is different. Preserve those distinctions, location, and draft/export equality rather than applying a new relocation policy from the older plan. A uniquely relocated range keeps its legacy clamped display bounds, including a zero start when the excerpt moves above its original offset. New selections still require one-based bounds.
 
 ## D5. Migrate the foreground with the feature state
 
@@ -22,7 +22,7 @@ The note editor now carries its validated target and cursor in the foreground ow
 
 ## D6. Keep defined narrow-terminal and Unicode rendering
 
-Keep the original byte budget for the footer's Help hint and the hanging indent in the pager, even when the label column is too narrow. Keep the original scalar-width cutoff after a full string fails to fit, including for joined emoji. The ordinary walkthrough missed both differences. Bounds checks and checked arithmetic should fix geometry at the cause without replacing its display policy.
+Keep the original byte budget for the footer's Help hint and the hanging indent in the pager, even when the label column is too narrow. Keep the original scalar-width cutoff after a full string fails to fit, including for joined emoji. The ordinary walkthrough missed both differences. Bounds checks and checked arithmetic should fix geometry at the cause without replacing its display policy. When that cutoff produces a wide grapheme in a comment card, retain the text and let Ratatui clip it rather than blanking the row.
 
 ## D7. Move update time out with the reducer
 

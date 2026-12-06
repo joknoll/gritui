@@ -144,7 +144,7 @@ mod state {
     }
 
     #[test]
-    fn diff_relocation_requires_a_unique_in_bounds_match() {
+    fn diff_relocation_requires_a_unique_match() {
         let mut review = Review::default();
         review
             .add("note".into(), diff_target("a", (9, 11), 10))
@@ -155,15 +155,42 @@ mod state {
         assert!(!note.is_stale());
         for invalid in [
             vec![(Side::New, 4, "x".into()), (Side::New, 5, "x".into())],
-            vec![(Side::New, 0, "x".into())],
-            vec![(Side::New, 1, "x".into())],
-            vec![(Side::New, u32::MAX, "x".into())],
+            Vec::new(),
         ] {
             review.reconcile("a", &invalid);
             let note = review.notes().first().unwrap();
             assert_eq!(note.target, diff_target("a", (4, 6), 5));
             assert!(note.is_stale());
             assert!(note.marks_lines());
+        }
+    }
+
+    #[test]
+    fn uniquely_relocated_diff_ranges_keep_the_legacy_boundaries() {
+        let mut review = Review::default();
+        let target = Target::diff_lines(
+            ReviewPath::Status("f".into()),
+            Side::New,
+            (1, 4),
+            4,
+            "D".into(),
+            Some("C".into()),
+            None,
+        )
+        .unwrap();
+        review.add("note".into(), target).unwrap();
+        for (c, d, label) in [
+            (1, 2, "f:0-3"),
+            (u32::MAX - 1, u32::MAX, "f:4294967292-4294967295"),
+        ] {
+            review.reconcile(
+                "f",
+                &[(Side::New, c, "C".into()), (Side::New, d, "D".into())],
+            );
+            let note = review.notes().first().unwrap();
+            assert!(!note.is_stale());
+            assert!(note.marks_lines());
+            assert!(markdown(review.draft()).unwrap().contains(label));
         }
     }
 

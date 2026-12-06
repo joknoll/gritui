@@ -8,7 +8,7 @@ use grit_lib::{
     repo_relpath::storage_bytes,
     status::{UntrackedCachePolicy, UntrackedOptions},
 };
-use rootcause::prelude::ResultExt;
+use rootcause::Report;
 
 use super::discovery::{DiscoveryResult, discover};
 
@@ -24,6 +24,21 @@ impl RefreshScope {
     pub(crate) fn merge(&mut self, other: Self) {
         if other > *self {
             *self = other;
+        }
+    }
+}
+
+/// Keep the failing step available for the runtime's outer watcher context.
+pub(crate) struct WatchPathError {
+    pub(crate) step: &'static str,
+    pub(crate) cause: Report,
+}
+
+impl WatchPathError {
+    fn new(step: &'static str, cause: grit_lib::error::Error) -> Self {
+        Self {
+            step,
+            cause: Report::<grit_lib::error::Error>::new(cause).into_dynamic(),
         }
     }
 }
@@ -45,15 +60,18 @@ impl WatchTopology {
     }
 
     /// Visit tracked paths first, so their coverage survives a later untracked scan error.
-    pub(crate) fn visit_worktree_paths(&self, mut visit: impl FnMut(&Path)) -> DiscoveryResult<()> {
+    pub(crate) fn visit_worktree_paths(
+        &self,
+        mut visit: impl FnMut(&Path),
+    ) -> Result<(), WatchPathError> {
         self.0
             .reload_config()
-            .attach("reloading watcher configuration")?;
+            .map_err(|error| WatchPathError::new("reloading watcher configuration", error))?;
         let mut index = self
             .0
             .index()
             .load(&IndexLoadOptions::default())
-            .attach("loading watcher index")?;
+            .map_err(|error| WatchPathError::new("loading watcher index", error))?;
         for entry in index.entries() {
             visit(&worktree_path_from_index_rel(Path::new(""), &entry.path));
         }
@@ -69,7 +87,7 @@ impl WatchTopology {
                 &mut NullProgress,
                 &CancelToken::never(),
             )
-            .attach("discovering untracked watch paths")?;
+            .map_err(|error| WatchPathError::new("discovering untracked watch paths", error))?;
         for stored in &untracked {
             // An embedded repository is a single entry, not another tree to watch.
             let bytes = storage_bytes(stored.trim_end_matches('/'));

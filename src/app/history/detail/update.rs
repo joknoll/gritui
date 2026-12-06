@@ -220,18 +220,19 @@ impl Reducer<'_> {
         path: String,
         result: RepositoryResult<FileDiff>,
     ) -> bool {
-        if self
+        // The matching revision has answered even if its payload is no longer applicable.
+        let Some(request) = self
             .app
             .history
             .detail
             .diff_request
-            .take_if(|request| {
-                request.revision == revision
-                    && request.generation == self.app.refresh.generation
-                    && request.id == id
-                    && request.path == path
-            })
-            .is_none()
+            .take_if(|request| request.revision == revision)
+        else {
+            return false;
+        };
+        if request.generation != self.app.refresh.generation
+            || request.id != id
+            || request.path != path
         {
             return false;
         }

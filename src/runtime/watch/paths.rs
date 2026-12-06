@@ -54,7 +54,12 @@ pub(super) fn add_worktree_watches(
 ) -> Result<(), Report<WatchError>> {
     repository
         .visit_worktree_paths(|relative| add_parent_watches(root, relative, watches))
-        .context(WatchError::Paths)
+        .map_err(|failure| {
+            failure
+                .cause
+                .context(WatchError::Paths)
+                .attach(failure.step)
+        })
 }
 
 fn add_parent_watches(root: &Path, relative: &Path, watches: &mut HashSet<WatchSpec>) {

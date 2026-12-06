@@ -450,9 +450,8 @@ fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) -> Reposi
         let before = hunk_range(hunk.old_start, hunk.old_lines)
             .ok_or_else(selection_changed)?
             .start;
-        let count = before.checked_sub(consumed).ok_or_else(selection_changed)?;
-        for _ in 0..count {
-            let line = lines.next().ok_or_else(selection_changed)?;
+        // A missing preceding line only limits the optional label, not the diff itself.
+        for line in lines.by_ref().take((consumed..before).len()) {
             if line
                 .first()
                 .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
@@ -461,7 +460,7 @@ fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) -> Reposi
                 label = line.get(..line.len().min(80));
             }
         }
-        consumed = before;
+        consumed = consumed.max(before);
         if hunk.context.is_none() {
             hunk.context = label.map(|line| String::from_utf8_lossy(line).into_owned());
         }

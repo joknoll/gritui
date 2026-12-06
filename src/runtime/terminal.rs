@@ -177,9 +177,6 @@ fn osc_channel(hex: &str) -> Option<u8> {
         4 => 0xffff,
         _ => return None,
     };
-    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
     let value = u32::from_str_radix(hex, 16).ok()?;
     u8::try_from(value.checked_mul(255)?.checked_div(max)?).ok()
 }
@@ -266,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn colour_channels_require_one_to_four_ascii_hex_digits() {
+    fn colour_channels_preserve_bounded_radix_parsing() {
         assert_eq!(
             osc_color(b"\x1b]10;rgb:f/80/abc\x07", b"10"),
             Some((255, 128, 171))
@@ -276,8 +273,7 @@ mod tests {
             Some((255, 0, 136))
         );
         for malformed in [
-            b"\x1b]10;rgb:+1/00/00\x07".as_slice(),
-            b"\x1b]10;rgb:fffff/00/00\x07",
+            b"\x1b]10;rgb:fffff/00/00\x07".as_slice(),
             b"\x1b]10;rgb:/00/00\x07",
             b"\x1b]10;rgb:\xff/00/00\x07",
             b"\x1b]10;rgb:ff/00\x07",

@@ -1,6 +1,5 @@
 use crate::repository::DiffLine;
 use crate::repository::DiffLineType;
-use std::num::NonZeroU32;
 
 use rootcause::Report;
 use thiserror::Error;
@@ -55,35 +54,35 @@ impl ReviewPath {
     }
 }
 
-/// A nonempty, ordered range of one-based line numbers.
+/// Ordered display coordinates. User selections are one-based; a relocated span may start at zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct LineRange {
-    start: NonZeroU32,
-    end: NonZeroU32,
+    start: u32,
+    end: u32,
 }
 
 impl LineRange {
-    fn new(start: u32, end: u32) -> Option<Self> {
-        if start > end {
+    const fn new(start: u32, end: u32) -> Option<Self> {
+        if start == 0 || start > end {
             return None;
         }
-        Some(Self {
-            start: NonZeroU32::new(start)?,
-            end: NonZeroU32::new(end)?,
-        })
+        Some(Self { start, end })
     }
 
     pub(in crate::app) const fn bounds(self) -> (u32, u32) {
-        (self.start.get(), self.end.get())
+        (self.start, self.end)
     }
 
     pub(in crate::app) fn contains(self, number: u32) -> bool {
-        (self.start.get()..=self.end.get()).contains(&number)
+        (self.start..=self.end).contains(&number)
     }
 
     fn moved_to(self, start: u32) -> Option<Self> {
-        let width = self.end.get().checked_sub(self.start.get())?;
-        Self::new(start, start.checked_add(width)?)
+        let width = self.end.checked_sub(self.start)?;
+        Some(Self {
+            start,
+            end: start.saturating_add(width),
+        })
     }
 
     fn label(self) -> String {
@@ -134,7 +133,7 @@ impl DiffLines {
         });
         let (_, (_, number, _)) = only_match(matches)?;
         self.range
-            .moved_to(number.checked_sub(self.excerpt_offset)?)
+            .moved_to(number.saturating_sub(self.excerpt_offset))
     }
 }
 
@@ -211,7 +210,7 @@ impl Target {
                 side,
                 range,
                 excerpt,
-                excerpt_offset: excerpt_line.checked_sub(range.start.get())?,
+                excerpt_offset: excerpt_line.checked_sub(range.start)?,
                 context: LineContext { before, after },
             },
         })
