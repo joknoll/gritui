@@ -1,6 +1,8 @@
+use super::diff::{DiffPreview, DiffTarget};
 use super::*;
 use crate::app::history::PageLoad;
 use crate::app::status::Focus;
+use crate::app::update::Reducer;
 use crate::config::DEFAULT_CLIPBOARD;
 use crate::fixture::stage_and_commit;
 use crate::repository::Command;
@@ -27,6 +29,16 @@ pub(super) struct TestApp {
     pub(in crate::app) runtime: Runtime,
 }
 
+/// Start a reducer for focused handler tests that inspect or discard their own effects.
+pub(super) fn reducer(app: &mut App, repository_slots: usize) -> Reducer<'_> {
+    Reducer::new(
+        app,
+        Instant::now(),
+        repository_slots,
+        RenderMetrics::default(),
+    )
+}
+
 /// Settings for a repository path that no worker opens.
 pub(in crate::app) fn unopened_settings() -> Settings {
     Settings {
@@ -35,6 +47,27 @@ pub(in crate::app) fn unopened_settings() -> Settings {
         editor: None,
         status_pane_percent: 30,
     }
+}
+
+pub(in crate::app) fn loaded_status_diff(
+    path: &str,
+    file: crate::repository::FileDiff,
+) -> DiffPreview {
+    DiffPreview::loaded(
+        DiffTarget::Status {
+            request: crate::repository::StatusDiffRequest {
+                generation: 0,
+                revision: 0,
+                key: DiffKey {
+                    path: path.into(),
+                    staged: false,
+                },
+            },
+            stage_snapshot: None,
+            discard_approval: None,
+        },
+        file,
+    )
 }
 
 impl TestApp {
@@ -74,30 +107,23 @@ impl TestApp {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
-        let changed = self.state.handle_key(key);
-        self.flush();
-        changed
+        self.reduce(|reducer| reducer.handle_key(key))
     }
 
     fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
-        let changed = self.state.handle_history_diff_key(key);
-        self.flush();
-        changed
+        self.reduce(|reducer| reducer.handle_history_diff_key(key))
     }
 
     fn request_history(&mut self) {
-        self.state.request_history();
-        self.flush();
+        self.reduce(Reducer::request_history);
     }
 
     pub(super) fn copy_review(&mut self) {
-        self.state.copy_review();
-        self.flush();
+        self.reduce(Reducer::copy_review);
         self.complete_clipboard();
     }
 
     pub(super) fn complete_clipboard(&mut self) {
-        self.flush();
         assert!(
             self.runtime
                 .receive_clipboard(&mut self.state, Duration::from_secs(2))
@@ -105,10 +131,16 @@ impl TestApp {
         );
     }
 
-    fn flush(&mut self) {
-        let effects = self.state.take_effects();
-        self.runtime.run_effects(&mut self.state, effects).unwrap();
-        self.state.context.repository_slots = self.runtime.available_repository_slots();
+    /// Exercise a private handler, then run only the effects from that invocation.
+    pub(super) fn reduce<'state, T>(
+        &'state mut self,
+        handle: impl FnOnce(&mut Reducer<'state>) -> T,
+    ) -> T {
+        let mut reducer = reducer(&mut self.state, self.runtime.available_repository_slots());
+        let result = handle(&mut reducer);
+        let Reducer { app, effects, .. } = reducer;
+        self.runtime.run_effects(app, effects).unwrap();
+        result
     }
 }
 
@@ -184,7 +216,9 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
             path: "shown.txt".into(),
             staged: false,
         };
-        state.diff.key = Some(shown.clone());
+        state
+            .diff
+            .open(DiffPreview::UnavailableStatus(shown.clone()));
         state.history.page = PageLoad::Loading;
 
         let refused = state.update(reload(), now, 0, metrics);
@@ -195,7 +229,7 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
         );
         assert_eq!(state.refresh.generation, 1);
         assert!(state.history.page == PageLoad::Loading);
-        assert_eq!(state.diff.key.as_ref(), Some(&shown));
+        assert_eq!(state.diff.status_key(), Some(&shown));
 
         let reply = if succeeds {
             Completion::Status {
@@ -233,7 +267,7 @@ fn empty_status_renders_without_workers() {
     let mut rendered = RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
     terminal
-        .draw(|frame| app.draw(frame, &mut rendered))
+        .draw(|frame| app.draw_test(frame, &mut rendered))
         .unwrap();
     let text: String = terminal
         .backend()
@@ -245,8 +279,8 @@ fn empty_status_renders_without_workers() {
     assert!(text.contains("Status   History   Files"));
     assert!(text.contains("Unstaged 0"));
     assert!(text.contains("Staged 0"));
-    assert!(rendered.metrics.staged_height.is_some());
-    assert!(app.context.metrics.staged_height.is_none());
+    let metrics = rendered.take_metrics(RenderMetrics::default());
+    assert!(metrics.staged_height.is_some());
 }
 
 pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
@@ -294,11 +328,30 @@ fn complete_history_page(app: &mut TestApp) {
 fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
     let (_temp, mut app) = history_app(201);
     complete_history_page(&mut app);
-    assert_eq!(app.history.entries.len(), 200);
-    let first = app.history.entries[0].id.clone();
-    let graph = app.history.graph.clone();
+    assert_eq!(app.history.rows().len(), 200);
+    let first = app
+        .history
+        .rows()
+        .first()
+        .expect("first entry")
+        .entry
+        .id
+        .clone();
+    let graph = app
+        .history
+        .rows()
+        .iter()
+        .map(|row| row.graph.clone())
+        .collect::<Vec<_>>();
     app.history.selected = 120;
-    let selected = app.history.entries[120].id.clone();
+    let selected = app
+        .history
+        .rows()
+        .get(120)
+        .expect("entry 120")
+        .entry
+        .id
+        .clone();
     let cursor = app.history.cursor;
     assert!(cursor.is_some());
     app.request_history();
@@ -315,16 +368,29 @@ fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
             }),
         });
         assert!(app.history.page == PageLoad::Loading);
-        assert_eq!(app.history.entries.len(), 200);
+        assert_eq!(app.history.rows().len(), 200);
     }
     complete_history_page(&mut app);
-    assert_eq!(app.history.entries.len(), 201);
-    assert_eq!(app.history.entries[0].id, first);
-    assert_eq!(app.history.entries[app.history.selected].id, selected);
-    assert_eq!(&app.history.graph[..200], graph.as_slice());
+    assert_eq!(app.history.rows().len(), 201);
+    assert_eq!(
+        app.history.rows().first().map(|row| row.entry.id.as_str()),
+        Some(first.as_str())
+    );
+    assert_eq!(
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
+        Some(selected.as_str())
+    );
+    assert!(
+        app.history
+            .rows()
+            .iter()
+            .take(200)
+            .map(|row| &row.graph)
+            .eq(&graph)
+    );
     assert!(app.history.page == PageLoad::Exhausted);
     app.history.matches = vec!["missing search result".into()];
-    app.select_history_match();
+    app.reduce(Reducer::select_history_match);
     app.request_history();
     assert!(app.history.page != PageLoad::Loading);
 }
@@ -336,10 +402,19 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
     app.request_history();
     complete_history_page(&mut app);
     app.history.selected = 200;
-    let selected = app.history.entries[200].id.clone();
+    let selected = app
+        .history
+        .rows()
+        .get(200)
+        .expect("entry 200")
+        .entry
+        .id
+        .clone();
     let generation = app.refresh.generation;
-    assert!(app.request_status_refresh());
-    app.request_history();
+    app.reduce(|reducer| {
+        assert!(reducer.request_status_refresh());
+        reducer.request_history();
+    });
     app.complete(Completion::History {
         generation,
         cursor: None,
@@ -350,11 +425,14 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
     });
     assert!(app.history.page == PageLoad::Loading);
     complete_history_page(&mut app);
-    assert_eq!(app.history.entries.len(), 200);
+    assert_eq!(app.history.rows().len(), 200);
     assert!(app.history.page == PageLoad::Loading);
     complete_history_page(&mut app);
     assert_eq!(app.history.selected, 200);
-    assert_eq!(app.history.entries[app.history.selected].id, selected);
+    assert_eq!(
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
+        Some(selected.as_str())
+    );
     assert!(app.history.restore.is_none());
 }
 
@@ -367,11 +445,13 @@ fn history_search_loads_pages_until_the_target_is_found() {
         .to_owned();
     app.history.query = "commit 0".into();
     app.history.matches = vec![target.clone()];
-    app.select_history_match();
-    app.flush();
+    app.reduce(Reducer::select_history_match);
     assert!(app.history.page == PageLoad::Loading);
     complete_history_page(&mut app);
-    assert_eq!(app.history.entries[app.history.selected].id, target);
+    assert_eq!(
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
+        Some(target.as_str())
+    );
     assert!(app.history.page != PageLoad::Loading);
 }
 
@@ -380,11 +460,14 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
     let (temp, mut app) = history_app(0);
     app.settings.editor = Some("true".into());
     app.view = View::History;
-    app.diff.key = Some(DiffKey {
-        path: "commit:deleted.rs".into(),
-        staged: false,
-    });
-    app.history.diff = Some(("commit".into(), "deleted.rs".into()));
+    app.diff.open(DiffPreview::loaded(
+        DiffTarget::Commit {
+            revision: 0,
+            id: "commit".into(),
+            path: "deleted.rs".into(),
+        },
+        crate::repository::FileDiff::default(),
+    ));
     assert!(app.handle_history_diff_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
     assert!(!app.diff.fullscreen);
     assert!(!temp.path().join("deleted.rs").exists());
@@ -429,7 +512,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 5,
         unstaged: vec![status("alpha"), status("beta")],
         staged: Vec::new(),
-        revert: crate::repository::RevertStatus::None,
+        revert: RevertStatus::None,
     });
     app.status.unstaged_tree.select_file(b"beta");
 
@@ -438,7 +521,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 4,
         unstaged: vec![status("stale")],
         staged: Vec::new(),
-        revert: crate::repository::RevertStatus::None,
+        revert: RevertStatus::None,
     });
     assert_eq!(
         app.state
@@ -455,7 +538,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         generation: 5,
         unstaged: vec![status("gamma"), status("beta")],
         staged: Vec::new(),
-        revert: crate::repository::RevertStatus::None,
+        revert: RevertStatus::None,
     });
     assert_eq!(
         app.state
@@ -469,7 +552,9 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
 }
 
 fn finish_revert_status_refresh(app: &mut TestApp) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("status refresh deadline");
     while app.refresh.status_in_flight {
         let completion = app
             .runtime
@@ -485,7 +570,9 @@ fn finish_revert_status_refresh(app: &mut TestApp) {
 }
 
 fn receive_revert_event(app: &mut TestApp) -> RevertEvent {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("revert completion deadline");
     loop {
         let completion = app
             .runtime
@@ -517,15 +604,14 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
         .to_owned();
     let mut app = TestApp::new(path.to_path_buf(), View::Status, 30, None, None);
     finish_revert_status_refresh(&mut app);
-    assert!(app.request_revert(RevertCommand::PreviewPrepare { source }));
-    app.flush();
+    assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source })));
     let RevertEvent::Preview(result) = receive_revert_event(&mut app) else {
         panic!("expected a prepare preview");
     };
     app.complete(Completion::Revert(RevertEvent::Preview(Ok(
         result.expect("preview revert")
     ))));
-    assert!(app.operations.confirmation.is_some());
+    assert!(matches!(app.modal(), Some(input::Modal::Confirmation(_))));
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
     let RevertEvent::Finished(result) = receive_revert_event(&mut app) else {
         panic!("expected revert result");
@@ -534,7 +620,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     assert_eq!(status, RevertStatus::InProgress);
     app.complete(Completion::Revert(RevertEvent::Finished(Ok(status))));
     finish_revert_status_refresh(&mut app);
-    assert!(app.operations.commit_editor.is_none());
+    assert!(!app.operations.commit_draft.exists());
     assert!(!app.operations.changing());
     (temp, app, head)
 }
@@ -550,12 +636,12 @@ fn conflicted_revert_is_left_for_git() {
     app.status.focus = Focus::Staged;
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)));
     assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
-    assert!(app.operations.commit_editor.is_none());
+    assert!(!app.operations.commit_draft.exists());
     assert!(!app.operations.changing());
     app.chrome.message = None;
-    assert!(app.request_revert(RevertCommand::PreviewPrepare { source: head }));
+    assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source: head })));
     assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
-    assert!(!app.operations.revert_request);
+    assert!(!app.operations.revert_pending());
 }
 
 fn status(path: &str) -> crate::repository::StatusItem {

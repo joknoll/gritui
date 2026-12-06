@@ -17,12 +17,16 @@ impl GraphRow {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct LaneId(usize);
+
 #[derive(Default)]
 pub(in crate::app) struct Graph {
     lanes: Vec<Option<String>>,
 }
 
 impl Graph {
+    #[cfg(test)]
     pub(in crate::app) fn append<'a>(
         &mut self,
         commits: impl IntoIterator<Item = GraphCommit<'a>>,
@@ -33,97 +37,163 @@ impl Graph {
             .collect()
     }
 
-    fn push(&mut self, commit: GraphCommit<'_>) -> GraphRow {
-        let lanes = &mut self.lanes;
-        let lane = lanes
+    pub(super) fn push(&mut self, commit: GraphCommit<'_>) -> GraphRow {
+        let (source, first) = self.follow_commit(commit);
+        // Octopus merges project only their first two parents.
+        let second = match commit.parents {
+            [_, parent, ..] => Some(
+                self.find(parent)
+                    .unwrap_or_else(|| self.fill_vacancy(Some(source), Some(parent.clone()))),
+            ),
+            [] | [_] => None,
+        };
+        let marker = if second.is_some() { '◆' } else { '●' };
+        // A repeated parent can already continue in the source lane.
+        let targets = [first, second.filter(|&target| target != source)];
+        // Only the source and a newly assigned second-parent lane can have changed.
+        // The commit marker and second edge supply the glyphs for those lanes.
+        let cells = self
+            .lanes
             .iter()
-            .position(|id| id.as_deref() == Some(commit.id))
-            .unwrap_or_else(|| {
-                let lane = lanes
-                    .iter()
-                    .position(Option::is_none)
-                    .unwrap_or(lanes.len());
-                if lane == lanes.len() {
-                    lanes.push(Some(commit.id.to_owned()));
-                } else {
-                    lanes[lane] = Some(commit.id.to_owned());
-                }
-                lane
-            });
-        let mut cells = vec![' '; lanes.len().saturating_mul(2).saturating_sub(1)];
-        for (index, id) in lanes.iter().enumerate() {
-            if id.is_some() {
-                cells[index * 2] = '│';
-            }
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                lane_glyphs(LaneId(index), slot.is_some(), source, marker, targets)
+            })
+            .skip(1) // There is no gap before the first lane.
+            .collect();
+        while matches!(self.lanes.last(), Some(None)) {
+            self.lanes.pop();
         }
-        cells[lane * 2] = if commit.parents.len() > 1 {
-            '◆'
+        GraphRow {
+            cells,
+            lane: source.0,
+        }
+    }
+
+    fn find(&self, id: &str) -> Option<LaneId> {
+        self.lanes
+            .iter()
+            .position(|slot| slot.as_deref() == Some(id))
+            .map(LaneId)
+    }
+
+    // Reuse the current lane for an unseen first parent; otherwise end it and draw a link.
+    fn follow_commit(&mut self, commit: GraphCommit<'_>) -> (LaneId, Option<LaneId>) {
+        let parent = commit.parents.first();
+        let target = parent
+            .filter(|id| id.as_str() != commit.id)
+            .and_then(|id| self.find(id));
+        let continuation = parent.filter(|_| target.is_none()).cloned();
+        let source = if let Some((index, slot)) = self
+            .lanes
+            .iter_mut()
+            .enumerate()
+            .find(|(_, slot)| slot.as_deref() == Some(commit.id))
+        {
+            *slot = continuation;
+            LaneId(index)
         } else {
-            '●'
+            self.fill_vacancy(None, continuation)
         };
+        (source, target)
+    }
 
-        match commit.parents {
-            [] => lanes[lane] = None,
-            [parent] => assign_parent(lanes, &mut cells, lane, parent),
-            [first, second, rest @ ..] => {
-                // TODO: render every octopus parent instead of projecting only the first two.
-                let _ = rest;
-                assign_parent(lanes, &mut cells, lane, first);
-                if let Some(target) = find(lanes, second) {
-                    connect(&mut cells, lane, target);
-                } else {
-                    let target = first_free_after(lanes, lane);
-                    if target == lanes.len() {
-                        lanes.push(Some(second.clone()));
-                    } else {
-                        lanes[target] = Some(second.clone());
-                    }
-                    connect(&mut cells, lane, target);
-                }
+    fn fill_vacancy(&mut self, after: Option<LaneId>, value: Option<String>) -> LaneId {
+        for (index, slot) in self.lanes.iter_mut().enumerate() {
+            let lane = LaneId(index);
+            if after.is_none_or(|after| lane > after) && slot.is_none() {
+                *slot = value;
+                return lane;
             }
         }
-        trim_empty_tail(lanes);
-        GraphRow { cells, lane }
+        let lane = LaneId(self.lanes.len());
+        self.lanes.push(value);
+        lane
     }
 }
 
-fn find(lanes: &[Option<String>], id: &str) -> Option<usize> {
-    lanes.iter().position(|lane| lane.as_deref() == Some(id))
-}
-
-fn assign_parent(lanes: &mut [Option<String>], cells: &mut Vec<char>, lane: usize, parent: &str) {
-    if let Some(target) = find(lanes, parent).filter(|target| *target != lane) {
-        connect(cells, lane, target);
-        lanes[lane] = None;
+fn lane_glyphs(
+    lane: LaneId,
+    active: bool,
+    source: LaneId,
+    marker: char,
+    targets: [Option<LaneId>; 2],
+) -> [char; 2] {
+    let mut gap = ' ';
+    let mut node = if lane == source {
+        marker
+    } else if active {
+        '│'
     } else {
-        lanes[lane] = Some(parent.to_owned());
+        ' '
+    };
+    // Apply the edges in parent order so an edge can cross the first edge's corner.
+    for target in targets.into_iter().flatten() {
+        let left = source.min(target);
+        let right = source.max(target);
+        if left < lane && lane <= right {
+            gap = '─';
+        }
+        if lane == target {
+            node = if target < source { '╭' } else { '╮' };
+        } else if left < lane && lane < right {
+            node = match node {
+                '│' | '┼' => '┼',
+                '╭' | '╮' | '┬' => '┬',
+                _ => '─',
+            };
+        }
     }
+    [gap, node]
 }
 
-fn first_free_after(lanes: &[Option<String>], lane: usize) -> usize {
-    (lane + 1..lanes.len())
-        .find(|index| lanes[*index].is_none())
-        .unwrap_or(lanes.len())
-}
+#[cfg(test)]
+mod tests {
+    use super::{Graph, GraphCommit};
 
-fn connect(cells: &mut Vec<char>, from: usize, to: usize) {
-    let start = from.min(to) * 2;
-    let end = from.max(to) * 2;
-    if cells.len() <= end {
-        cells.resize(end + 1, ' ');
+    #[test]
+    fn repeated_parent_does_not_draw_an_edge_to_the_source_lane() {
+        let parents = ["parent".into(), "parent".into()];
+        let rows = Graph::default().append([
+            GraphCommit {
+                id: "merge",
+                parents: &parents,
+            },
+            GraphCommit {
+                id: "parent",
+                parents: &[],
+            },
+        ]);
+        assert_eq!(rows.iter().map(|row| row.lane).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(
+            rows.iter().map(super::GraphRow::text).collect::<Vec<_>>(),
+            ["◆", "●"]
+        );
     }
-    for cell in &mut cells[start + 1..end] {
-        *cell = match *cell {
-            '│' | '┼' => '┼',
-            '╭' | '╮' | '┬' => '┬',
-            _ => '─',
-        };
-    }
-    cells[to * 2] = if to < from { '╭' } else { '╮' };
-}
 
-fn trim_empty_tail(lanes: &mut Vec<Option<String>>) {
-    while lanes.last().is_some_and(Option::is_none) {
-        lanes.pop();
+    #[test]
+    fn octopus_projects_first_two_parents_and_preserves_crossed_corners() {
+        let parents = [
+            vec!["left".into(), "middle".into()],
+            vec!["right".into()],
+            vec!["middle".into(), "right".into(), "ignored".into()],
+            vec![],
+            vec![],
+            vec![],
+        ];
+        let rows = Graph::default().append(
+            ["seed", "other", "left", "ignored", "middle", "right"]
+                .into_iter()
+                .zip(&parents)
+                .map(|(id, parents)| GraphCommit { id, parents }),
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
+            [0, 2, 0, 0, 1, 2]
+        );
+        assert_eq!(
+            rows.iter().map(super::GraphRow::text).collect::<Vec<_>>(),
+            ["◆─╮", "│ │ ●", "◆─┬─╮", "● │ │", "  ● │", "    ●"]
+        );
     }
 }

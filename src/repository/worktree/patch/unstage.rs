@@ -11,9 +11,10 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use crate::repository::worktree::diff::hunk_start;
+use crate::repository::worktree::diff::{hunk_range, selected_hunk};
 use crate::repository::{
-    DiffLinePosition, DiffLineType, FileDiff, RepositoryError, RepositoryResult, diff,
+    DiffLinePosition, DiffLineType, FileDiff, PartialSelection, RepositoryError, RepositoryResult,
+    diff,
     error::{fail, selection_changed},
     status_diff_snapshot,
 };
@@ -29,17 +30,13 @@ pub(in crate::repository::worktree) fn reverse(
     snapshot: u64,
 ) -> RepositoryResult<IndexEntry> {
     let (files, shown) = checked_staged_diff(repo, index, tree, &entry.path, snapshot)?;
-    let mut matching = shown
-        .hunks
-        .iter()
-        .flat_map(|hunk| &hunk.lines)
-        .filter(|line| {
-            line.position == position
-                && matches!(line.line_type, DiffLineType::Add | DiffLineType::Delete)
-        });
+    let mut matching = shown.lines_with_hunk().filter(|(line, _)| {
+        line.position == position
+            && matches!(line.line_type, DiffLineType::Add | DiffLineType::Delete)
+    });
     // The EOF marker can share its coordinate with a content row. The request only
     // carries the coordinate, so neither of the two ambiguous rows is actionable.
-    let selected = matching.next().ok_or_else(selection_changed)?;
+    let (selected, hunk) = matching.next().ok_or_else(selection_changed)?;
     if matching.next().is_some() {
         return Err(selection_changed());
     }
@@ -53,26 +50,30 @@ pub(in crate::repository::worktree) fn reverse(
         return Err(fail("unstaging a line requires an indexed blob"));
     }
 
+    let hunk = file
+        .structured
+        .hunks
+        .get(hunk)
+        .ok_or_else(selection_changed)?;
     let mut updated = read_blob(repo, &entry.oid)?;
     match (selected.line_type, position.old_lineno, position.new_lineno) {
         (DiffLineType::Add, None, Some(new)) => {
-            let start = zero_based(new)?;
+            let start = selected_row(new, hunk.new_start, hunk.new_lines)?;
             let range = row_bytes(&updated, start, 1).ok_or_else(selection_changed)?;
-            updated.drain(range);
+            drop(updated.drain(range));
         }
         (DiffLineType::Delete, Some(old), None) => {
-            let old = usize::try_from(old)
-                .context(RepositoryError::Operation("reading old line coordinate"))?;
+            let start = selected_row(old, hunk.old_start, hunk.old_lines)?;
             // Locate the insertion boundary using the new-side cursor of the shown hunk.
             // Replacements have deletions before additions; the new rows stay staged.
-            let insertion =
-                deletion_boundary(&file.structured.hunks, old).ok_or_else(selection_changed)?;
+            let insertion = deletion_boundary(hunk, start).ok_or_else(selection_changed)?;
             let head = read_blob(repo, &file.entry.old_oid)?;
-            let old_start = old.checked_sub(1).ok_or_else(selection_changed)?;
-            let old_range = row_bytes(&head, old_start, 1).ok_or_else(selection_changed)?;
+            let old = row_bytes(&head, start, 1)
+                .and_then(|range| head.get(range))
+                .ok_or_else(selection_changed)?;
             let at = row_bytes(&updated, insertion, 0).ok_or_else(selection_changed)?;
             // Copy raw blob bytes, not the rendered text, and don't normalize other rows.
-            updated.splice(at, head[old_range].iter().copied());
+            drop(updated.splice(at, old.iter().copied()));
         }
         _ => return Err(selection_changed()),
     }
@@ -100,15 +101,12 @@ pub(in crate::repository::worktree) fn reverse_hunk(
             ));
         }
     };
-    let mut matching = shown
+    let hunk = selected_hunk(&shown, PartialSelection::Hunk(hash))?;
+    let hunk = file
+        .structured
         .hunks
-        .iter()
-        .zip(&file.structured.hunks)
-        .filter(|(displayed, _)| displayed.header_hash == hash);
-    let (_, hunk) = matching.next().ok_or_else(selection_changed)?;
-    if matching.next().is_some() {
-        return Err(selection_changed());
-    }
+        .get(hunk)
+        .ok_or_else(selection_changed)?;
 
     let change = &file.entry;
     if ![change.old_mode, change.new_mode].into_iter().all(|mode| {
@@ -149,7 +147,8 @@ pub(in crate::repository::worktree) fn reverse_hunk(
 
     // The diff compares raw lines (including CR and the final LF). Its context is
     // identical on both sides; keep all bytes outside the selected ranges untouched.
-    new.splice(new_range, old[old_range].iter().copied());
+    let old = old.get(old_range).ok_or_else(selection_changed)?;
+    drop(new.splice(new_range, old.iter().copied()));
     write_replacement(repo, entry, &new).map(Some)
 }
 
@@ -186,39 +185,47 @@ fn write_replacement(
     Ok(replacement)
 }
 
-fn deletion_boundary(hunks: &[StructuredHunk], old: usize) -> Option<usize> {
-    hunks.iter().find_map(|hunk| {
-        let row = hunk
-            .lines
-            .iter()
-            .position(|line| line.kind == StructuredLineKind::Del && line.old == Some(old))?;
-        let start = hunk_start(hunk.new_start, hunk.new_lines)?;
-        start.checked_add(
-            hunk.lines[..row]
-                .iter()
-                .filter(|line| line.new.is_some())
-                .count(),
-        )
-    })
+fn deletion_boundary(hunk: &StructuredHunk, old: usize) -> Option<usize> {
+    let number = old.checked_add(1)?;
+    let deletion = hunk
+        .lines
+        .iter()
+        .position(|line| line.kind == StructuredLineKind::Del && line.old == Some(number))?;
+    let preceding_new = hunk
+        .lines
+        .get(..deletion)?
+        .iter()
+        .filter(|line| line.new.is_some())
+        .count();
+    let range = hunk_range(hunk.new_start, hunk.new_lines)?;
+    range
+        .start
+        .checked_add(preceding_new)
+        .filter(|&at| at <= range.end)
 }
 
-fn zero_based(row: u32) -> RepositoryResult<usize> {
-    usize::try_from(row)
-        .context(RepositoryError::Operation("reading new line coordinate"))?
-        .checked_sub(1)
-        .ok_or_else(selection_changed)
+fn selected_row(number: u32, start: usize, count: usize) -> RepositoryResult<usize> {
+    let row = usize::try_from(number)
+        .ok()
+        .and_then(|number| number.checked_sub(1))
+        .ok_or_else(selection_changed)?;
+    let range = hunk_range(start, count).ok_or_else(selection_changed)?;
+    if !range.contains(&row) {
+        return Err(selection_changed());
+    }
+    Ok(row)
 }
 
 fn hunk_bytes(bytes: &[u8], start: usize, count: usize) -> RepositoryResult<Range<usize>> {
-    hunk_start(start, count)
-        .and_then(|start| row_bytes(bytes, start, count))
+    hunk_range(start, count)
+        .and_then(|range| row_bytes(bytes, range.start, count))
         .ok_or_else(selection_changed)
 }
 
 fn row_bytes(bytes: &[u8], start: usize, count: usize) -> Option<Range<usize>> {
     let mut rows = bytes.split_inclusive(|&byte| byte == b'\n');
-    let start = (0..start).try_fold(0, |offset, _| Some(offset + rows.next()?.len()))?;
-    let end = (0..count).try_fold(start, |offset, _| Some(offset + rows.next()?.len()))?;
+    let start = (0..start).try_fold(0_usize, |offset, _| offset.checked_add(rows.next()?.len()))?;
+    let end = (0..count).try_fold(start, |offset, _| offset.checked_add(rows.next()?.len()))?;
     Some(start..end)
 }
 
@@ -231,4 +238,31 @@ fn read_blob(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Vec<u8>> {
         return Err(fail("staged diff object is not a blob"));
     }
     Ok(object.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{row_bytes, selected_row};
+    use crate::repository::{RepositoryError, error::STATUS_SELECTION_CHANGED};
+
+    #[test]
+    fn byte_ranges_preserve_raw_rows_and_only_allow_empty_spans_at_valid_boundaries() {
+        let bytes = b"\xff\r\nrest";
+        assert_eq!(row_bytes(bytes, 0, 1), Some(0..3));
+        assert_eq!(row_bytes(bytes, 1, 1), Some(3..7));
+        assert_eq!(row_bytes(bytes, 2, 0), Some(7..7));
+        assert_eq!(row_bytes(bytes, 3, 0), None);
+        assert_eq!(row_bytes(bytes, 1, 2), None);
+    }
+
+    #[test]
+    fn an_unstage_line_must_be_inside_the_selected_hunk() {
+        assert_eq!(selected_row(3, 2, 2).ok(), Some(2));
+        for row in [0, 1, 4] {
+            assert!(selected_row(row, 2, 2).is_err_and(|error| matches!(
+                error.current_context(),
+                RepositoryError::Operation(STATUS_SELECTION_CHANGED)
+            )));
+        }
+    }
 }

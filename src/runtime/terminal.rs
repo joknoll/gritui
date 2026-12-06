@@ -109,24 +109,30 @@ fn query_colors() -> io::Result<Vec<u8>> {
     let mut stdout = io::stdout();
     stdout.write_all(COLOR_QUERY)?;
     stdout.flush()?;
-    let deadline = Instant::now() + COLOR_PROBE_TIMEOUT;
+    let started = Instant::now();
     let mut reply = Vec::new();
     let mut buffer = [0; 256];
     while !answered_device_attributes(&reply) && reply.len() < 4096 {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let Some(left) = COLOR_PROBE_TIMEOUT
+            .checked_sub(started.elapsed())
+            .filter(|time| !time.is_zero())
+        else {
             break;
-        }
+        };
         let timeout = Timespec::try_from(left).map_err(io::Error::other)?;
         let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
             Ok(0) => break,
-            Ok(_) | Err(Errno::INTR) => {}
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
         }
         match rustix::io::read(&stdin, &mut buffer) {
             Ok(0) => break,
-            Ok(read) => reply.extend_from_slice(&buffer[..read]),
+            Ok(read) => {
+                let bytes = buffer.get(..read).ok_or(io::ErrorKind::InvalidData)?;
+                reply.extend_from_slice(bytes);
+            }
             Err(Errno::INTR | Errno::AGAIN) => {}
             Err(error) => return Err(error.into()),
         }
@@ -134,53 +140,57 @@ fn query_colors() -> io::Result<Vec<u8>> {
     Ok(reply)
 }
 
+fn reply_bodies<'a>(reply: &'a [u8], prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+    reply
+        .iter()
+        .enumerate()
+        .filter_map(move |(start, _)| reply.get(start..)?.strip_prefix(prefix))
+}
+
 /// A primary device-attributes reply: `ESC [ ? … c`.
 fn answered_device_attributes(reply: &[u8]) -> bool {
-    reply.windows(3).enumerate().any(|(start, window)| {
-        window == b"\x1b[?"
-            && reply[start + 3..]
-                .iter()
-                .find(|byte| !(byte.is_ascii_digit() || **byte == b';'))
-                == Some(&b'c')
+    reply_bodies(reply, b"\x1b[?").any(|body| {
+        body.iter()
+            .find(|byte| !(byte.is_ascii_digit() || **byte == b';'))
+            == Some(&b'c')
     })
 }
 
 /// Parses `ESC ] <code> ; rgb:RRRR/GGGG/BBBB` from a reply, with one to four hex digits each.
 pub(super) fn osc_color(reply: &[u8], code: &[u8]) -> Option<Rgb> {
     let prefix = [b"\x1b]".as_slice(), code, b";"].concat();
-    let start = reply
-        .windows(prefix.len())
-        .position(|window| window == prefix)?
-        + prefix.len();
-    let body = &reply[start..];
-    let end = body
-        .iter()
-        .position(|byte| *byte == 0x07 || *byte == 0x1b)
-        .unwrap_or(body.len());
-    let body = std::str::from_utf8(&body[..end]).ok()?;
+    let body = reply_bodies(reply, &prefix).next()?;
+    let body = body.split(|byte| matches!(byte, 0x07 | 0x1b)).next()?;
+    let body = std::str::from_utf8(body).ok()?;
     let channels = body
         .strip_prefix("rgb:")
         .or_else(|| body.strip_prefix("rgba:"))?;
-    let mut parts = channels.split('/').map(|hex| {
-        let digits = u32::try_from(hex.len())
-            .ok()
-            .filter(|len| (1..=4).contains(len))?;
-        let value = u32::from_str_radix(hex, 16).ok()?;
-        u8::try_from(value * 255 / (16u32.pow(digits) - 1)).ok()
-    });
+    let mut parts = channels.split('/').map(osc_channel);
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-/// Leaves the alternate screen; also runs from the panic hook, so it ignores failures.
+fn osc_channel(hex: &str) -> Option<u8> {
+    let max = match hex.len() {
+        1 => 0xf,
+        2 => 0xff,
+        3 => 0xfff,
+        4 => 0xffff,
+        _ => return None,
+    };
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    u8::try_from(value.checked_mul(255)?.checked_div(max)?).ok()
+}
+
+/// Best-effort even during panic. Attempt both steps regardless of either failure.
 fn restore() {
-    let _ = disable_raw_mode();
-    let _ = execute!(
+    drop(disable_raw_mode());
+    drop(execute!(
         io::stdout(),
         DisableBracketedPaste,
         PopKeyboardEnhancementFlags,
         LeaveAlternateScreen,
         Show
-    );
+    ));
 }
 
 /// Runs `command path` with the normal screen, then takes the terminal back.
@@ -239,4 +249,36 @@ pub(crate) fn edit_text(command: &str, text: &str) -> TerminalResult<String> {
     fs::read_to_string(&path)
         .context(TerminalError::Operation("reading comment editor file"))
         .attach_with(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{answered_device_attributes, osc_color};
+
+    #[test]
+    fn device_attributes_can_follow_a_malformed_reply() {
+        assert!(!answered_device_attributes(b"\x1b[?62;"));
+        assert!(!answered_device_attributes(b"\x1b[?62;p c"));
+        assert!(answered_device_attributes(b"\x1b[?62;p\x1b[?62;22c"));
+    }
+
+    #[test]
+    fn colour_channels_preserve_bounded_radix_parsing() {
+        assert_eq!(
+            osc_color(b"\x1b]10;rgb:f/80/abc\x07", b"10"),
+            Some((255, 128, 171))
+        );
+        assert_eq!(
+            osc_color(b"\x1b]11;rgba:ffff/0000/8888/ffff\x1b\\", b"11"),
+            Some((255, 0, 136))
+        );
+        for malformed in [
+            b"\x1b]10;rgb:fffff/00/00\x07".as_slice(),
+            b"\x1b]10;rgb:/00/00\x07",
+            b"\x1b]10;rgb:\xff/00/00\x07",
+            b"\x1b]10;rgb:ff/00\x07",
+        ] {
+            assert_eq!(osc_color(malformed, b"10"), None);
+        }
+    }
 }

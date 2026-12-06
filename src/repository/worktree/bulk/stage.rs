@@ -20,7 +20,7 @@ use rootcause::{Report, markers::Cloneable, prelude::ResultExt};
 use super::unstage::check_sparse_index_enabled;
 use crate::repository::worktree::{
     index::{
-        IndexState, inside_sparse_directory, load_edit_index, sparse_directories,
+        IndexState, inside_sparse_directory, load_edit_index, sparse_directories, stage_slot,
         status_untracked_mode,
     },
     path::{self, is_below, parents},
@@ -74,16 +74,20 @@ impl BulkStageTargets {
     ) -> Self {
         let mut paths = BTreeMap::new();
         for row in &model.unstaged {
-            let change = match row.status {
-                DiffStatus::Deleted => Change::Deletion,
+            let change = if row.status == DiffStatus::Deleted {
+                Change::Deletion
+            } else if matches!(
+                row.status,
                 DiffStatus::Modified
-                | DiffStatus::TypeChanged
-                | DiffStatus::Added
-                | DiffStatus::Renamed
-                | DiffStatus::Copied => {
-                    Change::Contents((row.new_mode != FileMode::ABSENT).then_some(row.new_mode))
-                }
-                _ => continue,
+                    | DiffStatus::TypeChanged
+                    | DiffStatus::Added
+                    | DiffStatus::Renamed
+                    | DiffStatus::Copied
+            ) {
+                Change::Contents((row.new_mode != FileMode::ABSENT).then_some(row.new_mode))
+            } else {
+                // Conflicts are captured separately; unknown statuses are not edit targets.
+                continue;
             };
             let path = storage_bytes(row.path()).into_owned();
             let index = snapshot(&model.index, &path);
@@ -249,7 +253,8 @@ impl BulkStageTargets {
             let path = entry.path.as_slice();
             if !entry.is_sparse_directory_placeholder() && selected.contains_key(path) {
                 let slots = current.entry(path).or_insert([None; 4]);
-                if slots[usize::from(entry.stage())].replace(entry).is_some() {
+                let slot = stage_slot(slots, entry.stage()).attach_with(|| shown(path))?;
+                if slot.replace(entry).is_some() {
                     return Err(selection_changed()
                         .attach("a selected index path is ambiguous")
                         .attach(shown(path)));
@@ -266,8 +271,8 @@ impl BulkStageTargets {
             };
             let entries = current.get(path).copied().unwrap_or([None; 4]);
             let tracked = entries.iter().any(Option::is_some);
-            let unmerged = entries[1..].iter().any(Option::is_some);
-            if entries[0].is_some() && unmerged {
+            let [merged, base, ours, theirs] = entries;
+            if merged.is_some() && [base, ours, theirs].iter().any(Option::is_some) {
                 return Err(selection_changed()
                     .attach("a selected index path is both merged and unmerged")
                     .attach(shown(path)));

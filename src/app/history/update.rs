@@ -6,12 +6,10 @@ use crate::app::keymap::MenuKey;
 use crate::app::keymap::Nav;
 use crate::app::keymap::TextEdit;
 use crate::app::{
-    App,
-    history::{
-        HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind,
-        graph::{Graph, GraphCommit},
-    },
+    history::{HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind},
+    input::Foreground,
     operations::{ConfirmAction, Confirmation},
+    update::Reducer,
 };
 use crate::report::error_summary;
 use crate::repository::{
@@ -22,70 +20,75 @@ use crossterm::event::KeyEvent;
 /// Commits moved by PageUp/PageDown in the History list.
 const PAGE_ROWS: usize = 10;
 
-impl App {
+impl Reducer<'_> {
     pub(in crate::app) fn handle_history_key(&mut self, key: KeyEvent) -> bool {
-        if self.history.branches_open {
+        if self.app.history.branches.open {
             return self.handle_branch_key(key);
         }
-        if self.history.detail {
+        if self.app.history.detail.open {
             return self.handle_history_detail_key(key);
         }
         let action = keymap::history(key);
-        if matches!(action, Some(HistoryKey::Open)) && !self.history.entries.is_empty() {
-            self.history.detail = true;
-            self.history.focus = HistoryFocus::Files;
-            self.diff.fullscreen = false;
-            self.chrome.pending_g = false;
+        if matches!(action, Some(HistoryKey::Open)) && !self.app.history.rows().is_empty() {
+            self.app.history.detail.open = true;
+            self.app.history.detail.focus = HistoryFocus::Files;
+            self.app.diff.fullscreen = false;
+            self.app.chrome.pending_g = false;
             self.request_history_diff();
             return true;
         }
-        let old = self.history.selected;
-        let last = self.history.entries.len().saturating_sub(1);
+        let old = self.app.history.selected;
+        let last = self.app.history.rows().len().saturating_sub(1);
         match action {
             Some(HistoryKey::Branches) => {
-                self.history.branches_open = true;
+                self.app.history.branches.open = true;
                 self.request_branches();
                 return true;
             }
             Some(HistoryKey::Search) => {
-                self.history.input = Some(HistoryInput {
+                self.app.foreground = Foreground::HistoryInput(HistoryInput {
                     title: "Search history",
-                    value: self.history.query.clone(),
+                    value: self.app.history.query.clone(),
                     kind: HistoryInputKind::Search,
                 });
                 return true;
             }
             Some(HistoryKey::NextMatch) => return self.move_history_match(1),
             Some(HistoryKey::PreviousMatch) => return self.move_history_match(-1),
-            Some(HistoryKey::ClearSearch) if !self.history.query.is_empty() => {
-                self.history.query.clear();
-                self.history.matches.clear();
-                self.history.match_index = 0;
+            Some(HistoryKey::ClearSearch) if !self.app.history.query.is_empty() => {
+                self.app.history.query.clear();
+                self.app.history.matches.clear();
+                self.app.history.match_index = 0;
                 return true;
             }
             Some(HistoryKey::Actions) => {
-                self.history.action_menu = Some(0);
+                self.app.foreground = Foreground::HistoryActions(HistoryAction::Reword);
                 return true;
             }
             Some(HistoryKey::Move(Nav::Down)) => {
-                self.history.selected = self.history.selected.saturating_add(1).min(last);
+                self.app.history.selected = self.app.history.selected.saturating_add(1).min(last);
             }
             Some(HistoryKey::Move(Nav::Up)) => {
-                self.history.selected = self.history.selected.saturating_sub(1);
+                self.app.history.selected = self.app.history.selected.saturating_sub(1);
             }
             Some(HistoryKey::Move(Nav::PageDown)) => {
-                self.history.selected = self.history.selected.saturating_add(PAGE_ROWS).min(last);
+                self.app.history.selected = self
+                    .app
+                    .history
+                    .selected
+                    .saturating_add(PAGE_ROWS)
+                    .min(last);
             }
             Some(HistoryKey::Move(Nav::PageUp)) => {
-                self.history.selected = self.history.selected.saturating_sub(PAGE_ROWS);
+                self.app.history.selected = self.app.history.selected.saturating_sub(PAGE_ROWS);
             }
-            Some(HistoryKey::Move(Nav::Bottom)) => self.history.selected = last,
-            Some(HistoryKey::Move(Nav::GPrefix)) if self.chrome.pending_g => {
-                self.history.selected = 0;
-                self.chrome.pending_g = false;
+            Some(HistoryKey::Move(Nav::Bottom)) => self.app.history.selected = last,
+            Some(HistoryKey::Move(Nav::GPrefix)) if self.app.chrome.pending_g => {
+                self.app.history.selected = 0;
+                self.app.chrome.pending_g = false;
             }
             Some(HistoryKey::Move(Nav::GPrefix)) => {
-                self.chrome.pending_g = true;
+                self.app.chrome.pending_g = true;
                 return true;
             }
             Some(HistoryKey::Reword) => return self.edit_history_message(),
@@ -95,39 +98,43 @@ impl App {
                 | HistoryKey::Move(Nav::Top | Nav::Left | Nav::Right),
             )
             | None => {
-                self.chrome.pending_g = false;
+                self.app.chrome.pending_g = false;
                 return false;
             }
         }
-        self.chrome.pending_g = false;
-        let changed = old != self.history.selected;
+        self.app.chrome.pending_g = false;
+        let changed = old != self.app.history.selected;
         if changed {
             self.sync_history_tree();
-            self.history.restore =
-                if self.history.page == PageLoad::Loading && self.history.cursor.is_none() {
-                    self.history
-                        .entries
-                        .get(self.history.selected)
-                        .map(|entry| entry.id.clone())
-                } else {
-                    None
-                };
-            self.history.reword_index = None;
+            self.app.history.restore = if self.app.history.page == PageLoad::Loading
+                && self.app.history.cursor.is_none()
+            {
+                self.app
+                    .history
+                    .selected_entry()
+                    .map(|entry| entry.id.clone())
+            } else {
+                None
+            };
+            self.app.history.reword_index = None;
         }
-        if self.history.selected.saturating_add(40) >= self.history.entries.len() {
+        if self.app.history.selected.saturating_add(40) >= self.app.history.rows().len() {
             self.request_history();
         }
         changed
     }
 
     pub(in crate::app) fn handle_history_input_key(&mut self, key: KeyEvent) -> bool {
+        if !matches!(self.app.foreground, Foreground::HistoryInput(_)) {
+            return false;
+        }
         let action = keymap::line_input(key);
-        if let Some(LineKey::Cancel) = action {
-            self.history.input = None;
+        if matches!(action, Some(LineKey::Cancel)) {
+            self.app.foreground = Foreground::None;
             return true;
         }
-        if let Some(LineKey::Submit) = action {
-            let Some(input) = self.history.input.take() else {
+        if matches!(action, Some(LineKey::Submit)) {
+            let Foreground::HistoryInput(input) = std::mem::take(&mut self.app.foreground) else {
                 return false;
             };
             let value = input.value.trim().to_owned();
@@ -136,9 +143,12 @@ impl App {
                     self.apply_history_query(&kind, value);
                 }
                 HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
-                    self.operations.confirmation = Some(Confirmation {
+                    self.app.show_confirmation(Confirmation {
                         title: "Create branch",
-                        prompt: format!("Create {value} at {} and check it out?", &target[..8]),
+                        prompt: format!(
+                            "Create {value} at {} and check it out?",
+                            crate::repository::path::short_commit(&target)
+                        ),
                         action: ConfirmAction::CreateBranch {
                             name: value,
                             target,
@@ -150,11 +160,11 @@ impl App {
                         reference,
                         name: value,
                     }),
-                _ => {}
+                HistoryInputKind::CreateBranch { .. } | HistoryInputKind::RenameBranch { .. } => {}
             }
             return true;
         }
-        let Some(input) = &mut self.history.input else {
+        let Foreground::HistoryInput(input) = &mut self.app.foreground else {
             return false;
         };
         match action {
@@ -175,37 +185,40 @@ impl App {
             HistoryInputKind::Search => self.update_history_search(query),
             HistoryInputKind::BranchSearch => {
                 self.select_branch_query(&query);
-                self.history.branch_query = query;
+                self.app.history.branches.query = query;
             }
             HistoryInputKind::CreateBranch { .. } | HistoryInputKind::RenameBranch { .. } => {}
         }
     }
 
     pub(in crate::app) fn handle_history_action_key(&mut self, key: KeyEvent) -> bool {
-        let Some(selected) = &mut self.history.action_menu else {
+        let Foreground::HistoryActions(selected) = &mut self.app.foreground else {
             return false;
         };
-        match keymap::menu(key) {
+        let action = match keymap::menu(key) {
             Some(MenuKey::Close) => {
-                self.history.action_menu = None;
+                self.app.foreground = Foreground::None;
                 return true;
             }
             Some(MenuKey::Down) => {
-                *selected = selected.saturating_add(1).min(HistoryAction::ALL.len() - 1);
+                *selected = selected.adjacent(true);
+                return true;
             }
-            Some(MenuKey::Up) => *selected = selected.saturating_sub(1),
-            Some(MenuKey::Pick(index)) if index >= HistoryAction::ALL.len() => return false,
-            Some(choice @ (MenuKey::Choose | MenuKey::Pick(_))) => {
-                if let MenuKey::Pick(index) = choice {
-                    *selected = index;
-                }
-                let action = HistoryAction::ALL[*selected];
-                self.history.action_menu = None;
-                return self.run_history_action(action);
+            Some(MenuKey::Up) => {
+                *selected = selected.adjacent(false);
+                return true;
+            }
+            Some(MenuKey::Choose) => *selected,
+            Some(MenuKey::Pick(index)) => {
+                let Some(&action) = HistoryAction::ALL.get(index) else {
+                    return false;
+                };
+                action
             }
             None => return false,
-        }
-        true
+        };
+        self.app.foreground = Foreground::None;
+        self.run_history_action(action)
     }
 
     /// Applies a reply to `request_history` if it answers the page still loading.
@@ -215,17 +228,17 @@ impl App {
         cursor: Option<HistoryCursor>,
         page: RepositoryResult<HistoryPage>,
     ) -> bool {
-        if generation != self.refresh.generation
-            || self.history.generation != Some(generation)
-            || self.history.page != PageLoad::Loading
-            || cursor != self.history.cursor
+        if generation != self.app.refresh.generation
+            || self.app.history.generation != Some(generation)
+            || self.app.history.page != PageLoad::Loading
+            || cursor != self.app.history.cursor
         {
             return false;
         }
-        self.history.page = PageLoad::Idle;
+        self.app.history.page = PageLoad::Idle;
         match page {
             Ok(page) => self.append_history_page(cursor, page),
-            Err(error) => self.chrome.message = Some(error_summary(&error)),
+            Err(error) => self.app.chrome.message = Some(error_summary(&error)),
         }
         true
     }
@@ -237,65 +250,57 @@ impl App {
         query: &str,
         ids: RepositoryResult<Vec<String>>,
     ) -> bool {
-        if generation != self.refresh.generation || query != self.history.query {
+        if generation != self.app.refresh.generation || query != self.app.history.query {
             return false;
         }
         match ids {
             Ok(ids) => {
-                self.history.matches = ids;
-                self.history.match_index = 0;
+                self.app.history.matches = ids;
+                self.app.history.match_index = 0;
                 self.select_history_match();
             }
-            Err(error) => self.chrome.message = Some(error_summary(&error)),
+            Err(error) => self.app.chrome.message = Some(error_summary(&error)),
         }
         true
     }
 
     fn append_history_page(&mut self, cursor: Option<HistoryCursor>, page: HistoryPage) {
-        let previous_selection = self.history.selected;
+        let previous_selection = self.app.history.selected;
         if cursor.is_none() {
-            self.history.entries.clear();
-            self.history.graph.clear();
-            self.history.lanes = Graph::default();
-            self.history.selected = 0;
+            self.app.history.clear_rows();
+            self.app.history.selected = 0;
         }
-        let rows = self
-            .history
-            .lanes
-            .append(page.entries.iter().map(|entry| GraphCommit {
-                id: &entry.id,
-                parents: &entry.parents,
-            }));
-        self.history.graph.extend(rows);
-        if let Some(id) = &self.history.restore
+        if let Some(id) = &self.app.history.restore
             && let Some(index) = page.entries.iter().position(|entry| &entry.id == id)
+            && let Some(selected) = self.app.history.rows().len().checked_add(index)
         {
-            self.history.selected = self.history.entries.len() + index;
-            self.history.restore = None;
+            self.app.history.selected = selected;
+            self.app.history.restore = None;
         }
-        self.history.entries.extend(page.entries);
-        self.history.cursor = page.next;
-        self.history.page = if page.next.is_none() {
+        self.app.history.append_entries(page.entries);
+        self.app.history.cursor = page.next;
+        self.app.history.page = if page.next.is_none() {
             PageLoad::Exhausted
         } else {
             PageLoad::Idle
         };
-        if let Some(index) = self.history.reword_index
-            && (index < self.history.entries.len() || self.history.page == PageLoad::Exhausted)
+        if let Some(index) = self.app.history.reword_index
+            && (index < self.app.history.rows().len()
+                || self.app.history.page == PageLoad::Exhausted)
         {
-            self.history.selected = index.min(self.history.entries.len().saturating_sub(1));
-            self.history.reword_index = None;
+            self.app.history.selected = index.min(self.app.history.rows().len().saturating_sub(1));
+            self.app.history.reword_index = None;
         }
-        if self.history.page == PageLoad::Exhausted {
-            self.history.restore = None;
+        if self.app.history.page == PageLoad::Exhausted {
+            self.app.history.restore = None;
         }
-        if cursor.is_none() || self.history.selected != previous_selection {
+        if cursor.is_none() || self.app.history.selected != previous_selection {
             self.sync_history_tree();
         }
-        if !self.history.query.is_empty() {
+        if !self.app.history.query.is_empty() {
             self.select_history_match();
         }
-        if self.history.restore.is_some() || self.history.reword_index.is_some() {
+        if self.app.history.restore.is_some() || self.app.history.reword_index.is_some() {
             self.request_history();
         }
     }
@@ -304,61 +309,62 @@ impl App {
     /// Only an admitted first page publishes that generation; a full queue leaves the list
     /// stale, so the Status reply for the same generation still retries it.
     pub(in crate::app) fn request_history(&mut self) {
-        if self.history.generation != Some(self.refresh.generation) {
-            self.history.page = PageLoad::Idle;
-            self.history.cursor = None;
+        if self.app.history.generation != Some(self.app.refresh.generation) {
+            self.app.history.page = PageLoad::Idle;
+            self.app.history.cursor = None;
 
-            if self.history.restore.is_none() && self.history.reword_index.is_none() {
-                self.history.restore = self
+            if self.app.history.restore.is_none() && self.app.history.reword_index.is_none() {
+                self.app.history.restore = self
+                    .app
                     .history
-                    .entries
-                    .get(self.history.selected)
+                    .selected_entry()
                     .map(|entry| entry.id.clone());
             }
         }
-        if self.history.page != PageLoad::Idle {
+        if self.app.history.page != PageLoad::Idle {
             return;
         }
         if self
             .queue_repository(Command::History {
-                generation: self.refresh.generation,
-                cursor: self.history.cursor,
+                generation: self.app.refresh.generation,
+                cursor: self.app.history.cursor,
             })
             .is_ok()
         {
-            self.history.generation = Some(self.refresh.generation);
-            self.history.page = PageLoad::Loading;
+            self.app.history.generation = Some(self.app.refresh.generation);
+            self.app.history.page = PageLoad::Loading;
         }
     }
 
     pub(in crate::app) fn update_history_search(&mut self, query: String) {
-        self.history.query.clone_from(&query);
+        self.app.history.query.clone_from(&query);
         if query.is_empty() {
-            self.history.matches.clear();
-            self.history.match_index = 0;
+            self.app.history.matches.clear();
+            self.app.history.match_index = 0;
         } else {
             // A full queue is reported by `queue_repository`; typing again retries.
-            let _ = self.queue_repository(Command::HistorySearch {
-                generation: self.refresh.generation,
+            self.offer_read(Command::HistorySearch {
+                generation: self.app.refresh.generation,
                 query,
             });
         }
     }
 
     pub(in crate::app) fn select_history_match(&mut self) {
-        let Some(id) = self.history.matches.get(self.history.match_index) else {
+        let Some(id) = self.app.history.matches.get(self.app.history.match_index) else {
             return;
         };
         if let Some(index) = self
+            .app
             .history
-            .entries
+            .rows()
             .iter()
-            .position(|entry| &entry.id == id)
+            .position(|row| &row.entry.id == id)
         {
-            self.history.restore = None;
-            self.history.reword_index = None;
-            if self.history.selected != index {
-                self.history.selected = index;
+            self.app.history.restore = None;
+            self.app.history.reword_index = None;
+            if self.app.history.selected != index {
+                self.app.history.selected = index;
                 self.sync_history_tree();
             }
         } else {
@@ -367,20 +373,21 @@ impl App {
     }
 
     fn move_history_match(&mut self, amount: isize) -> bool {
-        if self.history.matches.is_empty() {
+        let Some(last) = self.app.history.matches.len().checked_sub(1) else {
             return false;
-        }
-        self.history.match_index = self
+        };
+        self.app.history.match_index = self
+            .app
             .history
             .match_index
             .saturating_add_signed(amount)
-            .min(self.history.matches.len() - 1);
+            .min(last);
         self.select_history_match();
         true
     }
 
     fn run_history_action(&mut self, action: HistoryAction) -> bool {
-        let Some(entry) = self.history.entries.get(self.history.selected).cloned() else {
+        let Some(entry) = self.app.history.selected_entry().cloned() else {
             return false;
         };
         if matches!(action, HistoryAction::Reword) {
@@ -391,16 +398,22 @@ impl App {
                 source: entry.id,
             });
         }
-        let head = self.history.branches.iter().find(|branch| branch.is_head);
+        let head = self
+            .app
+            .history
+            .branches
+            .entries
+            .iter()
+            .find(|branch| branch.is_head);
         let target = entry.id;
         let soft = matches!(action, HistoryAction::SoftReset);
         let Some(head) = head.filter(|branch| branch.is_local) else {
             self.request_branches();
             let mode = if soft { "soft reset" } else { "mixed reset" };
-            self.chrome.message = Some(format!("{mode} requires an attached local branch"));
+            self.app.chrome.message = Some(format!("{mode} requires an attached local branch"));
             return true;
         };
-        let short = &target[..8];
+        let short = crate::repository::path::short_commit(&target);
         // `git reset --mixed` replaces the index with the target tree.
         let prompt = if soft {
             format!(
@@ -421,7 +434,7 @@ impl App {
             branch: head.reference.clone(),
             observed_tip: head.id.clone(),
         };
-        self.operations.confirmation = Some(Confirmation {
+        self.app.show_confirmation(Confirmation {
             title: "Reset branch",
             prompt,
             action: ConfirmAction::Mutation(mutation),

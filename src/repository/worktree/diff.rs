@@ -2,6 +2,7 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs::{self, Metadata},
     hash::{Hash, Hasher},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -20,7 +21,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::path::{metadata_if_present, worktree_metadata};
+use super::path::{metadata_if_present, parents, worktree_metadata};
 use crate::repository::{
     DiffLineType, FileDiff, PartialSelection, RepositoryError, RepositoryResult,
     diff::{append_file, diff_options, split_type_change},
@@ -38,9 +39,26 @@ pub(super) struct WorktreePatch {
     pub(super) hunks: Vec<StructuredHunk>,
 }
 
-pub(super) fn hunk_start(start: usize, count: usize) -> Option<usize> {
+/// Convert a unified hunk side to a zero-based, end-exclusive row range.
+pub(super) fn hunk_range(start: usize, count: usize) -> Option<Range<usize>> {
     // A zero-length unified range starts after the named line, not at it.
-    start.checked_sub(usize::from(count != 0))
+    let start = start.checked_sub(usize::from(count != 0))?;
+    Some(start..start.checked_add(count)?)
+}
+
+pub(super) fn checked_hunk_ranges(
+    hunk: &StructuredHunk,
+    sides: (usize, usize),
+) -> RepositoryResult<(Range<usize>, Range<usize>)> {
+    let bound = |start, count, len| {
+        hunk_range(start, count)
+            .filter(|range| range.end <= len)
+            .ok_or_else(selection_changed)
+    };
+    Ok((
+        bound(hunk.old_start, hunk.old_lines, sides.0)?,
+        bound(hunk.new_start, hunk.new_lines, sides.1)?,
+    ))
 }
 
 pub(super) fn next_row<'a, T>(
@@ -48,11 +66,12 @@ pub(super) fn next_row<'a, T>(
     pos: &mut usize,
     number: Option<usize>,
 ) -> RepositoryResult<&'a T> {
-    if number != pos.checked_add(1) {
+    let next = pos.checked_add(1).ok_or_else(selection_changed)?;
+    if number != Some(next) {
         return Err(selection_changed());
     }
     let row = rows.get(*pos).ok_or_else(selection_changed)?;
-    *pos += 1;
+    *pos = next;
     Ok(row)
 }
 
@@ -229,7 +248,7 @@ pub(super) fn load_from_index_map<T>(
             .context(RepositoryError::Operation("building worktree diff hunks"))?
             .pop()
             .map_or_else(Vec::new, |file| file.hunks);
-        fill_missing_hunk_context(&mut hunks, &change.old_bytes.data);
+        fill_missing_hunk_context(&mut hunks, &change.old_bytes.data)?;
         append_file(&mut out, old_size, new_size, &hunks)?;
         if stageable
             && !hunks.is_empty()
@@ -354,8 +373,7 @@ fn single_untracked_child(
 }
 
 fn inside_superproject(worktree: &Path, index: &Index, path: &[u8]) -> RepositoryResult<bool> {
-    for (end, _) in path.iter().enumerate().filter(|&(_, b)| *b == b'/') {
-        let parent = &path[..end];
+    for parent in parents(path) {
         if index
             .get(parent, 0)
             .is_some_and(|entry| entry.mode.is_gitlink())
@@ -422,30 +440,44 @@ fn load_untracked(abs: &Path, metadata: &Metadata) -> RepositoryResult<FileDiff>
     Ok(out)
 }
 
-fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) {
+fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) -> RepositoryResult<()> {
     // The legacy header labels a hunk with the nearest preceding unindented
     // identifier line (80 bytes max), without expanding the hunk's context.
-    let mut lines = old.split(|byte| *byte == b'\n');
+    let mut lines = old.split_inclusive(|&byte| byte == b'\n');
     let mut consumed = 0;
     let mut label = None;
     for hunk in hunks {
-        let before = if hunk.old_lines == 0 {
-            hunk.old_start
-        } else {
-            hunk.old_start.saturating_sub(1)
-        };
-        for line in lines.by_ref().take(before.saturating_sub(consumed)) {
+        let before = hunk_range(hunk.old_start, hunk.old_lines)
+            .ok_or_else(selection_changed)?
+            .start;
+        // A missing preceding line only limits the optional label, not the diff itself.
+        for line in lines.by_ref().take((consumed..before).len()) {
             if line
                 .first()
                 .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
             {
-                label = Some(line.trim_ascii_end());
+                let line = line.trim_ascii_end();
+                label = line.get(..line.len().min(80));
             }
         }
-        consumed = before;
+        consumed = consumed.max(before);
         if hunk.context.is_none() {
-            hunk.context =
-                label.map(|line| String::from_utf8_lossy(&line[..line.len().min(80)]).into_owned());
+            hunk.context = label.map(|line| String::from_utf8_lossy(line).into_owned());
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hunk_range;
+
+    #[test]
+    fn unified_ranges_preserve_empty_boundaries_and_reject_invalid_coordinates() {
+        assert_eq!(hunk_range(0, 0), Some(0..0));
+        assert_eq!(hunk_range(4, 0), Some(4..4));
+        assert_eq!(hunk_range(4, 2), Some(3..5));
+        assert_eq!(hunk_range(0, 1), None);
+        assert_eq!(hunk_range(usize::MAX, 2), None);
     }
 }

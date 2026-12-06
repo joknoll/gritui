@@ -1,9 +1,20 @@
 //! Display text for repository paths, which Grit stores as escaped strings or raw bytes.
-use grit_lib::repo_relpath::{display, storage_bytes, storage_string, worktree_abs};
+use grit_lib::repo_relpath::display;
+
+// Keep the stored-string encoding and the byte-path conversion behind this adapter.
+pub(crate) use grit_lib::{
+    index::worktree_path_from_index_rel,
+    repo_relpath::{storage_bytes, storage_string, worktree_abs},
+};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
 };
+
+/// The same eight-hex-digit abbreviation for both SHA-1 and SHA-256 IDs.
+pub(crate) fn short_commit(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
 
 /// Label for a stored path string, unescaping it when the bytes are valid UTF-8.
 pub(crate) fn stored_path_label(stored: &str) -> Cow<'_, str> {

@@ -2,16 +2,9 @@ use std::{path::PathBuf, time::Instant};
 
 use crate::{
     app::{
-        Effect, View,
-        chrome::ChromeState,
-        diff::DiffState,
-        files,
-        history::{self, HistoryState},
-        notes::NotesState,
-        operations::OperationsState,
-        refresh::RefreshState,
-        review::Review,
-        status::StatusState,
+        View, chrome::ChromeState, diff::DiffState, files, history::HistoryState,
+        input::Foreground, notes::NotesState, operations::OperationsState, refresh::RefreshState,
+        review::Review, status::StatusState,
     },
     config::clamp_status_pane,
 };
@@ -39,13 +32,6 @@ impl Default for RenderMetrics {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct RenderState {
-    pub(crate) metrics: RenderMetrics,
-    pub(in crate::app) history_commit_layout: Option<history::CommitLayout>,
-    pub(crate) unix_seconds: u64,
-}
-
 /// Settings fixed for the session: where the repository is and which external commands to run.
 pub(crate) struct Settings {
     pub(crate) root: PathBuf,
@@ -54,21 +40,13 @@ pub(crate) struct Settings {
     pub(crate) status_pane_percent: u16,
 }
 
-/// What one `update` call receives from the runtime and the effects it hands back.
-pub(in crate::app) struct UpdateContext {
-    pub(in crate::app) now: Instant,
-    pub(in crate::app) repository_slots: usize,
-    pub(in crate::app) metrics: RenderMetrics,
-    pub(in crate::app) effects: Vec<Effect>,
-}
-
 pub(crate) struct App {
     pub(crate) view: View,
     pub(crate) quit: bool,
     pub(crate) settings: Settings,
-    pub(in crate::app) context: UpdateContext,
     pub(in crate::app) refresh: RefreshState,
     pub(in crate::app) chrome: ChromeState,
+    pub(in crate::app) foreground: Foreground,
     pub(in crate::app) status: StatusState,
     pub(in crate::app) diff: DiffState,
     pub(in crate::app) history: HistoryState,
@@ -87,14 +65,9 @@ impl App {
                 status_pane_percent: clamp_status_pane(settings.status_pane_percent),
                 ..settings
             },
-            context: UpdateContext {
-                now,
-                repository_slots: 0,
-                metrics: RenderMetrics::default(),
-                effects: Vec::new(),
-            },
             refresh: RefreshState::new(now),
             chrome: ChromeState::default(),
+            foreground: Foreground::None,
             status: StatusState::default(),
             diff: DiffState::default(),
             history: HistoryState::default(),

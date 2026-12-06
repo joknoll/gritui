@@ -133,20 +133,20 @@ pub(in crate::repository) fn changed_files(
     let mut files = Vec::with_capacity(diff.entries.len());
     for entry in diff.entries {
         let path = storage_bytes(entry.path()).into_owned();
-        if entry.status == DiffStatus::TypeChanged {
+        let status = if entry.status == DiffStatus::TypeChanged {
             // The existing unpaired history list represents type changes as delete/add.
             files.push(HistoryFile {
                 path: path.clone(),
                 status: 'D',
             });
-            files.push(HistoryFile { path, status: 'A' });
-            continue;
-        }
-        let status = match entry.status {
-            DiffStatus::Added => 'A',
-            DiffStatus::Deleted => 'D',
-            DiffStatus::Renamed => 'R',
-            _ => 'M',
+            'A'
+        } else if matches!(
+            entry.status,
+            DiffStatus::Added | DiffStatus::Deleted | DiffStatus::Renamed
+        ) {
+            entry.status.letter()
+        } else {
+            'M'
         };
         files.push(HistoryFile { path, status });
     }

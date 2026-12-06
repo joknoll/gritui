@@ -1,12 +1,23 @@
 use crate::app::{
-    View,
-    operations::{CommitEditor, ConfirmAction, Confirmation, OperationState},
-    tests::TestApp,
+    RenderMetrics, RenderState, View,
+    chrome::Pager,
+    input::Modal,
+    operations::{
+        CommitDraft, CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState,
+    },
+    style::Palette,
+    tests::{TestApp, loaded_status_diff, reducer},
+    update::Reducer,
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
-use crate::repository::{CommitKind, Completion, DiffKey, FileDiff, OperationKind};
+use crate::repository::{CommitKind, Completion, FileDiff, MutationOutcome, OperationKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::{Buffer, Cell},
+    text::Line,
+};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -15,14 +26,10 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
     for (width, height) in [(80, 24), (120, 32), (160, 48), (5, 3), (1, 1)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| app.draw(frame, &mut super::super::RenderState::default()))
+            .draw(|frame| app.draw_test(frame, &mut RenderState::default()))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let text: String = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
+        let text: String = buffer.content().iter().map(Cell::symbol).collect();
         assert!(!text.contains("Worktrees"));
         assert!(!text.contains(&app.settings.root.display().to_string()));
         if width >= 80 {
@@ -50,14 +57,20 @@ fn help_is_modal_and_legacy_view_falls_back_to_status() {
         KeyCode::Char('?'),
         KeyModifiers::NONE,
     )));
-    assert!(app.chrome.help_open);
+    assert!(matches!(
+        app.foreground,
+        crate::app::input::Foreground::Pager(Pager::Help(_))
+    ));
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('2'),
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::Status);
     app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
-    assert!(!app.chrome.help_open);
+    assert!(matches!(
+        app.foreground,
+        crate::app::input::Foreground::None
+    ));
     assert!(!app.quit);
 }
 
@@ -67,13 +80,13 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
     app.handle(Event::Paste("q\n2\nf".into()));
     assert!(!app.quit);
     assert_eq!(app.view, View::Status);
-    app.operations.commit_editor = Some(CommitEditor {
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: String::new(),
     });
     app.handle(Event::Paste("subject\r\n\r\nbody\u{1b}".into()));
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "subject\n\nbody"
     );
     assert!(!app.operations.changing());
@@ -82,17 +95,14 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
 #[test]
 fn running_commit_allows_browsing_and_restores_failed_message() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.operations.commit_editor = Some(CommitEditor {
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "keep this message".into(),
     });
     app.operations.current = Some(OperationState {
-        kind: OperationKind::Commit,
+        phase: OperationPhase::Running(OperationKind::Commit),
         started: Instant::now(),
         output: Vec::new(),
-        finished: None,
-        failure: None,
-        active: true,
         ansi_escape: false,
     });
     app.handle(Event::Key(KeyEvent::new(
@@ -100,7 +110,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::History);
-    assert!(app.operations.commit_editor_hidden);
+    assert!(app.operations.commit_draft.open_editor().is_none());
     app.handle(Event::Paste("must not edit a running commit".into()));
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('q'),
@@ -108,7 +118,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
     )));
     assert!(!app.quit);
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "keep this message"
     );
     app.complete(Completion::OperationFinished {
@@ -117,19 +127,18 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
             crate::repository::RepositoryError::Operation("hook rejected commit"),
         )),
     });
-    assert!(!app.operations.commit_editor_hidden);
+    assert!(app.operations.commit_draft.open_editor().is_some());
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "keep this message"
     );
-    app.operations.current.as_mut().unwrap().active = true;
-    app.operations.commit_editor_hidden = true;
+    app.operations.current.as_mut().unwrap().phase = OperationPhase::Running(OperationKind::Commit);
+    app.operations.commit_draft.hide();
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
         result: Ok(()),
     });
-    assert!(app.operations.commit_editor.is_none());
-    assert!(!app.operations.commit_editor_hidden);
+    assert!(!app.operations.commit_draft.exists());
 }
 
 #[test]
@@ -144,20 +153,22 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
             .unwrap();
         app.complete(completion);
     }
-    app.operations.commit_editor = Some(CommitEditor {
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "initial commit draft".into(),
     });
-    assert!(app.prepare_commit(true));
-    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.reduce(|reducer| {
+        assert!(reducer.prepare_commit(true));
+        reducer.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    });
     app.complete(Completion::RefreshFailed {
         generation: app.refresh.generation,
         error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
             "background refresh failed",
         )),
     });
-    assert!(app.operations.current.as_ref().unwrap().active);
-    while app.operations.current.as_ref().unwrap().active {
+    assert!(app.operations.running());
+    while app.operations.running() {
         let completion = app
             .runtime
             .repository
@@ -167,9 +178,9 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
         app.complete(completion);
     }
     assert!(!app.operations.changing());
-    assert!(!app.operations.commit_editor_hidden);
+    assert!(app.operations.commit_draft.open_editor().is_some());
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "initial commit draft"
     );
     assert!(
@@ -187,27 +198,24 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
 #[test]
 fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.operations.commit_editor = Some(CommitEditor {
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "preserved message".into(),
     });
-    app.operations.commit_editor_hidden = true;
+    app.operations.commit_draft.hide();
     app.operations.current = Some(OperationState {
-        kind: OperationKind::Commit,
+        phase: OperationPhase::Running(OperationKind::Commit),
         started: Instant::now(),
         output: Vec::new(),
-        finished: None,
-        failure: None,
-        active: true,
         ansi_escape: false,
     });
-    app.operations.confirmation = Some(Confirmation {
+    app.show_confirmation(Confirmation {
         title: "Revert commit",
         prompt: "Revert?".into(),
         action: ConfirmAction::ApproveRevert(0),
     });
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.operations.confirmation.is_some());
+    assert!(matches!(app.modal(), Some(Modal::Confirmation(_))));
     assert!(
         app.chrome
             .message
@@ -215,8 +223,8 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
             .unwrap()
             .contains("Wait for the current operation")
     );
-    app.operations.confirmation = None;
-    app.history.action_menu = Some(0);
+    app.foreground =
+        crate::app::input::Foreground::HistoryActions(crate::app::history::HistoryAction::Reword);
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
         result: Err(rootcause::Report::new(
@@ -232,9 +240,9 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
             .unwrap();
         app.complete(completion);
     }
-    assert!(!app.handle_paste("unexpected paste"));
+    assert!(!reducer(&mut app, 0).handle_paste("unexpected paste"));
     assert_eq!(
-        app.operations.commit_editor.as_ref().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message,
         "preserved message"
     );
 }
@@ -242,29 +250,114 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
 #[test]
 fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.chrome.help_open = true;
-    app.chrome.help_scroll = 50;
-    app.context.metrics.pager_max_scroll = 5;
-    app.handle_help_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(app.chrome.help_scroll, 4);
-    app.chrome.help_open = false;
-    app.operations.commit_editor = Some(CommitEditor {
+    app.foreground = crate::app::input::Foreground::Pager(Pager::Help(50));
+    let metrics = RenderMetrics {
+        pager_max_scroll: 5,
+        ..RenderMetrics::default()
+    };
+    Reducer::new(&mut app, Instant::now(), 0, metrics)
+        .handle_pager_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert!(matches!(
+        app.foreground,
+        crate::app::input::Foreground::Pager(Pager::Help(4))
+    ));
+    app.foreground = crate::app::input::Foreground::None;
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: String::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     terminal
-        .draw(|frame| app.draw_footer(frame, frame.area()))
+        .draw(|frame| app.draw_footer(frame, frame.area(), &Palette::for_test()))
         .unwrap();
     let text: String = terminal
         .backend()
         .buffer()
         .content
         .iter()
-        .map(ratatui::buffer::Cell::symbol)
+        .map(Cell::symbol)
         .collect();
     assert!(text.contains("ctrl-s commit"));
     assert!(!text.contains("? all keys"));
+}
+
+#[test]
+fn help_preserves_the_hanging_indent_when_the_terminal_is_narrow() {
+    let (_temp, app) = super::super::tests::history_app(0);
+    let sizes: [(u16, &[&str], u16); 2] = [
+        (80, &["    enter              stage"], 4),
+        (20, &["    enter"], 4),
+    ];
+    let palette = Palette::for_test();
+    for (width, expected, key_x) in sizes {
+        let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+        terminal
+            .draw(|frame| app.draw_help(frame, &mut RenderState::default(), 0, &palette))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = screen_rows(buffer);
+        assert!(
+            rows.windows(expected.len()).any(|rows| rows == expected),
+            "{rows:?}"
+        );
+        let key = buffer
+            .cell((key_x, 3))
+            .expect("the first Help key is on screen");
+        assert_eq!(key.symbol(), "e");
+        assert_eq!(key.fg, palette.accent);
+    }
+}
+
+#[test]
+fn narrow_history_footer_keeps_the_original_hint_budget() {
+    let app = crate::app::App::new(
+        super::super::tests::unopened_settings(),
+        View::History,
+        Instant::now(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
+    terminal
+        .draw(|frame| app.draw_test(frame, &mut RenderState::default()))
+        .unwrap();
+    assert_eq!(
+        screen_rows(terminal.backend().buffer())
+            .last()
+            .map(String::as_str),
+        Some(" / search · ? all keys"),
+    );
+}
+
+#[test]
+fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
+    let mut render = RenderState::default();
+    let palette = Palette::for_test();
+    for (width, height, maximum) in [(1, 1, 2), (20, 4, 2)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::app::ui::chrome::draw_pager(
+                    frame,
+                    frame.area(),
+                    "log",
+                    ["first", "second", "last"].map(Line::raw).into(),
+                    u16::MAX,
+                    &mut render,
+                    &palette,
+                );
+            })
+            .unwrap();
+        let metrics = render.take_metrics(RenderMetrics::default());
+        assert_eq!(metrics.pager_page_height, 1);
+        assert_eq!(metrics.pager_max_scroll, maximum);
+        if width == 20 {
+            let rows = screen_rows(terminal.backend().buffer());
+            assert_eq!(rows.get(1).map(String::as_str), Some("last"));
+            assert_eq!(
+                rows.get(2).map(String::as_str),
+                Some("───────────── 100% ─")
+            );
+        }
+    }
 }
 
 #[test]
@@ -280,14 +373,11 @@ fn status_file_switch_clears_old_diff_before_completion() {
         crate::paths::Expansion::Expanded,
     );
     app.status.unstaged_tree.select_file(b"new");
-    app.diff.key = Some(DiffKey {
-        path: "old".into(),
-        staged: false,
-    });
-    app.diff.file = Some(FileDiff::default());
-    app.request_selected_diff();
-    assert!(app.diff.file.is_none());
-    assert_eq!(app.diff.key.as_ref().unwrap().path, "new");
+    app.diff
+        .open(loaded_status_diff("old", FileDiff::default()));
+    reducer(&mut app, 1).request_selected_diff();
+    assert!(app.diff.file().is_none());
+    assert_eq!(app.diff.status_key().unwrap().path, "new");
 }
 
 #[test]
@@ -299,7 +389,7 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
     stage_and_commit(temp.path(), "file.txt", "initial");
     std::fs::write(&file, "after\n").unwrap();
     let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
-    while app.diff.file.is_none() {
+    while app.diff.file().is_none() {
         let completion = app
             .runtime
             .repository
@@ -308,7 +398,7 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
             .unwrap();
         app.complete(completion);
     }
-    assert!(app.enter_diff(false));
+    assert!(reducer(&mut app, 1).enter_diff(false));
     app.diff.selected = 0;
     assert!(app.handle(Event::Key(KeyEvent::new(
         KeyCode::Enter,
@@ -321,8 +411,9 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
             .completions
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
-        if let Completion::Mutation { result, .. } = &completion {
-            assert!(result.is_ok(), "{result:?}");
+        if let Completion::Mutation { result, .. } = completion {
+            let outcome = result.expect("staging the selected hunk should succeed");
+            assert!(matches!(outcome, MutationOutcome::Applied), "{outcome:?}");
             break;
         }
         app.complete(completion);
@@ -333,40 +424,46 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
 #[test]
 fn activity_line_reports_running_finished_and_failed_work() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    let started = app.context.now;
+    let started = Instant::now();
     app.operations.current = Some(OperationState {
-        kind: OperationKind::Push,
+        phase: OperationPhase::Running(OperationKind::Push),
         started,
         output: Vec::new(),
-        finished: None,
-        failure: None,
-        active: true,
         ansi_escape: false,
     });
-    app.context.now = started + Duration::from_secs(3);
+    let now = started.checked_add(Duration::from_secs(3)).unwrap();
+    let palette = Palette::for_test();
     let line = |app: &crate::app::App| {
         let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
         terminal
-            .draw(|frame| app.draw_activity(frame, frame.area()))
+            .draw(|frame| app.draw_activity(frame, frame.area(), now, &palette))
             .unwrap();
         terminal
             .backend()
             .buffer()
             .content
             .iter()
-            .map(ratatui::buffer::Cell::symbol)
+            .map(Cell::symbol)
             .collect::<String>()
     };
     assert!(line(&app).contains("Pushing (3s · O log)"));
     let operation = app.operations.current.as_mut().unwrap();
-    operation.active = false;
+    operation.phase = OperationPhase::LogOnlyCommit;
     // Stopped without finishing, as commit preparation leaves it.
     assert_eq!(line(&app).trim(), "");
     let operation = app.operations.current.as_mut().unwrap();
-    operation.finished = Some(started + Duration::from_secs(2));
+    operation.phase = OperationPhase::Finished {
+        kind: OperationKind::Push,
+        at: started + Duration::from_secs(2),
+        outcome: Ok(()),
+    };
     assert!(line(&app).contains("✓ Push finished (2s · O log)"));
     let operation = app.operations.current.as_mut().unwrap();
-    operation.failure = Some("remote rejected main".into());
+    operation.phase = OperationPhase::Finished {
+        kind: OperationKind::Push,
+        at: started + Duration::from_secs(2),
+        outcome: Err("remote rejected main".into()),
+    };
     app.chrome.message = Some("remote rejected main".into());
     assert!(line(&app).contains("✗ Push failed · remote rejected main (O log)"));
     app.chrome.message = Some("Comment saved".into());
@@ -380,36 +477,28 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
     let screen = |app: &crate::app::App| {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
-            .draw(|frame| app.draw(frame, &mut super::super::RenderState::default()))
+            .draw(|frame| app.draw_test(frame, &mut RenderState::default()))
             .unwrap();
-        let buffer = terminal.backend().buffer().clone();
-        (0..24)
-            .map(|y| {
-                (0..80)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect::<Vec<_>>()
+        screen_rows(terminal.backend().buffer())
     };
-    app.operations.confirmation = Some(Confirmation {
+    app.show_confirmation(Confirmation {
         title: "Confirm push",
         prompt: "Push using this repository's configured remote and refspecs?".into(),
         action: ConfirmAction::ApprovePush,
     });
     let rows = screen(&app);
     // The sheet ends with a blank row right above the activity line.
-    assert_eq!(rows[16], "  Confirm push");
+    let row = |index| rows.get(index).expect("the confirmation row is on screen");
+    assert_eq!(row(16), "  Confirm push");
     assert_eq!(
-        rows[17],
+        row(17),
         "  Push using this repository's configured remote and refspecs?"
     );
-    assert_eq!(rows[19], "  › 1. Yes  (y)");
-    assert_eq!(rows[20], "    2. No  (n)");
-    assert_eq!(rows[21], "");
-    app.operations.confirmation = None;
-    app.operations.commit_editor = Some(CommitEditor {
+    assert_eq!(row(19), "  › 1. Yes  (y)");
+    assert_eq!(row(20), "    2. No  (n)");
+    assert_eq!(row(21), "");
+    app.foreground = crate::app::input::Foreground::None;
+    app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "A subject that is quite a lot longer than fifty chars\n\nbody".into(),
     });
@@ -420,5 +509,25 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
             .any(|row| row == "  › A subject that is quite a lot longer than fifty chars")
     );
     assert!(rows.iter().any(|row| row == "    body▏"));
-    assert!(rows[23].ends_with("subject 53 / 50"));
+    assert!(
+        rows.get(23)
+            .expect("the footer is on screen")
+            .ends_with("subject 53 / 50")
+    );
+}
+
+fn screen_rows(buffer: &Buffer) -> Vec<String> {
+    let width = usize::from(buffer.area.width);
+    assert!(width > 0, "the test screen has at least one column");
+    buffer
+        .content()
+        .chunks_exact(width)
+        .map(|row| {
+            row.iter()
+                .map(Cell::symbol)
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
 }

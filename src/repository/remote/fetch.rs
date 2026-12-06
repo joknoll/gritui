@@ -8,7 +8,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::http::ReadOnlyHttp;
+use super::{http::ReadOnlyHttp, report_progress};
 use crate::repository::{Completion, RepositoryError, RepositoryResult, discovery::discover};
 
 pub(in crate::repository) fn run(
@@ -30,9 +30,7 @@ pub(in crate::repository) fn run(
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
-                let _ = completions.try_send(Completion::OperationOutput(
-                    format!("fetching remote: {error}\n").into_bytes(),
-                ));
+                report_progress(completions, format_args!("fetching remote: {error}"));
                 let error = Report::<grit_lib::error::Error>::new(error)
                     .context(RepositoryError::Operation("fetching remote"))
                     .attach(name);
@@ -40,9 +38,10 @@ pub(in crate::repository) fn run(
                 continue;
             }
         };
-        let _ = completions.try_send(Completion::OperationOutput(
-            format!("{name}: {} ref results\n", outcome.updates.len()).into_bytes(),
-        ));
+        report_progress(
+            completions,
+            format_args!("{name}: {} ref results", outcome.updates.len()),
+        );
     }
     first_error.map_or(Ok(()), Err)
 }

@@ -22,6 +22,16 @@ pub(super) fn load_edit_index(index: IndexFile<'_>) -> RepositoryResult<Index> {
         .context(RepositoryError::Operation("loading locked index"))
 }
 
+/// Resolve an index entry's Git merge stage without trusting it as an array index.
+pub(super) fn stage_slot<T>(
+    slots: &mut [Option<T>; 4],
+    stage: u8,
+) -> RepositoryResult<&mut Option<T>> {
+    slots
+        .get_mut(usize::from(stage))
+        .ok_or_else(|| selection_changed().attach("the selected index entry has an invalid stage"))
+}
+
 pub(super) fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
     // GritUI defaults to individual files, unlike Git's `normal` default.
     Ok(

@@ -21,9 +21,13 @@ The header shows the views, the repository's directory name and the checked-out 
 
 The line above the footer shows the latest status or error message. While a commit, fetch or push runs it shows a spinner, what is running and for how long; afterwards it shows whether it finished or failed, with the error. The log behind `O` keeps the operation's output, with ANSI escapes stripped and capped at 1 MiB.
 
+If a revert or reword preview finishes while another prompt or editor is open, its confirmation waits until you close the current one.
+
 ## Status
 
 The **Unstaged** and **Staged** trees show file counts and status letters: `A` added or untracked, `M` modified, `D` deleted, `R` renamed, `T` type change, `U` conflicted. Conflicts appear in Unstaged. The selected file's unified diff shows hunk headers, syntax colors when available, and word-level changes on paired lines.
+
+If a diff is unavailable, reopen it or press `R` to retry.
 
 - `w` switches lists. `Tab` cycles Unstaged → Staged → diff.
 - `l` expands a directory or opens the selected file's diff. In the diff, `l` goes fullscreen, then `h` / `l` scroll horizontally. `Esc` returns to the list.
@@ -106,6 +110,8 @@ Browse tracked paths in the index. Directories start collapsed. Expand them with
 ## Comments
 
 Leave comments on Status and History diffs, Files source, or file-history diffs. GritUI keeps them for the session only, with no saved copy or posting to a hosting service. `y` copies all comments to the clipboard as Markdown. Each comment appears under its target as a tinted block with a bar in the comment colour. The footer counts comments and shows `not copied` when they changed after the last copy; quitting then asks first.
+
+Comments on a commit diff appear in both History and Files history for that commit and path. Status diff comments follow the worktree path.
 
 | Keys | Action |
 | --- | --- |

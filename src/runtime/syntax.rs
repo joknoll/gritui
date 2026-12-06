@@ -16,6 +16,7 @@ const CACHED_SOURCES: usize = 64;
 
 /// The thread is detached: a parse holds nothing that needs cleanup and ends with the
 /// process. Arborium offers no parse timeout, so a slow parse only delays later highlights.
+/// The runtime detects worker exit through `replies`, not the replaceable job queue.
 pub(super) struct SyntaxWorker {
     jobs: Sender<SyntaxJob>,
     waiting: Receiver<SyntaxJob>,
@@ -37,8 +38,10 @@ impl SyntaxWorker {
 
     pub(super) fn submit(&self, job: SyntaxJob) {
         if let Err(TrySendError::Full(job)) = self.jobs.try_send(job) {
-            let _ = self.waiting.try_recv();
-            let _ = self.jobs.try_send(job);
+            // The worker may have taken the pending job already. Only the runtime
+            // submits jobs, so either way the slot is now free.
+            drop(self.waiting.try_recv());
+            drop(self.jobs.try_send(job));
         }
     }
 }

@@ -6,7 +6,9 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use crate::repository::worktree::diff::{self, WorktreePatch, hunk_start, next_row, selected_hunk};
+use crate::repository::worktree::diff::{
+    self, WorktreePatch, checked_hunk_ranges, next_row, selected_hunk,
+};
 use crate::repository::{
     FileDiff, PartialSelection, RepositoryError, RepositoryResult,
     error::{fail, selection_changed},
@@ -86,9 +88,8 @@ fn selected_bytes(
     // Use exact byte slices, including CRLF/invalid UTF-8/EOF, not the rendered text.
     let old: Vec<_> = old.split_inclusive(|&byte| byte == b'\n').collect();
     let new: Vec<_> = new.split_inclusive(|&byte| byte == b'\n').collect();
-    let mut old_pos = hunk_start(hunk.old_start, hunk.old_lines).ok_or_else(selection_changed)?;
-    let mut new_pos = hunk_start(hunk.new_start, hunk.new_lines).ok_or_else(selection_changed)?;
-    let (old_start, new_start) = (old_pos, new_pos);
+    let (old_range, new_range) = checked_hunk_ranges(hunk, (old.len(), new.len()))?;
+    let (mut old_pos, mut new_pos) = (old_range.start, new_range.start);
     let mut out = old.get(..old_pos).ok_or_else(selection_changed)?.to_vec();
     let mut applied = false;
     for line in &hunk.lines {
@@ -118,15 +119,11 @@ fn selected_bytes(
             }
         }
     }
-    if !applied || old_pos - old_start != hunk.old_lines || new_pos - new_start != hunk.new_lines {
+    if !applied || old_pos != old_range.end || new_pos != new_range.end {
         return Err(selection_changed());
     }
     out.extend_from_slice(old.get(old_pos..).ok_or_else(selection_changed)?);
-    if out
-        .iter()
-        .take(out.len().saturating_sub(1))
-        .any(|row| !row.ends_with(b"\n"))
-    {
+    if out.iter().rev().skip(1).any(|row| !row.ends_with(b"\n")) {
         return Err(fail(
             "partial staging would join an unterminated line to another line",
         ));

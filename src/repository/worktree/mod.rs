@@ -14,4 +14,4 @@ pub(crate) use edit::{EditAction, FileEdit};
 pub(crate) use patch::{DiscardApproval, DiscardDiffSnapshot, StageSnapshot};
 pub(crate) use scan::{StatusDiff, StatusItem, StatusItemType};
 pub(super) use scan::{StatusRows, StatusTargets, load_diff, status};
-pub(crate) use selection::{DiffKey, PartialSelection, PathScope};
+pub(crate) use selection::{DiffKey, PartialSelection, PathScope, StatusDiffRequest};

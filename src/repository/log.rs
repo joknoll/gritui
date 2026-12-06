@@ -48,6 +48,11 @@ pub(super) const HISTORY_PAGE_SIZE: usize = 200;
 
 type Decorations = HashMap<ObjectId, Vec<String>>;
 
+/// The eight-digit display abbreviation, or the whole ID if it cannot be split there.
+pub(super) fn short_commit_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
 /// Fold the first paragraph for branch and Files display, preserving leading and internal spaces.
 // TODO(grit): Remove once the pinned library exposes its pretty subject formatter publicly.
 pub(crate) fn commit_subject_pretty(message: &str) -> String {
@@ -135,7 +140,10 @@ impl HistoryTraversal {
             .take(HISTORY_PAGE_SIZE)
             .map(|oid| self.entry(oid).attach_with(|| oid.to_string()))
             .collect::<RepositoryResult<Vec<_>>>()?;
-        self.offset += entries.len();
+        self.offset = self
+            .offset
+            .checked_add(entries.len())
+            .ok_or_else(|| fail(HISTORY_CURSOR_EXPIRED))?;
         drop(self.pending.drain(..entries.len()));
         self.finished = self.exhausted && self.pending.is_empty();
         Ok(HistoryPage {
@@ -208,7 +216,7 @@ pub(in crate::repository) fn search(root: &Path, query: &str) -> RepositoryResul
             let haystack = format!(
                 "{}\n{}\n{}\n{}\n{}\n{}",
                 name,
-                &name[..8],
+                short_commit_id(&name),
                 subject(commit_message(&commit)).unwrap_or_default(),
                 author.unwrap_or_default(),
                 email.unwrap_or_default(),
@@ -294,8 +302,27 @@ fn commit_message(commit: &CommitData) -> &[u8] {
         .as_deref()
         .unwrap_or(commit.message.as_bytes());
     let raw = raw.split(|&b| b == 0).next().unwrap_or_default();
-    let first = raw.iter().position(|&b| b != b'\n').unwrap_or(raw.len());
-    &raw[first..]
+    trim_start(raw, |b| b == b'\n')
+}
+
+fn trim_start(mut bytes: &[u8], trim: impl Fn(u8) -> bool) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if !trim(first) {
+            break;
+        }
+        bytes = rest;
+    }
+    bytes
+}
+
+fn trim_end(mut bytes: &[u8], trim: impl Fn(u8) -> bool) -> &[u8] {
+    while let Some((&last, rest)) = bytes.split_last() {
+        if !trim(last) {
+            break;
+        }
+        bytes = rest;
+    }
+    bytes
 }
 
 // Display and search used the raw UTF-8 first paragraph rather than recoding the object.
@@ -305,19 +332,15 @@ fn subject(message: &[u8]) -> Option<String> {
     let mut lines = message.split(|&b| b == b'\n');
     let mut folded = Vec::new();
     if let Some(first) = lines.next() {
-        let end = first.iter().rposition(|&b| !space(b)).map_or(0, |i| i + 1);
-        folded.extend_from_slice(&first[..end]);
+        folded.extend_from_slice(trim_end(first, space));
     }
     for line in lines {
-        let Some(start) = line.iter().position(|&b| !space(b)) else {
+        let line = trim_start(line, space);
+        if line.is_empty() {
             break;
-        };
-        let end = line
-            .iter()
-            .rposition(|&b| !space(b))
-            .map_or(start, |i| i + 1);
+        }
         folded.push(b' ');
-        folded.extend_from_slice(&line[start..end]);
+        folded.extend_from_slice(trim_end(line, space));
     }
     String::from_utf8(folded).ok()
 }
@@ -326,23 +349,16 @@ fn author_contact(raw: &[u8]) -> (Option<&str>, Option<&str>) {
     fn display_value(raw: &[u8]) -> Option<&str> {
         let markup =
             |b| b <= b' ' || matches!(b, b',' | b':' | b';' | b'<' | b'>' | b'"' | b'\\' | b'\'');
-        let start = raw.iter().position(|&b| !markup(b)).unwrap_or(raw.len());
-        let end = raw
-            .iter()
-            .rposition(|&b| !markup(b))
-            .map_or(start, |i| i + 1);
-        str::from_utf8(&raw[start..end]).ok()
+        str::from_utf8(trim_end(trim_start(raw, markup), markup)).ok()
     }
-    let Some(lt) = raw.iter().rposition(|&b| b == b'<') else {
+    let mut parts = raw.rsplitn(2, |&b| b == b'<');
+    let (Some(tail), Some(name)) = (parts.next(), parts.next()) else {
         return (None, None);
     };
-    let Some(gt) = raw.iter().rposition(|&b| b == b'>') else {
+    let Some(email) = tail.rsplitn(2, |&b| b == b'>').nth(1) else {
         return (None, None);
     };
-    let Some(email) = raw.get(lt + 1..gt) else {
-        return (None, None);
-    };
-    (display_value(&raw[..lt]), display_value(email))
+    (display_value(name), display_value(email))
 }
 
 // Display the object's date, not the graph's packed timestamp (which has only 34 bits).
@@ -355,26 +371,58 @@ fn commit_date(raw: &[u8]) -> (i64, i32) {
         .next()
         .and_then(|s| str::from_utf8(s).ok()?.parse().ok())
         .unwrap_or_default();
-    let offset = fields.next().map_or(0, offset_minutes);
+    let offset = fields.next().and_then(offset_minutes).unwrap_or_default();
     (time, offset)
 }
 
-fn offset_minutes(tz: &[u8]) -> i32 {
-    let Some((&sign, value)) = tz.split_first() else {
-        return 0;
-    };
-    if !matches!(sign, b'+' | b'-') {
-        return 0;
-    }
-    let Some(hhmm) = str::from_utf8(value)
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-    else {
-        return 0;
-    };
+fn offset_minutes(tz: &[u8]) -> Option<i32> {
+    let (&sign, value) = tz.split_first()?;
+    let hhmm = i32::from(str::from_utf8(value).ok()?.parse::<u16>().ok()?);
     let (hours, minutes) = (hhmm / 100, hhmm % 100);
     if hours > 14 || minutes > 59 {
-        return 0;
+        return None;
     }
-    i32::from(hours * 60 + minutes) * if sign == b'-' { -1 } else { 1 }
+    let total = hours.checked_mul(60)?.checked_add(minutes)?;
+    match sign {
+        b'+' => Some(total),
+        b'-' => total.checked_neg(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{author_contact, commit_date, short_commit_id, subject};
+
+    #[test]
+    fn commit_dates_keep_signed_minutes_and_reject_invalid_offsets() {
+        assert_eq!(
+            commit_date(b"Grit <g@example.org> 17000000000 -0330"),
+            (17_000_000_000, -210)
+        );
+        assert_eq!(commit_date(b"> 123 +0545"), (123, 345));
+        for malformed in [
+            b"> 123 +1500".as_slice(),
+            b"> 123 -1260",
+            b"> 123 +\xff",
+            b"> 123 0001",
+        ] {
+            assert_eq!(commit_date(malformed), (123, 0));
+        }
+    }
+
+    #[test]
+    fn history_text_keeps_legacy_byte_boundaries() {
+        assert_eq!(
+            subject(b"  first\x0b\n\t second  \r\n\nbody").as_deref(),
+            Some("  first second")
+        );
+        assert_eq!(
+            author_contact(b" Name, < a@example.org > 123 -0330"),
+            (Some("Name"), Some("a@example.org"))
+        );
+        assert_eq!(author_contact(b"Name >123 <a@example.org"), (None, None));
+        assert_eq!(short_commit_id("abcdef012345"), "abcdef01");
+        assert_eq!(short_commit_id("abcdefgétail"), "abcdefgétail");
+    }
 }

@@ -33,23 +33,43 @@ unicode-width = "0.2"
 extra-languages = ["arborium/lang-c-sharp", "arborium/lang-haskell", "arborium/lang-julia", "arborium/lang-kotlin", "arborium/lang-ocaml", "arborium/lang-perl", "arborium/lang-scala", "arborium/lang-sql", "arborium/lang-swift"]
 
 [lints.rust]
+unreachable_pub = "deny"
+unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "deny"
 
 [lints.clippy]
+all = { level = "deny", priority = -2 }
+nursery = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
-unwrap_used = "deny"
+allow_attributes_without_reason = "deny"
+cognitive_complexity = "deny"
 dbg_macro = "deny"
+exit = "deny"
+mem_forget = "deny"
+panic_in_result_fn = "deny"
 todo = "deny"
-panic = "deny"
-unimplemented = "deny"
 undocumented_unsafe_blocks = "deny"
-# Pedantic lints switched off:
+unimplemented = "deny"
+unreachable = "deny"
+# Advisory checks for reviewing bounds, conversions, and fallback paths.
+arithmetic_side_effects = "warn"
+as_conversions = "warn"
+indexing_slicing = "warn"
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+string_slice = "warn"
+wildcard_enum_match_arm = "warn"
 # Fallible functions return typed reports; the error type is the documentation.
 missing_errors_doc = "allow"
-# Drawing and update functions keep ordered decisions together instead of splitting by length.
-too_many_lines = "allow"
+# Keep explicit crate visibility in private modules, as required by unreachable_pub.
+redundant_pub_crate = "allow"
 # Theme modifiers (bold, italic, ...) are independent flags that combine freely.
 struct_excessive_bools = "allow"
+# Keep the luminance expression's rounding at the existing colour thresholds.
+suboptimal_flops = "allow"
+# Drawing and update functions keep ordered decisions together instead of splitting by length.
+too_many_lines = "allow"
 
 [profile.release]
 lto = true

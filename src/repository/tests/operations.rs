@@ -7,6 +7,56 @@ use crate::repository::{
 use std::{fs, time::Duration};
 
 #[test]
+fn reword_applies_only_the_preview_matching_its_request_revision() {
+    let fixture = Fixture::new();
+    let original = fixture.head();
+    let worker = RepositoryWorker::start(fixture.path.clone());
+    let request = |command| {
+        worker.commands.send(command).expect("queue reword command");
+        worker
+            .completions
+            .recv_timeout(Duration::from_secs(10))
+            .expect("reword completion")
+    };
+
+    let preview = request(Command::PrepareReword {
+        revision: 42,
+        id: original.clone(),
+        message: "updated message".into(),
+    });
+    let short = original
+        .get(..8)
+        .expect("Git returned a hexadecimal object ID");
+    assert!(matches!(preview, Completion::RewordPrepared {
+        revision: 42,
+        result: Ok(prompt),
+    } if prompt.contains(short)));
+
+    let receipt = super::super::WriteReceipt::default()
+        .next()
+        .expect("receipt");
+    let stale = request(Command::ApplyReword {
+        receipt,
+        preview: 41,
+    });
+    assert!(matches!(stale, Completion::Mutation { result: Err(_), .. }));
+    assert_eq!(fixture.head(), original);
+
+    let approved = request(Command::ApplyReword {
+        receipt,
+        preview: 42,
+    });
+    assert!(matches!(approved, Completion::Mutation {
+        result: Ok(super::super::MutationOutcome::Reworded(id)),
+        ..
+    } if id == original));
+    assert_eq!(
+        git(&fixture.path, &["log", "-1", "--format=%s"]).trim(),
+        "updated message"
+    );
+}
+
+#[test]
 fn fetch_and_push_use_configured_remote() {
     let fixture = Fixture::new();
     let remote_dir = tempfile::tempdir().expect("remote directory");

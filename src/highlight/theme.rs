@@ -18,10 +18,10 @@ pub(super) struct Theme {
     scopes: HashMap<String, SyntaxStyle>,
 }
 
-/// Theme colours the interface uses for roles that code also shows.
+/// Theme colours used by the interface.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ThemeColors {
-    /// Focus, selection markers and refs: the theme's type colour.
+    /// Focus, selection markers and refs.
     pub(crate) accent: Rgb,
     pub(crate) added: Rgb,
     pub(crate) deleted: Rgb,
@@ -34,9 +34,9 @@ pub(crate) struct ThemeColors {
 
 impl Theme {
     pub(super) fn embedded_dark_plus() -> Self {
-        let value: Value =
-            toml::from_str(include_str!("dark_plus.toml")).expect("embedded Dark+ theme parses");
-        Self::from_table(value.as_table().expect("embedded Dark+ theme is a table"))
+        let table = toml::from_str(include_str!("dark_plus.toml"))
+            .expect("embedded Dark+ theme parses as a table; covered by tests");
+        Self::from_table(&table)
     }
 
     pub(super) fn from_table(table: &Table) -> Self {
@@ -60,15 +60,16 @@ impl Theme {
 
     pub(super) fn interface_colors(&self) -> ThemeColors {
         let color = |scope: &str, fallback: Rgb| self.resolve(scope).foreground.unwrap_or(fallback);
+        let accent = color("ui.text.accent", (86, 156, 214));
         ThemeColors {
-            accent: color("type", (78, 201, 176)),
+            accent,
             added: color("diff.plus", (72, 126, 2)),
             deleted: color("diff.minus", (241, 76, 76)),
             comment: color("keyword.control", (197, 134, 192)),
             attention: color("string.regexp", (215, 186, 125)),
             lanes: [
-                color("type", (78, 201, 176)),
-                color("keyword", (86, 156, 214)),
+                accent,
+                color("comment", (106, 153, 85)),
                 color("string", (206, 145, 120)),
                 color("function", (220, 220, 170)),
                 color("keyword.control", (197, 134, 192)),
@@ -83,18 +84,15 @@ impl Theme {
             if let Some(style) = self.scopes.get(name) {
                 return *style;
             }
-            match name.rfind('.') {
-                Some(index) => name = &name[..index],
+            match name.rsplit_once('.') {
+                Some((parent, _)) => name = parent,
                 None => return SyntaxStyle::default(),
             }
         }
     }
 }
 
-fn parse_style(
-    value: &Value,
-    color: &impl Fn(&str) -> Option<(u8, u8, u8)>,
-) -> Option<SyntaxStyle> {
+fn parse_style(value: &Value, color: &impl Fn(&str) -> Option<Rgb>) -> Option<SyntaxStyle> {
     let mut style = SyntaxStyle::default();
     match value {
         Value::String(fg) => style.foreground = color(fg),
@@ -113,7 +111,11 @@ fn parse_style(
                 style.underline = true;
             }
         }
-        _ => return None,
+        Value::Integer(_)
+        | Value::Float(_)
+        | Value::Boolean(_)
+        | Value::Datetime(_)
+        | Value::Array(_) => return None,
     }
     (style != SyntaxStyle::default()).then_some(style)
 }
@@ -129,26 +131,29 @@ fn apply_modifier(style: &mut SyntaxStyle, modifier: &str) {
     }
 }
 
-fn parse_color(value: &str) -> Option<(u8, u8, u8)> {
+fn hex_digit(byte: u8) -> Option<u8> {
+    u8::try_from(char::from(byte).to_digit(16)?).ok()
+}
+
+fn parse_hex(hex: &str) -> Option<Rgb> {
+    let expand = |digit| {
+        let digit = hex_digit(digit)?;
+        Some((digit << 4) | digit)
+    };
+    match *hex.as_bytes() {
+        [r, g, b] => Some((expand(r)?, expand(g)?, expand(b)?)),
+        [_, _, _, _, _, _] => Some((
+            u8::from_str_radix(hex.get(..2)?, 16).ok()?,
+            u8::from_str_radix(hex.get(2..4)?, 16).ok()?,
+            u8::from_str_radix(hex.get(4..6)?, 16).ok()?,
+        )),
+        _ => None,
+    }
+}
+
+fn parse_color(value: &str) -> Option<Rgb> {
     if let Some(hex) = value.strip_prefix('#') {
-        return match hex.len() {
-            3 => {
-                let mut chars = hex
-                    .chars()
-                    .map(|c| c.to_digit(16).and_then(|n| u8::try_from(n).ok()));
-                Some((
-                    chars.next()?? * 17,
-                    chars.next()?? * 17,
-                    chars.next()?? * 17,
-                ))
-            }
-            6 => Some((
-                u8::from_str_radix(&hex[0..2], 16).ok()?,
-                u8::from_str_radix(&hex[2..4], 16).ok()?,
-                u8::from_str_radix(&hex[4..6], 16).ok()?,
-            )),
-            _ => None,
-        };
+        return parse_hex(hex);
     }
     Some(match value {
         "black" => (0, 0, 0),

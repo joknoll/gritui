@@ -17,8 +17,9 @@ use super::{
 };
 use crate::{
     app::{
-        App, Effect, ExternalError, ExternalReply, ExternalResult, Message, RenderState,
+        App, Effect, ExternalError, ExternalReply, ExternalResult, Message, RenderMetrics,
         RepositoryMessage,
+        ui::{FrameTime, RenderState, style::Palette},
     },
     repository::{RepositoryWorker, TrackedFileWorker},
 };
@@ -31,11 +32,11 @@ pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     runtime.dispatch(app, Message::Start)?;
     let mut screen =
         AlternateScreen::enter().context(RuntimeError::Terminal("initializing terminal"))?;
-    crate::app::style::install(terminal::probe_colors());
+    let palette = Palette::new(terminal::probe_colors(), &crate::highlight::theme_colors());
     // Declared after the screen so it drops first: the reader is stopped and joined
     // before the terminal is restored, and cannot consume input meant for the shell.
     let pump = InputPump::start(Arc::clone(&runtime.input));
-    runtime.draw(&mut screen, app)?;
+    runtime.draw(&mut screen, app, &palette)?;
 
     while !app.quit {
         let mut dirty = runtime.receive_input(app, &pump)?;
@@ -51,7 +52,7 @@ pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
             dirty = true;
         }
         if dirty && !app.quit {
-            runtime.draw(&mut screen, app)?;
+            runtime.draw(&mut screen, app, &palette)?;
         }
     }
     Ok(())
@@ -63,6 +64,8 @@ pub(crate) struct Runtime {
     syntax: SyntaxWorker,
     watcher: RepositoryWatcher,
     render: RenderState,
+    presented: RenderMetrics,
+    last_update: Instant,
     input: Arc<InputGate>,
     editor_returned: bool,
     clipboard: ClipboardWorker,
@@ -89,6 +92,8 @@ impl Runtime {
             syntax: SyntaxWorker::start(),
             watcher: RepositoryWatcher::start(root),
             render: RenderState::default(),
+            presented: RenderMetrics::default(),
+            last_update: Instant::now(),
             input: Arc::new(InputGate::default()),
             editor_returned: false,
             clipboard: ClipboardWorker::start(),
@@ -133,7 +138,10 @@ impl Runtime {
                 break;
             };
             if let ClipboardPhase::Replay(remaining) = self.clipboard_phase {
-                self.clipboard_phase = ClipboardPhase::replay(remaining.get() - 1);
+                self.clipboard_phase = remaining
+                    .get()
+                    .checked_sub(1)
+                    .map_or(ClipboardPhase::Idle, ClipboardPhase::replay);
             }
             changed |= self.handle_pump_event(app, next)?;
         }
@@ -166,42 +174,79 @@ impl Runtime {
         }
     }
 
-    fn draw(&mut self, screen: &mut AlternateScreen, app: &App) -> RuntimeResult<()> {
-        self.render.unix_seconds = SystemTime::now()
+    fn draw(
+        &mut self,
+        screen: &mut AlternateScreen,
+        app: &App,
+        palette: &Palette,
+    ) -> RuntimeResult<()> {
+        let unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .map_or_default(|time| time.as_secs());
+        let time = FrameTime {
+            now: self.last_update,
+            unix_seconds,
+        };
         screen
             .terminal
-            .draw(|frame| app.draw(frame, &mut self.render))
+            .draw(|frame| app.draw(frame, &mut self.render, palette, time))
             .context(RuntimeError::Terminal("drawing terminal UI"))?;
+        self.presented = self.render.take_metrics(self.presented);
         Ok(())
     }
 
     pub(crate) fn dispatch(&mut self, app: &mut App, message: Message) -> RuntimeResult<bool> {
+        self.dispatch_with_reservations(app, message, 0)
+    }
+
+    fn dispatch_with_reservations(
+        &mut self,
+        app: &mut App,
+        message: Message,
+        reserved: usize,
+    ) -> RuntimeResult<bool> {
+        self.last_update = Instant::now();
         let update = app.update(
             message,
-            Instant::now(),
-            self.available_repository_slots(),
-            self.render.metrics,
+            self.last_update,
+            (reserved..self.available_repository_slots()).len(),
+            self.presented,
         );
-        Ok(self.run_effects(app, update.effects)? || update.changed)
+        Ok(self.run_effects_in_batch(app, update.effects, reserved)? || update.changed)
     }
 
     pub(crate) fn available_repository_slots(&self) -> usize {
         let commands = &self.repository.commands;
         // Only the runtime sends commands; the worker can only increase this budget during update.
-        commands
-            .capacity()
-            .unwrap_or_default()
-            .saturating_sub(commands.len())
+        (commands.len()..commands.capacity().unwrap_or_default()).len()
     }
 
+    #[cfg(test)]
     pub(crate) fn run_effects(
         &mut self,
         app: &mut App,
         effects: Vec<Effect>,
     ) -> RuntimeResult<bool> {
+        self.run_effects_in_batch(app, effects, 0)
+    }
+
+    fn run_effects_in_batch(
+        &mut self,
+        app: &mut App,
+        effects: Vec<Effect>,
+        outer_reservations: usize,
+    ) -> RuntimeResult<bool> {
+        // An immediate editor or clipboard result is dispatched in order, but cannot take
+        // a slot that the outer update already reserved for a later sibling effect.
+        let mut reserved = outer_reservations
+            .checked_add(
+                effects
+                    .iter()
+                    .filter(|effect| matches!(effect, Effect::Repository(_)))
+                    .count(),
+            )
+            .ok_or_else(|| Report::new(RuntimeError::RepositoryQueueFull))?;
         let mut changed = false;
         for effect in effects {
             let reply = match effect {
@@ -215,6 +260,9 @@ impl Runtime {
                         };
                         return Err(Report::new(context));
                     }
+                    reserved = reserved
+                        .checked_sub(1)
+                        .ok_or_else(|| Report::new(RuntimeError::RepositoryQueueFull))?;
                     continue;
                 }
                 Effect::Files(request) => {
@@ -259,7 +307,7 @@ impl Runtime {
                     reply
                 }
             };
-            changed |= self.dispatch(app, Message::External(reply))?;
+            changed |= self.dispatch_with_reservations(app, Message::External(reply), reserved)?;
         }
         Ok(changed)
     }
@@ -274,7 +322,7 @@ impl Runtime {
             .input
             .reading
             .lock()
-            .map_err(|_| Report::new(RuntimeError::InputLock))?;
+            .map_err(|_poisoned_read_guard| Report::new(RuntimeError::InputLock))?;
         self.editor_returned = true;
         match edit() {
             Err(error) if matches!(error.current_context(), TerminalError::Restore(_)) => {
@@ -342,5 +390,56 @@ fn watch_message(event: WatchEvent) -> RepositoryMessage {
     match event {
         WatchEvent::Changed(scope) => RepositoryMessage::Changed(scope),
         WatchEvent::Failed(error) => RepositoryMessage::WatchFailed(error.into_dynamic()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{EditTarget, Settings, View},
+        fixture::init_repo,
+        repository::Completion,
+    };
+
+    #[test]
+    fn immediate_reply_cannot_spend_an_outer_effects_reserved_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        init_repo(temp.path());
+        let root = temp.path().to_path_buf();
+        let mut runtime = Runtime::start(root.clone());
+        let mut app = App::new(
+            Settings {
+                root,
+                clipboard: String::new(),
+                editor: None,
+                status_pane_percent: 32,
+            },
+            View::Status,
+            Instant::now(),
+        );
+        let edited = || {
+            Message::External(ExternalReply::Edited {
+                target: EditTarget::Commit {
+                    id: "fixture".into(),
+                    previous_message: "subject".into(),
+                },
+                result: Ok("new subject".into()),
+            })
+        };
+        let preview = || {
+            Message::Repository(RepositoryMessage::Completed(Completion::RewordPrepared {
+                revision: 1,
+                result: Ok("Rewrite the subject?".into()),
+            }))
+        };
+        let reserved = runtime.available_repository_slots();
+        assert!(reserved > 0);
+        runtime
+            .dispatch_with_reservations(&mut app, edited(), reserved)
+            .unwrap();
+        assert!(!runtime.dispatch(&mut app, preview()).unwrap());
+        runtime.dispatch(&mut app, edited()).unwrap();
+        assert!(runtime.dispatch(&mut app, preview()).unwrap());
     }
 }

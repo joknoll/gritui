@@ -14,7 +14,7 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use crate::repository::worktree::{
-    diff::{self, WorktreePatch, hunk_start, next_row, selected_hunk},
+    diff::{self, WorktreePatch, checked_hunk_ranges, next_row, selected_hunk},
     path::worktree_metadata,
 };
 use crate::repository::{
@@ -189,11 +189,10 @@ fn reverse_bytes(
 ) -> RepositoryResult<Vec<u8>> {
     let old = paired_rows((&text.checkout, &patch.change.old_bytes.data))?;
     let new = paired_rows((&text.raw, &patch.change.new_bytes.data))?;
-    let old_start = hunk_start(hunk.old_start, hunk.old_lines).ok_or_else(selection_changed)?;
-    let new_start = hunk_start(hunk.new_start, hunk.new_lines).ok_or_else(selection_changed)?;
-    let (mut old_pos, mut new_pos) = (old_start, new_start);
+    let (old_range, new_range) = checked_hunk_ranges(hunk, (old.len(), new.len()))?;
+    let (mut old_pos, mut new_pos) = (old_range.start, new_range.start);
     let mut out: Vec<_> = new
-        .get(..new_start)
+        .get(..new_pos)
         .ok_or_else(selection_changed)?
         .iter()
         .collect();
@@ -226,13 +225,14 @@ fn reverse_bytes(
             }
         }
     }
-    if !applied || old_pos - old_start != hunk.old_lines || new_pos - new_start != hunk.new_lines {
+    if !applied || old_pos != old_range.end || new_pos != new_range.end {
         return Err(selection_changed());
     }
     out.extend(new.get(new_pos..).ok_or_else(selection_changed)?);
     if out
         .iter()
-        .take(out.len().saturating_sub(1))
+        .rev()
+        .skip(1)
         .any(|row| !row.raw.ends_with(b"\n"))
     {
         return Err(fail(

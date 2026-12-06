@@ -23,8 +23,13 @@ pub(crate) fn target_override() -> Option<&'static str> {
 /// Discovery fails with Grit's own error; callers add what they were opening it for.
 pub(crate) type DiscoveryResult<T> = Result<T, Report<GritError>>;
 
-pub(crate) fn discover(path: &Path) -> DiscoveryResult<Repository> {
+pub(super) fn discover(path: &Path) -> DiscoveryResult<Repository> {
     discover_with_options(path, &RepositoryOptions::from_process())
+}
+
+/// The session root without handing the caller a repository handle.
+pub(crate) fn worktree(path: &Path) -> DiscoveryResult<Option<std::path::PathBuf>> {
+    discover(path).map(|repository| repository.work_tree().map(Path::to_path_buf))
 }
 
 pub(super) fn discover_with_options(

@@ -164,10 +164,10 @@ fn wait_for(path: &Path) -> String {
 }
 
 fn read_when_written(path: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = Instant::now();
     while !path.exists() {
         assert!(
-            Instant::now() < deadline,
+            started.elapsed() < Duration::from_secs(10),
             "{} was not written",
             path.display()
         );
@@ -185,4 +185,8 @@ fn terminal_colour_replies_parse() {
     assert_eq!(osc_color(reply, b"11"), Some((30, 30, 30)));
     assert_eq!(osc_color(b"\x1b[?1;2c", b"11"), None);
     assert_eq!(osc_color(b"\x1b]11;rgb:zz/00/00\x07", b"11"), None);
+    assert_eq!(
+        osc_color(b"\x1b]10;rgb:+1/00/00\x07", b"10"),
+        Some((1, 0, 0))
+    );
 }

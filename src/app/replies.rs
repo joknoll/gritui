@@ -1,13 +1,12 @@
 //! Replies that span features: repository completions are routed to the feature that sent
 //! the request; highlights and external commands are applied here.
 use crate::app::update::EditTarget;
-use crate::app::{App, View};
 use crate::app::{ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
+use crate::app::{View, diff::DiffTarget, update::Reducer};
 use crate::report::error_summary;
-use crate::repository::{Command, Completion, DiffOrigin, files::Content};
-use grit_lib::repo_relpath::storage_bytes;
+use crate::repository::{Completion, DiffOrigin};
 
-impl App {
+impl Reducer<'_> {
     /// Routes a repository reply to the feature that sent its request; it returns whether
     /// the reply still applied.
     pub(super) fn complete(&mut self, completion: Completion) -> bool {
@@ -21,18 +20,16 @@ impl App {
             } => {
                 let applied = self.complete_refresh(generation, unstaged, staged, revert);
                 if applied {
-                    self.status.head = head;
+                    self.app.status.head = head;
                 }
                 return applied;
             }
             Completion::RefreshFailed { generation, error } => {
                 return self.fail_refresh(generation, &error);
             }
-            Completion::Diff {
-                generation,
-                key,
-                result,
-            } => return self.complete_status_diff(generation, key, result),
+            Completion::Diff { request, result } => {
+                return self.complete_status_diff(request, result);
+            }
             Completion::History {
                 generation,
                 cursor,
@@ -65,8 +62,12 @@ impl App {
                 self.complete_prepared_commit(kind, message);
             }
             Completion::PrepareCommitFailed(error) => self.fail_commit_preparation(&error),
-            Completion::RewordPrepared(result) => self.complete_reword_preview(result),
-            Completion::Mutation { result, reworded } => self.complete_mutation(result, reworded),
+            Completion::RewordPrepared { revision, result } => {
+                return self.complete_reword_preview(revision, result);
+            }
+            Completion::Mutation { receipt, result } => {
+                return self.complete_mutation(receipt, result);
+            }
             Completion::OperationOutput(output) => self.append_operation_output(&output),
             Completion::OperationFinished { kind, result } => self.complete_operation(kind, result),
             Completion::Revert(event) => self.complete_revert(event),
@@ -79,49 +80,44 @@ impl App {
         Highlighted { target, syntax }: Highlighted,
     ) -> bool {
         match target {
-            SyntaxTarget::Status { generation, key }
-                if self.view == View::Status
-                    && generation == self.refresh.generation
-                    && self.diff.key.as_ref() == Some(&key) =>
+            SyntaxTarget::Status(request)
+                if self.app.view == View::Status
+                    && request.generation == self.app.refresh.generation
+                    && let Some(loaded) = self.app.diff.loaded_mut()
+                    && matches!(&loaded.target, DiffTarget::Status { request: current, .. } if *current == request) =>
             {
-                self.diff.syntax = syntax;
+                loaded.syntax = syntax;
             }
             SyntaxTarget::History {
                 generation,
+                revision,
                 id,
                 path,
-            } if self.view == View::History
-                && generation == self.refresh.generation
-                && self
-                    .history
-                    .diff
-                    .as_ref()
-                    .is_some_and(|current| current.0 == id && current.1 == path) =>
+            } if self.app.view == View::History
+                && generation == self.app.refresh.generation
+                && let Some(loaded) = self.app.diff.loaded_mut()
+                && loaded.commit_revision() == Some(revision)
+                && loaded.commit() == Some((&id, &path)) =>
             {
-                self.diff.syntax = syntax;
+                loaded.syntax = syntax;
             }
-            SyntaxTarget::FileHistory {
-                generation,
-                id,
-                path,
-            } if self.file_history_is_current(generation, &id, &path) => {
-                self.files.history_syntax = syntax;
+            SyntaxTarget::FileHistory { revision, id, path } => {
+                return self
+                    .app
+                    .files
+                    .apply_history_syntax(revision, &id, &path, syntax);
             }
             SyntaxTarget::Source {
                 request,
                 path,
                 snapshot,
-            } if request == self.files.request
-                && self
+            } => {
+                return self
+                    .app
                     .files
-                    .path
-                    .as_deref()
-                    .is_some_and(|current| storage_bytes(current).as_ref() == path)
-                && matches!(&self.files.content, Content::Source(source) if source.snapshot == snapshot) =>
-            {
-                self.files.syntax = syntax;
+                    .apply_source_syntax(&request, &path, snapshot, syntax);
             }
-            _ => return false,
+            SyntaxTarget::Status(_) | SyntaxTarget::History { .. } => return false,
         }
         true
     }
@@ -132,13 +128,9 @@ impl App {
                 target: EditTarget::Note,
                 result,
             } => {
-                if let Some(editor) = &mut self.notes.editor {
+                if let Some(editor) = self.app.foreground.note_editor_mut() {
                     match result {
-                        Ok(text) => {
-                            editor.cursor = text.len();
-                            editor.text = text;
-                            editor.error = None;
-                        }
+                        Ok(text) => editor.replace_text(text),
                         Err(error) => {
                             editor.error = Some(error_summary(&error));
                         }
@@ -154,15 +146,14 @@ impl App {
                 result,
             } => match result {
                 Ok(message) if message.trim().is_empty() => {
-                    self.chrome.message = Some("commit message is empty".into());
+                    self.app.chrome.message = Some("commit message is empty".into());
                 }
                 Ok(message) if message.trim_end() != previous_message.trim_end() => {
-                    // The preview only reads; a full queue is reported by `queue_repository`.
-                    let _ = self.queue_repository(Command::PrepareReword { id, message });
+                    self.prepare_reword(id, message);
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.chrome.message = Some(error_summary(&error));
+                    self.app.chrome.message = Some(error_summary(&error));
                 }
             },
             ExternalReply::WorktreeEdited(result) => {
@@ -171,7 +162,7 @@ impl App {
                         error.current_context(),
                         ExternalError::WorktreeUnavailable(_)
                     );
-                    self.chrome.message = Some(error_summary(&error));
+                    self.app.chrome.message = Some(error_summary(&error));
                     if missing {
                         return;
                     }
@@ -180,10 +171,10 @@ impl App {
             }
             ExternalReply::ReviewCopied { draft, result } => match result {
                 Ok(()) => {
-                    self.review.mark_exported(draft);
-                    self.chrome.message = Some("Comments copied".into());
+                    self.app.review.mark_exported(draft);
+                    self.app.chrome.message = Some("Comments copied".into());
                 }
-                Err(error) => self.chrome.message = Some(error_summary(&error)),
+                Err(error) => self.app.chrome.message = Some(error_summary(&error)),
             },
         }
     }

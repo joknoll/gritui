@@ -1,7 +1,17 @@
 use super::{
-    CheckoutSelection, CommitKind, DiffKey, FileEdit, HistoryCursor, PathScope, ResetKind,
-    RevertCommand,
+    CheckoutSelection, CommitKind, FileEdit, HistoryCursor, PathScope, ResetKind, RevertCommand,
+    StatusDiffRequest,
 };
+
+/// FIFO identity assigned when a mutation or reword is admitted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WriteReceipt(u64);
+
+impl WriteReceipt {
+    pub(crate) fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum OperationKind {
@@ -96,17 +106,17 @@ pub(crate) enum Command {
         path: String,
     },
     PrepareReword {
+        revision: u64,
         id: String,
         message: String,
     },
     ApplyReword {
+        receipt: WriteReceipt,
         preview: u64,
     },
-    Diff {
-        generation: u64,
-        key: DiffKey,
-    },
+    Diff(StatusDiffRequest),
     Mutate {
+        receipt: WriteReceipt,
         generation: u64,
         mutation: Mutation,
     },

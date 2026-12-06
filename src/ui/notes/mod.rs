@@ -1,12 +1,17 @@
-use super::{
-    NoteEditor,
-    card::{note_editor_projection, note_lines, note_scope},
-    state::NoteAction,
-};
+pub(in crate::app) mod card;
+use self::card::{note_editor_projection, note_lines, note_scope};
+use crate::app::notes::{NoteAction, NoteChooser, NoteEditor};
 use crate::app::review::Note;
 use crate::app::review::line_anchor;
-use crate::app::{App, diff::diff_line, review::Target, widgets::viewport_start};
-use crate::app::{style, widgets};
+use crate::app::{
+    App,
+    review::Target,
+    ui::{
+        diff::diff_line,
+        style::Palette,
+        widgets::{self, viewport_start},
+    },
+};
 use crate::highlight::StyledSpan;
 use crate::repository::FileDiff;
 use ratatui::Frame;
@@ -16,10 +21,13 @@ use unicode_width::UnicodeWidthStr;
 
 impl App {
     /// The comment chooser: which comment `e`, `E` or `dd` acts on when several match.
-    pub(in crate::app) fn draw_note_chooser(&self, frame: &mut Frame, area: Rect) {
-        let Some(chooser) = &self.notes.chooser else {
-            return;
-        };
+    pub(in crate::app) fn draw_note_chooser(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        chooser: &NoteChooser,
+        palette: &Palette,
+    ) {
         let verb = match chooser.action {
             NoteAction::Edit => "edit",
             NoteAction::External => "edit in your editor",
@@ -42,9 +50,10 @@ impl App {
                     let preview = note.text.lines().next().unwrap_or_default();
                     let preview = widgets::fit(
                         preview,
-                        width.saturating_sub(UnicodeWidthStr::width(scope.as_str()) + 7),
+                        width.saturating_sub(7).saturating_sub(scope.width()),
                     );
                     Some(widgets::choice(
+                        palette,
                         index,
                         &scope,
                         &preview,
@@ -53,9 +62,10 @@ impl App {
                 }),
         );
         widgets::sheet(
+            palette,
             frame,
             area,
-            widgets::heading("Choose a comment", &format!("to {verb}")),
+            widgets::heading(palette, "Choose a comment", &format!("to {verb}")),
             body,
         );
     }
@@ -78,23 +88,23 @@ pub(in crate::app) fn projected_rows(
 }
 
 pub(in crate::app) struct RowProjection<'a> {
-    pub(super) rows: Vec<Line<'a>>,
+    pub(in crate::app) rows: Vec<Line<'a>>,
     focus: Option<usize>,
     height: usize,
 }
 
 impl<'a> RowProjection<'a> {
-    pub(in crate::app) fn new(height: usize) -> Self {
+    pub(in crate::app) const fn new(height: usize) -> Self {
         Self {
             rows: Vec::new(),
             focus: None,
             height,
         }
     }
-    pub(in crate::app) fn focus_here(&mut self, offset: usize) {
-        self.focus = Some(self.rows.len() + offset);
+    pub(in crate::app) const fn focus_here(&mut self, offset: usize) {
+        self.focus = self.rows.len().checked_add(offset);
     }
-    pub(in crate::app) fn is_empty(&self) -> bool {
+    pub(in crate::app) const fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
     pub(in crate::app) fn push(&mut self, line: Line<'a>) {
@@ -119,8 +129,14 @@ impl<'a> RowProjection<'a> {
         }
     }
     /// Adds the note editor and keeps its cursor row in view.
-    pub(in crate::app) fn push_editor(&mut self, editor: &NoteEditor, width: usize, height: usize) {
-        let (lines, cursor_row) = note_editor_projection(editor, width, height);
+    pub(in crate::app) fn push_editor(
+        &mut self,
+        editor: &NoteEditor,
+        width: usize,
+        height: usize,
+        palette: &Palette,
+    ) {
+        let (lines, cursor_row) = note_editor_projection(editor, width, height, palette);
         self.focus_here(cursor_row);
         self.extend(lines);
     }
@@ -132,7 +148,7 @@ impl<'a> RowProjection<'a> {
 #[derive(Clone, Copy)]
 pub(in crate::app) struct DiffProjection<'a, 'p> {
     pub(in crate::app) diff: &'a FileDiff,
-    pub(in crate::app) path: &'p str,
+    pub(in crate::app) path: &'p crate::app::review::ReviewPath,
     pub(in crate::app) syntax: &'a [Vec<StyledSpan>],
     pub(in crate::app) emphasis: &'a [Vec<(usize, usize)>],
     pub(in crate::app) selected: usize,
@@ -147,6 +163,7 @@ impl App {
     pub(in crate::app) fn annotated_diff_rows<'a>(
         &'a self,
         projection: DiffProjection<'a, '_>,
+        palette: &Palette,
     ) -> Vec<Line<'a>> {
         let DiffProjection {
             diff,
@@ -163,23 +180,21 @@ impl App {
         let start = selected.saturating_sub(height);
         let end = selected.saturating_add(height).saturating_add(1);
         let mut rows = RowProjection::new(height);
-        let editor = self.notes.editor.as_ref();
+        let editor = self.foreground.note_editor();
         let in_diff = |target: &Target| target.diff_path() == Some(path);
         let is_file = |target: &Target| matches!(target, Target::File { .. });
         for note in self.review.notes() {
             if in_diff(&note.target) && is_file(&note.target) {
-                self.project_note(&mut rows, note, width, height);
+                self.project_note(&mut rows, note, width, height, palette);
             }
         }
         // A file comment's editor sits above the diff, any other at the selected line.
-        let mut editor_projected = false;
-        if let Some(editor) = editor
-            && in_diff(&editor.target)
-            && is_file(&editor.target)
-        {
-            rows.push_editor(editor, width, height);
-            editor_projected = true;
-        }
+        let mut editor_projected = editor
+            .filter(|editor| in_diff(&editor.target) && is_file(&editor.target))
+            .is_some_and(|editor| {
+                rows.push_editor(editor, width, height, palette);
+                true
+            });
         for (index, line) in diff.diff_lines().enumerate().take(end).skip(start) {
             if index == selected && editor.is_none() && self.notes.active.is_none() {
                 rows.focus_here(0);
@@ -200,19 +215,20 @@ impl App {
                 width,
                 horizontal,
                 active,
+                palette,
             );
             let annotated = self
                 .review
                 .notes()
                 .iter()
-                .any(|note| !note.stale && covers(&note.target));
+                .any(|note| note.marks_lines() && covers(&note.target));
             if (annotated || marked)
                 && let Some(gutter) = row.spans.first_mut()
             {
                 let (mark, color) = if marked {
-                    ('▌', style::palette().accent)
+                    ('▌', palette.accent)
                 } else {
-                    ('│', style::palette().comment)
+                    ('│', palette.comment)
                 };
                 let mut text = gutter.content.to_string();
                 if text.ends_with(' ') {
@@ -226,17 +242,18 @@ impl App {
             for note in self.review.notes() {
                 // A card follows its range's last line.
                 let placed = match &note.target {
-                    Target::Lines {
-                        side: end_side,
-                        end,
-                        ..
-                    } => (*end_side, Some(*end)) == (side, number),
-                    Target::File { .. } | Target::Source { .. } => continue,
+                    Target::Lines { lines, .. } => {
+                        let (end_side, range) = lines.location();
+                        (end_side, Some(range.bounds().1)) == (side, number)
+                    }
+                    Target::File { .. }
+                    | Target::SourceFile { .. }
+                    | Target::SourceLines { .. } => continue,
                 };
                 if in_diff(&note.target)
                     && (placed || self.notes.active == Some(note.id) && index == selected)
                 {
-                    self.project_note(&mut rows, note, width, height);
+                    self.project_note(&mut rows, note, width, height, palette);
                 }
             }
             if index == selected
@@ -244,7 +261,7 @@ impl App {
                 && let Some(editor) = editor
                 && in_diff(&editor.target)
             {
-                rows.push_editor(editor, width, height);
+                rows.push_editor(editor, width, height, palette);
                 editor_projected = true;
             }
         }
@@ -252,12 +269,12 @@ impl App {
             && let Some(editor) = editor
             && in_diff(&editor.target)
         {
-            rows.push_editor(editor, width, height);
+            rows.push_editor(editor, width, height, palette);
         }
         if rows.is_empty() {
             rows.push(Line::styled(
                 "No textual diff · C add file comment",
-                style::muted(),
+                palette.muted(),
             ));
         }
         rows.finish()
@@ -272,13 +289,14 @@ impl App {
         note: &Note,
         width: usize,
         height: usize,
+        palette: &Palette,
     ) {
-        let editing = self.notes.editor.as_ref();
+        let editing = self.foreground.note_editor();
         if self.notes.active == Some(note.id) && editing.is_none() {
             rows.focus_here(0);
         }
         if editing.is_none_or(|editor| editor.id != Some(note.id)) {
-            rows.extend(note_lines(note, width, height));
+            rows.extend(note_lines(note, width, height, palette));
         }
     }
 }

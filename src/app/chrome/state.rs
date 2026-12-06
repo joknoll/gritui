@@ -1,4 +1,6 @@
+use crate::app::operations::Confirmation;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -13,7 +15,7 @@ pub(crate) enum View {
 impl View {
     pub(in crate::app) const ALL: [Self; 3] = [Self::Status, Self::History, Self::Files];
 
-    pub(super) fn title(self) -> &'static str {
+    pub(in crate::app) const fn title(self) -> &'static str {
         match self {
             Self::Status => "Status",
             Self::History => "History",
@@ -21,7 +23,7 @@ impl View {
         }
     }
 
-    pub(in crate::app) fn number(self) -> char {
+    pub(in crate::app) const fn number(self) -> char {
         match self {
             Self::Status => '1',
             Self::History => '2',
@@ -34,11 +36,16 @@ impl View {
 #[derive(Default)]
 pub(in crate::app) struct ChromeState {
     pub(in crate::app) message: Option<String>,
-    pub(in crate::app) help_open: bool,
-    pub(in crate::app) help_scroll: u16,
-    /// The operation log fills the screen; it scrolls like help and follows new output at its end.
-    pub(in crate::app) log_open: bool,
-    pub(in crate::app) log_scroll: u16,
+    pub(in crate::app) deferred_confirmations: VecDeque<Confirmation>,
     pub(in crate::app) pending_g: bool,
-    pub(in crate::app) quit_confirmation: bool,
+}
+
+pub(in crate::app) enum Pager {
+    Help(u16),
+    OperationLog(u16),
+}
+
+pub(in crate::app) enum Prompt {
+    Repository(Confirmation),
+    Quit,
 }

@@ -7,10 +7,12 @@ pub(crate) mod discovery;
 mod error;
 pub(crate) mod files;
 mod log;
+pub(crate) mod path;
 mod remote;
 mod revert;
 mod reword;
 mod signing;
+mod watch;
 mod worker;
 mod worktree;
 
@@ -18,9 +20,11 @@ mod worktree;
 pub(crate) mod tests;
 
 pub(crate) use branches::{BranchEntry, CheckoutSelection, ResetKind};
-pub(crate) use command::{Command, DiffOrigin, Mutation, OperationKind, RemoteOperation};
+pub(crate) use command::{
+    Command, DiffOrigin, Mutation, OperationKind, RemoteOperation, WriteReceipt,
+};
 pub(crate) use commit::CommitKind;
-pub(crate) use completion::Completion;
+pub(crate) use completion::{Completion, MutationOutcome};
 // The app reaches hunks through `FileDiff`; tests build them.
 #[cfg(test)]
 pub(crate) use diff::Hunk;
@@ -29,9 +33,9 @@ pub(crate) use error::{RepositoryError, RepositoryResult};
 pub(crate) use files::TrackedFileWorker;
 pub(crate) use log::{HistoryCursor, HistoryEntry, HistoryPage, commit_subject_pretty};
 pub(crate) use revert::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertStatus};
-pub(crate) use reword::RewordPreview;
+pub(crate) use watch::{RefreshScope, WatchTopology, classify_path};
 pub(crate) use worker::RepositoryWorker;
 pub(crate) use worktree::{
     DiffKey, DiscardApproval, EditAction, FileEdit, PartialSelection, PathScope, StageSnapshot,
-    StatusDiff, StatusItem, StatusItemType, status_diff_snapshot,
+    StatusDiff, StatusDiffRequest, StatusItem, StatusItemType, status_diff_snapshot,
 };

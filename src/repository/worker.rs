@@ -12,12 +12,13 @@ use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
 use rootcause::prelude::ResultExt;
 
 use super::{
-    Command, CommitKind, Completion, EditAction, FileEdit, Mutation, OperationKind, PathScope,
-    RemoteOperation, RepositoryError, RepositoryResult, branches, commit, diff,
+    Command, CommitKind, Completion, EditAction, FileEdit, Mutation, MutationOutcome,
+    OperationKind, PathScope, RemoteOperation, RepositoryError, RepositoryResult, branches, commit,
+    diff,
     error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
     log::{self, HistoryTraversal},
     remote, revert,
-    reword::{PendingReword, RewordPreview},
+    reword::PendingReword,
     worktree::{self as status, load_diff},
 };
 
@@ -67,7 +68,8 @@ impl Drop for RepositoryWorker {
                 while self.completions.try_recv().is_ok() {}
                 thread::sleep(SHUTDOWN_POLL);
             }
-            let _ = thread.join();
+            // The session is already ending; a departed worker cannot answer more work.
+            drop(thread.join());
         }
     }
 }
@@ -80,7 +82,6 @@ fn run_worker(
 ) {
     let mut history = None;
     let mut history_session = 0_u64;
-    let mut reword_preview = 0_u64;
     let mut pending_reword = None;
     let mut status_targets = None;
     let mut revert = revert::RevertWorker::default();
@@ -117,34 +118,26 @@ fn run_worker(
             },
             Command::Branches { generation } => load_branches(repo, generation),
             Command::Revert(command) => Completion::Revert(revert.handle(repo, command)),
-            Command::PrepareReword { id, message } => {
+            Command::PrepareReword {
+                revision,
+                id,
+                message,
+            } => {
                 pending_reword = None;
                 let prepared = PendingReword::prepare(repo, id, message);
                 let result = prepared.map(|(pending, prompt)| {
-                    reword_preview = reword_preview.wrapping_add(1);
-                    pending_reword = Some((reword_preview, pending));
-                    RewordPreview {
-                        id: reword_preview,
-                        prompt,
-                    }
+                    pending_reword = Some((revision, pending));
+                    prompt
                 });
-                Completion::RewordPrepared(result)
+                Completion::RewordPrepared { revision, result }
             }
-            Command::ApplyReword { preview } => {
-                let outcome = pending_reword
+            Command::ApplyReword { receipt, preview } => {
+                let result = pending_reword
                     .take_if(|(id, _)| *id == preview)
                     .ok_or_else(|| fail(REWORD_PREVIEW_EXPIRED))
-                    .and_then(|(_, pending)| pending.apply());
-                match outcome {
-                    Ok(id) => Completion::Mutation {
-                        result: Ok(()),
-                        reworded: Some(id),
-                    },
-                    Err(error) => Completion::Mutation {
-                        result: Err(error),
-                        reworded: None,
-                    },
-                }
+                    .and_then(|(_, pending)| pending.apply())
+                    .map(MutationOutcome::Reworded);
+                Completion::Mutation { receipt, result }
             }
             Command::CommitFileDiff {
                 origin,
@@ -162,34 +155,29 @@ fn run_worker(
                     result,
                 }
             }
-            Command::Diff { generation, key } => {
-                let result = load_diff(repo, &key);
-                Completion::Diff {
-                    generation,
-                    key,
-                    result,
-                }
+            Command::Diff(request) => {
+                let result = load_diff(repo, &request.key).map(Box::new);
+                Completion::Diff { request, result }
             }
             Command::Commit { kind, message } => Completion::OperationFinished {
                 kind: OperationKind::Commit,
                 result: commit(repo, kind, &message),
             },
             Command::Mutate {
+                receipt,
                 generation,
                 mutation,
             } => Completion::Mutation {
+                receipt,
                 result: mutate(
                     repo,
                     mutation,
                     status_targets.as_ref().map(|targets| (generation, targets)),
-                ),
-                reworded: None,
+                )
+                .map(|()| MutationOutcome::Applied),
             },
             Command::PrepareCommit { amend } => prepare_commit(repo, amend),
-            Command::Operate(operation) => {
-                operate(repo, operation, completions);
-                continue;
-            }
+            Command::Operate(operation) => operate(repo, operation, completions),
             Command::Stop => break,
         };
         if completions.send(completion).is_err() {
@@ -298,16 +286,21 @@ fn prepare_commit(repo: &Path, amend: bool) -> Completion {
     }
 }
 
-fn operate(repo: &Path, operation: RemoteOperation, completions: &Sender<Completion>) {
+fn operate(
+    repo: &Path,
+    operation: RemoteOperation,
+    completions: &Sender<Completion>,
+) -> Completion {
     let kind = OperationKind::from(operation);
-    let _ = completions.send(Completion::OperationOutput(
+    // Keep the accepted operation running even if the UI has stopped taking output.
+    drop(completions.send(Completion::OperationOutput(
         format!("{} started\n", kind.label()).into_bytes(),
-    ));
+    )));
     let result = match operation {
         RemoteOperation::Fetch => remote::fetch::run(repo, completions),
         RemoteOperation::Push => remote::push::run(repo, completions),
     };
-    let _ = completions.send(Completion::OperationFinished { kind, result });
+    Completion::OperationFinished { kind, result }
 }
 
 pub(super) fn commit(repo: &Path, kind: CommitKind, message: &str) -> RepositoryResult<()> {

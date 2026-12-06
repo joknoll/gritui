@@ -13,7 +13,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{RepositoryError, RepositoryResult};
+use super::{RepositoryError, RepositoryResult, error::fail};
 
 pub(super) mod tree;
 
@@ -107,13 +107,16 @@ pub(super) fn append_file(
     new_size: u64,
     hunks: &[StructuredHunk],
 ) -> RepositoryResult<()> {
+    out.size_delta = new_size
+        .checked_signed_diff(old_size)
+        .ok_or_else(|| fail("reading diff size delta"))?;
     out.sizes = (old_size, new_size);
-    out.size_delta = i64::try_from(new_size)
-        .unwrap_or(i64::MAX)
-        .saturating_sub(i64::try_from(old_size).unwrap_or(i64::MAX));
     for hunk in hunks {
         let hunk = display_hunk(hunk)?;
-        out.lines += hunk.lines.len();
+        out.lines = out
+            .lines
+            .checked_add(hunk.lines.len())
+            .ok_or_else(|| fail("counting diff lines"))?;
         out.hunks.push(hunk);
     }
     Ok(())

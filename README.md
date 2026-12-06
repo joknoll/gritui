@@ -4,7 +4,7 @@ GritUI is a Linux-first terminal Git TUI.
 
 ## Install
 
-Build from a GritUI source checkout on Linux. Installation needs Cargo, a C compiler and linker, and the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
+Build from a GritUI source checkout on Linux. Installation needs Cargo, a C compiler and linker, and a Rust toolchain that meets the `rust-version` in [`Cargo.toml`](Cargo.toml).
 
 ```sh
 cargo install --locked --path .

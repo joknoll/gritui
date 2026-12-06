@@ -94,13 +94,13 @@ fn discover_worktree(path: &Path) -> Result<PathBuf, Report<FatalError>> {
     if let Some(name) = repository::discovery::target_override() {
         return Err(Report::new(FatalError::RepositoryOverride(name)));
     }
-    let repository = repository::discovery::discover(path)
+    let worktree = repository::discovery::worktree(path)
         .context(FatalError::Discover)
         .attach_with(|| path.display().to_string())?;
-    let Some(worktree) = repository.work_tree() else {
+    let Some(worktree) = worktree else {
         return Err(
             Report::<FatalError>::new(FatalError::NoWorktree).attach(path.display().to_string())
         );
     };
-    Ok(worktree.to_path_buf())
+    Ok(worktree)
 }

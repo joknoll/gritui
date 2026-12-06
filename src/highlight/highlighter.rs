@@ -37,56 +37,93 @@ impl SyntaxHighlighter {
     ) -> Option<Vec<Vec<StyledSpan>>> {
         let language = language_for(path, source)?;
         let spans = self.highlighter.highlight_spans(language, source).ok()?;
-        Some(to_lines(source, self.flatten(source.len(), spans)))
+        Some(to_lines(source, flatten(source, &spans, &self.theme)))
     }
+}
 
-    /// Splits nested spans into ranges styled by every span that covers them, outermost
-    /// first, so inner captures refine the style of the ones around them.
-    fn flatten(&self, len: usize, mut spans: Vec<Span>) -> Vec<(usize, usize, SyntaxStyle)> {
-        spans.retain(|span| span.start < span.end && span.end as usize <= len);
-        // Outer spans first at the same start; later query patterns override earlier ones.
-        spans.sort_by(|a, b| {
-            a.start
-                .cmp(&b.start)
-                .then_with(|| b.end.cmp(&a.end))
-                .then_with(|| a.pattern_index.cmp(&b.pattern_index))
-        });
-        let styles: Vec<SyntaxStyle> = spans
-            .iter()
-            .map(|span| self.theme.resolve(&theme_scope(&span.capture)))
-            .collect();
-        let mut events: Vec<(u32, bool, usize)> = Vec::with_capacity(spans.len() * 2);
-        for (index, span) in spans.iter().enumerate() {
-            events.push((span.start, true, index));
-            events.push((span.end, false, index));
+type StyledRange = (usize, usize, SyntaxStyle);
+
+struct Capture {
+    start: usize,
+    end: usize,
+    pattern_index: u32,
+    style: SyntaxStyle,
+}
+
+impl Capture {
+    fn from_span(source: &str, span: &Span, theme: &Theme) -> Option<Self> {
+        let start = usize::try_from(span.start).ok()?;
+        let end = usize::try_from(span.end).ok()?;
+        if start >= end || source.get(start..end).is_none() {
+            return None;
         }
-        // Ends before starts at one position; starts keep their sorted order.
-        events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let mut ranges: Vec<(usize, usize, SyntaxStyle)> = Vec::new();
-        let mut stack: Vec<usize> = Vec::new();
-        let mut last = 0;
-        for (position, start, index) in events {
-            let position = position as usize;
-            if position > last && !stack.is_empty() {
-                let style = merge(stack.iter().map(|&index| styles[index]));
-                if style != SyntaxStyle::default() {
-                    match ranges.last_mut() {
-                        Some(previous) if previous.1 == last && previous.2 == style => {
-                            previous.1 = position;
-                        }
-                        _ => ranges.push((last, position, style)),
-                    }
+        Some(Self {
+            start,
+            end,
+            pattern_index: span.pattern_index,
+            style: theme.resolve(&theme_scope(&span.capture)),
+        })
+    }
+}
+
+enum Event {
+    Start(SyntaxStyle),
+    End,
+}
+
+/// Splits overlapping captures into ranges styled by every capture that covers them.
+pub(super) fn flatten(source: &str, spans: &[Span], theme: &Theme) -> Vec<StyledRange> {
+    let mut captures: Vec<_> = spans
+        .iter()
+        .filter_map(|span| Capture::from_span(source, span, theme))
+        .collect();
+    // Outer spans first at the same start; later query patterns override earlier ones.
+    captures.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then_with(|| b.end.cmp(&a.end))
+            .then_with(|| a.pattern_index.cmp(&b.pattern_index))
+    });
+    let mut events: Vec<_> = captures
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, capture)| {
+            [
+                (capture.start, Event::Start(capture.style), index),
+                (capture.end, Event::End, index),
+            ]
+        })
+        .collect();
+    // Ends before starts at one position; starts keep their sorted order.
+    events.sort_by_key(|(position, event, _)| (*position, matches!(event, Event::Start(_))));
+    let mut ranges: Vec<StyledRange> = Vec::new();
+    let mut active = Vec::new();
+    let mut last = 0;
+    for (position, event, index) in events {
+        if position > last && !active.is_empty() {
+            let style = merge(active.iter().map(|&(_, style)| style));
+            if style != SyntaxStyle::default() {
+                if let Some((_, end, previous)) = ranges.last_mut()
+                    && *end == last
+                    && *previous == style
+                {
+                    *end = position;
+                } else {
+                    ranges.push((last, position, style));
                 }
             }
-            last = last.max(position);
-            if start {
-                stack.push(index);
-            } else if let Some(at) = stack.iter().rposition(|&open| open == index) {
-                stack.remove(at);
+        }
+        last = position;
+        match event {
+            Event::Start(style) => active.push((index, style)),
+            Event::End => {
+                if let Some(at) = active.iter().rposition(|&(open, _)| open == index) {
+                    active.remove(at);
+                }
             }
         }
-        ranges
     }
+    ranges
 }
 
 fn merge(styles: impl Iterator<Item = SyntaxStyle>) -> SyntaxStyle {
@@ -104,33 +141,45 @@ fn merge(styles: impl Iterator<Item = SyntaxStyle>) -> SyntaxStyle {
     out
 }
 
-pub(super) fn to_lines(
-    source: &str,
-    ranges: Vec<(usize, usize, SyntaxStyle)>,
-) -> Vec<Vec<StyledSpan>> {
+pub(super) fn to_lines(source: &str, ranges: Vec<StyledRange>) -> Vec<Vec<StyledSpan>> {
     let mut starts = vec![0];
-    for (i, byte) in source.bytes().enumerate() {
-        if byte == b'\n' {
-            starts.push(i + 1);
-        }
-    }
+    starts.extend(
+        source
+            .match_indices('\n')
+            .filter_map(|(offset, newline)| offset.checked_add(newline.len())),
+    );
     let mut lines = vec![Vec::new(); starts.len()];
     for (start, end, style) in ranges {
-        let mut at = start;
-        while at < end {
-            let line = starts.partition_point(|&s| s <= at).saturating_sub(1);
-            let raw_end = source[at..end].find('\n').map_or(end, |n| at + n);
-            let visible_end = raw_end.saturating_sub(usize::from(
-                raw_end > starts[line] && source.as_bytes()[raw_end - 1] == b'\r',
-            ));
-            if at < visible_end {
-                lines[line].push(StyledSpan {
-                    start: at - starts[line],
-                    end: visible_end - starts[line],
+        let Some(text) = source.get(start..end) else {
+            continue;
+        };
+        // The first fragment starts at its byte column; subsequent ones start at zero.
+        let Some(line) = starts
+            .partition_point(|&offset| offset <= start)
+            .checked_sub(1)
+        else {
+            continue;
+        };
+        let Some(mut column) = starts
+            .get(line)
+            .and_then(|&offset| start.checked_sub(offset))
+        else {
+            continue;
+        };
+        for (spans, fragment) in lines.iter_mut().skip(line).zip(text.split('\n')) {
+            // Preserve the existing trimming at the end of each styled fragment, even
+            // when the capture ends at a carriage return that isn't part of CRLF.
+            let visible = fragment.strip_suffix('\r').unwrap_or(fragment);
+            if !visible.is_empty()
+                && let Some(end) = column.checked_add(visible.len())
+            {
+                spans.push(StyledSpan {
+                    start: column,
+                    end,
                     style,
                 });
             }
-            at = if raw_end < end { raw_end + 1 } else { end };
+            column = 0;
         }
     }
     lines

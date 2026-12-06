@@ -1,10 +1,4 @@
-use grit_lib::{
-    index::{IndexLoadOptions, worktree_path_from_index_rel},
-    progress::{CancelToken, NullProgress},
-    repo::Repository,
-    repo_relpath::storage_bytes,
-    status::{UntrackedCachePolicy, UntrackedOptions},
-};
+use crate::repository::WatchTopology;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
@@ -22,7 +16,7 @@ pub(super) struct WatchSpec {
 
 pub(super) fn update_watches(
     watcher: &mut RecommendedWatcher,
-    repository: &Repository,
+    repository: &WatchTopology,
     root: &Path,
     git_dir: &Path,
     common_dir: &Path,
@@ -36,7 +30,7 @@ pub(super) fn update_watches(
 }
 
 fn desired_watches(
-    repository: &Repository,
+    repository: &WatchTopology,
     root: &Path,
     git_dir: &Path,
     common_dir: &Path,
@@ -54,51 +48,18 @@ fn desired_watches(
 }
 
 pub(super) fn add_worktree_watches(
-    repository: &Repository,
+    repository: &WatchTopology,
     root: &Path,
     watches: &mut HashSet<WatchSpec>,
 ) -> Result<(), Report<WatchError>> {
-    // This handle outlives individual batches. Refresh ignore-related config on rebuild.
     repository
-        .reload_config()
-        .context(WatchError::Paths)
-        .attach("reloading watcher configuration")?;
-    let mut index = repository
-        .index()
-        .load(&IndexLoadOptions::default())
-        .context(WatchError::Paths)
-        .attach("loading watcher index")?;
-    for entry in index.entries() {
-        add_parent_watches(
-            root,
-            &worktree_path_from_index_rel(Path::new(""), &entry.path),
-            watches,
-        );
-    }
-
-    // Directory coverage must not depend on whether the UI displays untracked rows.
-    let (untracked, _) = repository
-        .status()
-        .untracked(
-            &mut index,
-            &UntrackedOptions::default()
-                .with_show_all(true)
-                .with_cache(UntrackedCachePolicy::Skip),
-            &mut NullProgress,
-            &CancelToken::never(),
-        )
-        .context(WatchError::Paths)
-        .attach("discovering untracked watch paths")?;
-    for stored in &untracked {
-        // An embedded repository is a single entry, not another tree to watch.
-        let stored = storage_bytes(stored.trim_end_matches('/'));
-        add_parent_watches(
-            root,
-            &worktree_path_from_index_rel(Path::new(""), &stored),
-            watches,
-        );
-    }
-    Ok(())
+        .visit_worktree_paths(|relative| add_parent_watches(root, relative, watches))
+        .map_err(|failure| {
+            failure
+                .cause
+                .context(WatchError::Paths)
+                .attach(failure.step)
+        })
 }
 
 fn add_parent_watches(root: &Path, relative: &Path, watches: &mut HashSet<WatchSpec>) {
@@ -167,7 +128,8 @@ fn replace_watches(
     for watch in additions {
         if let Err(error) = watcher.watch(&watch.path, watch.mode) {
             for watch in added {
-                let _ = watcher.unwatch(&watch.path);
+                // Return the install failure; rolling back earlier additions is best-effort.
+                drop(watcher.unwatch(&watch.path));
             }
             return Err(error)
                 .context(WatchError::Rebuild)

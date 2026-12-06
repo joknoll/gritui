@@ -48,7 +48,7 @@ fn open(root: &Path) -> RepositoryResult<Repository> {
     discover(root).context(RepositoryError::Operation("opening branch repository"))
 }
 
-pub(super) fn list(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
+pub(super) fn list(root: &Path) -> RepositoryResult<Vec<BranchEntry>> {
     use grit_lib::{refs::check_ref_format::RefNameRef, state::HeadState};
 
     let repo = open(root)?;
@@ -81,7 +81,7 @@ pub(super) fn list(root: &Path) -> RepositoryResult<Vec<super::BranchEntry>> {
                 .filter(|upstream| {
                     RefNameRef::new(upstream).is_ok_and(|name| refs.resolve(name).is_ok())
                 });
-            entries.push(super::BranchEntry {
+            entries.push(BranchEntry {
                 name: name.to_owned(),
                 reference: reference.into(),
                 id: oid.to_string(),

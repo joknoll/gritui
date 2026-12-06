@@ -40,10 +40,9 @@ enum StagedPath {
 
 impl From<Option<&IndexEntry>> for StagedPath {
     fn from(entry: Option<&IndexEntry>) -> Self {
-        match entry {
-            Some(entry) => Self::Present(IndexState::from(entry)),
-            None => Self::Deleted,
-        }
+        entry.map_or(Self::Deleted, |entry| {
+            Self::Present(IndexState::from(entry))
+        })
     }
 }
 
@@ -64,9 +63,9 @@ impl BulkUnstageTargets {
             } else {
                 None
             };
-            for (stored_path, present) in [(row.path(), row.status != DiffStatus::Deleted)]
-                .into_iter()
-                .chain(rename_source)
+            for (stored_path, present) in
+                std::iter::once((row.path(), row.status != DiffStatus::Deleted))
+                    .chain(rename_source)
             {
                 if conflicts.contains(stored_path) {
                     continue;

@@ -21,7 +21,7 @@ pub(crate) fn input_message(event: Event) -> Option<Message> {
         Event::Key(key) if key.kind != KeyEventKind::Release => Input::Key(key),
         Event::Paste(text) => Input::Paste(text),
         Event::Resize(_, _) => Input::Resize,
-        _ => return None,
+        Event::Key(_) | Event::FocusGained | Event::FocusLost | Event::Mouse(_) => return None,
     };
     Some(Message::Input(input))
 }
@@ -61,7 +61,8 @@ impl Drop for InputPump {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            // A panic has already run the panic hook; teardown still needs to finish.
+            drop(thread.join());
         }
     }
 }
@@ -74,7 +75,7 @@ fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool, input: &InputGate) 
         }
         let input = {
             let Ok(_input) = input.reading.lock() else {
-                let _ = sender.try_send(PumpEvent::Failure(Report::new(RuntimeError::InputLock)));
+                report_failure(sender, Report::new(RuntimeError::InputLock));
                 break;
             };
             match event::poll(POLL_INTERVAL) {
@@ -91,14 +92,21 @@ fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool, input: &InputGate) 
             }
             Ok(None) => {}
             Err(error) => {
-                let _ = sender.try_send(PumpEvent::Failure(
+                report_failure(
+                    sender,
                     Report::<_>::new(error)
                         .context(RuntimeError::Terminal("reading terminal input")),
-                ));
+                );
                 break;
             }
         }
     }
+}
+
+/// Preserve nonblocking exit on a fatal error. If the queue is full, a session
+/// that keeps reading sees a disconnect after queued input instead of this report.
+fn report_failure(sender: &Sender<PumpEvent>, report: Report<RuntimeError>) {
+    drop(sender.try_send(PumpEvent::Failure(report)));
 }
 
 fn send_bounded(sender: &Sender<PumpEvent>, mut event: PumpEvent, stop: &AtomicBool) -> bool {
@@ -110,5 +118,42 @@ fn send_bounded(sender: &Sender<PumpEvent>, mut event: PumpEvent, stop: &AtomicB
             }
             Err(SendTimeoutError::Timeout(_) | SendTimeoutError::Disconnected(_)) => return false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossbeam_channel::TryRecvError;
+
+    use super::{Event, PumpEvent, Report, RuntimeError, bounded, report_failure};
+
+    #[test]
+    fn fatal_error_is_queued_when_there_is_room() {
+        let (sender, receiver) = bounded(1);
+        report_failure(&sender, Report::new(RuntimeError::InputLock));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(PumpEvent::Failure(report)) if matches!(report.current_context(), RuntimeError::InputLock)
+        ));
+    }
+
+    #[test]
+    fn fatal_error_does_not_evict_input_when_full() {
+        let (sender, receiver) = bounded(1);
+        assert!(
+            sender
+                .try_send(PumpEvent::Input(Event::FocusGained))
+                .is_ok()
+        );
+        report_failure(&sender, Report::new(RuntimeError::InputLock));
+        drop(sender);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(PumpEvent::Input(Event::FocusGained))
+        ));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
     }
 }

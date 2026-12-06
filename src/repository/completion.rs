@@ -1,11 +1,17 @@
 use crate::repository::DiffOrigin;
 
 use super::{
-    BranchEntry, CommitKind, DiffKey, FileDiff, HistoryCursor, HistoryPage, OperationKind,
-    RepositoryError, RepositoryResult, RevertEvent, RevertStatus, RewordPreview, StatusDiff,
-    StatusItem,
+    BranchEntry, CommitKind, FileDiff, HistoryCursor, HistoryPage, OperationKind, RepositoryError,
+    RepositoryResult, RevertEvent, RevertStatus, StatusDiff, StatusDiffRequest, StatusItem,
+    WriteReceipt,
 };
 use rootcause::Report;
+
+#[derive(Debug)]
+pub(crate) enum MutationOutcome {
+    Applied,
+    Reworded(String),
+}
 
 pub(crate) enum Completion {
     Status {
@@ -38,11 +44,13 @@ pub(crate) enum Completion {
         path: String,
         result: RepositoryResult<FileDiff>,
     },
-    RewordPrepared(RepositoryResult<RewordPreview>),
+    RewordPrepared {
+        revision: u64,
+        result: RepositoryResult<String>,
+    },
     Diff {
-        generation: u64,
-        key: DiffKey,
-        result: RepositoryResult<StatusDiff>,
+        request: StatusDiffRequest,
+        result: RepositoryResult<Box<StatusDiff>>,
     },
     PreparedCommit {
         kind: CommitKind,
@@ -50,8 +58,8 @@ pub(crate) enum Completion {
     },
     PrepareCommitFailed(Report<RepositoryError>),
     Mutation {
-        result: RepositoryResult<()>,
-        reworded: Option<String>,
+        receipt: WriteReceipt,
+        result: RepositoryResult<MutationOutcome>,
     },
     OperationOutput(Vec<u8>),
     OperationFinished {

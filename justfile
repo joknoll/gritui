@@ -5,9 +5,9 @@ default:
 # Check formatting, then run strict Clippy, tests, and a build.
 check:
     cargo fmt -- --check
-    cargo clippy --locked --all-targets -- -D warnings
-    cargo test --locked
-    cargo build --locked
+    cargo clippy --locked --all-targets
+    CARGO_BUILD_WARNINGS=deny cargo test --locked
+    CARGO_BUILD_WARNINGS=deny cargo build --locked
 
 # Capture the terminal walkthrough of a debug build into target/screens.
 walkthrough:

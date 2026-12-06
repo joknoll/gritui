@@ -1,13 +1,10 @@
 mod branches;
 mod detail;
-mod graph;
+pub(super) mod graph;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(in crate::app) mod tests;
 mod update;
-mod view;
 
-pub(super) use detail::CommitLayout;
-pub(super) use state::{
-    HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind, HistoryState, PageLoad,
-};
+pub(super) use detail::HistoryFocus;
+pub(super) use state::{HistoryAction, HistoryInput, HistoryInputKind, HistoryState, PageLoad};

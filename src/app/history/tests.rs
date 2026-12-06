@@ -1,9 +1,10 @@
 use crate::app::App;
 use crate::app::history::graph::GraphRow;
-use crate::app::history::view::*;
 use crate::app::history::{HistoryAction, PageLoad};
+use crate::app::style::Palette;
 use crate::app::tests::TestApp;
 use crate::app::tests::unopened_settings;
+use crate::app::ui::history::*;
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
 use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{Command, Completion, HistoryEntry, HistoryPage, RevertStatus};
@@ -14,7 +15,7 @@ use ratatui::text::Line;
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::{Duration, Instant};
 
-pub(in crate::app::history) fn entry() -> HistoryEntry {
+pub(in crate::app) fn entry() -> HistoryEntry {
     HistoryEntry {
         id: "12345678abcdef12345678abcdef12345678abcdef".into(),
         parents: vec![],
@@ -48,12 +49,8 @@ pub(in crate::app::history) fn app() -> (tempfile::TempDir, TestApp) {
     init_repo(temp.path());
     let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
     app.view = View::History;
-    app.history.entries = vec![entry()];
-    app.history.graph = vec![GraphRow {
-        cells: vec!['●'],
-        lane: 0,
-    }];
-    app.sync_history_tree();
+    app.history.append_entries([entry()]);
+    app.reduce(crate::app::update::Reducer::sync_history_tree);
     (temp, app)
 }
 
@@ -61,7 +58,13 @@ pub(in crate::app::history) fn render(app: &App, width: u16, height: u16) -> Str
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     terminal
         .draw(|frame| {
-            app.draw_history(frame, frame.area(), &mut crate::app::RenderState::default());
+            app.draw_history(
+                frame,
+                frame.area(),
+                &mut crate::app::RenderState::default(),
+                0,
+                &Palette::for_test(),
+            );
         })
         .expect("draw");
     terminal
@@ -79,7 +82,9 @@ pub(in crate::app::history) fn key(code: KeyCode) -> KeyEvent {
 
 /// Applies worker replies until `done` holds.
 fn complete_until(app: &mut TestApp, done: impl Fn(&App) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("repository completion deadline");
     while !done(app) {
         let completion = app
             .runtime
@@ -110,13 +115,22 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     complete_until(&mut app, |app| {
         !app.refresh.status_in_flight
             && app.history.page != PageLoad::Loading
-            && !app.history.entries.is_empty()
-            && !app.history.branches.is_empty()
+            && !app.history.rows().is_empty()
+            && !app.history.branches.entries.is_empty()
     });
     app.handle_key(key(KeyCode::Char('j')));
-    assert_eq!(app.history.entries[app.history.selected].id, base);
+    assert_eq!(
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
+        Some(base.as_str())
+    );
     app.handle_key(key(KeyCode::Char('a')));
-    assert_eq!(app.history.action_menu, Some(0), "action menu");
+    assert!(
+        matches!(
+            app.foreground,
+            crate::app::input::Foreground::HistoryActions(HistoryAction::Reword)
+        ),
+        "action menu"
+    );
     let mixed = HistoryAction::ALL
         .iter()
         .position(|action| matches!(action, HistoryAction::MixedReset))
@@ -125,12 +139,10 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         app.handle_key(key(KeyCode::Char('j')));
     }
     app.handle_key(key(KeyCode::Enter));
-    let prompt = &app
-        .operations
-        .confirmation
-        .as_ref()
-        .expect("reset confirmation")
-        .prompt;
+    let Some(crate::app::input::Modal::Confirmation(confirmation)) = app.modal() else {
+        panic!("expected reset confirmation");
+    };
+    let prompt = &confirmation.prompt;
     assert!(prompt.contains("the index"), "{prompt}");
     assert!(prompt.contains("only staged are lost"), "{prompt}");
     assert!(
@@ -140,7 +152,7 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
 
     app.handle_key(key(KeyCode::Char('y')));
     complete_until(&mut app, |app| {
-        app.operations.queued_writes == 0 && !app.refresh.status_in_flight
+        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
     });
     assert_eq!(app.chrome.message, None);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), base);
@@ -209,10 +221,24 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     ));
     assert_eq!(state.history.generation, Some(2));
     assert!(state.history.page == PageLoad::Loading);
-    assert_eq!(state.history.entries[0].id, "old");
+    assert_eq!(
+        state
+            .history
+            .rows()
+            .first()
+            .map(|row| row.entry.id.as_str()),
+        Some("old")
+    );
 
     state.update(page(2, "new"), now, 3, metrics);
-    assert_eq!(state.history.entries[0].id, "new");
+    assert_eq!(
+        state
+            .history
+            .rows()
+            .first()
+            .map(|row| row.entry.id.as_str()),
+        Some("new")
+    );
     assert!(state.history.page == PageLoad::Exhausted);
 }
 
@@ -223,13 +249,15 @@ fn history_rows_prioritize_subject_and_fit_unicode_at_each_width() {
         cells: vec!['●', '─', '╮'],
         lane: 0,
     };
+    let palette = Palette::for_test();
     for width in [1usize, 2, 10, 38, 58, 78, 118, 158] {
         let row = Line::from(history_row(
             &entry,
-            Some(&graph),
+            &graph,
             3.min(width.saturating_sub(2)),
             width,
             200,
+            &palette,
         ));
         assert_eq!(row.width(), width, "width {width}");
         let text = row.to_string();
@@ -249,15 +277,17 @@ fn history_rows_prioritize_subject_and_fit_unicode_at_each_width() {
 
 #[test]
 fn history_graph_overflow_keeps_every_commit_marker() {
+    let palette = Palette::for_test();
     for lane in 0..8 {
         let mut cells = vec!['│'; 15];
-        cells[lane * 2] = if lane % 2 == 0 { '◆' } else { '●' };
+        let marker = if lane % 2 == 0 { '◆' } else { '●' };
+        *cells.iter_mut().step_by(2).nth(lane).expect("lane cell") = marker;
         let row = GraphRow { cells, lane };
         for width in [1, 2, 3, 9] {
-            let rendered = Line::from(graph_spans(Some(&row), width));
+            let rendered = Line::from(graph_spans(&row, width, &palette));
             assert_eq!(rendered.width(), width);
             let text = rendered.to_string();
-            assert!(text.contains(if lane % 2 == 0 { '◆' } else { '●' }));
+            assert!(text.contains(marker));
             if width > 1 {
                 assert!(text.contains('…'));
             }
@@ -268,10 +298,16 @@ fn history_graph_overflow_keeps_every_commit_marker() {
 #[test]
 fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
     let (_temp, mut app) = app();
-    app.history.graph.extend((0..100).map(|_| GraphRow {
-        cells: vec!['│'; 99],
-        lane: 0,
-    }));
+    let mut narrow = entry();
+    narrow.id = "root".into();
+    app.history.append_entries([narrow]);
+    app.history
+        .append_entries((0..100).map(|index| HistoryEntry {
+            id: format!("merge-{index}"),
+            parents: vec![format!("left-{index}"), format!("right-{index}")],
+            ..entry()
+        }));
+    let palette = Palette::for_test();
     for (width, height) in [(80, 24), (120, 32), (160, 48), (3, 2)] {
         let rendered = render(&app, width, height);
         if width >= 80 {
@@ -283,7 +319,13 @@ fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
                 .draw(|frame| {
-                    app.draw_history(frame, frame.area(), &mut crate::app::RenderState::default());
+                    app.draw_history(
+                        frame,
+                        frame.area(),
+                        &mut crate::app::RenderState::default(),
+                        0,
+                        &palette,
+                    );
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer();
@@ -299,7 +341,7 @@ fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
             assert!(right.contains("author@example.com"));
             assert!(right.contains("file-00.rs"));
             assert_eq!(buffer[(0, 0)].symbol(), "›");
-            assert_eq!(buffer[(0, 0)].fg, crate::app::style::palette().accent);
+            assert_eq!(buffer[(0, 0)].fg, palette.accent);
             let [list, _] = ratatui::layout::Layout::horizontal([
                 ratatui::layout::Constraint::Percentage(60),
                 ratatui::layout::Constraint::Percentage(40),
@@ -309,18 +351,10 @@ fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
             let rule = list.right() + 1;
             for y in [1, height / 2 + 1] {
                 assert_eq!(buffer[(rule, y)].symbol(), "│");
-                assert_eq!(buffer[(rule, y)].fg, crate::app::style::palette().faint);
+                assert_eq!(buffer[(rule, y)].fg, palette.faint);
             }
         }
     }
-    app.history.graph = vec![GraphRow {
-        cells: vec!['●'],
-        lane: 0,
-    }];
-    app.history.graph.extend((0..100).map(|_| GraphRow {
-        cells: vec!['│'; 99],
-        lane: 0,
-    }));
     let rendered = render(&app, 80, 3);
     assert!(rendered.contains("● Readable subject"));
 }
@@ -363,11 +397,12 @@ mod graph {
         let expected = Graph::default().append(commits.clone());
         for boundary in 0..=commits.len() {
             let mut graph = Graph::default();
-            let mut rows = graph.append(commits[..boundary].iter().copied());
+            let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
+            let mut rows = graph.append(before.iter().copied());
             let first_page = rows.clone();
-            rows.extend(graph.append(commits[boundary..].iter().copied()));
+            rows.extend(graph.append(after.iter().copied()));
             assert_eq!(rows, expected);
-            assert_eq!(&rows[..boundary], first_page.as_slice());
+            assert_eq!(rows.get(..boundary), Some(first_page.as_slice()));
         }
         let mut graph = Graph::default();
         let rows = commits
@@ -394,7 +429,7 @@ mod graph {
             rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
             [0, 0, 1, 0]
         );
-        assert!(rows[0].text().starts_with("◆─╮"));
+        assert!(rows.first().expect("merge row").text().starts_with("◆─╮"));
     }
 
     #[test]
@@ -413,9 +448,10 @@ mod graph {
             ("c", &["root"]),
             ("root", &[]),
         ]);
-        assert_eq!(rows[2].text(), "●─┼─╮");
-        assert_eq!(rows[2].cells[2], '┼');
-        assert_eq!(rows[3].lane, 1);
+        let crossing = rows.get(2).expect("crossing row");
+        assert_eq!(crossing.text(), "●─┼─╮");
+        assert_eq!(crossing.cells.get(2), Some(&'┼'));
+        assert_eq!(rows.get(3).map(|row| row.lane), Some(1));
     }
 
     #[test]
@@ -435,8 +471,9 @@ mod graph {
         let expected = Graph::default().append(commits.clone());
         for boundary in 0..=commits.len() {
             let mut graph = Graph::default();
-            let mut rows = graph.append(commits[..boundary].iter().copied());
-            rows.extend(graph.append(commits[boundary..].iter().copied()));
+            let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
+            let mut rows = graph.append(before.iter().copied());
+            rows.extend(graph.append(after.iter().copied()));
             assert_eq!(rows, expected);
         }
     }

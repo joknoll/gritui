@@ -14,12 +14,10 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{RepositoryError, RepositoryResult, discovery::discover, signing::signing_repository};
-
-pub(crate) struct RewordPreview {
-    pub(crate) id: u64,
-    pub(crate) prompt: String,
-}
+use super::{
+    RepositoryError, RepositoryResult, discovery::discover, log::short_commit_id,
+    signing::signing_repository,
+};
 
 pub(in crate::repository) struct PendingReword {
     repo: Repository,
@@ -69,8 +67,8 @@ impl PendingReword {
         let old = update.old.to_string();
         let prompt = format!(
             "Reword {} (rewrites {affected} commits)?\n{}  {name}",
-            &id[..8],
-            &old[..8]
+            short_commit_id(&id),
+            short_commit_id(&old)
         );
         Ok((
             Self {
@@ -135,7 +133,7 @@ impl PendingReword {
             .context(RepositoryError::Operation("reading reword HEAD"))?;
         let reference = match &head {
             HeadState::Branch { refname, .. } => Some(refname.as_str()),
-            _ => None,
+            HeadState::Detached { .. } | HeadState::Invalid => None,
         };
         if head.oid().copied() != self.plan.head.old_commit
             || reference != self.plan.head.head_ref.as_deref()

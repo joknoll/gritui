@@ -1,12 +1,12 @@
 use crate::app::keymap;
 use crate::app::keymap::PreviewKey;
+use crate::app::update::Reducer;
 use crate::app::{
     App, View,
     history::HistoryFocus,
-    review::{Anchor, Target, line_anchor},
+    review::{ReviewPath, Target, line_anchor},
     status::Focus,
 };
-use crate::repository::files::{Content, Mode};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use crossterm::event::KeyEvent;
 
@@ -19,7 +19,7 @@ pub(in crate::app) enum NoteRejection {
 }
 
 impl NoteRejection {
-    pub(in crate::app) fn message(self) -> &'static str {
+    pub(in crate::app) const fn message(self) -> &'static str {
         match self {
             Self::NoLine => "Select a code line to comment",
             Self::SelectionGone => "Selection is no longer available; select it again",
@@ -32,87 +32,72 @@ impl NoteRejection {
 /// The note target for the selected diff rows.
 pub(in crate::app) fn diff_note(
     diff: &FileDiff,
-    path: String,
+    path: ReviewPath,
     selected: usize,
     visual: Option<usize>,
-) -> Result<(Target, Option<Anchor>), NoteRejection> {
+) -> Result<Target, NoteRejection> {
     let lines = diff.lines_with_hunk().collect::<Vec<_>>();
     let (line, hunk) = *lines.get(selected).ok_or(NoteRejection::NoLine)?;
     let (side, number) = line_anchor(line);
-    let number = number.ok_or(NoteRejection::NoLine)?;
+    let number = number
+        .filter(|&number| number != 0)
+        .ok_or(NoteRejection::NoLine)?;
     let first = visual.unwrap_or(selected).min(selected);
     let last = visual.unwrap_or(selected).max(selected);
-    let mut expected = None;
     let mut start = number;
-    let mut end = number;
+    let mut previous: Option<u32> = None;
     for index in first..=last {
         let (candidate, candidate_hunk) = *lines.get(index).ok_or(NoteRejection::SelectionGone)?;
         let (candidate_side, candidate_number) = line_anchor(candidate);
-        let candidate_number = candidate_number.ok_or(NoteRejection::Unnumbered)?;
+        let candidate_number = candidate_number
+            .filter(|&number| number != 0)
+            .ok_or(NoteRejection::Unnumbered)?;
         if candidate_hunk != hunk
             || candidate_side != side
-            || expected.is_some_and(|wanted| wanted != candidate_number)
+            || previous.is_some_and(|number| number.checked_add(1) != Some(candidate_number))
         {
             return Err(NoteRejection::NotContiguous);
         }
-        if index == first {
+        if previous.is_none() {
             start = candidate_number;
         }
-        end = candidate_number;
-        expected = candidate_number.checked_add(1);
+        previous = Some(candidate_number);
     }
-    let anchor = Anchor {
-        path: path.clone(),
-        side,
-        start,
-        end,
-        excerpt: line.content.to_string(),
-        excerpt_offset: number.saturating_sub(start),
-        context_before: selected
-            .checked_sub(1)
-            .and_then(|index| lines.get(index))
+    let context = |index: usize| {
+        lines
+            .get(index)
             .filter(|(line, _)| line.line_type != DiffLineType::Header)
-            .map(|(line, _)| line.content.to_string()),
-        context_after: lines
-            .get(selected + 1)
-            .filter(|(line, _)| line.line_type != DiffLineType::Header)
-            .map(|(line, _)| line.content.to_string()),
-        stale: false,
+            .map(|(line, _)| line.content.to_string())
     };
-    Ok((
-        Target::Lines {
-            path,
-            side,
-            start,
-            end,
-        },
-        Some(anchor),
-    ))
+    Target::diff_lines(
+        path,
+        side,
+        (start, previous.unwrap_or(number)),
+        number,
+        line.content.to_string(),
+        selected.checked_sub(1).and_then(context),
+        selected.checked_add(1).and_then(context),
+    )
+    .ok_or(NoteRejection::NotContiguous)
 }
 
 impl App {
-    pub(in crate::app) fn review_diff_path(&self) -> Option<String> {
+    pub(in crate::app) fn review_diff_path(&self) -> Option<ReviewPath> {
         if self.view != View::Files {
-            return self.diff.key.as_ref().map(|key| key.path.clone());
+            return self.diff.review_path();
         }
-        if self.files.request.mode != Mode::History {
-            return None;
-        }
-        let Content::History(entries) = &self.files.content else {
-            return None;
-        };
-        Some(format!(
-            "{}:{}",
-            entries.get(self.files.history_selected)?.id,
-            self.files.path.as_ref()?
-        ))
+        let (id, path) = self.files.selected_history_commit()?;
+        Some(ReviewPath::Commit {
+            id: id.into(),
+            path: path.into(),
+        })
     }
 
     pub(in crate::app) fn review_diff(&self) -> Option<&FileDiff> {
         if self.view == View::Files {
-            self.files.history_diff.as_ref()
+            self.files.history_diff().map(|loaded| &loaded.file)
         } else {
-            self.diff.file.as_ref()
+            self.diff.file()
         }
     }
 
@@ -124,9 +109,9 @@ impl App {
         match self.view {
             View::Status => self.status.focus == Focus::Diff,
             View::History => {
-                self.history.detail
-                    && !self.history.branches_open
-                    && self.history.focus == HistoryFocus::Diff
+                self.history.detail.open
+                    && !self.history.branches.open
+                    && self.history.detail.focus == HistoryFocus::Diff
             }
             View::Files => self.files.source_focus,
         }
@@ -135,17 +120,7 @@ impl App {
     /// The number of rows in the focused diff or source.
     fn preview_len(&self) -> usize {
         if self.view == View::Files {
-            if self.files.request.mode == Mode::Source {
-                return match &self.files.content {
-                    Content::Source(source) => source.lines.len(),
-                    _ => 0,
-                };
-            }
-            return self
-                .files
-                .history_diff
-                .as_ref()
-                .map_or(0, |diff| diff.lines);
+            return self.files.preview_len();
         }
         self.diff_len()
     }
@@ -154,17 +129,25 @@ impl App {
     /// keeps its own, Status and History share the diff's.
     pub(in crate::app) fn preview_rows(&self) -> (usize, Option<usize>) {
         if self.view == View::Files {
-            (self.files.selected, self.files.visual)
+            (self.files.selected(), self.files.visual)
         } else {
             (self.diff.selected, self.diff.visual_anchor)
         }
     }
 
-    pub(in crate::app) fn preview_rows_mut(&mut self) -> (&mut usize, &mut Option<usize>) {
+    pub(in crate::app) fn set_preview_cursor(&mut self, row: usize) {
         if self.view == View::Files {
-            (&mut self.files.selected, &mut self.files.visual)
+            self.files.set_selected(row);
         } else {
-            (&mut self.diff.selected, &mut self.diff.visual_anchor)
+            self.diff.selected = row;
+        }
+    }
+
+    fn preview_visual_mut(&mut self) -> &mut Option<usize> {
+        if self.view == View::Files {
+            &mut self.files.visual
+        } else {
+            &mut self.diff.visual_anchor
         }
     }
 
@@ -182,9 +165,8 @@ impl App {
     }
 
     fn set_preview_selection(&mut self, cursor: usize, anchor: Option<usize>) {
-        let (selected, visual) = self.preview_rows_mut();
-        *selected = cursor;
-        *visual = anchor;
+        self.set_preview_cursor(cursor);
+        *self.preview_visual_mut() = anchor;
         self.notes.active = None;
     }
 
@@ -193,35 +175,42 @@ impl App {
         if !self.preview_focused() {
             return false;
         }
-        let (selected, visual) = self.preview_rows_mut();
-        *visual = visual.xor(Some(*selected));
+        let selected = self.preview_cursor();
+        let visual = self.preview_visual_mut();
+        *visual = visual.xor(Some(selected));
         true
     }
+}
 
+impl Reducer<'_> {
     pub(in crate::app) fn handle_preview_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
         // Let a bracket sequence consume its next key (and never let an incomplete sequence
         // stage or push).
-        if !self.preview_focused() || self.notes.pending_navigation.is_some() {
+        if !self.app.preview_focused() || self.app.notes.pending_navigation.is_some() {
             return None;
         }
         match keymap::preview(key)? {
-            PreviewKey::Collapse => self.set_preview_selection(self.preview_cursor(), None),
+            PreviewKey::Collapse => self
+                .app
+                .set_preview_selection(self.app.preview_cursor(), None),
             PreviewKey::ClearSelection => {
-                self.preview_selection()?;
-                self.set_preview_selection(self.preview_cursor(), None);
+                self.app.preview_selection()?;
+                self.app
+                    .set_preview_selection(self.app.preview_cursor(), None);
             }
             PreviewKey::Scroll(amount) => {
                 let cursor = self
+                    .app
                     .preview_cursor()
                     .saturating_add_signed(amount)
-                    .min(self.preview_len().saturating_sub(1));
-                self.notes.pending_delete = false;
-                *self.preview_rows_mut().0 = cursor;
-                self.notes.active = None;
+                    .min(self.app.preview_len().saturating_sub(1));
+                self.app.notes.pending_delete = false;
+                self.app.set_preview_cursor(cursor);
+                self.app.notes.active = None;
                 return Some(true);
             }
         }
-        self.notes.pending_delete = false;
+        self.app.notes.pending_delete = false;
         Some(true)
     }
 }

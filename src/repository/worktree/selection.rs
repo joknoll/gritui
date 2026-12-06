@@ -11,6 +11,13 @@ pub(crate) struct DiffKey {
     pub(crate) staged: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StatusDiffRequest {
+    pub(crate) generation: u64,
+    pub(crate) revision: u64,
+    pub(crate) key: DiffKey,
+}
+
 /// Bulk stage and unstage select paths from the current Status snapshot, not pathspecs.
 #[derive(Clone, Debug)]
 pub(crate) enum PathScope {
@@ -50,8 +57,8 @@ impl PartialSelection {
         match self {
             Self::Hunk(_) => true,
             Self::Line(position) => {
-                line.old == position.old_lineno.map(|n| n as usize)
-                    && line.new == position.new_lineno.map(|n| n as usize)
+                line.old.map(u32::try_from).transpose() == Ok(position.old_lineno)
+                    && line.new.map(u32::try_from).transpose() == Ok(position.new_lineno)
             }
         }
     }

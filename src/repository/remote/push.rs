@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use crate::repository::error::fail;
 use crossbeam_channel::Sender;
@@ -6,13 +6,13 @@ use grit_lib::{
     progress::{CancelToken, NullProgress},
     remote::{
         push_plan::{PushRequest, open_push_destination},
-        push_report::PushRefStatus,
+        push_report::{PushRefResult, PushRefStatus},
         transfer::PushOptions,
     },
 };
 use rootcause::prelude::ResultExt;
 
-use super::http::ReadOnlyHttp;
+use super::{http::ReadOnlyHttp, report_progress};
 use crate::repository::{Completion, RepositoryError, RepositoryResult, discovery::discover};
 
 pub(in crate::repository) fn run(
@@ -53,21 +53,9 @@ pub(in crate::repository) fn run(
         .context(RepositoryError::Operation(OPERATION))?;
     let mut rejection = None;
     for result in &outcome.results {
-        let status = match result.status {
-            PushRefStatus::UpToDate => "up to date".into(),
-            PushRefStatus::Ok if result.deletion => "deleted".into(),
-            PushRefStatus::Ok => "updated".into(),
-            PushRefStatus::RejectNonFastForward => "non-fast-forward".into(),
-            PushRefStatus::RejectFetchFirst => "fetch first".into(),
-            _ => result
-                .message
-                .clone()
-                .unwrap_or_else(|| format!("{:?}", result.status)),
-        };
+        let status = status_text(result);
         let message = format!("{}: {status}", result.remote_ref);
-        let _ = completions.try_send(Completion::OperationOutput(
-            format!("{message}\n").into_bytes(),
-        ));
+        report_progress(completions, &message);
         if result.status.is_error() {
             rejection.get_or_insert(message);
         }
@@ -87,4 +75,28 @@ pub(in crate::repository) fn run(
             ))?;
     }
     Ok(())
+}
+
+fn status_text(result: &PushRefResult) -> Cow<'_, str> {
+    let status = &result.status;
+    if *status == PushRefStatus::UpToDate {
+        return "up to date".into();
+    }
+    if *status == PushRefStatus::Ok {
+        if result.deletion {
+            return "deleted".into();
+        }
+        return "updated".into();
+    }
+    if *status == PushRefStatus::RejectNonFastForward {
+        return "non-fast-forward".into();
+    }
+    if *status == PushRefStatus::RejectFetchFirst {
+        return "fetch first".into();
+    }
+    // For other statuses, keep the remote's explanation when available.
+    if let Some(message) = &result.message {
+        return Cow::Borrowed(message);
+    }
+    Cow::Owned(format!("{status:?}"))
 }

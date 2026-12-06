@@ -198,298 +198,515 @@ pub(in crate::app) enum FilesKey {
     Review(ReviewKey),
 }
 
-pub(in crate::app) fn confirm(key: KeyEvent) -> Option<ConfirmKey> {
-    match key.code {
-        KeyCode::Char('y' | '1') | KeyCode::Enter => Some(ConfirmKey::Accept),
-        KeyCode::Char('n' | '2') => Some(ConfirmKey::Decline),
-        KeyCode::Esc => Some(ConfirmKey::Dismiss),
-        _ => None,
+/// The key codes that can be listed in a binding. Matching just these codes keeps
+/// lookup const without depending on crossterm's non-const `KeyCode` equality.
+enum BoundKey {
+    Char(char),
+    Backspace,
+    Enter,
+    Esc,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Tab,
+    BackTab,
+    Delete,
+}
+
+use BoundKey::{
+    BackTab, Backspace, Char, Delete, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right,
+    Tab, Up,
+};
+
+impl BoundKey {
+    const fn matches(&self, code: KeyCode) -> bool {
+        match self {
+            Char(expected) => matches!(code, KeyCode::Char(actual) if actual == *expected),
+            Backspace => matches!(code, KeyCode::Backspace),
+            Enter => matches!(code, KeyCode::Enter),
+            Esc => matches!(code, KeyCode::Esc),
+            Left => matches!(code, KeyCode::Left),
+            Right => matches!(code, KeyCode::Right),
+            Up => matches!(code, KeyCode::Up),
+            Down => matches!(code, KeyCode::Down),
+            Home => matches!(code, KeyCode::Home),
+            End => matches!(code, KeyCode::End),
+            PageUp => matches!(code, KeyCode::PageUp),
+            PageDown => matches!(code, KeyCode::PageDown),
+            Tab => matches!(code, KeyCode::Tab),
+            BackTab => matches!(code, KeyCode::BackTab),
+            Delete => matches!(code, KeyCode::Delete),
+        }
     }
 }
 
-pub(in crate::app) fn pager(key: KeyEvent) -> Option<PagerKey> {
-    let nav = match key.code {
-        KeyCode::Esc | KeyCode::Char('?' | 'q' | 'O') => return Some(PagerKey::Close),
-        KeyCode::Down | KeyCode::Char('j') => Nav::Down,
-        KeyCode::Up | KeyCode::Char('k') => Nav::Up,
-        KeyCode::PageDown => Nav::PageDown,
-        KeyCode::PageUp => Nav::PageUp,
-        KeyCode::Home | KeyCode::Char('g') => Nav::Top,
-        KeyCode::End | KeyCode::Char('G') => Nav::Bottom,
-        _ => return None,
+struct Binding<T> {
+    keys: &'static [BoundKey],
+    action: Option<T>,
+}
+
+macro_rules! bindings {
+    ($key:expr; $([$($code:expr),+] => $action:expr),+ $(,)?) => {
+        lookup($key, &mut [$(Binding { keys: &[$($code),+], action: Some($action) }),+])
     };
-    Some(PagerKey::Move(nav))
 }
 
-pub(in crate::app) fn menu(key: KeyEvent) -> Option<MenuKey> {
-    match key.code {
-        KeyCode::Esc => Some(MenuKey::Close),
-        KeyCode::Up | KeyCode::Char('k') => Some(MenuKey::Up),
-        KeyCode::Down | KeyCode::Char('j') => Some(MenuKey::Down),
-        KeyCode::Enter => Some(MenuKey::Choose),
-        KeyCode::Char(digit @ '1'..='9') => Some(MenuKey::Pick(digit as usize - '1' as usize)),
-        _ => None,
-    }
-}
-
-pub(in crate::app) fn line_input(key: KeyEvent) -> Option<LineKey> {
-    match key.code {
-        KeyCode::Esc => Some(LineKey::Cancel),
-        KeyCode::Enter => Some(LineKey::Submit),
-        KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(LineKey::Edit(TextEdit::Insert(character)))
+/// Look up a key code, ignoring modifiers. Contexts check modifiers where needed.
+const fn lookup<T>(code: KeyCode, mut bindings: &mut [Binding<T>]) -> Option<T> {
+    while let [binding, rest @ ..] = bindings {
+        let mut keys = binding.keys;
+        while let [bound, rest @ ..] = keys {
+            if bound.matches(code) {
+                // Move out of the one-shot table without requiring Copy on actions.
+                return binding.action.take();
+            }
+            keys = rest;
         }
-        KeyCode::Backspace => Some(LineKey::Edit(TextEdit::Backspace)),
-        _ => None,
+        bindings = rest;
+    }
+    None
+}
+
+const fn row_nav(code: KeyCode) -> Option<Nav> {
+    bindings!(code;
+        [Down, Char('j')] => Nav::Down,
+        [Up, Char('k')] => Nav::Up,
+    )
+}
+
+const fn list_nav(code: KeyCode) -> Option<Nav> {
+    if let Some(nav) = row_nav(code) {
+        return Some(nav);
+    }
+    bindings!(code; [PageDown] => Nav::PageDown, [PageUp] => Nav::PageUp)
+}
+
+pub(in crate::app) const fn confirm(key: KeyEvent) -> Option<ConfirmKey> {
+    bindings!(key.code;
+        [Char('y'), Char('1'), Enter] => ConfirmKey::Accept,
+        [Char('n'), Char('2')] => ConfirmKey::Decline,
+        [Esc] => ConfirmKey::Dismiss,
+    )
+}
+
+pub(in crate::app) const fn pager(key: KeyEvent) -> Option<PagerKey> {
+    if let Some(action) = bindings!(key.code;
+        [Esc, Char('?'), Char('q'), Char('O')] => PagerKey::Close,
+        [Home, Char('g')] => PagerKey::Move(Nav::Top),
+        [End, Char('G')] => PagerKey::Move(Nav::Bottom),
+    ) {
+        return Some(action);
+    }
+    match list_nav(key.code) {
+        Some(nav) => Some(PagerKey::Move(nav)),
+        None => None,
     }
 }
 
-/// `committing`: the editor's own commit is running, so it can only be hidden.
-pub(in crate::app) fn commit_editor(key: KeyEvent, committing: bool) -> Option<CommitEditorKey> {
+pub(in crate::app) const fn menu(key: KeyEvent) -> Option<MenuKey> {
+    bindings!(key.code;
+        [Esc] => MenuKey::Close,
+        [Up, Char('k')] => MenuKey::Up,
+        [Down, Char('j')] => MenuKey::Down,
+        [Enter] => MenuKey::Choose,
+        [Char('1')] => MenuKey::Pick(0),
+        [Char('2')] => MenuKey::Pick(1),
+        [Char('3')] => MenuKey::Pick(2),
+        [Char('4')] => MenuKey::Pick(3),
+        [Char('5')] => MenuKey::Pick(4),
+        [Char('6')] => MenuKey::Pick(5),
+        [Char('7')] => MenuKey::Pick(6),
+        [Char('8')] => MenuKey::Pick(7),
+        [Char('9')] => MenuKey::Pick(8),
+    )
+}
+
+pub(in crate::app) const fn line_input(key: KeyEvent) -> Option<LineKey> {
+    if !key.modifiers.contains(KeyModifiers::CONTROL)
+        && let KeyCode::Char(character) = key.code
+    {
+        return Some(LineKey::Edit(TextEdit::Insert(character)));
+    }
+    bindings!(key.code;
+        [Esc] => LineKey::Cancel,
+        [Enter] => LineKey::Submit,
+        [Backspace] => LineKey::Edit(TextEdit::Backspace),
+    )
+}
+
+/// During its own commit, Escape hides the editor and view keys also pass through.
+/// The caller still handles any other keys according to the operation state.
+pub(in crate::app) const fn commit_editor(
+    key: KeyEvent,
+    committing: bool,
+) -> Option<CommitEditorKey> {
     if committing {
-        match key.code {
-            KeyCode::Esc => return Some(CommitEditorKey::Hide),
-            KeyCode::Char('1'..='3') => return Some(CommitEditorKey::HideAndForward),
-            _ => {}
+        if matches!(key.code, KeyCode::Esc) {
+            return Some(CommitEditorKey::Hide);
+        }
+        if view_number(key.code).is_some() {
+            return Some(CommitEditorKey::HideAndForward);
         }
     }
-    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Esc => Some(CommitEditorKey::Close),
-        KeyCode::Char('a') if control => Some(CommitEditorKey::Amend),
-        KeyCode::Char('d' | 's') if control => Some(CommitEditorKey::Commit),
-        KeyCode::Char(character) if !control => {
-            Some(CommitEditorKey::Edit(TextEdit::Insert(character)))
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        if let Some(action) = bindings!(key.code;
+            [Char('a')] => CommitEditorKey::Amend,
+            [Char('d'), Char('s')] => CommitEditorKey::Commit,
+        ) {
+            return Some(action);
         }
-        KeyCode::Enter => Some(CommitEditorKey::Edit(TextEdit::Newline)),
-        KeyCode::Backspace => Some(CommitEditorKey::Edit(TextEdit::Backspace)),
-        _ => None,
+    } else if let KeyCode::Char(character) = key.code {
+        return Some(CommitEditorKey::Edit(TextEdit::Insert(character)));
     }
+    bindings!(key.code;
+        [Esc] => CommitEditorKey::Close,
+        [Enter] => CommitEditorKey::Edit(TextEdit::Newline),
+        [Backspace] => CommitEditorKey::Edit(TextEdit::Backspace),
+    )
 }
 
 pub(in crate::app) fn note_editor(key: KeyEvent) -> Option<NoteEditorKey> {
-    let save = (key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL))
-        || (key.code == KeyCode::Enter && key.modifiers.is_empty());
-    if key.code == KeyCode::Esc {
-        return Some(NoteEditorKey::Close);
-    }
-    if save {
+    if (key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL))
+        || (key.code == KeyCode::Enter && key.modifiers.is_empty())
+    {
         return Some(NoteEditorKey::Save);
     }
-    let edit = match key.code {
-        KeyCode::Char(character)
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-        {
-            TextEdit::Insert(character)
-        }
-        KeyCode::Enter => TextEdit::Newline,
-        KeyCode::Tab => TextEdit::Indent,
-        KeyCode::Left => TextEdit::Left,
-        KeyCode::Right => TextEdit::Right,
-        KeyCode::Home => TextEdit::Home,
-        KeyCode::End => TextEdit::End,
-        KeyCode::Up => TextEdit::Up,
-        KeyCode::Down => TextEdit::Down,
-        KeyCode::Backspace => TextEdit::Backspace,
-        KeyCode::Delete => TextEdit::Delete,
-        _ => return None,
-    };
-    Some(NoteEditorKey::Edit(edit))
+    if !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        && let KeyCode::Char(character) = key.code
+    {
+        return Some(NoteEditorKey::Edit(TextEdit::Insert(character)));
+    }
+    bindings!(key.code;
+        [Esc] => NoteEditorKey::Close,
+        [Enter] => NoteEditorKey::Edit(TextEdit::Newline),
+        [Tab] => NoteEditorKey::Edit(TextEdit::Indent),
+        [Left] => NoteEditorKey::Edit(TextEdit::Left),
+        [Right] => NoteEditorKey::Edit(TextEdit::Right),
+        [Home] => NoteEditorKey::Edit(TextEdit::Home),
+        [End] => NoteEditorKey::Edit(TextEdit::End),
+        [Up] => NoteEditorKey::Edit(TextEdit::Up),
+        [Down] => NoteEditorKey::Edit(TextEdit::Down),
+        [Backspace] => NoteEditorKey::Edit(TextEdit::Backspace),
+        [Delete] => NoteEditorKey::Edit(TextEdit::Delete),
+    )
 }
 
 pub(in crate::app) fn global(key: KeyEvent) -> Option<GlobalKey> {
-    match key.code {
-        KeyCode::Char('?') => Some(GlobalKey::Help),
-        KeyCode::Char('O') => Some(GlobalKey::OperationLog),
-        KeyCode::Char('q') => Some(GlobalKey::Quit),
-        KeyCode::Char(number @ '1'..='3') => view_for_number(number).map(GlobalKey::ShowView),
-        _ => None,
+    if let Some(number) = view_number(key.code) {
+        return View::ALL
+            .into_iter()
+            .find(|view| view.number() == number)
+            .map(GlobalKey::ShowView);
     }
+    bindings!(key.code;
+        [Char('?')] => GlobalKey::Help,
+        [Char('O')] => GlobalKey::OperationLog,
+        [Char('q')] => GlobalKey::Quit,
+    )
 }
 
-fn view_for_number(number: char) -> Option<View> {
-    View::ALL.into_iter().find(|view| view.number() == number)
+const fn view_number(code: KeyCode) -> Option<char> {
+    if let KeyCode::Char(number @ '1'..='3') = code {
+        return Some(number);
+    }
+    None
 }
 
 pub(in crate::app) fn preview(key: KeyEvent) -> Option<PreviewKey> {
     if key.modifiers.is_empty() {
-        return match key.code {
-            KeyCode::Char(';') => Some(PreviewKey::Collapse),
-            KeyCode::Esc => Some(PreviewKey::ClearSelection),
-            _ => None,
-        };
+        return bindings!(key.code;
+            [Char(';')] => PreviewKey::Collapse,
+            [Esc] => PreviewKey::ClearSelection,
+        );
     }
     if key.modifiers != KeyModifiers::CONTROL {
         return None;
     }
-    match key.code {
-        KeyCode::Char('d') => Some(PreviewKey::Scroll(10)),
-        KeyCode::Char('u') => Some(PreviewKey::Scroll(-10)),
-        KeyCode::Char('f') => Some(PreviewKey::Scroll(20)),
-        KeyCode::Char('b') => Some(PreviewKey::Scroll(-20)),
-        _ => None,
-    }
+    bindings!(key.code;
+        [Char('d')] => PreviewKey::Scroll(10),
+        [Char('u')] => PreviewKey::Scroll(-10),
+        [Char('f')] => PreviewKey::Scroll(20),
+        [Char('b')] => PreviewKey::Scroll(-20),
+    )
 }
 
-pub(in crate::app) fn note(key: KeyEvent) -> Option<NoteKey> {
-    match key.code {
-        KeyCode::Char('d') if key.modifiers.is_empty() => Some(NoteKey::Delete),
-        KeyCode::Char('[') => Some(NoteKey::Navigate(HunkDirection::Previous)),
-        KeyCode::Char(']') => Some(NoteKey::Navigate(HunkDirection::Next)),
-        KeyCode::Char('e' | 'E') => Some(NoteKey::Edit),
-        _ => None,
+pub(in crate::app) const fn note(key: KeyEvent) -> Option<NoteKey> {
+    if key.modifiers.is_empty() && matches!(key.code, KeyCode::Char('d')) {
+        return Some(NoteKey::Delete);
     }
+    bindings!(key.code;
+        [Char('[')] => NoteKey::Navigate(HunkDirection::Previous),
+        [Char(']')] => NoteKey::Navigate(HunkDirection::Next),
+        [Char('e'), Char('E')] => NoteKey::Edit,
+    )
 }
 
-pub(in crate::app) fn note_jump(key: KeyEvent) -> Option<NoteJump> {
+pub(in crate::app) const fn note_jump(key: KeyEvent) -> Option<NoteJump> {
     if !key.modifiers.is_empty() {
         return None;
     }
-    match key.code {
-        KeyCode::Char('n') => Some(NoteJump::Note),
-        KeyCode::Char('c') => Some(NoteJump::Hunk),
-        _ => None,
-    }
+    bindings!(key.code; [Char('n')] => NoteJump::Note, [Char('c')] => NoteJump::Hunk)
 }
 
-fn review(key: KeyEvent) -> Option<ReviewKey> {
-    match key.code {
-        KeyCode::Char('n') => Some(ReviewKey::NoteLines),
-        KeyCode::Char('C') => Some(ReviewKey::NoteFile),
-        KeyCode::Char('v') => Some(ReviewKey::ToggleVisual),
-        KeyCode::Char('e') => Some(ReviewKey::EditNote),
-        KeyCode::Char('E') => Some(ReviewKey::EditNoteExternally),
-        KeyCode::Char('y') => Some(ReviewKey::CopyReview),
-        _ => None,
-    }
+const fn review(code: KeyCode) -> Option<ReviewKey> {
+    bindings!(code;
+        [Char('n')] => ReviewKey::NoteLines,
+        [Char('C')] => ReviewKey::NoteFile,
+        [Char('v')] => ReviewKey::ToggleVisual,
+        [Char('e')] => ReviewKey::EditNote,
+        [Char('E')] => ReviewKey::EditNoteExternally,
+        [Char('y')] => ReviewKey::CopyReview,
+    )
 }
 
 pub(in crate::app) fn status(key: KeyEvent) -> Option<StatusKey> {
-    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-    let action = match key.code {
-        KeyCode::Char('w') => StatusKey::SwitchList,
-        KeyCode::Char('h') => StatusKey::Move(Nav::Left),
-        KeyCode::Char('l') => StatusKey::Move(Nav::Right),
-        KeyCode::Tab => StatusKey::NextPane,
-        KeyCode::BackTab => StatusKey::PreviousPane,
-        KeyCode::Down | KeyCode::Char('j') => StatusKey::Move(Nav::Down),
-        KeyCode::Up | KeyCode::Char('k') => StatusKey::Move(Nav::Up),
-        KeyCode::PageDown => StatusKey::Move(Nav::PageDown),
-        KeyCode::PageUp => StatusKey::Move(Nav::PageUp),
-        KeyCode::Char('d') if control => StatusKey::Move(Nav::PageDown),
-        KeyCode::Char('u') if control => StatusKey::Move(Nav::PageUp),
-        KeyCode::Char('G') => StatusKey::Move(Nav::Bottom),
-        KeyCode::Char('g') => StatusKey::Move(Nav::GPrefix),
-        KeyCode::Enter => StatusKey::Stage,
-        KeyCode::Char('r') => StatusKey::Discard,
-        KeyCode::Char('c') => StatusKey::Commit,
-        KeyCode::Char('a') => StatusKey::StageAll,
-        KeyCode::Char('f') => StatusKey::Fetch,
-        KeyCode::Char('p') => StatusKey::Push,
-        KeyCode::Char('o') => StatusKey::OpenFile,
-        KeyCode::Esc => StatusKey::Back,
-        KeyCode::Char('R') => StatusKey::Reload,
-        KeyCode::Char('<') => StatusKey::ShrinkPane,
-        KeyCode::Char('>') => StatusKey::GrowPane,
-        _ => return review(key).map(StatusKey::Review),
-    };
-    Some(action)
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && let Some(nav) = bindings!(key.code;
+            [Char('d')] => Nav::PageDown,
+            [Char('u')] => Nav::PageUp,
+        )
+    {
+        return Some(StatusKey::Move(nav));
+    }
+    bindings!(key.code;
+        [Char('w')] => StatusKey::SwitchList,
+        [Char('h')] => StatusKey::Move(Nav::Left),
+        [Char('l')] => StatusKey::Move(Nav::Right),
+        [Tab] => StatusKey::NextPane,
+        [BackTab] => StatusKey::PreviousPane,
+        [Char('G')] => StatusKey::Move(Nav::Bottom),
+        [Char('g')] => StatusKey::Move(Nav::GPrefix),
+        [Enter] => StatusKey::Stage,
+        [Char('r')] => StatusKey::Discard,
+        [Char('c')] => StatusKey::Commit,
+        [Char('a')] => StatusKey::StageAll,
+        [Char('f')] => StatusKey::Fetch,
+        [Char('p')] => StatusKey::Push,
+        [Char('o')] => StatusKey::OpenFile,
+        [Esc] => StatusKey::Back,
+        [Char('R')] => StatusKey::Reload,
+        [Char('<')] => StatusKey::ShrinkPane,
+        [Char('>')] => StatusKey::GrowPane,
+    )
+    .or_else(|| list_nav(key.code).map(StatusKey::Move))
+    .or_else(|| review(key.code).map(StatusKey::Review))
 }
 
-pub(in crate::app) fn history(key: KeyEvent) -> Option<HistoryKey> {
-    let action = match key.code {
-        KeyCode::Enter | KeyCode::Char('l') => HistoryKey::Open,
-        KeyCode::Char('b') => HistoryKey::Branches,
-        KeyCode::Char('/') => HistoryKey::Search,
-        KeyCode::Char('n') => HistoryKey::NextMatch,
-        KeyCode::Char('N') => HistoryKey::PreviousMatch,
-        KeyCode::Esc => HistoryKey::ClearSearch,
-        KeyCode::Char('a') => HistoryKey::Actions,
-        KeyCode::Down | KeyCode::Char('j') => HistoryKey::Move(Nav::Down),
-        KeyCode::Up | KeyCode::Char('k') => HistoryKey::Move(Nav::Up),
-        KeyCode::PageDown => HistoryKey::Move(Nav::PageDown),
-        KeyCode::PageUp => HistoryKey::Move(Nav::PageUp),
-        KeyCode::Char('G') => HistoryKey::Move(Nav::Bottom),
-        KeyCode::Char('g') => HistoryKey::Move(Nav::GPrefix),
-        KeyCode::Char('r') => HistoryKey::Reword,
-        _ => return None,
-    };
-    Some(action)
+pub(in crate::app) const fn history(key: KeyEvent) -> Option<HistoryKey> {
+    if let Some(action) = bindings!(key.code;
+        [Enter, Char('l')] => HistoryKey::Open,
+        [Char('b')] => HistoryKey::Branches,
+        [Char('/')] => HistoryKey::Search,
+        [Char('n')] => HistoryKey::NextMatch,
+        [Char('N')] => HistoryKey::PreviousMatch,
+        [Esc] => HistoryKey::ClearSearch,
+        [Char('a')] => HistoryKey::Actions,
+        [Char('G')] => HistoryKey::Move(Nav::Bottom),
+        [Char('g')] => HistoryKey::Move(Nav::GPrefix),
+        [Char('r')] => HistoryKey::Reword,
+    ) {
+        return Some(action);
+    }
+    match list_nav(key.code) {
+        Some(nav) => Some(HistoryKey::Move(nav)),
+        None => None,
+    }
 }
 
-pub(in crate::app) fn history_detail(key: KeyEvent) -> Option<DetailKey> {
-    let action = match key.code {
-        KeyCode::Tab => DetailKey::NextPane,
-        KeyCode::BackTab => DetailKey::PreviousPane,
-        KeyCode::Esc => DetailKey::Back,
-        KeyCode::Char('r') => DetailKey::Reword,
-        KeyCode::Enter => DetailKey::Open,
-        KeyCode::Down | KeyCode::Char('j') => DetailKey::Move(Nav::Down),
-        KeyCode::Up | KeyCode::Char('k') => DetailKey::Move(Nav::Up),
-        KeyCode::PageDown => DetailKey::Move(Nav::PageDown),
-        KeyCode::PageUp => DetailKey::Move(Nav::PageUp),
-        KeyCode::Home => DetailKey::Move(Nav::Top),
-        KeyCode::End | KeyCode::Char('G') => DetailKey::Move(Nav::Bottom),
-        KeyCode::Char('g') => DetailKey::Move(Nav::GPrefix),
-        KeyCode::Left | KeyCode::Char('h') => DetailKey::Move(Nav::Left),
-        KeyCode::Right | KeyCode::Char('l') => DetailKey::Move(Nav::Right),
-        _ => return None,
-    };
-    Some(action)
+pub(in crate::app) const fn history_detail(key: KeyEvent) -> Option<DetailKey> {
+    if let Some(action) = bindings!(key.code;
+        [Tab] => DetailKey::NextPane,
+        [BackTab] => DetailKey::PreviousPane,
+        [Esc] => DetailKey::Back,
+        [Char('r')] => DetailKey::Reword,
+        [Enter] => DetailKey::Open,
+        [Home] => DetailKey::Move(Nav::Top),
+        [End, Char('G')] => DetailKey::Move(Nav::Bottom),
+        [Char('g')] => DetailKey::Move(Nav::GPrefix),
+        [Left, Char('h')] => DetailKey::Move(Nav::Left),
+        [Right, Char('l')] => DetailKey::Move(Nav::Right),
+    ) {
+        return Some(action);
+    }
+    match list_nav(key.code) {
+        Some(nav) => Some(DetailKey::Move(nav)),
+        None => None,
+    }
 }
 
 pub(in crate::app) fn history_diff(key: KeyEvent) -> Option<HistoryDiffKey> {
-    let action = match key.code {
-        KeyCode::Esc => HistoryDiffKey::Back,
-        KeyCode::Char('l') => HistoryDiffKey::Fullscreen,
-        KeyCode::Char('o') => HistoryDiffKey::OpenFile,
-        KeyCode::Char('r') => HistoryDiffKey::Reword,
-        KeyCode::Down | KeyCode::Char('j') => HistoryDiffKey::Move(Nav::Down),
-        KeyCode::Up | KeyCode::Char('k') => HistoryDiffKey::Move(Nav::Up),
-        KeyCode::PageDown => HistoryDiffKey::Move(Nav::PageDown),
-        KeyCode::PageUp => HistoryDiffKey::Move(Nav::PageUp),
-        _ => return review(key).map(HistoryDiffKey::Review),
-    };
-    Some(action)
+    bindings!(key.code;
+        [Esc] => HistoryDiffKey::Back,
+        [Char('l')] => HistoryDiffKey::Fullscreen,
+        [Char('o')] => HistoryDiffKey::OpenFile,
+        [Char('r')] => HistoryDiffKey::Reword,
+    )
+    .or_else(|| list_nav(key.code).map(HistoryDiffKey::Move))
+    .or_else(|| review(key.code).map(HistoryDiffKey::Review))
 }
 
-pub(in crate::app) fn branches(key: KeyEvent) -> Option<BranchKey> {
-    let action = match key.code {
-        KeyCode::Esc | KeyCode::Char('b') => BranchKey::Close,
-        KeyCode::Down | KeyCode::Char('j') => BranchKey::Move(Nav::Down),
-        KeyCode::Up | KeyCode::Char('k') => BranchKey::Move(Nav::Up),
-        KeyCode::Char('/') => BranchKey::Search,
-        KeyCode::Char('n') => BranchKey::NextMatch,
-        KeyCode::Char('N') => BranchKey::PreviousMatch,
-        KeyCode::Enter => BranchKey::Checkout,
-        KeyCode::Char('c') => BranchKey::Create,
-        KeyCode::Char('r') => BranchKey::Rename,
-        KeyCode::Char('d') => BranchKey::Delete,
-        _ => return None,
-    };
-    Some(action)
+pub(in crate::app) const fn branches(key: KeyEvent) -> Option<BranchKey> {
+    if let Some(action) = bindings!(key.code;
+        [Esc, Char('b')] => BranchKey::Close,
+        [Char('/')] => BranchKey::Search,
+        [Char('n')] => BranchKey::NextMatch,
+        [Char('N')] => BranchKey::PreviousMatch,
+        [Enter] => BranchKey::Checkout,
+        [Char('c')] => BranchKey::Create,
+        [Char('r')] => BranchKey::Rename,
+        [Char('d')] => BranchKey::Delete,
+    ) {
+        return Some(action);
+    }
+    match row_nav(key.code) {
+        Some(nav) => Some(BranchKey::Move(nav)),
+        None => None,
+    }
 }
 
 /// The Files view, in source and file-history modes.
 pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
-    let action = match key.code {
-        KeyCode::Tab | KeyCode::BackTab => FilesKey::SwitchPane,
-        KeyCode::Esc => FilesKey::Back,
-        KeyCode::Char('R') => FilesKey::Reload,
-        KeyCode::Char('H') => FilesKey::ShowHistory,
-        KeyCode::Char('s') => FilesKey::ShowSource,
-        KeyCode::Enter => FilesKey::Open,
-        KeyCode::Down | KeyCode::Char('j') => FilesKey::Move(Nav::Down),
-        KeyCode::Up | KeyCode::Char('k') => FilesKey::Move(Nav::Up),
-        KeyCode::PageDown => FilesKey::Move(Nav::PageDown),
-        KeyCode::PageUp => FilesKey::Move(Nav::PageUp),
-        KeyCode::Char('G') => FilesKey::Move(Nav::Bottom),
-        KeyCode::Char('g') => FilesKey::Move(Nav::GPrefix),
-        KeyCode::Left | KeyCode::Char('h') => FilesKey::Move(Nav::Left),
-        KeyCode::Right | KeyCode::Char('l') => FilesKey::Move(Nav::Right),
-        _ => return review(key).map(FilesKey::Review),
+    bindings!(key.code;
+        [Tab, BackTab] => FilesKey::SwitchPane,
+        [Esc] => FilesKey::Back,
+        [Char('R')] => FilesKey::Reload,
+        [Char('H')] => FilesKey::ShowHistory,
+        [Char('s')] => FilesKey::ShowSource,
+        [Enter] => FilesKey::Open,
+        [Char('G')] => FilesKey::Move(Nav::Bottom),
+        [Char('g')] => FilesKey::Move(Nav::GPrefix),
+        [Left, Char('h')] => FilesKey::Move(Nav::Left),
+        [Right, Char('l')] => FilesKey::Move(Nav::Right),
+    )
+    .or_else(|| list_nav(key.code).map(FilesKey::Move))
+    .or_else(|| review(key.code).map(FilesKey::Review))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CommitEditorKey, GlobalKey, LineKey, MenuKey, Nav, NoteEditorKey, NoteKey, PreviewKey,
+        StatusKey, TextEdit, View, branches, commit_editor, files, global, history, history_detail,
+        history_diff, line_input, menu, note, note_editor, note_jump, pager, preview, status,
     };
-    Some(action)
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers as Mod};
+
+    #[test]
+    fn commit_editor_only_forwards_view_keys_while_committing() {
+        for (digit, view) in [
+            ('1', View::Status),
+            ('2', View::History),
+            ('3', View::Files),
+        ] {
+            let key = KeyEvent::new(KeyCode::Char(digit), Mod::ALT);
+            assert!(matches!(
+                commit_editor(key, true),
+                Some(CommitEditorKey::HideAndForward)
+            ));
+            assert!(matches!(global(key), Some(GlobalKey::ShowView(target)) if target == view));
+            assert!(matches!(
+                commit_editor(key, false),
+                Some(CommitEditorKey::Edit(TextEdit::Insert(character))) if character == digit
+            ));
+        }
+        let escape = KeyEvent::new(KeyCode::Esc, Mod::SHIFT);
+        assert!(matches!(
+            commit_editor(escape, true),
+            Some(CommitEditorKey::Hide)
+        ));
+        assert!(matches!(
+            commit_editor(escape, false),
+            Some(CommitEditorKey::Close)
+        ));
+        let other_digit = KeyEvent::new(KeyCode::Char('4'), Mod::NONE);
+        assert!(matches!(
+            commit_editor(other_digit, true),
+            Some(CommitEditorKey::Edit(TextEdit::Insert('4')))
+        ));
+        assert!(global(other_digit).is_none());
+    }
+
+    #[test]
+    fn editors_apply_different_modifier_rules_to_text_and_enter() {
+        let text = KeyEvent::new(KeyCode::Char('é'), Mod::ALT);
+        assert!(matches!(
+            line_input(text),
+            Some(LineKey::Edit(TextEdit::Insert('é')))
+        ));
+        assert!(matches!(
+            commit_editor(text, false),
+            Some(CommitEditorKey::Edit(TextEdit::Insert('é')))
+        ));
+        assert!(note_editor(text).is_none());
+
+        let save = KeyEvent::new(KeyCode::Char('s'), Mod::CONTROL | Mod::ALT);
+        assert!(line_input(save).is_none());
+        assert!(matches!(
+            commit_editor(save, false),
+            Some(CommitEditorKey::Commit)
+        ));
+        assert!(matches!(note_editor(save), Some(NoteEditorKey::Save)));
+
+        let enter = KeyEvent::new(KeyCode::Enter, Mod::NONE);
+        let shifted_enter = KeyEvent::new(KeyCode::Enter, Mod::SHIFT);
+        assert!(matches!(line_input(shifted_enter), Some(LineKey::Submit)));
+        assert!(matches!(
+            commit_editor(shifted_enter, false),
+            Some(CommitEditorKey::Edit(TextEdit::Newline))
+        ));
+        assert!(matches!(note_editor(enter), Some(NoteEditorKey::Save)));
+        assert!(matches!(
+            note_editor(shifted_enter),
+            Some(NoteEditorKey::Edit(TextEdit::Newline))
+        ));
+    }
+
+    #[test]
+    fn preview_requires_exact_modifiers_but_status_paging_only_requires_control() {
+        let control_d = KeyEvent::new(KeyCode::Char('d'), Mod::CONTROL);
+        let modified_d = KeyEvent::new(KeyCode::Char('d'), Mod::CONTROL | Mod::SHIFT);
+        let plain_d = KeyEvent::new(KeyCode::Char('d'), Mod::NONE);
+        assert!(matches!(preview(control_d), Some(PreviewKey::Scroll(10))));
+        assert!(preview(modified_d).is_none());
+        assert!(matches!(
+            status(modified_d),
+            Some(StatusKey::Move(Nav::PageDown))
+        ));
+        assert!(status(plain_d).is_none());
+        assert!(matches!(note(plain_d), Some(NoteKey::Delete)));
+        assert!(note(control_d).is_none());
+        assert!(note_jump(KeyEvent::new(KeyCode::Char('n'), Mod::SHIFT)).is_none());
+        let modified_escape = KeyEvent::new(KeyCode::Esc, Mod::SHIFT);
+        assert!(preview(modified_escape).is_none());
+        assert!(matches!(status(modified_escape), Some(StatusKey::Back)));
+    }
+
+    #[test]
+    fn navigation_does_not_add_bindings_to_other_contexts() {
+        let page_down = KeyEvent::new(KeyCode::PageDown, Mod::ALT);
+        assert!(status(page_down).is_some());
+        assert!(history(page_down).is_some());
+        assert!(files(page_down).is_some());
+        assert!(branches(page_down).is_none());
+        assert!(menu(page_down).is_none());
+
+        let end = KeyEvent::new(KeyCode::End, Mod::NONE);
+        assert!(pager(end).is_some());
+        assert!(history_detail(end).is_some());
+        assert!(files(end).is_none());
+        assert!(history_diff(end).is_none());
+        assert!(matches!(
+            menu(KeyEvent::new(KeyCode::Char('9'), Mod::CONTROL)),
+            Some(MenuKey::Pick(8))
+        ));
+        assert!(menu(KeyEvent::new(KeyCode::Char('0'), Mod::NONE)).is_none());
+        assert!(files(KeyEvent::new(KeyCode::F(1), Mod::NONE)).is_none());
+    }
 }
