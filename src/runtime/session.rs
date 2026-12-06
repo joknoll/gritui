@@ -17,8 +17,9 @@ use super::{
 };
 use crate::{
     app::{
-        App, Effect, ExternalError, ExternalReply, ExternalResult, Message, RepositoryMessage,
-        ui::RenderState,
+        App, Effect, ExternalError, ExternalReply, ExternalResult, Message, RenderMetrics,
+        RepositoryMessage,
+        ui::{FrameTime, RenderState, style::Palette},
     },
     repository::{RepositoryWorker, TrackedFileWorker},
 };
@@ -31,11 +32,11 @@ pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
     runtime.dispatch(app, Message::Start)?;
     let mut screen =
         AlternateScreen::enter().context(RuntimeError::Terminal("initializing terminal"))?;
-    crate::app::style::install(terminal::probe_colors());
+    let palette = Palette::new(terminal::probe_colors(), &crate::highlight::theme_colors());
     // Declared after the screen so it drops first: the reader is stopped and joined
     // before the terminal is restored, and cannot consume input meant for the shell.
     let pump = InputPump::start(Arc::clone(&runtime.input));
-    runtime.draw(&mut screen, app)?;
+    runtime.draw(&mut screen, app, &palette)?;
 
     while !app.quit {
         let mut dirty = runtime.receive_input(app, &pump)?;
@@ -51,7 +52,7 @@ pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
             dirty = true;
         }
         if dirty && !app.quit {
-            runtime.draw(&mut screen, app)?;
+            runtime.draw(&mut screen, app, &palette)?;
         }
     }
     Ok(())
@@ -63,6 +64,7 @@ pub(crate) struct Runtime {
     syntax: SyntaxWorker,
     watcher: RepositoryWatcher,
     render: RenderState,
+    presented: RenderMetrics,
     last_update: Instant,
     input: Arc<InputGate>,
     editor_returned: bool,
@@ -90,6 +92,7 @@ impl Runtime {
             syntax: SyntaxWorker::start(),
             watcher: RepositoryWatcher::start(root),
             render: RenderState::default(),
+            presented: RenderMetrics::default(),
             last_update: Instant::now(),
             input: Arc::new(InputGate::default()),
             editor_returned: false,
@@ -171,16 +174,25 @@ impl Runtime {
         }
     }
 
-    fn draw(&mut self, screen: &mut AlternateScreen, app: &App) -> RuntimeResult<()> {
-        self.render.now = Some(self.last_update);
-        self.render.unix_seconds = SystemTime::now()
+    fn draw(
+        &mut self,
+        screen: &mut AlternateScreen,
+        app: &App,
+        palette: &Palette,
+    ) -> RuntimeResult<()> {
+        let unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .map_or_default(|time| time.as_secs());
+        let time = FrameTime {
+            now: self.last_update,
+            unix_seconds,
+        };
         screen
             .terminal
-            .draw(|frame| app.draw(frame, &mut self.render))
+            .draw(|frame| app.draw(frame, &mut self.render, palette, time))
             .context(RuntimeError::Terminal("drawing terminal UI"))?;
+        self.presented = self.render.take_metrics(self.presented);
         Ok(())
     }
 
@@ -199,7 +211,7 @@ impl Runtime {
             message,
             self.last_update,
             (reserved..self.available_repository_slots()).len(),
-            self.render.metrics,
+            self.presented,
         );
         Ok(self.run_effects_in_batch(app, update.effects, reserved)? || update.changed)
     }

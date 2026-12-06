@@ -20,8 +20,6 @@ mod tests;
 pub(crate) mod ui;
 mod update;
 pub(crate) use ui::style;
-#[cfg(test)]
-use ui::widgets;
 
 pub(crate) use chrome::View;
 pub(crate) use refresh::RefreshScope;

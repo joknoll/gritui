@@ -1,9 +1,8 @@
 use crate::app::diff::{DiffPreview, DiffTarget};
 use crate::app::review::{ReviewPath, Target};
-
+use crate::app::style::Palette;
 use crate::app::tests::{TestApp, reducer, unopened_settings};
 use crate::app::ui::files::*;
-use crate::app::widgets;
 use crate::app::{App, Effect, Highlighted, SyntaxTarget, View, review};
 use crate::fixture::init_repo;
 use crate::paths::RowKind;
@@ -185,7 +184,7 @@ fn line_notes_work_in_every_diff_view() {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
     terminal
         .draw(|frame| {
-            app.draw_source_view(frame, frame.area());
+            app.draw_source_view(frame, frame.area(), &Palette::for_test());
         })
         .unwrap();
     let text = terminal
@@ -266,13 +265,14 @@ fn source_range_notes_mark_every_line_and_render_multiline_text() {
         .add("first comment line\nsecond comment line".into(), target)
         .unwrap();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+    let palette = Palette::for_test();
     terminal
-        .draw(|frame| app.draw_source_view(frame, frame.area()))
+        .draw(|frame| app.draw_source_view(frame, frame.area(), &palette))
         .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(39, 1)].symbol(), "│");
     assert_eq!(buffer[(39, 2)].symbol(), "│");
-    assert_eq!(buffer[(39, 1)].fg, crate::app::style::palette().comment);
+    assert_eq!(buffer[(39, 1)].fg, palette.comment);
     let text = buffer
         .content
         .iter()
@@ -466,7 +466,7 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
     let backend = ratatui::backend::TestBackend::new(100, 20);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
-        .draw(|frame| app.draw(frame, &mut crate::app::RenderState::default()))
+        .draw(|frame| app.draw_test(frame, &mut crate::app::RenderState::default()))
         .unwrap();
     let buffer = terminal.backend().buffer();
     let text = buffer
@@ -477,13 +477,11 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
     assert!(text.contains("File history"));
     assert!(!text.contains("Tracked files"));
     assert!(text.contains("current error"));
-    assert_eq!(buffer[(2, 3)].fg, crate::app::style::palette().muted);
+    let palette = Palette::for_test();
+    assert_eq!(buffer[(2, 3)].fg, palette.muted);
     assert_eq!(buffer[(11, 3)].fg, Color::Reset);
-    assert_eq!(buffer[(16, 3)].fg, crate::app::style::palette().muted);
-    assert_eq!(
-        buffer[(1, 4)].bg,
-        widgets::selection_style(true).bg.unwrap()
-    );
+    assert_eq!(buffer[(16, 3)].fg, palette.muted);
+    assert_eq!(buffer[(1, 4)].bg, palette.selection);
     reducer(&mut app, 0).handle_files_key(key(KeyCode::Tab));
     assert!(app.files.source_focus);
     reducer(&mut app, 0).handle_files_key(key(KeyCode::Esc));
@@ -615,10 +613,11 @@ fn status_reload_retires_ready_history_diff_and_restores_its_list_cursor() {
 #[test]
 fn source_projection_limits_columns_and_sanitizes_controls() {
     let text = format!("{}\u{1b}bad", "x".repeat(100_000));
-    let spans = source_spans(&text, &[], 10, 20, Color::Reset);
+    let palette = Palette::for_test();
+    let spans = source_spans(&text, &[], 10, 20, Color::Reset, &palette);
     assert_eq!(spans.len(), 20);
     assert_eq!(
-        source_spans("a\u{1b}b", &[], 0, 10, Color::Reset)
+        source_spans("a\u{1b}b", &[], 0, 10, Color::Reset, &palette)
             .iter()
             .map(|s| s.content.as_ref())
             .collect::<String>(),

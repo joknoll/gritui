@@ -1,6 +1,6 @@
 use crate::app::notes::NoteEditor;
 use crate::app::review::{Side, Target};
-use crate::app::{style, ui::widgets};
+use crate::app::ui::{style::Palette, widgets};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -110,14 +110,19 @@ fn comment_lines(text: &str, width: usize, max_rows: usize) -> (Vec<Line<'static
 }
 
 /// One row of a comment block: the bar, then `body` on the tinted background to `width`.
-fn comment_card_row(body: Line<'static>, indent: usize, width: usize) -> Line<'static> {
-    let tint = style::surface();
+fn comment_card_row(
+    body: Line<'static>,
+    indent: usize,
+    width: usize,
+    palette: &Palette,
+) -> Line<'static> {
+    let tint = palette.surface();
     let text_style = tint.patch(body.style);
     let mut spans = vec![Span::raw(" ".repeat(indent))];
     let mut room = width;
     let framed = framed_width(width);
     if let Some(content) = framed {
-        spans.push(Span::styled(BAR, tint.fg(style::palette().comment)));
+        spans.push(Span::styled(BAR, tint.fg(palette.comment)));
         spans.push(Span::styled(" ", tint));
         room = content;
     }
@@ -155,7 +160,7 @@ fn nearby_chars(
         .take_while(move |&(_, ch)| ch != '\n' || breaks.next().is_some())
 }
 
-fn style_cursor(row: &mut Line<'static>, byte: usize) {
+fn style_cursor(row: &mut Line<'static>, byte: usize, palette: &Palette) {
     if let Some(span) = row.spans.first()
         && let Some((before, after)) = span.content.split_at_checked(byte)
         && let Some(after) = after.strip_prefix(CURSOR)
@@ -165,8 +170,8 @@ fn style_cursor(row: &mut Line<'static>, byte: usize) {
             Span::styled(
                 "▏",
                 Style::default()
-                    .fg(style::palette().on_accent())
-                    .bg(style::palette().accent)
+                    .fg(palette.on_accent())
+                    .bg(palette.accent)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(after.to_owned()),
@@ -178,6 +183,7 @@ pub(in crate::app) fn note_editor_projection(
     editor: &NoteEditor,
     width: usize,
     height: usize,
+    palette: &Palette,
 ) -> (Vec<Line<'static>>, usize) {
     if width == 0 || height == 0 {
         return (Vec::new(), 0);
@@ -217,7 +223,7 @@ pub(in crate::app) fn note_editor_projection(
     let max_rows = budget.saturating_mul(2).saturating_add(1);
     let mut body = comment_lines(&text, content_width, max_rows).0;
     if let Some(row) = body.get_mut(cursor_row) {
-        style_cursor(row, cursor_byte);
+        style_cursor(row, cursor_byte, palette);
     }
     if editor.text().is_empty() {
         let placeholder = widgets::fit("Write a comment…", content_width.saturating_sub(1));
@@ -225,7 +231,7 @@ pub(in crate::app) fn note_editor_projection(
             row.spans.push(Span::styled(
                 placeholder,
                 Style::default()
-                    .fg(style::palette().muted)
+                    .fg(palette.muted)
                     .add_modifier(Modifier::ITALIC),
             ));
         }
@@ -251,20 +257,20 @@ pub(in crate::app) fn note_editor_projection(
         // Without room for its own row, an error replaces the heading.
         let heading = match &editor.error {
             Some(error) if error_height == 0 => {
-                Line::styled(error.clone(), Style::default().fg(style::palette().deleted))
+                Line::styled(error.clone(), Style::default().fg(palette.deleted))
             }
             _ => Line::styled(
                 heading,
                 Style::default()
-                    .fg(style::palette().comment)
+                    .fg(palette.comment)
                     .add_modifier(Modifier::BOLD),
             ),
         };
-        rows.push(comment_card_row(heading, indent, card_width));
+        rows.push(comment_card_row(heading, indent, card_width, palette));
     }
     let cursor_row = rows.len().saturating_add(visible_cursor);
     for row in visible {
-        rows.push(comment_card_row(row, indent, card_width));
+        rows.push(comment_card_row(row, indent, card_width, palette));
     }
     if error_height > 0
         && let Some(error) = &editor.error
@@ -277,9 +283,10 @@ pub(in crate::app) fn note_editor_projection(
             content_width,
         );
         rows.push(comment_card_row(
-            Line::styled(error, Style::default().fg(style::palette().deleted)),
+            Line::styled(error, Style::default().fg(palette.deleted)),
             indent,
             card_width,
+            palette,
         ));
     }
     (rows, cursor_row)
@@ -289,6 +296,7 @@ pub(in crate::app) fn note_lines(
     note: &crate::app::review::Note,
     width: usize,
     height: usize,
+    palette: &Palette,
 ) -> Vec<Line<'static>> {
     if width == 0 || height == 0 {
         return Vec::new();
@@ -305,27 +313,28 @@ pub(in crate::app) fn note_lines(
             .max(1),
     );
     let stale = note.is_stale();
-    let muted = style::muted();
+    let muted = palette.muted();
     let mut rows = Vec::new();
     if framed {
         let heading = if stale {
             Line::from(vec![
-                Span::styled("stale · ", Style::default().fg(style::palette().attention)),
+                Span::styled("stale · ", Style::default().fg(palette.attention)),
                 Span::styled(comment_heading(&note.target), muted),
             ])
         } else {
             Line::styled(comment_heading(&note.target), muted)
         };
-        rows.push(comment_card_row(heading, indent, card_width));
+        rows.push(comment_card_row(heading, indent, card_width, palette));
     }
     for row in body {
-        rows.push(comment_card_row(row, indent, card_width));
+        rows.push(comment_card_row(row, indent, card_width, palette));
     }
     if framed && clipped {
         rows.push(comment_card_row(
             Line::styled("… e to read more", muted),
             indent,
             card_width,
+            palette,
         ));
     }
     rows

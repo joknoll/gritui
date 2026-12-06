@@ -1,5 +1,9 @@
-use crate::app::ui::widgets::{self, Pane};
-use crate::app::{App, history::HistoryFocus, style};
+use crate::app::ui::{
+    RenderState,
+    style::Palette,
+    widgets::{self, Pane},
+};
+use crate::app::{App, history::HistoryFocus};
 use crate::repository::HistoryEntry;
 use crate::repository::path::storage_bytes;
 use ratatui::Frame;
@@ -16,13 +20,37 @@ pub(in crate::app) struct CommitLayout {
     decorations: Vec<String>,
     width: usize,
     text: String,
-    /// Styled byte ranges that cover `text` in order.
-    segments: Vec<(std::ops::Range<usize>, Style)>,
+    /// Semantic ranges that cover `text` in order, styled only when drawn.
+    segments: Vec<(std::ops::Range<usize>, CommitText)>,
     pub(in crate::app) rows: Vec<std::ops::Range<usize>>,
 }
 
+#[derive(Clone, Copy)]
+enum CommitText {
+    Subject,
+    Metadata,
+    Decorations,
+    Message,
+}
+
+impl CommitText {
+    fn style(self, palette: &Palette) -> Style {
+        match self {
+            Self::Subject => Style::default().add_modifier(Modifier::BOLD),
+            Self::Metadata => palette.muted(),
+            Self::Decorations => palette.accent(),
+            Self::Message => Style::default(),
+        }
+    }
+}
+
 impl App {
-    pub(in crate::app) fn draw_history_diff(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_history_diff(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        palette: &Palette,
+    ) {
         let current = self
             .history
             .entries
@@ -38,7 +66,7 @@ impl App {
                 })
             })
         {
-            self.draw_diff(frame, area);
+            self.draw_diff(frame, area, palette);
         } else {
             let text = if self.history.detail.diff_request.is_some() {
                 "Loading commit diff…"
@@ -47,10 +75,14 @@ impl App {
             } else {
                 "Select a file to view its diff"
             };
-            let body = Pane::new("Diff", self.history.detail.focus == HistoryFocus::Diff)
-                .render(frame, area);
+            let body = Pane::new(
+                palette,
+                "Diff",
+                self.history.detail.focus == HistoryFocus::Diff,
+            )
+            .render(frame, area);
             frame.render_widget(
-                Paragraph::new(widgets::empty_row(text)).wrap(Wrap { trim: false }),
+                Paragraph::new(widgets::empty_row(palette, text)).wrap(Wrap { trim: false }),
                 body,
             );
         }
@@ -60,13 +92,14 @@ impl App {
         &self,
         frame: &mut Frame,
         area: Rect,
-        render: &mut crate::app::ui::RenderState,
+        render: &mut RenderState,
+        palette: &Palette,
     ) {
         let focused = self.history.detail.open && self.history.detail.focus == HistoryFocus::Commit;
         let Some(entry) = self.history.entries.get(self.history.selected) else {
-            let body = Pane::new("Commit", focused).render(frame, area);
+            let body = Pane::new(palette, "Commit", focused).render(frame, area);
             frame.render_widget(
-                Paragraph::new(widgets::empty_row("No commit selected")),
+                Paragraph::new(widgets::empty_row(palette, "No commit selected")),
                 body,
             );
             return;
@@ -86,36 +119,41 @@ impl App {
             layout.wrap(width);
         }
         let max_scroll = layout.rows.len().saturating_sub(height);
-        render.metrics.history_commit_viewport = (height, max_scroll);
+        render.measurements.history_commit_viewport = Some((height, max_scroll));
         let scroll = self.history.detail.commit_scroll.min(max_scroll);
         let position = match (scroll.checked_add(1), max_scroll.checked_add(1)) {
             (Some(current), Some(total @ 2..)) => format!("{current} of {total}"),
             _ => String::new(),
         };
-        let body = Pane::new("Commit", focused)
+        let body = Pane::new(palette, "Commit", focused)
             .right(position)
             .render(frame, area);
-        frame.render_widget(Paragraph::new(layout.visible_lines(scroll, height)), body);
+        frame.render_widget(
+            Paragraph::new(layout.visible_lines(scroll, height, palette)),
+            body,
+        );
     }
 
     pub(in crate::app) fn draw_history_files(
         &self,
         frame: &mut Frame,
         area: Rect,
-        render: &mut crate::app::ui::RenderState,
+        render: &mut RenderState,
+        palette: &Palette,
     ) {
         let focused = self.history.detail.open && self.history.detail.focus == HistoryFocus::Files;
-        let body = Pane::new("Files", focused)
+        let body = Pane::new(palette, "Files", focused)
             .detail(self.history.detail.tree.file_count().to_string())
             .render(frame, area);
         let height = usize::from(body.height);
-        render.metrics.history_tree_height = Some(height);
+        render.measurements.history_tree_height = Some(height);
         let lines = widgets::tree_lines(
+            palette,
             &self.history.detail.tree,
             height,
             usize::from(body.width),
             focused,
-            |&status| widgets::change_letter(status),
+            |&status| widgets::change_letter(palette, status),
         );
         frame.render_widget(Paragraph::new(lines), body);
     }
@@ -147,15 +185,14 @@ impl CommitLayout {
         } else {
             subject
         };
-        let muted = style::muted();
         let mut text = String::new();
         let mut segments = Vec::new();
-        let mut push = |piece: &str, style: Style| {
+        let mut push = |piece: &str, role: CommitText| {
             let start = text.len();
             text.push_str(&clean(piece));
-            segments.push((start..text.len(), style));
+            segments.push((start..text.len(), role));
         };
-        push(subject, Style::default().add_modifier(Modifier::BOLD));
+        push(subject, CommitText::Subject);
         push(
             &format!(
                 "\n{} <{}> · {}\n{}",
@@ -164,14 +201,14 @@ impl CommitLayout {
                 format_commit_date(entry.time, entry.time_offset_minutes),
                 entry.id
             ),
-            muted,
+            CommitText::Metadata,
         );
         if !entry.decorations.is_empty() {
-            push(" · ", muted);
-            push(&entry.decorations.join(" "), style::accent());
+            push(" · ", CommitText::Metadata);
+            push(&entry.decorations.join(" "), CommitText::Decorations);
         }
         if !body.is_empty() {
-            push(&format!("\n\n{body}"), Style::default());
+            push(&format!("\n\n{body}"), CommitText::Message);
         }
         let mut layout = Self {
             id: entry.id.clone(),
@@ -211,7 +248,12 @@ impl CommitLayout {
         self.rows.push(start..self.text.len());
     }
 
-    pub(in crate::app) fn visible_lines(&self, start: usize, height: usize) -> Vec<Line<'_>> {
+    pub(in crate::app) fn visible_lines(
+        &self,
+        start: usize,
+        height: usize,
+        palette: &Palette,
+    ) -> Vec<Line<'_>> {
         self.rows
             .iter()
             .skip(start)
@@ -220,7 +262,7 @@ impl CommitLayout {
                 let spans = self
                     .segments
                     .iter()
-                    .filter_map(|(segment, style)| {
+                    .filter_map(|(segment, role)| {
                         let from = segment.start.max(row.start);
                         let to = segment.end.min(row.end);
                         if from >= to {
@@ -228,7 +270,7 @@ impl CommitLayout {
                         }
                         self.text
                             .get(from..to)
-                            .map(|piece| Span::styled(piece, *style))
+                            .map(|piece| Span::styled(piece, role.style(palette)))
                     })
                     .collect::<Vec<_>>();
                 Line::from(spans)

@@ -5,7 +5,7 @@ use crate::app::keymap::TextEdit;
 use crate::app::review::Side;
 use crate::app::review::{ReviewPath, Target};
 use crate::app::status::Focus;
-
+use crate::app::style::Palette;
 use crate::app::tests::loaded_status_diff;
 use crate::app::tests::{TestApp, reducer};
 use crate::app::ui::notes::RowProjection;
@@ -170,11 +170,12 @@ fn uncertain_diff_relocation_marks_card_and_export_but_keeps_marker() {
     reducer(&mut app, 0).paste_note("line feedback");
     reducer(&mut app, 0).save_note_editor();
 
+    let palette = Palette::for_test();
     let rendered = |app: &App| {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(72, 20)).unwrap();
         terminal
-            .draw(|frame| app.draw_diff(frame, frame.area()))
+            .draw(|frame| app.draw_diff(frame, frame.area(), &palette))
             .unwrap();
         let cells = &terminal.backend().buffer().content;
         let text = cells
@@ -183,7 +184,7 @@ fn uncertain_diff_relocation_marks_card_and_export_but_keeps_marker() {
             .collect::<String>();
         let marker = cells
             .iter()
-            .any(|cell| cell.symbol() == "│" && cell.fg == crate::app::style::palette().comment);
+            .any(|cell| cell.symbol() == "│" && cell.fg == palette.comment);
         (text.contains("stale · Comment on line 1"), marker)
     };
     assert_eq!(rendered(&app), (false, true));
@@ -389,9 +390,10 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
     let (_dir, mut app) = app();
     reducer(&mut app, 0).open_note();
     reducer(&mut app, 0).paste_note(&"long line words\n".repeat(20_000));
+    let palette = Palette::for_test();
     for (width, height) in [(32, 8), (100, 20), (12, 4)] {
         let editor = app.foreground.note_editor().unwrap();
-        let (rows, cursor) = note_editor_projection(editor, width, height);
+        let (rows, cursor) = note_editor_projection(editor, width, height, &palette);
         assert!(rows.len() <= height.max(4));
         assert!(cursor < rows.len());
         assert!(
@@ -407,7 +409,7 @@ fn note_rendering_stays_bounded_and_keeps_long_editor_cursor_visible() {
         ))
         .unwrap();
         terminal
-            .draw(|frame| app.draw_diff(frame, frame.area()))
+            .draw(|frame| app.draw_diff(frame, frame.area(), &palette))
             .unwrap();
         assert!(
             terminal
@@ -467,7 +469,7 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(64, 10)).unwrap();
         terminal
-            .draw(|frame| app.draw_diff(frame, frame.area()))
+            .draw(|frame| app.draw_diff(frame, frame.area(), &Palette::for_test()))
             .unwrap();
         terminal
             .backend()
@@ -524,7 +526,7 @@ mod card {
     use super::{NoteEditor, line_target};
     use crate::app::review::{Review, ReviewPath, Side, Target};
     use crate::app::ui::notes::card::{COMMENT_CARD_MAX_WIDTH, note_editor_projection, note_lines};
-    use crate::app::{style, ui::notes};
+    use crate::app::{style::Palette, ui::notes};
     use ratatui::style::Color;
     use ratatui::text::Line;
     use ratatui::widgets::Paragraph;
@@ -555,7 +557,8 @@ mod card {
 
     #[test]
     fn empty_comment_block_has_a_heading_three_input_rows_and_placeholder() {
-        let (rows, cursor) = note_editor_projection(&editor(""), 80, 20);
+        let palette = Palette::for_test();
+        let (rows, cursor) = note_editor_projection(&editor(""), 80, 20, &palette);
         assert_eq!(rows.len(), 4);
         assert_eq!(cursor, 1);
         assert!(rows.iter().all(|row| row.width() == 80));
@@ -574,7 +577,7 @@ mod card {
         );
         assert!(contents.lines().all(|line| line.starts_with("  ▌ ")));
         assert!(rows.iter().all(|row| row.spans.get(1).is_some_and(|bar| {
-            bar.style.fg == Some(style::palette().comment) && bar.style.bg == style::surface().bg
+            bar.style.fg == Some(palette.comment) && bar.style.bg == Some(palette.surface)
         })));
 
         let mut terminal =
@@ -588,21 +591,22 @@ mod card {
             assert_eq!(buffer[(0, y)].bg, Color::Reset);
             for x in 2..80 {
                 if buffer[(x, y)].symbol() == "▏" {
-                    assert_eq!(buffer[(x, y)].bg, style::palette().accent);
+                    assert_eq!(buffer[(x, y)].bg, palette.accent);
                 } else {
-                    assert_eq!(buffer[(x, y)].bg, style::palette().surface);
+                    assert_eq!(buffer[(x, y)].bg, palette.surface);
                 }
             }
         }
-        assert_eq!(buffer[(2, 0)].fg, style::palette().comment);
+        assert_eq!(buffer[(2, 0)].fg, palette.comment);
     }
 
     #[test]
     fn comment_cards_fit_tiny_panes_unicode_and_wide_terminals() {
+        let palette = Palette::for_test();
         for width in [0, 1, 2, 3, 4, 5, 8, 12, 20, 40, 80, 200] {
             for height in [0, 1, 2, 3, 4, 6, 8, 20] {
                 let (rows, cursor) =
-                    note_editor_projection(&editor("界é\nsecond line"), width, height);
+                    note_editor_projection(&editor("界é\nsecond line"), width, height, &palette);
                 assert!(
                     rows.len() <= height,
                     "{width}×{height}: {} rows",
@@ -621,7 +625,7 @@ mod card {
                 }
             }
         }
-        let (rows, _) = note_editor_projection(&editor(""), 200, 30);
+        let (rows, _) = note_editor_projection(&editor(""), 200, 30, &palette);
         assert!(
             rows.iter()
                 .all(|row| row.width() == COMMENT_CARD_MAX_WIDTH + 2)
@@ -630,6 +634,7 @@ mod card {
 
     #[test]
     fn long_comment_keeps_cursor_visible_inside_bounded_card() {
+        let palette = Palette::for_test();
         let content = "a long comment with Unicode 界 and multiple lines\n".repeat(50_000);
         let mut editor = editor(&content);
         for cursor in [
@@ -639,7 +644,7 @@ mod card {
         ] {
             assert!(editor.move_to(cursor));
             for (width, height) in [(80, 20), (32, 8), (12, 4)] {
-                let (rows, cursor_row) = note_editor_projection(&editor, width, height);
+                let (rows, cursor_row) = note_editor_projection(&editor, width, height, &palette);
                 assert!(rows.len() <= height);
                 assert!(rows.iter().all(|row| row.width() <= width));
                 assert!(
@@ -654,8 +659,7 @@ mod card {
                         .unwrap()
                         .spans
                         .iter()
-                        .any(|span| span.content == "▏"
-                            && span.style.bg == Some(style::palette().accent))
+                        .any(|span| span.content == "▏" && span.style.bg == Some(palette.accent))
                 );
                 assert!(text(&rows).len() <= width.saturating_mul(height).saturating_mul(4));
             }
@@ -679,7 +683,8 @@ mod card {
             .unwrap();
         review.mark_commit_stale(&commit);
         let note = review.notes().first().unwrap();
-        let rows = note_lines(note, 80, 20);
+        let palette = Palette::for_test();
+        let rows = note_lines(note, 80, 20, &palette);
         let contents = text(&rows);
         assert!(contents.contains("stale · Comment on this file"));
         assert!(contents.contains("second line should remain visible"));
@@ -688,17 +693,17 @@ mod card {
         let heading = rows.first().unwrap();
         assert_eq!(
             heading.spans.get(1).unwrap().style.fg,
-            Some(style::palette().comment)
+            Some(palette.comment)
         );
         assert!(
             heading
                 .spans
                 .iter()
                 .any(|span| span.content.contains("stale")
-                    && span.style.fg == Some(style::palette().attention))
+                    && span.style.fg == Some(palette.attention))
         );
         review.edit(note.id, "long line ".repeat(100_000));
-        let rows = note_lines(review.notes().first().unwrap(), 80, 20);
+        let rows = note_lines(review.notes().first().unwrap(), 80, 20, &palette);
         assert!(rows.len() <= 10);
         assert!(text(&rows).contains("e to read more"));
     }
@@ -707,7 +712,8 @@ mod card {
     fn invalid_comment_error_stays_inside_the_card() {
         let mut editor = editor("");
         editor.error = Some("Comment cannot be blank".into());
-        let (rows, cursor) = note_editor_projection(&editor, 80, 20);
+        let palette = Palette::for_test();
+        let (rows, cursor) = note_editor_projection(&editor, 80, 20, &palette);
         assert_eq!(cursor, 1);
         assert!(rows.iter().all(|row| row.width() == 80));
         assert!(text(&rows).contains("Comment cannot be blank"));
@@ -715,7 +721,7 @@ mod card {
             rows.iter()
                 .flat_map(|row| &row.spans)
                 .any(|span| span.content.contains("cannot be blank")
-                    && span.style.fg == Some(style::palette().deleted))
+                    && span.style.fg == Some(palette.deleted))
         );
         let last = text(&rows).lines().last().unwrap().to_owned();
         assert!(last.starts_with("  ▌ Comment cannot be blank"));
@@ -723,11 +729,12 @@ mod card {
 
     #[test]
     fn inline_card_frame_survives_code_viewport_projection() {
+        let palette = Palette::for_test();
         for height in [3, 4, 5, 6, 7, 8, 9, 12, 20] {
             let mut editor = editor(&"line of comment text\n".repeat(100));
             for position in [0, editor.text().len()] {
                 assert!(editor.move_to(position));
-                let (rows, cursor) = note_editor_projection(&editor, 80, height);
+                let (rows, cursor) = note_editor_projection(&editor, 80, height, &palette);
                 let mut projection = notes::RowProjection::new(height);
                 for _ in 0..100 {
                     projection.push(Line::raw("code before"));

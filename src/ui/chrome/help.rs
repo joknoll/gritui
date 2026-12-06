@@ -3,8 +3,7 @@ use crate::app::{
     history::HistoryFocus,
     input::Modal,
     status::Focus,
-    style,
-    ui::{RenderState, widgets},
+    ui::{RenderState, style::Palette, widgets},
 };
 use ratatui::{
     Frame,
@@ -224,10 +223,11 @@ impl App {
         frame: &mut Frame,
         render: &mut RenderState,
         scroll: u16,
+        palette: &Palette,
     ) {
         let area = frame.area();
         let width = usize::from(area.width);
-        let accent = style::accent();
+        let accent = palette.accent();
         let mut rows = vec![Line::raw("")];
         let mut section = |title: &str, shortcuts: &[Shortcut]| {
             rows.push(Line::styled(
@@ -257,6 +257,6 @@ impl App {
         section(self.view.title(), &self.view_shortcuts());
         section("Everywhere", GLOBAL);
         section("Comments in source and diffs", NOTES);
-        super::draw_pager(frame, area, "keys", rows, scroll, render);
+        super::draw_pager(frame, area, "keys", rows, scroll, render, palette);
     }
 }

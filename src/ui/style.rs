@@ -2,14 +2,14 @@
 //! terminal's own foreground and background and from the syntax theme, so the interface
 //! follows the terminal and matches the code it shows. No other module picks a colour.
 
-use std::{sync::OnceLock, time::Duration};
+use std::time::Duration;
 
 use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
 };
 
-use crate::highlight::{Rgb, ThemeColors, theme_colors};
+use crate::highlight::{Rgb, ThemeColors};
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +43,7 @@ pub(crate) struct TerminalColors {
     pub(crate) level: ColorLevel,
 }
 
+#[cfg(test)]
 impl Default for TerminalColors {
     fn default() -> Self {
         Self {
@@ -127,38 +128,32 @@ impl Palette {
     pub(crate) fn on_accent(&self) -> Color {
         reduce(self.background, self.level)
     }
-}
 
-static PALETTE: OnceLock<Palette> = OnceLock::new();
+    #[cfg(test)]
+    pub(in crate::app) fn for_test() -> Self {
+        Self::new(TerminalColors::default(), &crate::highlight::theme_colors())
+    }
 
-/// Sets the palette for the rest of the process; the runtime calls it before the first draw.
-pub(crate) fn install(terminal: TerminalColors) {
-    PALETTE.get_or_init(|| Palette::new(terminal, &theme_colors()));
-}
+    pub(in crate::app) fn muted(&self) -> Style {
+        Style::default().fg(self.muted)
+    }
 
-pub(crate) fn palette() -> &'static Palette {
-    PALETTE.get_or_init(|| Palette::new(TerminalColors::default(), &theme_colors()))
-}
+    pub(in crate::app) fn faint(&self) -> Style {
+        Style::default().fg(self.faint)
+    }
 
-pub(crate) fn muted() -> Style {
-    Style::default().fg(palette().muted)
-}
+    pub(in crate::app) fn accent(&self) -> Style {
+        Style::default().fg(self.accent)
+    }
 
-pub(crate) fn faint() -> Style {
-    Style::default().fg(palette().faint)
-}
+    /// The selected row of a list or of code.
+    pub(in crate::app) fn selected(&self) -> Style {
+        Style::default().bg(self.selection)
+    }
 
-pub(crate) fn accent() -> Style {
-    Style::default().fg(palette().accent)
-}
-
-/// The selected row of a list or of code.
-pub(crate) fn selected() -> Style {
-    Style::default().bg(palette().selection)
-}
-
-pub(crate) fn surface() -> Style {
-    Style::default().bg(palette().surface)
+    pub(in crate::app) fn surface(&self) -> Style {
+        Style::default().bg(self.surface)
+    }
 }
 
 /// One pass of the shimmer band across a label, as in Codex.
@@ -167,7 +162,7 @@ const SHIMMER_PADDING: u128 = 10;
 const SHIMMER_HALF_WIDTH: f32 = 5.0;
 
 /// The spinner frame for work that has run for `elapsed`.
-pub(crate) fn spinner(elapsed: Duration) -> Span<'static> {
+pub(super) fn spinner(palette: &Palette, elapsed: Duration) -> Span<'static> {
     let glyph = match (elapsed.as_millis() / 80) % 10 {
         0 => "⠋",
         1 => "⠙",
@@ -180,16 +175,12 @@ pub(crate) fn spinner(elapsed: Duration) -> Span<'static> {
         8 => "⠇",
         _ => "⠏",
     };
-    Span::styled(glyph, accent())
+    Span::styled(glyph, palette.accent())
 }
 
 /// A bold label with a band that sweeps across it every two seconds while work runs. The band
 /// fades the text toward the background; without truecolour it steps through dim and bold.
-pub(crate) fn shimmer(text: &str, elapsed: Duration) -> Vec<Span<'static>> {
-    shimmer_spans(text, elapsed, palette())
-}
-
-fn shimmer_spans(text: &str, elapsed: Duration, palette: &Palette) -> Vec<Span<'static>> {
+pub(super) fn shimmer(palette: &Palette, text: &str, elapsed: Duration) -> Vec<Span<'static>> {
     let phase = elapsed.as_millis() % SHIMMER_PERIOD_MS;
     // Keep the phase product wide before dividing, even for long labels.
     let position = u128::try_from(text.chars().count())

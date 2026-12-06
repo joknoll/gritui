@@ -10,7 +10,7 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::style;
+use super::style::Palette;
 use crate::paths::{RowKind, Tree, byte_path_label};
 
 /// Columns before every list row's text, under the title's focus marker.
@@ -20,9 +20,9 @@ const SHEET_MARGIN: u16 = 2;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::app) fn selection_style(active: bool) -> Style {
+pub(in crate::app) fn selection_style(palette: &Palette, active: bool) -> Style {
     if active {
-        style::selected()
+        palette.selected()
     } else {
         Style::default()
     }
@@ -31,6 +31,7 @@ pub(in crate::app) fn selection_style(active: bool) -> Style {
 /// A pane's title row: an accent `›` and title when focused, a bold title otherwise, then muted
 /// details, and muted text at the right edge.
 pub(in crate::app) struct Pane<'a> {
+    palette: &'a Palette,
     title: &'a str,
     focused: bool,
     detail: Vec<Span<'a>>,
@@ -38,8 +39,9 @@ pub(in crate::app) struct Pane<'a> {
 }
 
 impl<'a> Pane<'a> {
-    pub(in crate::app) const fn new(title: &'a str, focused: bool) -> Self {
+    pub(in crate::app) const fn new(palette: &'a Palette, title: &'a str, focused: bool) -> Self {
         Self {
+            palette,
             title,
             focused,
             detail: Vec::new(),
@@ -51,7 +53,7 @@ impl<'a> Pane<'a> {
     pub(in crate::app) fn detail(mut self, text: impl Into<String>) -> Self {
         let text = text.into();
         if !text.is_empty() {
-            self.detail.push(Span::styled(text, style::muted()));
+            self.detail.push(Span::styled(text, self.palette.muted()));
         }
         self
     }
@@ -88,10 +90,10 @@ impl<'a> Pane<'a> {
         .max(title_room.min(12));
         let mut spans = if self.focused {
             vec![
-                Span::styled("› ", style::accent()),
+                Span::styled("› ", self.palette.accent()),
                 Span::styled(
                     fit(self.title, title_width),
-                    style::accent().add_modifier(Modifier::BOLD),
+                    self.palette.accent().add_modifier(Modifier::BOLD),
                 ),
             ]
         } else {
@@ -115,7 +117,7 @@ impl<'a> Pane<'a> {
             && gap >= right_gap
         {
             spans.push(Span::raw(" ".repeat(gap)));
-            spans.push(Span::styled(self.right, style::muted()));
+            spans.push(Span::styled(self.right, self.palette.muted()));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), title_row);
         body
@@ -124,7 +126,13 @@ impl<'a> Pane<'a> {
 
 /// A tinted band at the bottom of `area` for prompts, menus, inputs and the commit message: a
 /// heading, then `body`. Rows that do not fit are cut from the end.
-pub(in crate::app) fn sheet(frame: &mut Frame, area: Rect, heading: Line<'_>, body: Vec<Line<'_>>) {
+pub(in crate::app) fn sheet(
+    palette: &Palette,
+    frame: &mut Frame,
+    area: Rect,
+    heading: Line<'_>,
+    body: Vec<Line<'_>>,
+) {
     if area.is_empty() {
         return;
     }
@@ -135,7 +143,7 @@ pub(in crate::app) fn sheet(frame: &mut Frame, area: Rect, heading: Line<'_>, bo
         .map_or(area.height, |wanted| wanted.min(area.height));
     let [_, band] = Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
     frame.render_widget(Clear, band);
-    frame.render_widget(Block::default().style(style::surface()), band);
+    frame.render_widget(Block::default().style(palette.surface()), band);
     let mut text = band.inner(Margin {
         horizontal: SHEET_MARGIN,
         vertical: u16::from(band.height > 2),
@@ -151,17 +159,17 @@ pub(in crate::app) fn sheet(frame: &mut Frame, area: Rect, heading: Line<'_>, bo
         .chain(body)
         .take(usize::from(text.height))
         .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines).style(style::surface()), text);
+    frame.render_widget(Paragraph::new(lines).style(palette.surface()), text);
 }
 
 /// A sheet heading: the title in bold, then a muted detail.
-pub(in crate::app) fn heading(title: &str, detail: &str) -> Line<'static> {
+pub(in crate::app) fn heading(palette: &Palette, title: &str, detail: &str) -> Line<'static> {
     let mut spans = vec![Span::styled(
         title.to_owned(),
         Style::default().add_modifier(Modifier::BOLD),
     )];
     if !detail.is_empty() {
-        spans.push(Span::styled(format!("  {detail}"), style::muted()));
+        spans.push(Span::styled(format!("  {detail}"), palette.muted()));
     }
     Line::from(spans)
 }
@@ -180,6 +188,7 @@ pub(in crate::app) fn sheet_width(area: Rect) -> usize {
 /// A numbered choice in a sheet: `› 1. Label` in the accent colour when selected, followed by a
 /// muted note such as the key or what the choice does.
 pub(in crate::app) fn choice(
+    palette: &Palette,
     index: usize,
     label: &str,
     note: &str,
@@ -191,17 +200,17 @@ pub(in crate::app) fn choice(
     let number = NUMBERS.get(index).copied().unwrap_or("   ");
     let mut spans = if selected {
         vec![
-            Span::styled("› ", style::accent()),
+            Span::styled("› ", palette.accent()),
             Span::styled(
                 format!("{number}{label}"),
-                style::accent().add_modifier(Modifier::BOLD),
+                palette.accent().add_modifier(Modifier::BOLD),
             ),
         ]
     } else {
         vec![Span::raw("  "), Span::raw(format!("{number}{label}"))]
     };
     if !note.is_empty() {
-        spans.push(Span::styled(format!("  {note}"), style::muted()));
+        spans.push(Span::styled(format!("  {note}"), palette.muted()));
     }
     Line::from(spans)
 }
@@ -219,7 +228,9 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
             let size = UnicodeWidthStr::width(word.as_str());
             if used > 0 {
                 if let Some(after_space) = used.checked_add(1).filter(|&after_space| {
-                    after_space.checked_add(size).is_some_and(|end| end <= width)
+                    after_space
+                        .checked_add(size)
+                        .is_some_and(|end| end <= width)
                 }) {
                     line.push(' ');
                     used = after_space;
@@ -246,13 +257,18 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// Splits `area` into side-by-side panes with a muted rule between them.
-pub(in crate::app) fn columns(frame: &mut Frame, area: Rect, split: [Constraint; 2]) -> [Rect; 2] {
+pub(in crate::app) fn columns(
+    palette: &Palette,
+    frame: &mut Frame,
+    area: Rect,
+    split: [Constraint; 2],
+) -> [Rect; 2] {
     let layout = Layout::horizontal(split).spacing(3);
     let [left, right] = layout.areas(area);
     if !left.is_empty() && !right.is_empty() {
         let [_, gap, _] = layout.spacers(area);
         if let Some(column) = gap.columns().nth(1) {
-            draw_rule(frame.buffer_mut(), column, "│");
+            draw_rule(frame.buffer_mut(), column, "│", palette.faint());
         }
     }
     [left, right]
@@ -260,7 +276,12 @@ pub(in crate::app) fn columns(frame: &mut Frame, area: Rect, split: [Constraint;
 
 /// Splits `area` into stacked panes with a faint rule between them. Call it after [`columns`]:
 /// the rule reaches across the gap to a neighbouring column rule and joins it with `┤` or `├`.
-pub(in crate::app) fn stack(frame: &mut Frame, area: Rect, split: [Constraint; 2]) -> [Rect; 2] {
+pub(in crate::app) fn stack(
+    palette: &Palette,
+    frame: &mut Frame,
+    area: Rect,
+    split: [Constraint; 2],
+) -> [Rect; 2] {
     let layout = Layout::vertical(split).spacing(1);
     let [top, bottom] = layout.areas(area);
     if top.is_empty() || bottom.is_empty() {
@@ -274,12 +295,14 @@ pub(in crate::app) fn stack(frame: &mut Frame, area: Rect, split: [Constraint; 2
         return [top, bottom];
     }
     let row = Rect { height: 1, ..gap };
-    draw_rule(buffer, row, "─");
+    let faint = palette.faint();
+    draw_rule(buffer, row, "─", faint);
     // A column rule sits two cells past the pane, across one blank cell.
     join_rule(
         buffer,
         (area.right()..screen.right()).map(|x| Position::new(x, row.y)),
         "┤",
+        faint,
     );
     join_rule(
         buffer,
@@ -287,30 +310,34 @@ pub(in crate::app) fn stack(frame: &mut Frame, area: Rect, split: [Constraint; 2
             .rev()
             .map(|x| Position::new(x, row.y)),
         "├",
+        faint,
     );
     [top, bottom]
 }
 
-fn draw_rule(buffer: &mut Buffer, rule: Rect, symbol: &str) {
-    let faint = style::faint();
+fn draw_rule(buffer: &mut Buffer, rule: Rect, symbol: &str, style: Style) {
     for position in rule.intersection(buffer.area).positions() {
         if let Some(cell) = buffer.cell_mut(position) {
-            cell.set_symbol(symbol).set_style(faint);
+            cell.set_symbol(symbol).set_style(style);
         }
     }
 }
 
-fn join_rule(buffer: &mut Buffer, mut positions: impl Iterator<Item = Position>, junction: &str) {
+fn join_rule(
+    buffer: &mut Buffer,
+    mut positions: impl Iterator<Item = Position>,
+    junction: &str,
+    style: Style,
+) {
     let (Some(bridge), Some(crossing)) = (positions.next(), positions.next()) else {
         return;
     };
-    let faint = style::faint();
     if let Some(cell) = buffer.cell_mut(crossing)
         && cell.symbol() == "│"
     {
-        cell.set_symbol(junction).set_style(faint);
+        cell.set_symbol(junction).set_style(style);
         if let Some(cell) = buffer.cell_mut(bridge) {
-            cell.set_symbol("─").set_style(faint);
+            cell.set_symbol("─").set_style(style);
         }
     }
 }
@@ -318,6 +345,7 @@ fn join_rule(buffer: &mut Buffer, mut positions: impl Iterator<Item = Position>,
 /// A list row: the gutter, then `spans`, filled to `width` with the selection colour when
 /// `selected`.
 pub(in crate::app) fn list_row(
+    palette: &Palette,
     mut spans: Vec<Span<'static>>,
     width: usize,
     selected: bool,
@@ -329,12 +357,11 @@ pub(in crate::app) fn list_row(
     if let Some(padding) = remaining_width(width, spans.iter().map(Span::width)) {
         spans.push(Span::raw(" ".repeat(padding)));
     }
-    Line::from(spans).style(style::selected())
+    Line::from(spans).style(palette.selected())
 }
 
 /// A file's change letter (`A`, `M`, `D`, …) in bold, coloured by what happened to it.
-pub(in crate::app) fn change_letter(letter: char) -> Span<'static> {
-    let palette = style::palette();
+pub(in crate::app) fn change_letter(palette: &Palette, letter: char) -> Span<'static> {
     let color = match letter {
         'A' | '?' => Some(palette.added),
         'M' => Some(palette.attention),
@@ -347,16 +374,17 @@ pub(in crate::app) fn change_letter(letter: char) -> Span<'static> {
 }
 
 /// A muted line in an empty list, such as `Working tree clean`.
-pub(in crate::app) fn empty_row(text: &str) -> Line<'static> {
+pub(in crate::app) fn empty_row(palette: &Palette, text: &str) -> Line<'static> {
     Line::from(vec![
         Span::raw(GUTTER),
-        Span::styled(text.to_owned(), style::muted()),
+        Span::styled(text.to_owned(), palette.muted()),
     ])
 }
 
 /// The visible rows of a path tree: directories with a muted `▸`/`▾` and a trailing `/`, files
 /// after `marker`, each nested two columns per level.
 pub(in crate::app) fn tree_lines<T>(
+    palette: &Palette,
     tree: &Tree<T>,
     height: usize,
     width: usize,
@@ -373,7 +401,7 @@ pub(in crate::app) fn tree_lines<T>(
             let (head, label) = match row.kind {
                 RowKind::File(item) => (marker(item), label.into_owned()),
                 RowKind::Directory { collapsed } => (
-                    Span::styled(if collapsed { "▸" } else { "▾" }, style::muted()),
+                    Span::styled(if collapsed { "▸" } else { "▾" }, palette.muted()),
                     format!("{label}/"),
                 ),
             };
@@ -381,6 +409,7 @@ pub(in crate::app) fn tree_lines<T>(
                 .and_then(|width| remaining_width(width, [indent.len(), head.width(), 1]))
                 .unwrap_or_default();
             list_row(
+                palette,
                 vec![
                     Span::raw(indent),
                     head,

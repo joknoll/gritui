@@ -267,7 +267,7 @@ fn empty_status_renders_without_workers() {
     let mut rendered = RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
     terminal
-        .draw(|frame| app.draw(frame, &mut rendered))
+        .draw(|frame| app.draw_test(frame, &mut rendered))
         .unwrap();
     let text: String = terminal
         .backend()
@@ -279,7 +279,8 @@ fn empty_status_renders_without_workers() {
     assert!(text.contains("Status   History   Files"));
     assert!(text.contains("Unstaged 0"));
     assert!(text.contains("Staged 0"));
-    assert!(rendered.metrics.staged_height.is_some());
+    let metrics = rendered.take_metrics(RenderMetrics::default());
+    assert!(metrics.staged_height.is_some());
 }
 
 pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {

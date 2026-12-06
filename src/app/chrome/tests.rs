@@ -3,6 +3,7 @@ use crate::app::{
     chrome::Pager,
     input::Modal,
     operations::{CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState},
+    style::Palette,
     tests::{TestApp, loaded_status_diff, reducer},
     update::Reducer,
 };
@@ -23,7 +24,7 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
     for (width, height) in [(80, 24), (120, 32), (160, 48), (5, 3), (1, 1)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| app.draw(frame, &mut RenderState::default()))
+            .draw(|frame| app.draw_test(frame, &mut RenderState::default()))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let text: String = buffer.content().iter().map(Cell::symbol).collect();
@@ -270,7 +271,7 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     });
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     terminal
-        .draw(|frame| app.draw_footer(frame, frame.area()))
+        .draw(|frame| app.draw_footer(frame, frame.area(), &Palette::for_test()))
         .unwrap();
     let text: String = terminal
         .backend()
@@ -290,10 +291,11 @@ fn help_preserves_the_hanging_indent_when_the_terminal_is_narrow() {
         (80, &["    enter              stage"], 4),
         (20, &["    enter"], 4),
     ];
+    let palette = Palette::for_test();
     for (width, expected, key_x) in sizes {
         let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
         terminal
-            .draw(|frame| app.draw_help(frame, &mut RenderState::default(), 0))
+            .draw(|frame| app.draw_help(frame, &mut RenderState::default(), 0, &palette))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let rows = screen_rows(buffer);
@@ -305,14 +307,34 @@ fn help_preserves_the_hanging_indent_when_the_terminal_is_narrow() {
             .cell((key_x, 3))
             .expect("the first Help key is on screen");
         assert_eq!(key.symbol(), "e");
-        assert_eq!(key.fg, crate::app::style::palette().accent);
+        assert_eq!(key.fg, palette.accent);
     }
+}
+
+#[test]
+fn narrow_history_footer_keeps_the_original_hint_budget() {
+    let app = crate::app::App::new(
+        super::super::tests::unopened_settings(),
+        View::History,
+        Instant::now(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
+    terminal
+        .draw(|frame| app.draw_test(frame, &mut RenderState::default()))
+        .unwrap();
+    assert_eq!(
+        screen_rows(terminal.backend().buffer())
+            .last()
+            .map(String::as_str),
+        Some(" / search · ? all keys"),
+    );
 }
 
 #[test]
 fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
     let mut render = RenderState::default();
-    for (width, height) in [(1, 1), (20, 4)] {
+    let palette = Palette::for_test();
+    for (width, height, maximum) in [(1, 1, 2), (20, 4, 2)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| {
@@ -323,11 +345,13 @@ fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
                     ["first", "second", "last"].map(Line::raw).into(),
                     u16::MAX,
                     &mut render,
+                    &palette,
                 );
             })
             .unwrap();
-        assert_eq!(render.metrics.pager_page_height, 1);
-        assert_eq!(render.metrics.pager_max_scroll, 2);
+        let metrics = render.take_metrics(RenderMetrics::default());
+        assert_eq!(metrics.pager_page_height, 1);
+        assert_eq!(metrics.pager_max_scroll, maximum);
         if width == 20 {
             let rows = screen_rows(terminal.backend().buffer());
             assert_eq!(rows.get(1).map(String::as_str), Some("last"));
@@ -404,17 +428,18 @@ fn enter_in_status_diff_stages_the_selected_hunk() {
 fn activity_line_reports_running_finished_and_failed_work() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     let started = Instant::now();
-    let now = started.checked_add(Duration::from_secs(3)).unwrap();
     app.operations.current = Some(OperationState {
         phase: OperationPhase::Running(OperationKind::Push),
         started,
         output: Vec::new(),
         ansi_escape: false,
     });
+    let now = started.checked_add(Duration::from_secs(3)).unwrap();
+    let palette = Palette::for_test();
     let line = |app: &crate::app::App| {
         let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
         terminal
-            .draw(|frame| app.draw_activity(frame, frame.area(), now))
+            .draw(|frame| app.draw_activity(frame, frame.area(), now, &palette))
             .unwrap();
         terminal
             .backend()
@@ -455,7 +480,7 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
     let screen = |app: &crate::app::App| {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
-            .draw(|frame| app.draw(frame, &mut RenderState::default()))
+            .draw(|frame| app.draw_test(frame, &mut RenderState::default()))
             .unwrap();
         screen_rows(terminal.backend().buffer())
     };

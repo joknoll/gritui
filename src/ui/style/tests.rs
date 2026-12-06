@@ -3,8 +3,7 @@ use std::{fs, path::Path, time::Duration};
 use ratatui::style::{Color, Modifier};
 
 use super::{
-    ColorLevel, Palette, TerminalColors, blend, contrast, nearest_xterm, readable, shimmer_spans,
-    spinner,
+    ColorLevel, Palette, TerminalColors, blend, contrast, nearest_xterm, readable, shimmer, spinner,
 };
 use crate::highlight::theme_colors;
 
@@ -93,13 +92,14 @@ fn blending_rounds_half_up_and_clamps_the_weight() {
 
 #[test]
 fn spinner_frames_repeat_every_eight_hundred_milliseconds() {
+    let palette = Palette::for_test();
     let frames: String = (0..=800)
         .step_by(80)
-        .map(|ms| spinner(Duration::from_millis(ms)).content)
+        .map(|ms| spinner(&palette, Duration::from_millis(ms)).content)
         .collect();
     assert_eq!(frames, "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋");
-    assert_eq!(spinner(Duration::from_millis(79)).content, "⠋");
-    assert_eq!(spinner(Duration::from_millis(799)).content, "⠏");
+    assert_eq!(spinner(&palette, Duration::from_millis(79)).content, "⠋");
+    assert_eq!(spinner(&palette, Duration::from_millis(799)).content, "⠏");
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn shimmer_preserves_the_band_across_unicode_text_and_colour_levels() {
     let terminal = TerminalColors::default();
     let palette = Palette::new(terminal, &theme);
     let elapsed = Duration::from_millis(800);
-    let spans = shimmer_spans(text, elapsed, &palette);
+    let spans = shimmer(&palette, text, elapsed);
     assert_eq!(
         spans
             .iter()
@@ -117,10 +117,7 @@ fn shimmer_preserves_the_band_across_unicode_text_and_colour_levels() {
             .collect::<String>(),
         text
     );
-    assert_eq!(
-        spans,
-        shimmer_spans(text, Duration::from_millis(2800), &palette)
-    );
+    assert_eq!(spans, shimmer(&palette, text, Duration::from_millis(2800)));
     let colors: Vec<_> = spans.iter().map(|span| span.style.fg).collect();
     assert_eq!(
         colors,
@@ -134,7 +131,7 @@ fn shimmer_preserves_the_band_across_unicode_text_and_colour_levels() {
 
     for level in [ColorLevel::Ansi256, ColorLevel::Ansi16] {
         let palette = Palette::new(TerminalColors { level, ..terminal }, &theme);
-        let spans = shimmer_spans(text, elapsed, &palette);
+        let spans = shimmer(&palette, text, elapsed);
         let modifiers: Vec<_> = spans.iter().map(|span| span.style.add_modifier).collect();
         assert_eq!(
             modifiers,
@@ -153,12 +150,12 @@ fn shimmer_preserves_the_band_across_unicode_text_and_colour_levels() {
 /// Views name roles; only this module turns them into colours.
 #[test]
 fn no_view_picks_its_own_colour() {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
     let mut offenders = Vec::new();
-    let mut pending = vec![app];
+    let mut pending = vec![ui];
     while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(&dir).expect("listing src/app") {
-            let path = entry.expect("reading src/app entry").path();
+        for entry in fs::read_dir(&dir).expect("listing src/ui") {
+            let path = entry.expect("reading src/ui entry").path();
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())

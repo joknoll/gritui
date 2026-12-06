@@ -1,5 +1,9 @@
-use crate::app::ui::widgets::{self, Pane};
-use crate::app::{App, status::Focus, ui::RenderState};
+use crate::app::ui::{
+    RenderState,
+    style::Palette,
+    widgets::{self, Pane},
+};
+use crate::app::{App, status::Focus};
 use crate::paths::Tree;
 use crate::repository::StatusItemType;
 use ratatui::Frame;
@@ -12,9 +16,10 @@ impl App {
         frame: &mut Frame,
         area: Rect,
         render: &mut RenderState,
+        palette: &Palette,
     ) {
         if self.diff.fullscreen {
-            self.draw_diff(frame, area);
+            self.draw_diff(frame, area, palette);
             return;
         }
         let files_percent = self.settings.status_pane_percent;
@@ -22,6 +27,7 @@ impl App {
             return;
         };
         let [files, diff] = widgets::columns(
+            palette,
             frame,
             area,
             [
@@ -35,6 +41,7 @@ impl App {
             Focus::Diff => (50, 50),
         };
         let [unstaged, staged] = widgets::stack(
+            palette,
             frame,
             files,
             [
@@ -42,14 +49,15 @@ impl App {
                 Constraint::Percentage(staged_height),
             ],
         );
-        render.metrics.unstaged_height = Some(usize::from(unstaged.height.saturating_sub(1)));
-        render.metrics.staged_height = Some(usize::from(staged.height.saturating_sub(1)));
+        render.measurements.unstaged_height = Some(usize::from(unstaged.height.saturating_sub(1)));
+        render.measurements.staged_height = Some(usize::from(staged.height.saturating_sub(1)));
         self.draw_files(
             frame,
             unstaged,
             "Unstaged",
             &self.status.unstaged_tree,
             Focus::Unstaged,
+            palette,
         );
         self.draw_files(
             frame,
@@ -57,8 +65,9 @@ impl App {
             "Staged",
             &self.status.staged_tree,
             Focus::Staged,
+            palette,
         );
-        self.draw_diff(frame, diff);
+        self.draw_diff(frame, diff, palette);
     }
 
     fn draw_files(
@@ -68,24 +77,29 @@ impl App {
         title: &str,
         tree: &Tree<StatusItemType>,
         focus: Focus,
+        palette: &Palette,
     ) {
         let focused = self.status.focus == focus;
-        let body = Pane::new(title, focused)
+        let body = Pane::new(palette, title, focused)
             .detail(tree.file_count().to_string())
             .render(frame, area);
         let lines = if tree.file_count() == 0 {
-            vec![widgets::empty_row(if focus == Focus::Staged {
-                "No staged changes"
-            } else {
-                "Working tree clean"
-            })]
+            vec![widgets::empty_row(
+                palette,
+                if focus == Focus::Staged {
+                    "No staged changes"
+                } else {
+                    "Working tree clean"
+                },
+            )]
         } else {
             widgets::tree_lines(
+                palette,
                 tree,
                 usize::from(body.height),
                 usize::from(body.width),
                 focused,
-                |&status| widgets::change_letter(status_marker(status)),
+                |&status| widgets::change_letter(palette, status_marker(status)),
             )
         };
         frame.render_widget(Paragraph::new(lines), body);

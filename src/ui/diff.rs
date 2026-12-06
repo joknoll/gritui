@@ -7,8 +7,10 @@ use crate::app::{
     history::HistoryFocus,
     review::{ReviewPath, Target},
     status::Focus,
-    style,
-    ui::widgets::{self, Pane},
+    ui::{
+        style::Palette,
+        widgets::{self, Pane},
+    },
 };
 use crate::highlight::{StyledSpan, SyntaxStyle};
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
@@ -21,8 +23,12 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-fn hunk_header_line(content: &str, width: usize, selected: bool) -> Line<'_> {
-    let palette = style::palette();
+fn hunk_header_line<'a>(
+    content: &'a str,
+    width: usize,
+    selected: bool,
+    palette: &Palette,
+) -> Line<'a> {
     let base = Style::default().bg(if selected {
         palette.selection
     } else {
@@ -64,9 +70,10 @@ pub(in crate::app) fn diff_line<'a>(
     width: usize,
     horizontal: usize,
     selected: bool,
+    palette: &Palette,
 ) -> Line<'a> {
     if line.line_type == DiffLineType::Header {
-        return hunk_header_line(&line.content, width, selected);
+        return hunk_header_line(&line.content, width, selected, palette);
     }
     let old = line
         .position
@@ -76,7 +83,6 @@ pub(in crate::app) fn diff_line<'a>(
         .position
         .new_lineno
         .map_or(String::new(), |number| number.to_string());
-    let palette = style::palette();
     let background = if selected {
         palette.selection
     } else {
@@ -120,7 +126,7 @@ pub(in crate::app) fn diff_line<'a>(
             .find(|span| span.start <= start && end <= span.end)
             .map_or_else(
                 || Style::default().bg(background),
-                |span| syntax_style(span.style, background),
+                |span| syntax_style(span.style, background, palette),
             );
         if emphasis
             .iter()
@@ -193,10 +199,14 @@ fn clip_spans<'a>(
     result
 }
 
-pub(in crate::app) fn syntax_style(style: SyntaxStyle, background: Color) -> Style {
+pub(in crate::app) fn syntax_style(
+    style: SyntaxStyle,
+    background: Color,
+    palette: &Palette,
+) -> Style {
     let mut out = Style::default().bg(background);
     if let Some(foreground) = style.foreground {
-        out = out.fg(style::palette().syntax(foreground));
+        out = out.fg(palette.syntax(foreground));
     }
     if style.bold {
         out = out.add_modifier(Modifier::BOLD);
@@ -217,14 +227,14 @@ pub(in crate::app) fn syntax_style(style: SyntaxStyle, background: Color) -> Sty
 }
 
 impl App {
-    pub(in crate::app) fn draw_diff(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_diff(&self, frame: &mut Frame, area: Rect, palette: &Palette) {
         let focused = self.view == View::History && self.history.detail.focus == HistoryFocus::Diff
             || self.view == View::Status && self.status.focus == Focus::Diff;
         let path = self.diff.review_path();
         let label = path
             .as_ref()
             .map(|path| crate::paths::stored_path_label(path.path()));
-        let mut pane = Pane::new(label.as_deref().unwrap_or("Diff"), focused);
+        let mut pane = Pane::new(palette, label.as_deref().unwrap_or("Diff"), focused);
         let mut position = Vec::new();
         if let Some(key) = self.diff.status_key() {
             position.push(if key.staged { "staged" } else { "unstaged" }.to_owned());
@@ -234,7 +244,7 @@ impl App {
         let loaded = self.diff.loaded();
         if let Some(loaded) = loaded {
             let diff = &loaded.file;
-            pane = pane.detail_spans(change_counts(diff));
+            pane = pane.detail_spans(change_counts(diff, palette));
             let hunks = diff.hunks.len();
             if hunks > 1 {
                 let current = diff
@@ -248,18 +258,21 @@ impl App {
         let inner = pane.right(position.join(" · ")).render(frame, area);
         let (width, height) = (usize::from(inner.width), usize::from(inner.height));
         let rows = if let (Some(loaded), Some(path)) = (loaded, &path) {
-            self.annotated_diff_rows(DiffProjection {
-                diff: &loaded.file,
-                path,
-                syntax: &loaded.syntax,
-                emphasis: &loaded.emphasis,
-                selected: self.diff.selected,
-                horizontal: usize::from(self.diff.horizontal),
-                visual: self.diff.visual_anchor,
-                focused,
-                width,
-                height,
-            })
+            self.annotated_diff_rows(
+                DiffProjection {
+                    diff: &loaded.file,
+                    path,
+                    syntax: &loaded.syntax,
+                    emphasis: &loaded.emphasis,
+                    selected: self.diff.selected,
+                    horizontal: usize::from(self.diff.horizontal),
+                    visual: self.diff.visual_anchor,
+                    focused,
+                    width,
+                    height,
+                },
+                palette,
+            )
         } else {
             let mut rows = notes::RowProjection::new(height);
             rows.focus_here(0);
@@ -271,23 +284,26 @@ impl App {
                             .note_editor()
                             .is_none_or(|editor| editor.id != Some(note.id))
                     {
-                        rows.extend(note_lines(note, width, height));
+                        rows.extend(note_lines(note, width, height, palette));
                     }
                 }
                 if let Some(editor) = self.foreground.note_editor()
                     && editor.target.diff_path() == Some(path)
                 {
-                    rows.push_editor(editor, width, height);
+                    rows.push_editor(editor, width, height, palette);
                 }
             }
             if rows.is_empty() {
-                rows.push(widgets::empty_row(match self.diff.preview {
-                    DiffPreview::LoadingStatus { .. } => "Loading diff…",
-                    DiffPreview::UnavailableStatus(_) => "Diff unavailable",
-                    DiffPreview::Empty | DiffPreview::Loaded(_) => {
-                        "Select a file to inspect its changes"
-                    }
-                }));
+                rows.push(widgets::empty_row(
+                    palette,
+                    match self.diff.preview {
+                        DiffPreview::LoadingStatus { .. } => "Loading diff…",
+                        DiffPreview::UnavailableStatus(_) => "Diff unavailable",
+                        DiffPreview::Empty | DiffPreview::Loaded(_) => {
+                            "Select a file to inspect its changes"
+                        }
+                    },
+                ));
             }
             rows.finish()
         };
@@ -296,7 +312,7 @@ impl App {
 }
 
 /// `+added −deleted` for a diff pane title.
-fn change_counts(diff: &FileDiff) -> Vec<Span<'static>> {
+fn change_counts(diff: &FileDiff, palette: &Palette) -> Vec<Span<'static>> {
     let (mut added, mut deleted) = (0_usize, 0_usize);
     for line in diff.diff_lines() {
         let count = match line.line_type {
@@ -308,7 +324,6 @@ fn change_counts(diff: &FileDiff) -> Vec<Span<'static>> {
             .checked_add(1)
             .expect("the count fits in the number of lines");
     }
-    let palette = style::palette();
     let mut spans = Vec::new();
     if added > 0 {
         spans.push(Span::styled(
@@ -396,15 +411,16 @@ mod tests {
                 ..SyntaxStyle::default()
             },
         }];
-        let line = diff_line(&diff, &syntax, &[(3, 5)], 15, 1, true);
+        let palette = Palette::for_test();
+        let line = diff_line(&diff, &syntax, &[(3, 5)], 15, 1, true, &palette);
         let [gutter, clipped, emphasized, plain] = line.spans.as_slice() else {
             panic!("expected a gutter and three visible spans: {line:?}");
         };
         assert_eq!(gutter.content, "           ");
         assert_eq!(clipped.content, " ");
-        assert_eq!(clipped.style.bg, Some(style::palette().selection));
+        assert_eq!(clipped.style.bg, Some(palette.selection));
         assert_eq!(emphasized.content, "é");
-        assert_eq!(emphasized.style.bg, Some(style::palette().added_word));
+        assert_eq!(emphasized.style.bg, Some(palette.added_word));
         assert!(
             emphasized
                 .style
@@ -413,14 +429,16 @@ mod tests {
         );
         assert_eq!(plain.content, " z");
         assert_eq!(
-            diff_line(&diff, &syntax, &[], 10, 0, true).spans.as_slice(),
+            diff_line(&diff, &syntax, &[], 10, 0, true, &palette)
+                .spans
+                .as_slice(),
             std::slice::from_ref(gutter)
         );
     }
 
     #[test]
     fn hunk_header_preserves_crlf_tokens_and_padding() {
-        let line = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true);
+        let line = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true, &Palette::for_test());
         assert_eq!(
             line.spans
                 .iter()

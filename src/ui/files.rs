@@ -6,8 +6,7 @@ use crate::{
     app::{
         App,
         review::source_line,
-        style,
-        ui::{diff::syntax_style, widgets::viewport_start},
+        ui::{diff::syntax_style, style::Palette, widgets::viewport_start},
     },
     paths::stored_path_label,
 };
@@ -19,10 +18,16 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthChar;
 
 impl App {
-    fn draw_file_history(&self, frame: &mut Frame, list_area: Rect, diff_area: Rect) {
+    fn draw_file_history(
+        &self,
+        frame: &mut Frame,
+        list_area: Rect,
+        diff_area: Rect,
+        palette: &Palette,
+    ) {
         let entries = self.files.history_entries();
         let selection = self.files.history_selected();
-        let list = Pane::new("File history", !self.files.source_focus)
+        let list = Pane::new(palette, "File history", !self.files.source_focus)
             .detail(entries.len().to_string())
             .render(frame, list_area);
         let height = usize::from(list.height);
@@ -35,10 +40,11 @@ impl App {
             .take(height)
             .map(|(index, entry)| {
                 widgets::list_row(
+                    palette,
                     vec![
-                        Span::styled(displayed_commit_id(&entry.id).to_owned(), style::muted()),
+                        Span::styled(displayed_commit_id(&entry.id).to_owned(), palette.muted()),
                         Span::raw(format!(" {}  ", entry.subject)),
-                        Span::styled(entry.author.clone(), style::muted()),
+                        Span::styled(entry.author.clone(), palette.muted()),
                     ],
                     width,
                     index == selection && !self.files.source_focus,
@@ -46,44 +52,53 @@ impl App {
             })
             .collect::<Vec<_>>();
         if let Some(error) = self.files.message() {
-            rows.push(widgets::empty_row(error));
+            rows.push(widgets::empty_row(palette, error));
         } else if entries.is_empty() {
-            rows.push(widgets::empty_row("No commits for this path"));
+            rows.push(widgets::empty_row(palette, "No commits for this path"));
         }
         frame.render_widget(Paragraph::new(rows), list);
         let id = entries
             .get(selection)
             .map_or("", |entry| displayed_commit_id(&entry.id));
         let path = self.files.path().map_or_default(stored_path_label);
-        let inner = Pane::new(&path, self.files.source_focus)
+        let inner = Pane::new(palette, &path, self.files.source_focus)
             .detail(id)
             .render(frame, diff_area);
         let mut rows = Vec::new();
         if let Some(error) = self.files.history_error() {
-            rows.push(widgets::empty_row(error));
+            rows.push(widgets::empty_row(palette, error));
         } else if let Some(diff) = self.files.history_diff()
             && let Some(path) = self.review_diff_path()
         {
-            rows = self.annotated_diff_rows(DiffProjection {
-                diff: &diff.file,
-                path: &path,
-                syntax: &diff.syntax,
-                emphasis: &[],
-                selected: self.files.selected(),
-                horizontal: self.files.horizontal(),
-                visual: self.files.visual,
-                focused: self.files.source_focus,
-                width: usize::from(inner.width),
-                height: usize::from(inner.height),
-            });
+            rows = self.annotated_diff_rows(
+                DiffProjection {
+                    diff: &diff.file,
+                    path: &path,
+                    syntax: &diff.syntax,
+                    emphasis: &[],
+                    selected: self.files.selected(),
+                    horizontal: self.files.horizontal(),
+                    visual: self.files.visual,
+                    focused: self.files.source_focus,
+                    width: usize::from(inner.width),
+                    height: usize::from(inner.height),
+                },
+                palette,
+            );
         } else if !entries.is_empty() {
-            rows.push(widgets::empty_row("Loading diff…"));
+            rows.push(widgets::empty_row(palette, "Loading diff…"));
         }
         frame.render_widget(Paragraph::new(rows), inner);
     }
 
-    pub(in crate::app) fn draw_source_view(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_source_view(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        palette: &Palette,
+    ) {
         let [tree_area, source_area] = widgets::columns(
+            palette,
             frame,
             area,
             [
@@ -92,13 +107,14 @@ impl App {
             ],
         );
         if self.files.request.mode == Mode::History {
-            self.draw_file_history(frame, tree_area, source_area);
+            self.draw_file_history(frame, tree_area, source_area, palette);
             return;
         }
-        let tree = Pane::new("Tracked files", !self.files.source_focus)
+        let tree = Pane::new(palette, "Tracked files", !self.files.source_focus)
             .detail(self.files.tree.file_count().to_string())
             .render(frame, tree_area);
         let rows = widgets::tree_lines(
+            palette,
             &self.files.tree,
             usize::from(tree.height),
             usize::from(tree.width),
@@ -115,16 +131,17 @@ impl App {
             )
         });
         let inner = Pane::new(
+            palette,
             if path.is_empty() { "Source" } else { &path },
             self.files.source_focus,
         )
         .detail(lines)
         .render(frame, source_area);
-        let rows = self.source_rows(usize::from(inner.width), usize::from(inner.height));
+        let rows = self.source_rows(usize::from(inner.width), usize::from(inner.height), palette);
         frame.render_widget(Paragraph::new(rows), inner);
     }
 
-    fn source_rows(&self, width: usize, height: usize) -> Vec<Line<'_>> {
+    fn source_rows(&self, width: usize, height: usize, palette: &Palette) -> Vec<Line<'_>> {
         if height == 0 {
             return Vec::new();
         }
@@ -135,28 +152,28 @@ impl App {
             (Some(target_path) == path).then_some((note, range))
         });
         for (note, _) in notes.clone().filter(|(_, range)| range.is_none()) {
-            self.project_note(&mut rows, note, width, height);
+            self.project_note(&mut rows, note, width, height, palette);
         }
 
         let editor = self.foreground.note_editor();
         let source_editor =
             editor.and_then(|editor| Some((editor, editor.target.source_location()?)));
         if let Some((editor, (_, None))) = source_editor {
-            rows.push_editor(editor, width, height);
+            rows.push_editor(editor, width, height, palette);
         }
         let line_editor =
             source_editor.and_then(|(editor, (path, range))| Some((editor, path, range?)));
         let (lines, syntax) = if let Some(loaded) = self.files.source() {
             (loaded.source.lines.as_slice(), loaded.syntax.as_slice())
         } else if let Some(message) = self.files.message() {
-            rows.push(widgets::empty_row(message));
+            rows.push(widgets::empty_row(palette, message));
             (&[][..], &[][..])
         } else {
             return rows.finish();
         };
         if lines.is_empty() {
             if let Some((editor, _, _)) = line_editor {
-                rows.push_editor(editor, width, height);
+                rows.push_editor(editor, width, height, palette);
             }
             return rows.finish();
         }
@@ -173,7 +190,6 @@ impl App {
         let editor_range = line_editor
             .filter(|&(_, target_path, _)| Some(target_path) == path)
             .map(|(_, _, range)| range);
-        let palette = style::palette();
         let code_width = width.checked_sub(7);
         for (index, text) in nearby {
             let Some(number) = source_line(index) else {
@@ -187,7 +203,9 @@ impl App {
             let highlighted = targeted || editor.is_none() && in_visual;
             let focused = targeted
                 || editor.is_none() && self.files.source_focus && (index == selected || in_visual);
-            let background = widgets::selection_style(focused).bg.unwrap_or(Color::Reset);
+            let background = widgets::selection_style(palette, focused)
+                .bg
+                .unwrap_or(Color::Reset);
             let annotated = line_notes
                 .clone()
                 .any(|(note, range)| note.marks_lines() && range.contains(number));
@@ -209,19 +227,20 @@ impl App {
                     self.files.horizontal(),
                     code_width,
                     background,
+                    palette,
                 ));
             }
             rows.push(Line::from(spans));
             for (note, range) in line_notes.clone() {
                 let (_, end) = range.bounds();
                 if end == number || self.notes.active == Some(note.id) && index == selected {
-                    self.project_note(&mut rows, note, width, height);
+                    self.project_note(&mut rows, note, width, height, palette);
                 }
             }
             if index == selected
                 && let Some((editor, _, _)) = line_editor
             {
-                rows.push_editor(editor, width, height);
+                rows.push_editor(editor, width, height, palette);
             }
         }
         rows.finish()
@@ -238,6 +257,7 @@ pub(in crate::app) fn source_spans<'a>(
     horizontal: usize,
     width: usize,
     background: Color,
+    palette: &Palette,
 ) -> Vec<Span<'a>> {
     let mut spans = Vec::new();
     if width == 0 {
@@ -265,7 +285,7 @@ pub(in crate::app) fn source_spans<'a>(
                 .find(|span| byte >= span.start && byte < span.end)
                 .map_or_else(
                     || Style::default().bg(background),
-                    |span| syntax_style(span.style, background),
+                    |span| syntax_style(span.style, background, palette),
                 );
             if ch == '\t' {
                 spans.push(Span::styled(" ".repeat(cells), style));
@@ -306,8 +326,10 @@ mod tests {
                 ..SyntaxStyle::default()
             },
         }];
-        let visible =
-            |horizontal, width| source_spans(source, &syntax, horizontal, width, Color::Reset);
+        let palette = Palette::for_test();
+        let visible = |horizontal, width| {
+            source_spans(source, &syntax, horizontal, width, Color::Reset, &palette)
+        };
         assert_eq!(
             visible(1, 3),
             [Span::styled("   ", Style::default().bg(Color::Reset))]
@@ -326,7 +348,7 @@ mod tests {
         );
         assert_eq!(
             spans.first().unwrap().style,
-            syntax_style(syntax.first().unwrap().style, Color::Reset)
+            syntax_style(syntax.first().unwrap().style, Color::Reset, &palette)
         );
     }
 
@@ -341,8 +363,9 @@ mod tests {
                 snapshot: 0,
             }),
         );
+        let palette = Palette::for_test();
         let rows = |app: &App, height| {
-            app.source_rows(16, height)
+            app.source_rows(16, height, &palette)
                 .iter()
                 .map(|row| {
                     row.spans

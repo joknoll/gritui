@@ -1,5 +1,5 @@
 use crate::app::history::HistoryFocus;
-
+use crate::app::style::Palette;
 use crate::app::tests::reducer;
 use crate::app::ui::history::{commit::*, relative_age};
 use crate::app::update::Reducer;
@@ -30,11 +30,16 @@ fn history_details_focus_scroll_and_file_selection_survive_reentry() {
     let mut rendered = crate::app::RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal
-        .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
+        .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered, 0, &Palette::for_test()))
         .unwrap();
     assert!(
-        Reducer::new(&mut app, Instant::now(), 0, rendered.metrics)
-            .handle_history_key(key(KeyCode::PageDown))
+        Reducer::new(
+            &mut app,
+            Instant::now(),
+            0,
+            rendered.take_metrics(crate::app::RenderMetrics::default())
+        )
+        .handle_history_key(key(KeyCode::PageDown))
     );
     let scroll = app.history.detail.commit_scroll;
     assert!(scroll > 0);
@@ -195,9 +200,10 @@ fn reselected_history_file_is_answered_only_by_its_latest_request() {
 #[test]
 fn history_commit_wrap_exposes_complete_metadata_and_message() {
     let entry = entry();
+    let palette = Palette::for_test();
     for width in [20, 46, 78] {
         let layout = CommitLayout::new(&entry, width);
-        let lines = layout.visible_lines(0, usize::MAX);
+        let lines = layout.visible_lines(0, usize::MAX, &palette);
         assert!(lines.iter().all(|line| line.width() <= width));
         let joined = lines.iter().map(ToString::to_string).collect::<String>();
         assert!(joined.contains(&entry.id));
@@ -220,23 +226,24 @@ fn history_commit_scroll_reuses_wrap_index_and_projects_only_the_viewport() {
     app.history.detail.focus = HistoryFocus::Commit;
     let mut rendered = crate::app::RenderState::default();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    let palette = Palette::for_test();
     terminal
-        .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
+        .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered, 0, &palette))
         .unwrap();
-    let pointer = rendered
-        .history_commit_layout
-        .as_ref()
-        .unwrap()
-        .rows
-        .as_ptr();
-    Reducer::new(&mut app, Instant::now(), 0, rendered.metrics)
-        .handle_history_key(key(KeyCode::PageDown));
+    let pointer = rendered.history_commit_layout().unwrap().rows.as_ptr();
+    Reducer::new(
+        &mut app,
+        Instant::now(),
+        0,
+        rendered.take_metrics(crate::app::RenderMetrics::default()),
+    )
+    .handle_history_key(key(KeyCode::PageDown));
     terminal
-        .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered))
+        .draw(|frame| app.draw_history(frame, frame.area(), &mut rendered, 0, &palette))
         .unwrap();
-    let layout = rendered.history_commit_layout.as_ref().unwrap();
+    let layout = rendered.history_commit_layout().unwrap();
     assert_eq!(layout.rows.as_ptr(), pointer);
-    let visible = layout.visible_lines(app.history.detail.commit_scroll, 22);
+    let visible = layout.visible_lines(app.history.detail.commit_scroll, 22, &palette);
     assert_eq!(visible.len(), 22);
     assert!(visible.iter().all(|line| line.width() <= 78));
 }

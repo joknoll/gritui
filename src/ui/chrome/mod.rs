@@ -1,7 +1,12 @@
 //! The frame around every view: the header, the activity line, the footer and the pager.
 use std::time::{Duration, Instant};
 
-use crate::app::{App, View, input::Modal, operations::OperationPhase, style, ui::widgets::fit};
+use super::{
+    RenderState,
+    style::{self, Palette},
+    widgets::fit,
+};
+use crate::app::{App, View, input::Modal, operations::OperationPhase};
 use crate::repository::{OperationKind, REVERT_IN_PROGRESS, RevertStatus};
 use ratatui::{
     Frame,
@@ -22,16 +27,16 @@ const SUBJECT_LENGTH: usize = 50;
 
 impl App {
     /// Views on the left, the repository and its branch on the right.
-    pub(in crate::app) fn draw_header(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_header(&self, frame: &mut Frame, area: Rect, palette: &Palette) {
         let mut spans = vec![Span::raw(" ")];
         for (index, view) in View::ALL.iter().enumerate() {
             if index != 0 {
                 spans.push(Span::raw("   "));
             }
             spans.push(if *view == self.view {
-                Span::styled(view.title(), style::accent().add_modifier(Modifier::BOLD))
+                Span::styled(view.title(), palette.accent().add_modifier(Modifier::BOLD))
             } else {
-                Span::styled(view.title(), style::muted())
+                Span::styled(view.title(), palette.muted())
             });
         }
         let repository = self
@@ -39,17 +44,23 @@ impl App {
             .root
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
-        let mut right = vec![Span::styled(repository, style::muted())];
+        let mut right = vec![Span::styled(repository, palette.muted())];
         if !self.status.head.is_empty() {
-            right.push(Span::styled(" · ", style::muted()));
-            right.push(Span::styled(self.status.head.clone(), style::accent()));
+            right.push(Span::styled(" · ", palette.muted()));
+            right.push(Span::styled(self.status.head.clone(), palette.accent()));
         }
         right.push(Span::raw(" "));
         frame.render_widget(Paragraph::new(spread(spans, right, area.width)), area);
     }
 
     /// What is running, how it ended, or the latest message, one line above the footer.
-    pub(in crate::app) fn draw_activity(&self, frame: &mut Frame, area: Rect, now: Instant) {
+    pub(in crate::app) fn draw_activity(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        now: Instant,
+        palette: &Palette,
+    ) {
         let width = usize::from(area.width);
         let mut spans = vec![Span::raw(" ")];
         let operation = self.operations.current.as_ref();
@@ -57,18 +68,17 @@ impl App {
             && let Some(label) = running_label(&operation.phase)
         {
             let elapsed = now.saturating_duration_since(operation.started);
-            spans.push(style::spinner(elapsed));
+            spans.push(style::spinner(palette, elapsed));
             spans.push(Span::raw(" "));
-            spans.extend(style::shimmer(label, elapsed));
+            spans.extend(style::shimmer(palette, label, elapsed));
             spans.push(Span::styled(
                 format!(" ({} · O log)", seconds(elapsed)),
-                style::muted(),
+                palette.muted(),
             ));
         } else if let Some(operation) = operation.filter(|operation| {
             operation.phase.failure().is_some()
                 && operation.phase.failure() == self.chrome.message.as_deref()
         }) {
-            let palette = style::palette();
             spans.push(Span::styled("✗ ", Style::default().fg(palette.deleted)));
             spans.push(Span::styled(
                 format!("{} failed", title_case(operation.phase.kind().label())),
@@ -76,24 +86,24 @@ impl App {
                     .fg(palette.deleted)
                     .add_modifier(Modifier::BOLD),
             ));
-            spans.push(Span::styled(" · ", style::muted()));
+            spans.push(Span::styled(" · ", palette.muted()));
             let message = self.chrome.message.as_deref().unwrap_or_default();
             spans.push(Span::raw(fit(message, width.saturating_sub(30))));
-            spans.push(Span::styled(" (O log)", style::muted()));
+            spans.push(Span::styled(" (O log)", palette.muted()));
         } else if let Some(message) = self.chrome.message.as_deref() {
             spans.push(Span::raw(fit(message, width.saturating_sub(2))));
         } else if self.operations.revert == RevertStatus::InProgress {
             spans.push(Span::styled(
                 fit(REVERT_IN_PROGRESS, width.saturating_sub(2)),
-                Style::default().fg(style::palette().attention),
+                Style::default().fg(palette.attention),
             ));
         } else if let Some(operation) = operation
             && let OperationPhase::Finished { at, outcome, .. } = &operation.phase
         {
             let (mark, color, outcome) = if outcome.is_err() {
-                ("✗ ", style::palette().deleted, "failed")
+                ("✗ ", palette.deleted, "failed")
             } else {
-                ("✓ ", style::palette().added, "finished")
+                ("✓ ", palette.added, "finished")
             };
             spans.push(Span::styled(mark, Style::default().fg(color)));
             spans.push(Span::raw(format!(
@@ -105,7 +115,7 @@ impl App {
                     " ({} · O log)",
                     seconds(at.saturating_duration_since(operation.started))
                 ),
-                style::muted(),
+                palette.muted(),
             ));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -113,7 +123,7 @@ impl App {
 
     /// The focused context's most useful keys on the left; the selection and comments on the
     /// right.
-    pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+    pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect, palette: &Palette) {
         let mut right = Vec::new();
         if let Some(Modal::CommitEditor(editor)) = self.modal() {
             let subject = editor
@@ -124,9 +134,9 @@ impl App {
             right.push(Span::styled(
                 format!("subject {subject} / {SUBJECT_LENGTH}"),
                 if subject > SUBJECT_LENGTH {
-                    Style::default().fg(style::palette().attention)
+                    Style::default().fg(palette.attention)
                 } else {
-                    style::muted()
+                    palette.muted()
                 },
             ));
         }
@@ -137,18 +147,15 @@ impl App {
                     "{count} {} selected",
                     if count == 1 { "line" } else { "lines" }
                 ),
-                style::muted(),
+                palette.muted(),
             ));
         }
         let comments = self.review.notes().len();
         if comments > 0 || self.review.dirty() {
             if !right.is_empty() {
-                right.push(Span::styled(" · ", style::muted()));
+                right.push(Span::styled(" · ", palette.muted()));
             }
-            right.push(Span::styled(
-                "● ",
-                Style::default().fg(style::palette().comment),
-            ));
+            right.push(Span::styled("● ", Style::default().fg(palette.comment)));
             let mut text = format!(
                 "{comments} {}",
                 if comments == 1 { "comment" } else { "comments" }
@@ -156,7 +163,7 @@ impl App {
             if self.review.dirty() {
                 text.push_str(" · not copied");
             }
-            right.push(Span::styled(text, style::muted()));
+            right.push(Span::styled(text, palette.muted()));
         }
         right.push(Span::raw(" "));
         let right_width = right.iter().map(Span::width).sum::<usize>();
@@ -165,19 +172,19 @@ impl App {
             .saturating_sub(2);
         let mut shortcuts = self.context_shortcuts();
         shortcuts.truncate(FOOTER_HINTS);
-        // Give the help hint first claim on the shortcut budget when no modal takes `?`.
+        // Keep the historical byte budget for the full Help hint, including the separator.
         let help = self.modal().is_none();
-        let reserved = if help { " · ? all keys".width() } else { 0 };
-        let mut left = hint_spans(&shortcuts, budget.saturating_sub(reserved));
+        let reserved = if help { " · ? all keys".len() } else { 0 };
+        let mut left = hint_spans(&shortcuts, budget.saturating_sub(reserved), palette);
         if help {
             if left.len() > 1 {
-                left.push(Span::styled(" · ", style::muted()));
+                left.push(Span::styled(" · ", palette.muted()));
             }
             left.push(Span::styled(
                 "?",
                 Style::default().add_modifier(Modifier::BOLD),
             ));
-            left.push(Span::styled(" all keys", style::muted()));
+            left.push(Span::styled(" all keys", palette.muted()));
         }
         frame.render_widget(Paragraph::new(spread(left, right, area.width)), area);
     }
@@ -186,8 +193,9 @@ impl App {
     pub(in crate::app) fn draw_operation_log(
         &self,
         frame: &mut Frame,
-        render: &mut crate::app::ui::RenderState,
+        render: &mut RenderState,
         scroll: u16,
+        palette: &Palette,
     ) {
         let Some(operation) = &self.operations.current else {
             return;
@@ -198,7 +206,7 @@ impl App {
             .map(|line| Line::raw(line.to_owned()))
             .collect();
         let title = format!("{} log", operation.phase.kind().label());
-        draw_pager(frame, frame.area(), &title, lines, scroll, render);
+        draw_pager(frame, frame.area(), &title, lines, scroll, render, palette);
     }
 }
 
@@ -215,7 +223,7 @@ const fn running_label(phase: &OperationPhase) -> Option<&'static str> {
 
 /// Keys in bold, actions muted, joined with ` · `; hints that do not fit within `width` are
 /// left out.
-fn hint_spans(shortcuts: &[Shortcut], width: usize) -> Vec<Span<'static>> {
+fn hint_spans(shortcuts: &[Shortcut], width: usize, palette: &Palette) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
     let mut remaining = width.saturating_sub(1);
     for hint in shortcuts {
@@ -229,13 +237,13 @@ fn hint_spans(shortcuts: &[Shortcut], width: usize) -> Vec<Span<'static>> {
         };
         remaining = room;
         if !separator.is_empty() {
-            spans.push(Span::styled(separator, style::muted()));
+            spans.push(Span::styled(separator, palette.muted()));
         }
         spans.push(Span::styled(
             hint.keys,
             Style::default().add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::styled(format!(" {}", hint.label), style::muted()));
+        spans.push(Span::styled(format!(" {}", hint.label), palette.muted()));
     }
     spans
 }
@@ -247,7 +255,8 @@ pub(in crate::app) fn draw_pager(
     title: &str,
     lines: Vec<Line<'_>>,
     scroll: u16,
-    render: &mut crate::app::ui::RenderState,
+    render: &mut RenderState,
+    palette: &Palette,
 ) {
     let [band, body, rule, keys] = Layout::vertical([
         Constraint::Length(1),
@@ -258,10 +267,12 @@ pub(in crate::app) fn draw_pager(
     .areas(area);
     let page_height = body.height.max(1);
     let maximum =
-        u16::try_from(lines.len().saturating_sub(usize::from(page_height))).unwrap_or(u16::MAX);
+        u16::try_from(lines.len().saturating_sub(usize::from(body.height))).unwrap_or(u16::MAX);
     let scroll = scroll.min(maximum);
-    render.metrics.pager_max_scroll = maximum;
-    render.metrics.pager_page_height = page_height;
+    render.measurements.pager = Some(super::metrics::PagerBounds {
+        maximum,
+        page_height,
+    });
     frame.render_widget(Clear, area);
     let spaced: String = title
         .to_uppercase()
@@ -271,7 +282,7 @@ pub(in crate::app) fn draw_pager(
     let mut heading = format!("/ {spaced}  ");
     let strokes = usize::from(band.width).saturating_sub(heading.width()) / 2;
     heading.push_str(&"/ ".repeat(strokes));
-    frame.render_widget(Paragraph::new(Span::styled(heading, style::muted())), band);
+    frame.render_widget(Paragraph::new(Span::styled(heading, palette.muted())), band);
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body);
     let percent = u32::from(scroll)
         .saturating_mul(100)
@@ -280,7 +291,7 @@ pub(in crate::app) fn draw_pager(
     let position = format!(" {percent}% ─");
     let line = "─".repeat(usize::from(rule.width).saturating_sub(position.width()));
     frame.render_widget(
-        Paragraph::new(Span::styled(format!("{line}{position}"), style::faint())),
+        Paragraph::new(Span::styled(format!("{line}{position}"), palette.faint())),
         rule,
     );
     let hints = [
@@ -298,7 +309,11 @@ pub(in crate::app) fn draw_pager(
         },
     ];
     frame.render_widget(
-        Paragraph::new(Line::from(hint_spans(&hints, usize::from(keys.width)))),
+        Paragraph::new(Line::from(hint_spans(
+            &hints,
+            usize::from(keys.width),
+            palette,
+        ))),
         keys,
     );
 }

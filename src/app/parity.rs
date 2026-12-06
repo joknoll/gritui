@@ -9,8 +9,11 @@ use ratatui::{Terminal, backend::TestBackend, buffer::Cell};
 use rootcause::Report;
 
 use super::{
-    App, Effect, ExternalReply, Input, Message, RefreshScope, RenderState, RepositoryMessage, View,
+    App, Effect, ExternalReply, Input, Message, RefreshScope, RenderMetrics, RenderState,
+    RepositoryMessage, View,
+    style::Palette,
     tests::unopened_settings,
+    ui::FrameTime,
     update::{EditTarget, Update},
 };
 use crate::repository::{
@@ -23,6 +26,7 @@ struct Session {
     app: App,
     terminal: Terminal<TestBackend>,
     rendered: RenderState,
+    presented: RenderMetrics,
     now: Instant,
 }
 
@@ -33,6 +37,7 @@ impl Session {
             app: App::new(unopened_settings(), view, now),
             terminal: Terminal::new(TestBackend::new(100, 24)).unwrap(),
             rendered: RenderState::default(),
+            presented: RenderMetrics::default(),
             now,
         }
     }
@@ -49,8 +54,7 @@ impl Session {
     }
 
     fn send_with_slots(&mut self, message: Message, slots: usize) -> Update {
-        self.app
-            .update(message, self.now, slots, self.rendered.metrics)
+        self.app.update(message, self.now, slots, self.presented)
     }
 
     fn key(&mut self, code: KeyCode) -> Update {
@@ -62,9 +66,15 @@ impl Session {
     }
 
     fn draw(&mut self) -> String {
+        let time = FrameTime {
+            now: self.now,
+            unix_seconds: 0,
+        };
+        let palette = Palette::for_test();
         self.terminal
-            .draw(|frame| self.app.draw(frame, &mut self.rendered))
+            .draw(|frame| self.app.draw(frame, &mut self.rendered, &palette, time))
             .unwrap();
+        self.presented = self.rendered.take_metrics(self.presented);
         self.terminal
             .backend()
             .buffer()

@@ -1,4 +1,8 @@
-use crate::app::{App, operations::CommitEditor, style, ui::widgets};
+use crate::app::{
+    App,
+    operations::CommitEditor,
+    ui::{style::Palette, widgets},
+};
 use crate::repository::{CommitKind, OperationKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -10,7 +14,13 @@ const COMMIT_OUTPUT_LINES: usize = 5;
 impl App {
     /// The commit message sheet: the message with a cursor at its end, and the latest hook
     /// output of the running or failed commit.
-    pub(in crate::app) fn draw_editor(&self, frame: &mut Frame, area: Rect, editor: &CommitEditor) {
+    pub(in crate::app) fn draw_editor(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        editor: &CommitEditor,
+        palette: &Palette,
+    ) {
         let (title, detail) = match editor.kind {
             CommitKind::Normal => {
                 let count = self.status.staged_tree.file_count();
@@ -34,19 +44,19 @@ impl App {
             let text = String::from_utf8_lossy(&operation.output);
             output.extend(
                 text.lines().rev().take(COMMIT_OUTPUT_LINES).map(|line| {
-                    Line::styled(widgets::fit(line, sheet_width.max(2)), style::muted())
+                    Line::styled(widgets::fit(line, sheet_width.max(2)), palette.muted())
                 }),
             );
             output.push(Line::raw(""));
             output.reverse();
         }
-        let cursor = Span::styled("▏", style::accent());
+        let cursor = Span::styled("▏", palette.accent());
         let mut message = Vec::new();
         if editor.message.is_empty() {
             message.push(Line::from(vec![
-                Span::styled("› ", style::accent()),
+                Span::styled("› ", palette.accent()),
                 cursor,
-                Span::styled("subject, a blank line, then the body", style::muted()),
+                Span::styled("subject, a blank line, then the body", palette.muted()),
             ]));
         } else {
             for (index, row) in widgets::wrap(&editor.message, message_width)
@@ -54,7 +64,7 @@ impl App {
                 .enumerate()
             {
                 let prefix = if index == 0 {
-                    Span::styled("› ", style::accent())
+                    Span::styled("› ", palette.accent())
                 } else {
                     Span::raw("  ")
                 };
@@ -73,7 +83,13 @@ impl App {
         let mut body = vec![Line::raw("")];
         body.extend(message);
         body.extend(output);
-        widgets::sheet(frame, area, widgets::heading(title, &detail), body);
+        widgets::sheet(
+            palette,
+            frame,
+            area,
+            widgets::heading(palette, title, &detail),
+            body,
+        );
     }
 
     /// A yes/no question in a sheet.
@@ -82,14 +98,21 @@ impl App {
         area: Rect,
         title: &str,
         prompt: &str,
+        palette: &Palette,
     ) {
         let mut body = widgets::wrap(prompt, widgets::sheet_width(area))
             .into_iter()
             .map(Line::raw)
             .collect::<Vec<_>>();
         body.push(Line::raw(""));
-        body.push(widgets::choice(0, "Yes", "(y)", true));
-        body.push(widgets::choice(1, "No", "(n)", false));
-        widgets::sheet(frame, area, widgets::heading(title, ""), body);
+        body.push(widgets::choice(palette, 0, "Yes", "(y)", true));
+        body.push(widgets::choice(palette, 1, "No", "(n)", false));
+        widgets::sheet(
+            palette,
+            frame,
+            area,
+            widgets::heading(palette, title, ""),
+            body,
+        );
     }
 }
