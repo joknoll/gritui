@@ -160,7 +160,7 @@ impl App {
         if !self.operations.writing() {
             return false;
         }
-        self.chrome.message = Some(if self.operations.queued_writes > 0 {
+        self.chrome.message = Some(if self.operations.has_queued_writes() {
             "Repository change still running; wait to quit".into()
         } else {
             "Operation still running · O show output".into()

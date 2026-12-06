@@ -102,6 +102,7 @@ fn line_notes_work_in_every_diff_view() {
     let status = crate::app::tests::loaded_status_diff("a", diff.clone());
     let history = DiffPreview::loaded(
         DiffTarget::Commit {
+            revision: 0,
             id: "a".repeat(40),
             path: "a".into(),
         },

@@ -66,7 +66,7 @@ impl App {
             Completion::RewordPrepared { revision, result } => {
                 return self.complete_reword_preview(revision, result);
             }
-            Completion::Mutation { result, reworded } => self.complete_mutation(result, reworded),
+            Completion::Mutation { receipt, result } => return self.complete_mutation(receipt, result),
             Completion::OperationOutput(output) => self.append_operation_output(&output),
             Completion::OperationFinished { kind, result } => self.complete_operation(kind, result),
             Completion::Revert(event) => self.complete_revert(event),
@@ -89,20 +89,22 @@ impl App {
             }
             SyntaxTarget::History {
                 generation,
+                revision,
                 id,
                 path,
             } if self.view == View::History
                 && generation == self.refresh.generation
                 && let Some(loaded) = self.diff.loaded_mut()
+                && loaded.commit_revision() == Some(revision)
                 && loaded.commit() == Some((&id, &path)) =>
             {
                 loaded.syntax = syntax;
             }
             SyntaxTarget::FileHistory {
-                generation,
+                revision,
                 id,
                 path,
-            } if self.file_history_is_current(generation, &id, &path) => {
+            } if self.file_history_is_current(revision, &id, &path) => {
                 self.files.history_syntax = syntax;
             }
             SyntaxTarget::Source {

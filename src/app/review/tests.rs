@@ -79,6 +79,7 @@ mod state {
         app.view = View::History;
         app.diff.open(DiffPreview::loaded(
             DiffTarget::Commit {
+                revision: 0,
                 id: id.into(),
                 path: path.into(),
             },
@@ -221,7 +222,7 @@ mod update {
     fn brackets_cannot_stage_and_escape_clears_selection_before_leaving() {
         let (_dir, mut app) = app();
         press(&mut app, "[a");
-        assert_eq!(app.operations.queued_writes, 0);
+        assert!(!app.operations.has_queued_writes());
         press(&mut app, "vj");
         assert_eq!(app.preview_selection(), Some((1, 2)));
         app.handle(key(KeyCode::Esc));
@@ -302,7 +303,7 @@ mod update {
         press(&mut app, "[");
         refresh(&mut app);
         app.handle(key(KeyCode::Enter));
-        assert_eq!(app.operations.queued_writes, 0);
+        assert!(!app.operations.has_queued_writes());
         assert!(app.notes.pending_navigation.is_none());
     }
 }

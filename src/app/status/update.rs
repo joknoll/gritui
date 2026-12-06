@@ -455,7 +455,7 @@ impl App {
     /// edits; a running commit, fetch or push is reported when the edit is sent.
     fn status_edits_wait(&self) -> bool {
         self.refresh.status_in_flight
-            || self.operations.queued_writes > 0
+            || self.operations.has_queued_writes()
             || self.operations.revert_pending()
     }
 

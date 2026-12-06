@@ -256,7 +256,7 @@ impl App {
         match result {
             Ok(diff) => {
                 let target = SyntaxTarget::FileHistory {
-                    generation: revision,
+                    revision,
                     id: id.to_owned(),
                     path: path.to_owned(),
                 };

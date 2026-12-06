@@ -70,11 +70,12 @@ pub(crate) enum SyntaxTarget {
     Status(StatusDiffRequest),
     History {
         generation: u64,
+        revision: u64,
         id: String,
         path: String,
     },
     FileHistory {
-        generation: u64,
+        revision: u64,
         id: String,
         path: String,
     },
@@ -185,11 +186,11 @@ impl App {
 
     /// Queues a command into a slot the runtime reported free, or tells the user the queue is full.
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
-        if self.context.repository_slots == 0 {
+        let Some(slots) = self.context.repository_slots.checked_sub(1) else {
             self.chrome.message = Some(QUEUE_FULL.into());
             return Err(QueueFull);
-        }
-        self.context.repository_slots -= 1;
+        };
+        self.context.repository_slots = slots;
         self.context.effects.push(Effect::Repository(command));
         Ok(())
     }

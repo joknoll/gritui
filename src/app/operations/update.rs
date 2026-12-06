@@ -8,8 +8,8 @@ use crate::app::{
 };
 use crate::report::error_summary;
 use crate::repository::{
-    Command, CommitKind, Mutation, OperationKind, RemoteOperation, RepositoryError,
-    RepositoryResult, RevertEvent, RevertStatus,
+    Command, CommitKind, Mutation, MutationOutcome, OperationKind, RemoteOperation,
+    RepositoryError, RepositoryResult, RevertEvent, RevertStatus, WriteReceipt,
 };
 use crossterm::event::KeyEvent;
 use rootcause::Report;
@@ -104,13 +104,7 @@ impl App {
                         self.request_revert(crate::repository::RevertCommand::Approve(id));
                     }
                     ConfirmAction::Reword { preview } => {
-                        if self
-                            .queue_repository(Command::ApplyReword { preview })
-                            .is_ok()
-                        {
-                            self.operations.queued_writes += 1;
-                            self.chrome.message = None;
-                        }
+                        self.request_write(|receipt| Command::ApplyReword { receipt, preview });
                     }
                     ConfirmAction::CreateBranch { name, target } => {
                         self.send_mutation(Mutation::CreateBranch {
@@ -213,16 +207,24 @@ impl App {
         if self.wait_for_operation() {
             return;
         }
-        if self
-            .queue_repository(Command::Mutate {
-                generation: self.refresh.generation,
-                mutation,
-            })
-            .is_ok()
-        {
-            self.operations.queued_writes += 1;
-            self.chrome.message = None;
+        let generation = self.refresh.generation;
+        self.request_write(|receipt| Command::Mutate {
+            receipt,
+            generation,
+            mutation,
+        });
+    }
+
+    fn request_write(&mut self, command: impl FnOnce(WriteReceipt) -> Command) {
+        let Some(receipt) = self.operations.next_write() else {
+            self.chrome.message = Some("repository write identifiers exhausted".into());
+            return;
+        };
+        if self.queue_repository(command(receipt)).is_err() {
+            return;
         }
+        self.operations.admit_write(receipt);
+        self.chrome.message = None;
     }
 
     /// Sends a `Command::Commit`; the commit shows in the operation drawer like Fetch and Push.
@@ -402,15 +404,14 @@ impl App {
 
     pub(in crate::app) fn complete_mutation(
         &mut self,
-        result: RepositoryResult<()>,
-        reworded: Option<String>,
-    ) {
-        // The worker answers every accepted `Mutate` and `ApplyReword` in order.
-        self.operations.queued_writes = self.operations.queued_writes.saturating_sub(1);
-        if result.is_ok()
-            && let Some(id) = reworded
-        {
-            self.review.mark_commit_stale(&id);
+        receipt: WriteReceipt,
+        result: RepositoryResult<MutationOutcome>,
+    ) -> bool {
+        if !self.operations.finish_write(receipt) {
+            return false;
+        }
+        if let Ok(MutationOutcome::Reworded(id)) = &result {
+            self.review.mark_commit_stale(id);
             self.history.restore = None;
             self.history.reword_index = Some(self.history.selected);
         }
@@ -420,6 +421,7 @@ impl App {
             self.request_history();
             self.request_branches();
         }
+        true
     }
 
     /// Ends a commit, fetch or push in the operation drawer and reloads what it changed.

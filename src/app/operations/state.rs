@@ -1,5 +1,5 @@
-use crate::repository::{CommitKind, Mutation, OperationKind, RevertStatus};
-use std::time::Instant;
+use crate::repository::{CommitKind, Mutation, OperationKind, RevertStatus, WriteReceipt};
+use std::{collections::VecDeque, time::Instant};
 
 pub(in crate::app) struct OperationState {
     pub(in crate::app) phase: OperationPhase,
@@ -75,11 +75,11 @@ impl ConfirmAction {
 }
 /// Repository mutations: the commit editor, remote output and revert progress.
 ///
-/// `queued_writes` counts accepted mutations and rewords until their completion. The current
-/// operation is tracked separately so read-only commit preparation can still keep the editor busy.
+/// Mutations and rewords are FIFO. A long-running write owns its separate operation phase.
 #[derive(Default)]
 pub(in crate::app) struct OperationsState {
-    pub(in crate::app) queued_writes: usize,
+    queued_writes: VecDeque<WriteReceipt>,
+    last_write: WriteReceipt,
     pub(in crate::app) revert: RevertStatus,
     pub(in crate::app) revert_preview_pending: bool,
     pub(super) reword_revision: u64,
@@ -89,6 +89,31 @@ pub(in crate::app) struct OperationsState {
 }
 
 impl OperationsState {
+    pub(super) fn next_write(&self) -> Option<WriteReceipt> {
+        self.last_write.next()
+    }
+
+    pub(super) fn admit_write(&mut self, receipt: WriteReceipt) {
+        self.last_write = receipt;
+        self.queued_writes.push_back(receipt);
+    }
+
+    pub(super) fn finish_write(&mut self, receipt: WriteReceipt) -> bool {
+        if self.queued_writes.front() != Some(&receipt) {
+            return false;
+        }
+        self.queued_writes.pop_front().is_some()
+    }
+
+    pub(in crate::app) fn has_queued_writes(&self) -> bool {
+        !self.queued_writes.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn queued_write_count(&self) -> usize {
+        self.queued_writes.len()
+    }
+
     /// An operation is keeping the editor busy.
     pub(in crate::app) fn running(&self) -> bool {
         self.current
@@ -107,7 +132,7 @@ impl OperationsState {
     /// The worker accepted a command that writes and has not answered it. Quitting stops the
     /// worker before queued commands run, so only unanswered reads may be abandoned.
     pub(in crate::app) fn writing(&self) -> bool {
-        self.queued_writes > 0
+        self.has_queued_writes()
             || self
                 .current
                 .as_ref()
@@ -116,6 +141,6 @@ impl OperationsState {
 
     /// An accepted repository change, or a revert step that can lead to one, is unanswered.
     pub(in crate::app) fn changing(&self) -> bool {
-        self.queued_writes > 0 || self.revert_preview_pending || self.running()
+        self.has_queued_writes() || self.revert_preview_pending || self.running()
     }
 }

@@ -138,7 +138,7 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
 
     app.handle_key(key(KeyCode::Char('y')));
     complete_until(&mut app, |app| {
-        app.operations.queued_writes == 0 && !app.refresh.status_in_flight
+        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
     });
     assert_eq!(app.chrome.message, None);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), base);

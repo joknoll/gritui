@@ -29,14 +29,23 @@ fn reword_applies_only_the_preview_matching_its_request_revision() {
         result: Ok(prompt),
     } if prompt.contains(&original[..8])));
 
-    let stale = request(Command::ApplyReword { preview: 41 });
+    let receipt = super::super::WriteReceipt::default()
+        .next()
+        .expect("receipt");
+    let stale = request(Command::ApplyReword {
+        receipt,
+        preview: 41,
+    });
     assert!(matches!(stale, Completion::Mutation { result: Err(_), .. }));
     assert_eq!(fixture.head(), original);
 
-    let approved = request(Command::ApplyReword { preview: 42 });
+    let approved = request(Command::ApplyReword {
+        receipt,
+        preview: 42,
+    });
     assert!(matches!(approved, Completion::Mutation {
-        result: Ok(()),
-        reworded: Some(id),
+        result: Ok(super::super::MutationOutcome::Reworded(id)),
+        ..
     } if id == original));
     assert_eq!(
         git(&fixture.path, &["log", "-1", "--format=%s"]).trim(),

@@ -406,6 +406,7 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
     app.view = View::History;
     app.diff.open(DiffPreview::loaded(
         DiffTarget::Commit {
+            revision: 0,
             id: "commit".into(),
             path: "deleted.rs".into(),
         },

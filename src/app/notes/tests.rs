@@ -206,6 +206,7 @@ fn note_navigation_visits_overlapping_comments_and_dd_is_consistent() {
     let diff = app.diff.file().unwrap().clone();
     app.diff.open(DiffPreview::loaded(
         DiffTarget::Commit {
+            revision: 0,
             id: "a".repeat(40),
             path: "a".into(),
         },

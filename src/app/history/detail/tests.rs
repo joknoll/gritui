@@ -87,9 +87,19 @@ fn history_diff_reuse_preserves_scroll_and_rejects_obsolete_completions() {
     ));
     app.context.effects.clear();
     let generation = app.refresh.generation;
+    assert!(!app.apply_syntax(crate::app::Highlighted {
+        target: SyntaxTarget::History {
+            generation,
+            revision: 0,
+            id: request.id.clone(),
+            path: request.path.clone(),
+        },
+        syntax: vec![Vec::new()],
+    }));
     assert!(app.apply_syntax(crate::app::Highlighted {
         target: SyntaxTarget::History {
             generation,
+            revision: request.revision,
             id: request.id.clone(),
             path: request.path.clone(),
         },

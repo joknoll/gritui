@@ -256,7 +256,7 @@ fn a_deferred_preview_cannot_take_a_trailing_key_until_tick_reveals_it() {
     assert!(session.draw().contains("Rewrite the selected commit?"));
     assert!(matches!(
         session.key(Enter).effects.as_slice(),
-        [Effect::Repository(Command::ApplyReword { preview })] if preview == revision
+        [Effect::Repository(Command::ApplyReword { preview, .. })] if preview == revision
     ));
 }
 

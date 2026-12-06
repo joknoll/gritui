@@ -46,6 +46,7 @@ pub(in crate::app) enum DiffTarget {
         discard_approval: Option<DiscardApproval>,
     },
     Commit {
+        revision: u64,
         id: String,
         path: String,
     },
@@ -64,9 +65,16 @@ impl DiffPreview {
 }
 
 impl LoadedDiff {
+    pub(in crate::app) const fn commit_revision(&self) -> Option<u64> {
+        match self.target {
+            DiffTarget::Commit { revision, .. } => Some(revision),
+            DiffTarget::Status { .. } => None,
+        }
+    }
+
     pub(in crate::app) fn commit(&self) -> Option<(&str, &str)> {
         match &self.target {
-            DiffTarget::Commit { id, path } => Some((id, path)),
+            DiffTarget::Commit { id, path, .. } => Some((id, path)),
             DiffTarget::Status { .. } => None,
         }
     }

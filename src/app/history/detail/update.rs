@@ -160,9 +160,12 @@ impl App {
         {
             // The highlight is dropped when another view's job replaces it or its reply
             // arrives elsewhere, so a shown diff without one asks again; repeats hit the cache.
-            if diff.syntax.is_empty() {
+            if diff.syntax.is_empty()
+                && let Some(revision) = diff.commit_revision()
+            {
                 let target = SyntaxTarget::History {
                     generation: self.refresh.generation,
+                    revision,
                     id,
                     path: path.clone(),
                 };
@@ -218,12 +221,13 @@ impl App {
             .history
             .detail
             .diff_request
-            .take_if(|request| request.revision == revision)
-            .is_none_or(|request| {
-                request.generation != self.refresh.generation
-                    || request.id != id
-                    || request.path != path
+            .take_if(|request| {
+                request.revision == revision
+                    && request.generation == self.refresh.generation
+                    && request.id == id
+                    && request.path == path
             })
+            .is_none()
         {
             return false;
         }
@@ -246,13 +250,16 @@ impl App {
             Ok(diff) => {
                 let target = SyntaxTarget::History {
                     generation: self.refresh.generation,
+                    revision,
                     id: id.clone(),
                     path: path.clone(),
                 };
                 let job = diff::syntax_job(target, &path, &diff);
                 self.context.effects.push(Effect::Highlight(job));
-                self.diff
-                    .open(DiffPreview::loaded(DiffTarget::Commit { id, path }, diff));
+                self.diff.open(DiffPreview::loaded(
+                    DiffTarget::Commit { revision, id, path },
+                    diff,
+                ));
             }
             Err(error) => {
                 self.diff.open(DiffPreview::Empty);

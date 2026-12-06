@@ -108,7 +108,10 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
             ..
         })]
     ));
-    assert_eq!(app.operations.queued_writes, 1);
+    let [Effect::Repository(Command::Mutate { receipt, .. })] = staged.as_slice() else {
+        panic!("showing the stage write");
+    };
+    assert_eq!(app.operations.queued_write_count(), 1);
     send(&mut app, key(KeyCode::Char('q')));
     assert!(!app.quit);
     assert_eq!(
@@ -116,19 +119,29 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
         Some("Repository change still running; wait to quit")
     );
 
+    let unmatched = send(
+        &mut app,
+        completed(Completion::Mutation {
+            receipt: crate::repository::WriteReceipt::default(),
+            result: Ok(crate::repository::MutationOutcome::Applied),
+        }),
+    );
+    assert!(unmatched.is_empty());
+    assert_eq!(app.operations.queued_write_count(), 1);
+
     // The answer queues a refresh, which only reads.
     let reloaded = send(
         &mut app,
         completed(Completion::Mutation {
-            result: Ok(()),
-            reworded: None,
+            receipt: *receipt,
+            result: Ok(crate::repository::MutationOutcome::Applied),
         }),
     );
     assert!(matches!(
         reloaded.as_slice(),
         [Effect::Repository(Command::Refresh { generation: 2 })]
     ));
-    assert_eq!(app.operations.queued_writes, 0);
+    assert!(!app.operations.has_queued_writes());
     assert!(app.refresh.status_in_flight);
     send(&mut app, key(KeyCode::Char('q')));
     assert!(app.quit);
@@ -221,11 +234,11 @@ fn late_reword_waits_for_the_open_push_confirmation_and_a_tick() {
     );
     assert!(matches!(
         send(&mut app, key(KeyCode::Char('y'))).as_slice(),
-        [Effect::Repository(Command::ApplyReword { preview })] if *preview == latest
+        [Effect::Repository(Command::ApplyReword { preview, .. })] if *preview == latest
     ));
     send(&mut app, key(KeyCode::Char('q')));
     assert!(!app.quit);
-    assert_eq!(app.operations.queued_writes, 1);
+    assert_eq!(app.operations.queued_write_count(), 1);
 }
 
 #[test]
