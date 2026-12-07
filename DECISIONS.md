@@ -35,3 +35,7 @@ The path used to discover a repository can differ from its worktree. The session
 ## D9. Queue pressure delays invalidation; it does not erase it
 
 A watcher event or completed write retains refresh intent when no command slot is available. The reducer retries after input and background batches, before issuing dependent reads against the new generation. This does not change D3: only admission publishes a generation. History results belong to the current query, while replies remain eligible by generation and query, including `A → B → A`.
+
+## D10. Resolve exact file edits before opening the index
+
+A worker resolves the requested action and its expected index state from the same Status snapshot. Only after locking and loading the current index does it compare that evidence and execute the edit. The latest index supplies unrelated entries. Tracked-file restore takes its own lock; partial discard and untracked removal retain the caller's lock. An unstage hook error after index replacement is reported as an applied edit with a failed hook, not as a failed index write.

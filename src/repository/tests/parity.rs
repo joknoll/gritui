@@ -1,6 +1,6 @@
 //! Disposable Git fixtures for exact paths, partial edits, and refusal behavior.
 
-use super::worker_fixture::{Fixture, changed_line, edit, mutate};
+use super::worker_fixture::{Fixture, changed_line, edit, install_hook, mutate};
 use crate::{
     fixture::{git, git_command, stage_and_commit},
     repository::{
@@ -213,6 +213,104 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
         fs::read(file).expect("read discarded worktree bytes"),
         b"one\ntwo\r\nthree\r\n"
     );
+}
+
+#[test]
+fn selected_unstage_reports_hook_failure_after_writing_the_index() {
+    for (partial, diagnostic) in [
+        (false, "file unstaged, but post-index-change hook failed"),
+        (
+            true,
+            "selection unstaged, but post-index-change hook failed",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let root = &fixture.path;
+        let edited = b"one\ninserted\ntwo\nthree\n";
+        fs::write(root.join("file.txt"), edited).expect("edit fixture file");
+        git(root, &["add", "--", "file.txt"]);
+        assert_eq!(git_bytes(root, &["cat-file", "blob", ":file.txt"]), edited);
+        let action = if partial {
+            let staged = fixture.diff(true);
+            EditAction::UnstagePart {
+                selection: PartialSelection::Line(changed_line(&staged)),
+                snapshot: status_diff_snapshot(&staged),
+            }
+        } else {
+            EditAction::Unstage
+        };
+        // Grit ignores a nonzero notification exit but reports a failure to spawn the hook.
+        install_hook(root, "post-index-change", "exit 0");
+        fs::write(
+            root.join(".git/hooks/post-index-change"),
+            format!("#!{}/missing-interpreter\n", root.display()),
+        )
+        .expect("install unspawnable hook");
+        let error = mutate(root, edit("file.txt", action)).expect_err("post-write hook failure");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(
+            git_bytes(root, &["cat-file", "blob", ":file.txt"]),
+            b"one\ntwo\nthree\n"
+        );
+        assert_eq!(fs::read(root.join("file.txt")).unwrap(), edited);
+        assert!(!root.join(".git/index.lock").exists());
+    }
+}
+
+#[test]
+fn exact_unstage_refuses_a_newer_selected_index_entry() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    fixture.write("first selection\n");
+    git(root, &["add", "--", "file.txt"]);
+    let (_, targets) = status(&fixture.target, 0).expect("load Status");
+    fixture.write("newer edit\n");
+    git(root, &["add", "--", "file.txt"]);
+    let index = root.join(".git/index");
+    let newer = fs::read(&index).expect("read newer index");
+
+    let error = worker::mutate(
+        &fixture.target,
+        edit("file.txt", EditAction::Unstage),
+        Some((0, &targets)),
+    )
+    .expect_err("refuse the old selection");
+    assert!(
+        error
+            .to_string()
+            .contains("the selected index entry changed"),
+        "{error}"
+    );
+    assert_eq!(fs::read(index).unwrap(), newer);
+    assert_eq!(fs::read(root.join("file.txt")).unwrap(), b"newer edit\n");
+    assert!(!root.join(".git/index.lock").exists());
+}
+
+#[test]
+fn exact_unstage_preserves_newer_unrelated_index_entries() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    fixture.write("selected edit\n");
+    git(root, &["add", "--", "file.txt"]);
+    let (_, targets) = status(&fixture.target, 0).expect("load Status");
+    fs::write(root.join("other.txt"), b"new staging\n").expect("write unrelated file");
+    git(root, &["add", "--", "other.txt"]);
+
+    worker::mutate(
+        &fixture.target,
+        edit("file.txt", EditAction::Unstage),
+        Some((0, &targets)),
+    )
+    .expect("unstage the unchanged selection");
+    assert_eq!(
+        git_bytes(root, &["cat-file", "blob", ":file.txt"]),
+        b"one\ntwo\nthree\n"
+    );
+    assert_eq!(
+        git_bytes(root, &["cat-file", "blob", ":other.txt"]),
+        b"new staging\n"
+    );
+    assert_eq!(fs::read(root.join("file.txt")).unwrap(), b"selected edit\n");
 }
 
 #[test]
