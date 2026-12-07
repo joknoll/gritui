@@ -1,6 +1,4 @@
-use super::{
-    Palette, Pane, fit, fit_text, list_row, sheet, sheet_width, tree_lines, viewport_start, wrap,
-};
+use super::{Palette, Pane, fit, list_row, sheet, sheet_width, tree_lines, viewport_start, wrap};
 use crate::paths::{Expansion, Tree};
 use ratatui::{
     Terminal,
@@ -26,7 +24,7 @@ fn tiny_widths_preserve_the_scalar_cutoff_for_joined_emoji() {
         fit(&filename, 56),
         format!("unicode-{}👩\u{200d}…", "👩‍💻".repeat(11))
     );
-    assert_eq!(fit_text("界xy", 2, true), "… ");
+    assert_eq!(fit("界xy", 2), "…");
     assert_eq!(wrap("e\u{301}界x\n", 0), ["e\u{301}", "界", "x", ""]);
     assert_eq!(wrap("👩‍💻x", 1), ["👩", "\u{200d}💻", "x"]);
 }

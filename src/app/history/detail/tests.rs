@@ -1,7 +1,7 @@
 use crate::app::history::HistoryFocus;
 use crate::app::style::Palette;
 use crate::app::tests::reducer;
-use crate::app::ui::history::{commit::*, relative_age};
+use crate::app::ui::history::commit::*;
 use crate::app::update::Reducer;
 use crate::app::{App, Effect, SyntaxJob, SyntaxTarget};
 use crate::repository::Completion;
@@ -237,8 +237,6 @@ fn history_commit_wrap_exposes_complete_metadata_and_message() {
         assert!(joined.contains(&entry.email));
         assert!(joined.contains("Body line 49"));
     }
-    assert_eq!(relative_age(200, 100), "<1m ago");
-    assert_eq!(relative_age(0, 3600), "1h ago");
 }
 
 #[test]

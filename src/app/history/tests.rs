@@ -1,10 +1,10 @@
 use crate::app::App;
-use crate::app::history::graph::GraphRow;
+use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::history::{HistoryAction, PageLoad};
 use crate::app::style::Palette;
 use crate::app::tests::TestApp;
 use crate::app::tests::unopened_settings;
-use crate::app::ui::history::*;
+use crate::app::ui::history::{graph::graph_spans, *};
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
 use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{Command, Completion, HistoryEntry, HistoryPage, RevertStatus};
@@ -246,32 +246,66 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
 fn history_rows_prioritize_subject_and_fit_unicode_at_each_width() {
     let entry = entry();
     let graph = GraphRow {
-        cells: vec!['●', '─', '╮'],
+        cells: vec![
+            detached_node(false),
+            GraphCell::Horizontal,
+            GraphCell::Bend {
+                from: Side::Left,
+                incoming: false,
+                crossing: Crossing::None,
+            },
+        ],
         lane: 0,
     };
     let palette = Palette::for_test();
-    for width in [1usize, 2, 10, 38, 58, 78, 118, 158] {
+    for width in 0..=160usize {
         let row = Line::from(history_row(
             &entry,
             &graph,
             3.min(width.saturating_sub(2)),
             width,
             200,
+            false,
             &palette,
         ));
         assert_eq!(row.width(), width, "width {width}");
         let text = row.to_string();
+        assert!(!text.contains("12345678"), "{text}");
+        assert!(!text.contains("Long author"), "{text}");
         if width >= 78 {
-            assert!(text.starts_with("●─╮ Readable subject"));
-            assert!(text.contains("12345678"));
-            assert!(text.contains('…'));
+            assert!(text.starts_with("●─╮ Readable subject 界 with a longer explanation"));
+            assert!(text.contains(" · 2 refs"), "{text}");
+            assert!(text.ends_with("1m"), "{text}");
         }
-        if width == 78 {
-            assert!(!text.contains("Long author"));
-        }
-        if width >= 118 {
-            assert!(text.contains("Long author"));
-        }
+    }
+}
+
+#[test]
+fn history_refs_never_shorten_the_subject() {
+    let palette = Palette::for_test();
+    let graph = GraphRow {
+        cells: vec![detached_node(false)],
+        lane: 0,
+    };
+    let mut entry = entry();
+    entry.subject = "Tag the new release".into();
+    entry.decorations = vec!["main".into(), "origin/main".into()];
+    let render = |entry: &HistoryEntry| {
+        Line::from(history_row(entry, &graph, 1, 42, 0, false, &palette)).to_string()
+    };
+    assert!(render(&entry).contains("Tag the new release  · main +1"));
+
+    entry.subject = "Tag the new release after verification".into();
+    let row = render(&entry);
+    assert_eq!(row.trim_end(), "● Tag the new release after verification");
+}
+
+fn detached_node(merge: bool) -> GraphCell {
+    GraphCell::Commit {
+        merge,
+        incoming: false,
+        continuing: false,
+        branches: Branches::None,
     }
 }
 
@@ -279,17 +313,21 @@ fn history_rows_prioritize_subject_and_fit_unicode_at_each_width() {
 fn history_graph_overflow_keeps_every_commit_marker() {
     let palette = Palette::for_test();
     for lane in 0..8 {
-        let mut cells = vec!['│'; 15];
-        let marker = if lane % 2 == 0 { '◆' } else { '●' };
-        *cells.iter_mut().step_by(2).nth(lane).expect("lane cell") = marker;
+        let mut cells = vec![GraphCell::Vertical { crossed: false }; 15];
+        let merge = lane % 2 == 0;
+        *cells.iter_mut().step_by(2).nth(lane).expect("lane cell") = detached_node(merge);
         let row = GraphRow { cells, lane };
         for width in [1, 2, 3, 9] {
-            let rendered = Line::from(graph_spans(&row, width, &palette));
-            assert_eq!(rendered.width(), width);
-            let text = rendered.to_string();
-            assert!(text.contains(marker));
-            if width > 1 {
-                assert!(text.contains('…'));
+            for connected in [false, true] {
+                let rendered = Line::from(graph_spans(&row, width, connected, &palette));
+                assert_eq!(rendered.width(), width);
+                let text = rendered.to_string();
+                let detached = if merge { '◆' } else { '●' };
+                let node = if merge { '\u{f5ee}' } else { '\u{f5ef}' };
+                assert!(text.contains(detached) || connected && text.contains(node));
+                if width > 1 {
+                    assert!(text.contains('…'));
+                }
             }
         }
     }
@@ -450,7 +488,10 @@ mod graph {
         ]);
         let crossing = rows.get(2).expect("crossing row");
         assert_eq!(crossing.text(), "●─┼─╮");
-        assert_eq!(crossing.cells.get(2), Some(&'┼'));
+        assert_eq!(
+            crossing.cells.get(2),
+            Some(&GraphCell::Vertical { crossed: true })
+        );
         assert_eq!(rows.get(3).map(|row| row.lane), Some(1));
     }
 

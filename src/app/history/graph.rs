@@ -6,15 +6,49 @@ pub(in crate::app) struct GraphCommit<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct GraphRow {
-    pub(in crate::app) cells: Vec<char>,
+    pub(in crate::app) cells: Vec<GraphCell>,
     pub(in crate::app) lane: usize,
 }
 
-impl GraphRow {
-    #[cfg(test)]
-    pub(in crate::app) fn text(&self) -> String {
-        self.cells.iter().collect()
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum GraphCell {
+    Empty,
+    Horizontal,
+    Vertical {
+        crossed: bool,
+    },
+    Bend {
+        from: Side,
+        incoming: bool,
+        crossing: Crossing,
+    },
+    Commit {
+        merge: bool,
+        incoming: bool,
+        continuing: bool,
+        branches: Branches,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Crossing {
+    None,
+    FirstParent,
+    SecondParent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Branches {
+    None,
+    Left,
+    Right,
+    Both,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,27 +72,32 @@ impl Graph {
     }
 
     pub(super) fn push(&mut self, commit: GraphCommit<'_>) -> GraphRow {
-        let (source, first) = self.follow_commit(commit);
+        let (source, first, incoming) = self.follow_commit(commit);
         // Octopus merges project only their first two parents.
-        let second = match commit.parents {
-            [_, parent, ..] => Some(
-                self.find(parent)
-                    .unwrap_or_else(|| self.fill_vacancy(Some(source), Some(parent.clone()))),
-            ),
-            [] | [_] => None,
+        let mut opened = None;
+        let second = if let [_, parent, ..] = commit.parents {
+            let target = self.find(parent).unwrap_or_else(|| {
+                let lane = self.fill_vacancy(Some(source), Some(parent.clone()));
+                opened = Some(lane);
+                lane
+            });
+            Some(target)
+        } else {
+            None
         };
-        let marker = if second.is_some() { '◆' } else { '●' };
-        // A repeated parent can already continue in the source lane.
-        let targets = [first, second.filter(|&target| target != source)];
-        // Only the source and a newly assigned second-parent lane can have changed.
-        // The commit marker and second edge supply the glyphs for those lanes.
+        let links = RowLinks {
+            source,
+            incoming,
+            merge: second.is_some(),
+            opened,
+            // A repeated parent can already continue in the source lane.
+            targets: [first, second.filter(|&target| target != source)],
+        };
         let cells = self
             .lanes
             .iter()
             .enumerate()
-            .flat_map(|(index, slot)| {
-                lane_glyphs(LaneId(index), slot.is_some(), source, marker, targets)
-            })
+            .flat_map(|(index, slot)| links.cells_at(LaneId(index), slot.is_some()))
             .skip(1) // There is no gap before the first lane.
             .collect();
         while matches!(self.lanes.last(), Some(None)) {
@@ -78,24 +117,24 @@ impl Graph {
     }
 
     // Reuse the current lane for an unseen first parent; otherwise end it and draw a link.
-    fn follow_commit(&mut self, commit: GraphCommit<'_>) -> (LaneId, Option<LaneId>) {
+    fn follow_commit(&mut self, commit: GraphCommit<'_>) -> (LaneId, Option<LaneId>, bool) {
         let parent = commit.parents.first();
         let target = parent
             .filter(|id| id.as_str() != commit.id)
             .and_then(|id| self.find(id));
         let continuation = parent.filter(|_| target.is_none()).cloned();
-        let source = if let Some((index, slot)) = self
+        let (source, incoming) = if let Some((index, slot)) = self
             .lanes
             .iter_mut()
             .enumerate()
             .find(|(_, slot)| slot.as_deref() == Some(commit.id))
         {
             *slot = continuation;
-            LaneId(index)
+            (LaneId(index), true)
         } else {
-            self.fill_vacancy(None, continuation)
+            (self.fill_vacancy(None, continuation), false)
         };
-        (source, target)
+        (source, target, incoming)
     }
 
     fn fill_vacancy(&mut self, after: Option<LaneId>, value: Option<String>) -> LaneId {
@@ -112,39 +151,75 @@ impl Graph {
     }
 }
 
-fn lane_glyphs(
-    lane: LaneId,
-    active: bool,
+struct RowLinks {
     source: LaneId,
-    marker: char,
+    incoming: bool,
+    merge: bool,
+    opened: Option<LaneId>,
     targets: [Option<LaneId>; 2],
-) -> [char; 2] {
-    let mut gap = ' ';
-    let mut node = if lane == source {
-        marker
-    } else if active {
-        '│'
-    } else {
-        ' '
-    };
-    // Apply the edges in parent order so an edge can cross the first edge's corner.
-    for target in targets.into_iter().flatten() {
-        let left = source.min(target);
-        let right = source.max(target);
-        if left < lane && lane <= right {
-            gap = '─';
+}
+
+impl RowLinks {
+    fn cells_at(&self, lane: LaneId, active: bool) -> [GraphCell; 2] {
+        let mut gap = GraphCell::Empty;
+        let mut from = None;
+        let mut crossing = Crossing::None;
+        for (target, edge) in self
+            .targets
+            .into_iter()
+            .zip([Crossing::FirstParent, Crossing::SecondParent])
+        {
+            let Some(target) = target else { continue };
+            let left = self.source.min(target);
+            let right = self.source.max(target);
+            if left < lane && lane <= right {
+                gap = GraphCell::Horizontal;
+            }
+            if lane == target {
+                from = Some(if target < self.source {
+                    Side::Right
+                } else {
+                    Side::Left
+                });
+            } else if left < lane && lane < right {
+                crossing = edge;
+            }
         }
-        if lane == target {
-            node = if target < source { '╭' } else { '╮' };
-        } else if left < lane && lane < right {
-            node = match node {
-                '│' | '┼' => '┼',
-                '╭' | '╮' | '┬' => '┬',
-                _ => '─',
-            };
+        let crossed = crossing != Crossing::None;
+        let cell = if lane == self.source {
+            GraphCell::Commit {
+                merge: self.merge,
+                incoming: self.incoming,
+                continuing: active,
+                branches: self.branches(),
+            }
+        } else if let Some(from) = from {
+            GraphCell::Bend {
+                from,
+                incoming: self.opened != Some(lane),
+                crossing,
+            }
+        } else if active {
+            GraphCell::Vertical { crossed }
+        } else if crossed {
+            GraphCell::Horizontal
+        } else {
+            GraphCell::Empty
+        };
+        [gap, cell]
+    }
+
+    fn branches(&self) -> Branches {
+        let mut targets = self.targets.into_iter().flatten();
+        let left = targets.clone().any(|target| target < self.source);
+        let right = targets.any(|target| target > self.source);
+        match (left, right) {
+            (false, false) => Branches::None,
+            (true, false) => Branches::Left,
+            (false, true) => Branches::Right,
+            (true, true) => Branches::Both,
         }
     }
-    [gap, node]
 }
 
 #[cfg(test)]

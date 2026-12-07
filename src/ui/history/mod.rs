@@ -1,11 +1,14 @@
 mod branches;
 pub(in crate::app) mod commit;
+pub(in crate::app) mod graph;
+
+use self::graph::graph_spans;
 
 use crate::app::history::{HistoryAction, HistoryInput, PageLoad};
 use crate::app::ui::{
     RenderState,
     style::Palette,
-    widgets::{self, Pane, fit_text, viewport_start},
+    widgets::{self, Pane, viewport_start},
 };
 use crate::app::{
     App,
@@ -14,7 +17,6 @@ use crate::app::{
 use crate::repository::HistoryEntry;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
@@ -141,10 +143,22 @@ impl App {
                 area,
                 [Constraint::Percentage(60), Constraint::Percentage(40)],
             );
-            self.draw_history_list(frame, list, unix_seconds, palette);
+            self.draw_history_list(
+                frame,
+                list,
+                unix_seconds,
+                render.connected_history_graph,
+                palette,
+            );
             self.draw_history_sidebar(frame, sidebar, render, palette);
         } else {
-            self.draw_history_list(frame, area, unix_seconds, palette);
+            self.draw_history_list(
+                frame,
+                area,
+                unix_seconds,
+                render.connected_history_graph,
+                palette,
+            );
         }
     }
 
@@ -165,7 +179,14 @@ impl App {
         self.draw_history_files(frame, files, render, palette);
     }
 
-    fn draw_history_list(&self, frame: &mut Frame, area: Rect, now: u64, palette: &Palette) {
+    fn draw_history_list(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        now: u64,
+        connected_graph: bool,
+        palette: &Palette,
+    ) {
         let count = self.history.rows().len();
         let detail = if self.history.page == PageLoad::Loading {
             format!("{count} loaded · loading…")
@@ -228,6 +249,7 @@ impl App {
                             graph_width,
                             text_width,
                             now,
+                            connected_graph,
                             palette,
                         ),
                         width,
@@ -240,151 +262,113 @@ impl App {
     }
 }
 
-/// A commit row `width` columns wide: graph, subject, refs, then as much of author, age and id
-/// as fits.
+/// One row per commit: graph, subject, a ref hint if it fits, then relative age.
 pub(in crate::app) fn history_row(
     entry: &HistoryEntry,
     graph: &GraphRow,
     graph_width: usize,
     width: usize,
     now: u64,
+    connected_graph: bool,
     palette: &Palette,
 ) -> Vec<Span<'static>> {
-    let author_width = if width >= 118 { 16 } else { 0 };
-    let age_width = if width >= 58 { 8 } else { 0 };
-    let hash_width = if width >= 38 { 8 } else { 0 };
-    let metadata_width = [author_width, age_width, hash_width]
-        .into_iter()
-        .filter(|width| *width > 0)
-        .flat_map(|width| [width, 1])
-        .sum::<usize>();
-    let message_width = [metadata_width, graph_width, usize::from(graph_width > 0)]
-        .into_iter()
-        .try_fold(width, usize::checked_sub)
-        .unwrap_or_default();
-    let refs = entry.decorations.join(" ");
-    let refs_width = UnicodeWidthStr::width(refs.as_str())
-        .min(20)
-        .min(message_width.saturating_sub(25));
-    let has_refs = refs_width >= 3;
-    let subject_width = if has_refs {
-        [refs_width, 2]
-            .into_iter()
-            .try_fold(message_width, usize::checked_sub)
-            .unwrap_or_default()
-    } else {
-        message_width
-    };
-    let mut spans = graph_spans(graph, graph_width, palette);
+    const REF_SEPARATOR: &str = "  · ";
+    let mut spans = graph_spans(graph, graph_width, connected_graph, palette);
     if graph_width > 0 {
         spans.push(Span::raw(" "));
     }
-    let subject = fit_text(&entry.subject, subject_width, false);
-    let subject_gap = subject_width.checked_sub(UnicodeWidthStr::width(subject.as_str()));
-    spans.push(Span::raw(subject));
-    let refs_gap = if has_refs {
-        spans.push(Span::raw("  "));
-        let refs = fit_text(&refs, refs_width, false);
-        let gap = refs_width.checked_sub(UnicodeWidthStr::width(refs.as_str()));
-        spans.push(Span::styled(refs, palette.accent()));
-        gap
+    let available = width
+        .saturating_sub(graph_width)
+        .saturating_sub(usize::from(graph_width > 0));
+    let age = relative_age(entry.time, now);
+    // Keep the text budget the same for ordinary ages from `2d` to `12mo`.
+    let room_with_age = available.saturating_sub(age.len().max(4)).saturating_sub(2);
+    let (age, message_width) = if room_with_age >= 38 {
+        (age, room_with_age)
     } else {
-        None
+        (String::new(), available)
     };
-    spans.push(Span::raw(
-        " ".repeat(subject_gap.into_iter().chain(refs_gap).sum()),
-    ));
-    let muted = palette.muted();
-    for (value, columns) in [
-        (entry.author.clone(), author_width),
-        (relative_age(entry.time, now), age_width),
-        (entry.id.chars().take(8).collect(), hash_width),
-    ] {
-        if columns > 0 {
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(fit_text(&value, columns, true), muted));
+    let subject = list_subject(&entry.subject, message_width);
+    let mut used = UnicodeWidthStr::width(subject.as_str());
+    spans.push(Span::raw(subject));
+    let separator_width = UnicodeWidthStr::width(REF_SEPARATOR);
+    let ref_width = message_width
+        .saturating_sub(used)
+        .saturating_sub(separator_width);
+    if let Some(label) = ref_hint(&entry.decorations, ref_width, palette) {
+        used = used
+            .saturating_add(separator_width)
+            .saturating_add(label.width());
+        spans.push(Span::styled(REF_SEPARATOR, palette.muted()));
+        spans.push(label);
+    }
+    let gap = available.saturating_sub(used).saturating_sub(age.len());
+    spans.push(Span::raw(" ".repeat(gap)));
+    if !age.is_empty() {
+        spans.push(Span::styled(age, palette.muted()));
+    }
+    spans
+}
+
+fn list_subject(subject: &str, width: usize) -> String {
+    const MAX_SUBJECT_COLUMNS: usize = 52;
+    let width = width.min(MAX_SUBJECT_COLUMNS);
+    let clean = widgets::fit(subject, usize::MAX);
+    let subject = clean.trim();
+    if UnicodeWidthStr::width(subject) <= width {
+        return subject.to_owned();
+    }
+    let clipped = widgets::fit(subject, width);
+    let Some(prefix) = clipped.strip_suffix('…') else {
+        return clipped;
+    };
+    let rest = subject.get(prefix.len()..).unwrap_or_default();
+    if prefix.ends_with(char::is_whitespace) || rest.starts_with(char::is_whitespace) {
+        return format!("{}…", prefix.trim_end());
+    }
+    // Preserve a whole word when the break is nearby. A long word or an unspaced subject
+    // still gets to use the available cells.
+    if let Some((whole_words, _)) = prefix.rsplit_once(char::is_whitespace) {
+        let whole_words = whole_words.trim_end();
+        if UnicodeWidthStr::width(whole_words) >= width.saturating_sub(width / 5) {
+            return format!("{whole_words}…");
         }
     }
-    spans
+    clipped
 }
 
-pub(in crate::app) fn relative_age(time: i64, now: u64) -> String {
+fn ref_hint(refs: &[String], width: usize, palette: &Palette) -> Option<Span<'static>> {
+    let (first, rest) = refs.split_first()?;
+    let first = widgets::fit(first, usize::MAX);
+    let label = if rest.is_empty() {
+        first
+    } else {
+        format!("{first} +{}", rest.len())
+    };
+    if UnicodeWidthStr::width(label.as_str()) <= width.min(24) {
+        return Some(Span::styled(label, palette.accent()));
+    }
+    let count = if rest.is_empty() {
+        "1 ref".into()
+    } else {
+        format!("{} refs", refs.len())
+    };
+    if count.len() <= width {
+        return Some(Span::styled(count, palette.muted()));
+    }
+    None
+}
+
+fn relative_age(time: i64, now: u64) -> String {
     let age = now.saturating_sub(u64::try_from(time).unwrap_or_default());
     match age {
-        0..60 => "<1m ago".into(),
-        60..3600 => format!("{}m ago", age / 60),
-        3600..86_400 => format!("{}h ago", age / 3600),
-        86_400..2_592_000 => format!("{}d ago", age / 86_400),
-        2_592_000..31_536_000 => format!("{}mo ago", age / 2_592_000),
-        _ => format!("{}y ago", age / 31_536_000),
+        0..60 => "<1m".into(),
+        60..3600 => format!("{}m", age / 60),
+        3600..86_400 => format!("{}h", age / 3600),
+        86_400..2_592_000 => format!("{}d", age / 86_400),
+        2_592_000..31_536_000 => format!("{}mo", age / 2_592_000),
+        _ => format!("{}y", age / 31_536_000),
     }
-}
-
-pub(in crate::app) fn graph_spans(
-    row: &GraphRow,
-    width: usize,
-    palette: &Palette,
-) -> Vec<Span<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let node_column = row.lane.checked_mul(2);
-    let node = node_column
-        .and_then(|column| row.cells.get(column))
-        .copied()
-        .filter(|cell| matches!(cell, '●' | '◆'))
-        .unwrap_or('●');
-    let overflow = row.cells.len() > width;
-    let visible = if overflow {
-        let Some(visible @ 1..) = width.checked_sub(2) else {
-            let mut spans = vec![Span::styled(
-                node.to_string(),
-                Style::default().fg(lane_color(row.lane, palette)),
-            )];
-            if width == 2 {
-                spans.push(Span::raw("…"));
-            }
-            return spans;
-        };
-        visible
-    } else {
-        row.cells.len()
-    };
-    let mut spans = row
-        .cells
-        .iter()
-        .take(visible)
-        .enumerate()
-        .map(|(index, cell)| {
-            let lane = if *cell == '─' { row.lane } else { index / 2 };
-            Span::styled(
-                cell.to_string(),
-                Style::default().fg(lane_color(lane, palette)),
-            )
-        })
-        .collect::<Vec<_>>();
-    if overflow {
-        spans.push(Span::styled("…", palette.muted()));
-        let marker = if node_column.is_none_or(|column| column >= visible) {
-            node
-        } else {
-            ' '
-        };
-        spans.push(Span::styled(
-            marker.to_string(),
-            Style::default().fg(lane_color(row.lane, palette)),
-        ));
-    } else {
-        spans.push(Span::raw(" ".repeat(width.saturating_sub(visible))));
-    }
-    spans
-}
-
-fn lane_color(lane: usize, palette: &Palette) -> Color {
-    lane.checked_rem(palette.lanes.len())
-        .and_then(|index| palette.lanes.get(index))
-        .copied()
-        .unwrap_or(palette.accent)
 }
 
 #[cfg(test)]
@@ -396,6 +380,29 @@ mod tests {
     use crate::highlight::theme_colors;
     use ratatui::{Terminal, backend::TestBackend};
     use std::time::Instant;
+
+    #[test]
+    fn list_subject_caps_wide_rows_and_prefers_a_nearby_word_break() {
+        let subject = "Bind repository sessions and complete the coherence review fixes";
+        let clipped = "Bind repository sessions and complete the coherence…";
+        assert_eq!(list_subject(subject, 52), clipped);
+        assert_eq!(list_subject(subject, 150), clipped);
+        assert_eq!(list_subject("Read the release notes", 10), "Read the…");
+        assert_eq!(
+            list_subject("Verify terminal cleanup", 18),
+            "Verify terminal…"
+        );
+        assert_eq!(list_subject("Find…", 20), "Find…");
+        assert_eq!(list_subject("界界界界界界", 8), "界界界…");
+        assert_eq!(list_subject("Read the release notes", 0), "");
+    }
+
+    #[test]
+    fn history_age_uses_short_units_and_treats_future_commits_as_recent() {
+        assert_eq!(relative_age(200, 100), "<1m");
+        assert_eq!(relative_age(0, 3600), "1h");
+        assert_eq!(relative_age(0, 2_592_000), "1mo");
+    }
 
     #[test]
     fn narrow_history_input_keeps_the_cursor_after_the_fitting_unicode_suffix() {
@@ -454,11 +461,11 @@ mod tests {
                 .collect::<String>()
         };
         let first = draw(&mut render, &truecolor, 100);
-        assert!(first.contains("<1m ago"));
+        assert!(first.contains("<1m"));
         let wrap = render.history_commit_layout().unwrap().rows.as_ptr();
         assert_eq!(draw(&mut render, &ansi, 100), first);
         let later = draw(&mut render, &truecolor, 3700);
-        assert!(later.contains("1h ago"));
+        assert!(later.contains("1h"));
         assert_eq!(render.history_commit_layout().unwrap().rows.as_ptr(), wrap);
     }
 

@@ -25,9 +25,17 @@ use style::Palette;
 pub(crate) struct RenderState {
     measurements: FrameMeasurements,
     history_commit_layout: Option<history::commit::CommitLayout>,
+    connected_history_graph: bool,
 }
 
 impl RenderState {
+    pub(crate) fn new(connected_history_graph: bool) -> Self {
+        Self {
+            connected_history_graph,
+            ..Self::default()
+        }
+    }
+
     /// Called only after the terminal successfully presents the measured frame.
     pub(crate) fn take_metrics(&mut self, previous: RenderMetrics) -> RenderMetrics {
         std::mem::take(&mut self.measurements).merge(previous)

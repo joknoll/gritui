@@ -63,7 +63,9 @@ Use Git for pull, merge, rebase, stash, and force-push.
 
 ## History
 
-History shows a commit graph across local and remote-tracking branches, tags, and `HEAD`. It loads pages of 200 as the selection nears the end. Wider terminals show more row metadata; at 100 columns or more a sidebar shows commit details and changed files.
+History shows a commit graph across local and remote-tracking branches, tags, and `HEAD`. It loads pages of 200 as the selection nears the end. The list shows one line per commit, with a shortened subject, a ref hint, and a compact relative age when space allows. At 100 columns or more, the sidebar shows the full commit message and metadata alongside the changed files.
+
+History draws connected commit nodes on Ghostty, kitty 0.36.2 or newer, and Rex 1.0.2 or newer. Other terminals use the classic graph by default. `GRITUI_GRAPH=connected` enables connected nodes on other terminals or fonts that support the same branch-drawing glyphs; `GRITUI_GRAPH=classic` forces the fallback.
 
 `/` searches commit IDs, subjects, authors, emails, and refs without regard to case. Use `n` / `N` for the next / previous match and `Esc` to clear the search.
 

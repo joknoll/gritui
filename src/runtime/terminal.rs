@@ -85,40 +85,46 @@ impl Drop for AlternateScreen {
     }
 }
 
-/// How long a terminal may take to report its colours before they count as unknown.
-const COLOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
-/// OSC 10 and 11 ask for the default foreground and background; the device-attributes
-/// request after them is answered by every terminal, so its reply ends the wait early.
-const COLOR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
+const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// OSC 10/11 ask for colours, XTVERSION identifies the renderer, and the final device
+/// attributes reply ends the wait. There is no separate wait for terminal identification.
+const TERMINAL_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[>0q\x1b[c";
 
-/// Asks the terminal for its default colours. Call it in raw mode before input polling starts,
-/// so the replies are not read as keys. A terminal that does not answer leaves them unknown.
-pub(crate) fn probe_colors() -> TerminalColors {
+pub(super) struct TerminalProbe {
+    pub(super) colors: TerminalColors,
+    pub(super) connected_graph: bool,
+}
+
+/// Probe before input polling starts, so terminal replies are not read as keys.
+pub(super) fn probe() -> TerminalProbe {
     let level = ColorLevel::detect(
         env::var("COLORTERM").ok().as_deref(),
         env::var("TERM").ok().as_deref(),
     );
-    let reply = query_colors().unwrap_or_default();
-    TerminalColors {
-        foreground: osc_color(&reply, b"10"),
-        background: osc_color(&reply, b"11"),
-        level,
+    let reply = query_terminal().unwrap_or_default();
+    TerminalProbe {
+        colors: TerminalColors {
+            foreground: osc_color(&reply, b"10"),
+            background: osc_color(&reply, b"11"),
+            level,
+        },
+        connected_graph: connected_graph(&reply, env::var("GRITUI_GRAPH").ok().as_deref()),
     }
 }
 
-fn query_colors() -> io::Result<Vec<u8>> {
+fn query_terminal() -> io::Result<Vec<u8>> {
     let stdin = io::stdin();
     if !stdin.is_terminal() || !io::stdout().is_terminal() {
         return Ok(Vec::new());
     }
     let mut stdout = io::stdout();
-    stdout.write_all(COLOR_QUERY)?;
+    stdout.write_all(TERMINAL_QUERY)?;
     stdout.flush()?;
     let started = Instant::now();
     let mut reply = Vec::new();
     let mut buffer = [0; 256];
     while !answered_device_attributes(&reply) && reply.len() < 4096 {
-        let Some(left) = COLOR_PROBE_TIMEOUT
+        let Some(left) = PROBE_TIMEOUT
             .checked_sub(started.elapsed())
             .filter(|time| !time.is_zero())
         else {
@@ -159,6 +165,54 @@ fn answered_device_attributes(reply: &[u8]) -> bool {
             .find(|byte| !(byte.is_ascii_digit() || **byte == b';'))
             == Some(&b'c')
     })
+}
+
+fn connected_graph(reply: &[u8], override_style: Option<&str>) -> bool {
+    match override_style {
+        Some("connected") => return true,
+        Some("classic") => return false,
+        _ => {}
+    }
+    reply_bodies(reply, b"\x1bP>|").any(|body| {
+        let Some(end) = body.iter().position(|&byte| byte == 0x1b) else {
+            return false;
+        };
+        if !body
+            .get(end..)
+            .is_some_and(|tail| tail.starts_with(b"\x1b\\"))
+        {
+            return false;
+        }
+        let Some(version) = body
+            .get(..end)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        else {
+            return false;
+        };
+        if let Some(version) = version
+            .strip_prefix("kitty(")
+            .and_then(|version| version.strip_suffix(')'))
+        {
+            return version_triplet(version).is_some_and(|version| version >= (0, 36, 2));
+        }
+        if let Some(version) = version.strip_prefix("ghostty ") {
+            return version_triplet(version).is_some_and(|version| version >= (1, 0, 0));
+        }
+        if let Some(version) = version.strip_prefix("rex ") {
+            return version_triplet(version).is_some_and(|version| version >= (1, 0, 2));
+        }
+        false
+    })
+}
+
+fn version_triplet(version: &str) -> Option<(u32, u32, u32)> {
+    let version = version.split(['-', '+']).next()?;
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    Some((
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    ))
 }
 
 /// Parses `ESC ] <code> ; rgb:RRRR/GGGG/BBBB` from a reply, with one to four hex digits each.
@@ -258,7 +312,27 @@ pub(crate) fn edit_text(command: &str, text: &str) -> TerminalResult<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{answered_device_attributes, osc_color};
+    use super::{answered_device_attributes, connected_graph, osc_color};
+
+    #[test]
+    fn connected_graph_requires_a_complete_supported_version_reply_or_an_override() {
+        for (reply, supported) in [
+            (b"\x1bP>|kitty(0.36.2)\x1b\\\x1b[?62;c".as_slice(), true),
+            (b"\x1bP>|kitty(0.36.1)\x1b\\", false),
+            (b"\x1bP>|ghostty 1.0.0-dev+abcd\x1b\\", true),
+            (b"\x1bP>|rex 1.0.2-snapshot.2949\x1b\\\x1b[?62;22c", true),
+            (b"\x1bP>|rex 1.0.1\x1b\\", false),
+            (b"\x1bP>|tmux 3.5\x1b\\", false),
+            (b"\x1bP>|kitty(0.40.2)", false),
+            (b"\x1bP>|kitty(0.40.2)\x1b[?62;c", false),
+            (b"\x1bP>|kitty(0.40.2x)\x1b\\", false),
+            (b"\x1b[?62;c", false),
+        ] {
+            assert_eq!(connected_graph(reply, None), supported, "{reply:?}");
+            assert!(connected_graph(reply, Some("connected")));
+            assert!(!connected_graph(reply, Some("classic")));
+        }
+    }
 
     #[test]
     fn device_attributes_can_follow_a_malformed_reply() {

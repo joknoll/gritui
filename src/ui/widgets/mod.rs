@@ -455,14 +455,6 @@ pub(in crate::app) fn fit(text: &str, width: usize) -> String {
     result
 }
 
-pub(in crate::app) fn fit_text(value: &str, width: usize, pad: bool) -> String {
-    let mut result = fit(value, width);
-    if pad && let Some(padding) = width.checked_sub(UnicodeWidthStr::width(result.as_str())) {
-        result.push_str(&" ".repeat(padding));
-    }
-    result
-}
-
 pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize) -> usize {
     if height == 0 {
         return 0;

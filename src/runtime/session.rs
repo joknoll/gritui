@@ -32,7 +32,9 @@ pub(crate) fn run(app: &mut App, target: SessionTarget) -> RuntimeResult<()> {
     runtime.dispatch(app, Message::Start)?;
     let mut screen =
         AlternateScreen::enter().context(RuntimeError::Terminal("initializing terminal"))?;
-    let palette = Palette::new(terminal::probe_colors(), &crate::highlight::theme_colors());
+    let terminal = terminal::probe();
+    let palette = Palette::new(terminal.colors, &crate::highlight::theme_colors());
+    runtime.render = RenderState::new(terminal.connected_graph);
     // Declared after the screen so it drops first: the reader is stopped and joined
     // before the terminal is restored, and cannot consume input meant for the shell.
     let pump = InputPump::start(Arc::clone(&runtime.input));
