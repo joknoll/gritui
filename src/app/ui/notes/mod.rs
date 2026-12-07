@@ -1,6 +1,6 @@
 pub(in crate::app) mod card;
 use self::card::{note_editor_projection, note_lines, note_scope};
-use crate::app::notes::{NoteAction, NoteChooser, NoteEditor};
+use crate::app::notes::{NoteAction, NoteEditor};
 use crate::app::review::Note;
 use crate::app::review::line_anchor;
 use crate::app::{
@@ -25,22 +25,20 @@ impl App {
         &self,
         frame: &mut Frame,
         area: Rect,
-        chooser: &NoteChooser,
+        (ids, action, selected): (&[u64], NoteAction, usize),
         palette: &Palette,
     ) {
-        let verb = match chooser.action {
+        let verb = match action {
             NoteAction::Edit => "edit",
             NoteAction::External => "edit in your editor",
             NoteAction::Delete => "delete",
         };
         let width = widgets::sheet_width(area);
         let height = usize::from(area.height.saturating_sub(4)).clamp(1, 9);
-        let start = viewport_start(chooser.selected, chooser.ids.len(), height);
+        let start = viewport_start(selected, ids.len(), height);
         let mut body = vec![Line::raw("")];
         body.extend(
-            chooser
-                .ids
-                .iter()
+            ids.iter()
                 .enumerate()
                 .skip(start)
                 .take(height)
@@ -57,7 +55,7 @@ impl App {
                         index,
                         &scope,
                         &preview,
-                        index == chooser.selected,
+                        index == selected,
                     ))
                 }),
         );

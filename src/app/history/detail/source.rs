@@ -63,14 +63,12 @@ impl Reducer<'_> {
         {
             self.app.history.detail.source_revision = revision;
             self.app.history.detail.source = Some(pane);
-            self.app.chrome.pending_g = false;
         }
         true
     }
 
     pub(super) fn handle_history_source_key(&mut self, key: KeyEvent) -> bool {
         let action = keymap::history_source(key);
-        let pending_g = std::mem::take(&mut self.app.chrome.pending_g);
         let detail = &mut self.app.history.detail;
         let Some(pane) = &mut detail.source else {
             return false;
@@ -91,8 +89,8 @@ impl Reducer<'_> {
                     Nav::Right => pane.column = pane.column.saturating_add(4),
                     Nav::Bottom => pane.row = end,
                     Nav::Top => pane.row = 0,
-                    Nav::GPrefix if pending_g => pane.row = 0,
-                    Nav::GPrefix => self.app.chrome.pending_g = true,
+                    Nav::GPrefix if self.after_g => pane.row = 0,
+                    Nav::GPrefix => self.app.chrome.await_g(),
                 }
             }
             None => return false,

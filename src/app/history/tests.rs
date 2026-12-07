@@ -140,7 +140,7 @@ fn checking_out_a_remote_row_uses_the_existing_local_branch() {
         !app.operations.has_queued_writes() && !app.refresh.status_in_flight
     });
 
-    assert_eq!(app.chrome.message, None);
+    assert_eq!(app.chrome.message(), None);
     assert_eq!(
         git(path, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/topic"
@@ -186,7 +186,7 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
         !app.operations.has_queued_writes() && !app.refresh.status_in_flight
     });
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("Already checked out in worktree other-checkout")
     );
     assert_eq!(git(&path, &["branch", "--show-current"]).trim(), "main");
@@ -196,7 +196,7 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
     complete_until(&mut app, |app| {
         !app.operations.has_queued_writes() && !app.refresh.status_in_flight
     });
-    assert_eq!(app.chrome.message, None);
+    assert_eq!(app.chrome.message(), None);
     assert_eq!(app.view, View::History);
     assert_eq!(app.status.head, "topic-free");
     assert_eq!(
@@ -236,7 +236,10 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     assert!(
         matches!(
             app.foreground,
-            crate::app::input::Foreground::HistoryActions(HistoryAction::Reword)
+            crate::app::overlay::Foreground::Menu(crate::app::overlay::Menu {
+                purpose: crate::app::overlay::MenuPurpose::HistoryActions,
+                selected: 0,
+            })
         ),
         "action menu"
     );
@@ -248,7 +251,10 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         app.handle_key(key(KeyCode::Char('j')));
     }
     app.handle_key(key(KeyCode::Enter));
-    let Some(crate::app::input::Modal::Confirmation(confirmation)) = app.modal() else {
+    let crate::app::overlay::Foreground::Confirm(crate::app::chrome::Confirm::Repository(
+        confirmation,
+    )) = &app.foreground
+    else {
         panic!("expected reset confirmation");
     };
     let prompt = &confirmation.prompt;
@@ -263,7 +269,7 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     complete_until(&mut app, |app| {
         !app.operations.has_queued_writes() && !app.refresh.status_in_flight
     });
-    assert_eq!(app.chrome.message, None);
+    assert_eq!(app.chrome.message(), None);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), base);
     assert_eq!(git(path, &["show", ":file.txt"]), "base\n");
     assert_eq!(

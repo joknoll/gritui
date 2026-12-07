@@ -3,7 +3,7 @@
 //! key missing from a table is unbound in that context.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{View, diff::HunkDirection};
+use crate::app::{View, diff::HunkDirection, tickets::Direction};
 
 /// Cursor movement. Which keys produce which movement differs per context.
 #[derive(Clone, Copy)]
@@ -73,12 +73,17 @@ pub(in crate::app) enum TextEdit {
     Down,
     Backspace,
     Delete,
+    DeleteWord,
+    /// Delete back to the start of the line.
+    DeleteToStart,
 }
 
-/// The one-line History prompt (search, branch names).
+/// A one-line prompt or the file finder's query.
 pub(in crate::app) enum LineKey {
     Cancel,
     Submit,
+    /// `ctrl-e`: submit, then continue in the external editor where the prompt supports it.
+    SubmitAndEdit,
     Edit(TextEdit),
 }
 
@@ -105,6 +110,22 @@ pub(in crate::app) enum GlobalKey {
     OperationLog,
     Quit,
     ShowView(View),
+}
+
+pub(in crate::app) enum TicketsKey {
+    Move(Nav),
+    /// Move the selected card to the adjacent lane, as in tiui.
+    MoveCard(Direction),
+    Lifecycle,
+    AssignToMe,
+    Edit,
+    Comment,
+    New,
+    Detail,
+    Back,
+    Backlog,
+    Filter,
+    Refresh,
 }
 
 /// Selection keys in a focused diff or source pane.
@@ -350,17 +371,47 @@ pub(in crate::app) const fn menu(key: KeyEvent) -> Option<MenuKey> {
     )
 }
 
-pub(in crate::app) const fn line_input(key: KeyEvent) -> Option<LineKey> {
-    if !key.modifiers.contains(KeyModifiers::CONTROL)
-        && let KeyCode::Char(character) = key.code
-    {
-        return Some(LineKey::Edit(TextEdit::Insert(character)));
+/// Editing keys shared by every text field. `Enter` and `Tab` are left to the field, since
+/// what they do differs between one line and a multi-line editor. Alt-modified characters are
+/// typed, because some terminals report `AltGr` compositions with Alt.
+const fn text_edit(key: KeyEvent) -> Option<TextEdit> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return bindings!(key.code;
+            [Char('w'), Backspace] => TextEdit::DeleteWord,
+            [Char('u')] => TextEdit::DeleteToStart,
+        );
+    }
+    match key.code {
+        KeyCode::Char(character) => return Some(TextEdit::Insert(character)),
+        KeyCode::Backspace if key.modifiers.contains(KeyModifiers::ALT) => {
+            return Some(TextEdit::DeleteWord);
+        }
+        _ => {}
     }
     bindings!(key.code;
-        [Esc] => LineKey::Cancel,
-        [Enter] => LineKey::Submit,
-        [Backspace] => LineKey::Edit(TextEdit::Backspace),
+        [Left] => TextEdit::Left,
+        [Right] => TextEdit::Right,
+        [Home] => TextEdit::Home,
+        [End] => TextEdit::End,
+        [Up] => TextEdit::Up,
+        [Down] => TextEdit::Down,
+        [Backspace] => TextEdit::Backspace,
+        [Delete] => TextEdit::Delete,
     )
+}
+
+pub(in crate::app) const fn line_input(key: KeyEvent) -> Option<LineKey> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('e')) {
+        return Some(LineKey::SubmitAndEdit);
+    }
+    match key.code {
+        KeyCode::Esc => Some(LineKey::Cancel),
+        KeyCode::Enter => Some(LineKey::Submit),
+        _ => match text_edit(key) {
+            Some(edit) => Some(LineKey::Edit(edit)),
+            None => None,
+        },
+    }
 }
 
 pub(in crate::app) fn file_finder(key: KeyEvent) -> Option<FileFinderKey> {
@@ -385,21 +436,23 @@ pub(in crate::app) const fn commit_editor(
             return Some(CommitEditorKey::HideAndForward);
         }
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) {
-        if let Some(action) = bindings!(key.code;
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && let Some(action) = bindings!(key.code;
             [Char('a')] => CommitEditorKey::Amend,
             [Char('d'), Char('s')] => CommitEditorKey::Commit,
-        ) {
-            return Some(action);
-        }
-    } else if let KeyCode::Char(character) = key.code {
-        return Some(CommitEditorKey::Edit(TextEdit::Insert(character)));
+        )
+    {
+        return Some(action);
     }
-    bindings!(key.code;
-        [Esc] => CommitEditorKey::Close,
-        [Enter] => CommitEditorKey::Edit(TextEdit::Newline),
-        [Backspace] => CommitEditorKey::Edit(TextEdit::Backspace),
-    )
+    match key.code {
+        KeyCode::Esc => Some(CommitEditorKey::Close),
+        KeyCode::Enter => Some(CommitEditorKey::Edit(TextEdit::Newline)),
+        KeyCode::Tab => Some(CommitEditorKey::Edit(TextEdit::Indent)),
+        _ => match text_edit(key) {
+            Some(edit) => Some(CommitEditorKey::Edit(edit)),
+            None => None,
+        },
+    }
 }
 
 pub(in crate::app) fn note_editor(key: KeyEvent) -> Option<NoteEditorKey> {
@@ -408,26 +461,16 @@ pub(in crate::app) fn note_editor(key: KeyEvent) -> Option<NoteEditorKey> {
     {
         return Some(NoteEditorKey::Save);
     }
-    if !key
-        .modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        && let KeyCode::Char(character) = key.code
-    {
-        return Some(NoteEditorKey::Edit(TextEdit::Insert(character)));
+    // Unlike the other fields, a note types only unmodified or shifted characters.
+    if key.modifiers.contains(KeyModifiers::ALT) && matches!(key.code, KeyCode::Char(_)) {
+        return None;
     }
-    bindings!(key.code;
-        [Esc] => NoteEditorKey::Close,
-        [Enter] => NoteEditorKey::Edit(TextEdit::Newline),
-        [Tab] => NoteEditorKey::Edit(TextEdit::Indent),
-        [Left] => NoteEditorKey::Edit(TextEdit::Left),
-        [Right] => NoteEditorKey::Edit(TextEdit::Right),
-        [Home] => NoteEditorKey::Edit(TextEdit::Home),
-        [End] => NoteEditorKey::Edit(TextEdit::End),
-        [Up] => NoteEditorKey::Edit(TextEdit::Up),
-        [Down] => NoteEditorKey::Edit(TextEdit::Down),
-        [Backspace] => NoteEditorKey::Edit(TextEdit::Backspace),
-        [Delete] => NoteEditorKey::Edit(TextEdit::Delete),
-    )
+    match key.code {
+        KeyCode::Esc => Some(NoteEditorKey::Close),
+        KeyCode::Enter => Some(NoteEditorKey::Edit(TextEdit::Newline)),
+        KeyCode::Tab => Some(NoteEditorKey::Edit(TextEdit::Indent)),
+        _ => text_edit(key).map(NoteEditorKey::Edit),
+    }
 }
 
 pub(in crate::app) fn global(key: KeyEvent) -> Option<GlobalKey> {
@@ -445,10 +488,36 @@ pub(in crate::app) fn global(key: KeyEvent) -> Option<GlobalKey> {
 }
 
 const fn view_number(code: KeyCode) -> Option<char> {
-    if let KeyCode::Char(number @ '1'..='3') = code {
+    if let KeyCode::Char(number @ '1'..='4') = code {
         return Some(number);
     }
     None
+}
+
+pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return None;
+    }
+    bindings!(key.code;
+        [Left, Char('h'), BackTab] => TicketsKey::Move(Nav::Left),
+        [Right, Char('l'), Tab] => TicketsKey::Move(Nav::Right),
+        [Char('H')] => TicketsKey::MoveCard(Direction::Previous),
+        [Char('L')] => TicketsKey::MoveCard(Direction::Next),
+        [Char('s')] => TicketsKey::Lifecycle,
+        [Char('A')] => TicketsKey::AssignToMe,
+        [Char('e')] => TicketsKey::Edit,
+        [Char('c')] => TicketsKey::Comment,
+        [Char('n')] => TicketsKey::New,
+        [Enter] => TicketsKey::Detail,
+        [Esc] => TicketsKey::Back,
+        [Char('b')] => TicketsKey::Backlog,
+        [Char('/')] => TicketsKey::Filter,
+        [Char('r'), Char('R')] => TicketsKey::Refresh,
+    )
+    .or_else(|| row_nav(key.code).map(TicketsKey::Move))
 }
 
 pub(in crate::app) fn preview(key: KeyEvent) -> Option<PreviewKey> {
@@ -667,6 +736,7 @@ mod tests {
             ('1', View::Status),
             ('2', View::History),
             ('3', View::Files),
+            ('4', View::Tickets),
         ] {
             let key = KeyEvent::new(KeyCode::Char(digit), Mod::ALT);
             assert!(matches!(
@@ -688,10 +758,10 @@ mod tests {
             commit_editor(escape, false),
             Some(CommitEditorKey::Close)
         ));
-        let other_digit = KeyEvent::new(KeyCode::Char('4'), Mod::NONE);
+        let other_digit = KeyEvent::new(KeyCode::Char('5'), Mod::NONE);
         assert!(matches!(
             commit_editor(other_digit, true),
-            Some(CommitEditorKey::Edit(TextEdit::Insert('4')))
+            Some(CommitEditorKey::Edit(TextEdit::Insert('5')))
         ));
         assert!(global(other_digit).is_none());
     }

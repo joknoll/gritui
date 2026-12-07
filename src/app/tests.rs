@@ -192,11 +192,11 @@ fn obsolete_status_failure_does_not_retire_the_current_refresh() {
     assert!(!obsolete.changed);
     assert!(obsolete.effects.is_empty());
     assert!(state.refresh.status_in_flight);
-    assert!(state.chrome.message.is_none());
+    assert!(state.chrome.message().is_none());
     let current = state.update(message(1), now, 1, metrics);
     assert!(current.changed);
     assert!(!state.refresh.status_in_flight);
-    assert_eq!(state.chrome.message.as_deref(), Some("fixture error"));
+    assert_eq!(state.chrome.message(), Some("fixture error"));
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
         let refused = state.update(reload(), now, 0, metrics);
         assert!(refused.effects.is_empty());
         assert_eq!(
-            state.chrome.message.as_deref(),
+            state.chrome.message(),
             Some("repository operation queue is full")
         );
         assert_eq!(state.refresh.generation, 1);
@@ -278,7 +278,7 @@ fn empty_status_renders_without_workers() {
         .iter()
         .map(ratatui::buffer::Cell::symbol)
         .collect();
-    assert!(text.contains("Status   History   Files"));
+    assert!(text.contains("Status   History   Files   Tickets"));
     assert!(text.contains("Unstaged 0"));
     assert!(text.contains("Staged 0"));
     let metrics = rendered.take_metrics(RenderMetrics::default());
@@ -474,7 +474,7 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
     assert!(!app.diff.fullscreen);
     assert!(!temp.path().join("deleted.rs").exists());
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("working-tree file is unavailable: deleted.rs")
     );
 }
@@ -616,7 +616,10 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     app.complete(Completion::Revert(RevertEvent::Preview(Ok(
         result.expect("preview revert")
     ))));
-    assert!(matches!(app.modal(), Some(input::Modal::Confirmation(_))));
+    assert!(matches!(
+        app.foreground,
+        overlay::Foreground::Confirm(chrome::Confirm::Repository(_))
+    ));
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
     let RevertEvent::Finished(result) = receive_revert_event(&mut app) else {
         panic!("expected revert result");
@@ -640,12 +643,12 @@ fn conflicted_revert_is_left_for_git() {
     assert_ne!(git(path, &["ls-files", "--unmerged"]), "");
     app.status.focus = Focus::Staged;
     assert!(app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)));
-    assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
+    assert_eq!(app.chrome.message(), Some(REVERT_IN_PROGRESS));
     assert!(!app.operations.commit_draft.exists());
     assert!(!app.operations.changing());
-    app.chrome.message = None;
+    app.chrome.clear_notice();
     assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source: head })));
-    assert_eq!(app.chrome.message.as_deref(), Some(REVERT_IN_PROGRESS));
+    assert_eq!(app.chrome.message(), Some(REVERT_IN_PROGRESS));
     assert!(!app.operations.revert_pending());
 }
 

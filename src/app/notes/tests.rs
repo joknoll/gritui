@@ -260,9 +260,12 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
     assert_eq!(app.matching_note_ids(), vec![1, 2]);
     reducer(&mut app, 0).choose_note(NoteAction::Edit);
     assert!(
-        matches!(&app.foreground, crate::app::input::Foreground::NoteChooser(chooser) if chooser.ids == [1, 2])
+        matches!(&app.foreground, crate::app::overlay::Foreground::Menu(crate::app::overlay::Menu {
+            purpose: crate::app::overlay::MenuPurpose::Notes { ids, .. },
+            ..
+        }) if ids == &[1, 2])
     );
-    reducer(&mut app, 0).handle_note_chooser_key(key(KeyCode::Enter));
+    reducer(&mut app, 0).handle_menu_key(key(KeyCode::Enter));
     assert_eq!(app.foreground.note_editor().unwrap().text(), "new note");
 }
 
@@ -482,7 +485,7 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     let text = render(&app);
     assert!(text.contains("range comment▏"));
     assert!(text.contains("Comment on lines 3–81"));
-    app.foreground = crate::app::input::Foreground::None;
+    app.foreground = crate::app::overlay::Foreground::None;
     let key = app.diff.status_key().unwrap().clone();
     app.diff.open(DiffPreview::UnavailableStatus(key));
     reducer(&mut app, 0).open_file_note();

@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 use crate::{
     app::{
         App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View,
-        input::Modal,
+        chrome::Confirm,
         operations::{
             ConfirmAction, Confirmation, OperationPhase, OperationState,
             update::OPERATION_OUTPUT_LIMIT,
         },
+        overlay::Foreground,
         review::{ReviewPath, Target},
         status::Focus,
         tests::{TestApp, unopened_settings},
@@ -72,11 +73,11 @@ fn fetch_waits_for_operations_but_not_for_a_refresh() {
     assert!(app.handle_key(fetch()));
     let operation = app.operations.current.as_ref().expect("fetch started");
     assert!(operation.phase.kind() == OperationKind::Fetch);
-    assert!(app.chrome.message.is_none());
+    assert!(app.chrome.message().is_none());
 
     assert!(app.handle_key(fetch()));
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("Wait for the current operation before fetching")
     );
 }
@@ -159,7 +160,7 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
     send(&mut app, key(KeyCode::Char('q')));
     assert!(!app.quit);
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("Repository change still running; wait to quit")
     );
 
@@ -300,7 +301,7 @@ fn clean_revert_queues_history_only_after_the_new_status_generation_is_admitted(
             metrics,
         );
         assert!(!app.operations.running());
-        assert_eq!(app.chrome.message.as_deref(), Some("Revert committed"));
+        assert_eq!(app.chrome.message(), Some("Revert committed"));
 
         let admitted = if slots == 0 {
             assert!(finished.effects.is_empty());
@@ -427,15 +428,15 @@ fn late_reword_waits_for_the_open_push_confirmation_and_a_tick() {
     assert!(app.chrome.deferred_confirmations.is_empty());
     send(&mut app, reword_preview(latest));
     assert!(
-        matches!(app.modal(), Some(Modal::Confirmation(prompt)) if prompt.title == "Confirm push")
+        matches!(&app.foreground, Foreground::Confirm(Confirm::Repository(prompt)) if prompt.title == "Confirm push")
     );
     send(&mut app, key(KeyCode::Char('n')));
-    assert!(app.modal().is_none());
+    assert!(!app.modal_open());
     assert!(send(&mut app, key(KeyCode::Char('y'))).is_empty());
 
     send(&mut app, Message::Tick);
     assert!(
-        matches!(app.modal(), Some(Modal::Confirmation(prompt)) if prompt.title == "Rewrite history")
+        matches!(&app.foreground, Foreground::Confirm(Confirm::Repository(prompt)) if prompt.title == "Rewrite history")
     );
     assert!(matches!(
         send(&mut app, key(KeyCode::Char('y'))).as_slice(),
@@ -452,7 +453,7 @@ fn a_late_preview_leaves_the_quit_confirmation_in_place() {
     let revision = request_reword(&mut app, "abc");
     send(&mut app, key(KeyCode::Char('q')));
     send(&mut app, reword_preview(revision));
-    assert!(matches!(app.modal(), Some(Modal::QuitConfirmation)));
+    assert!(matches!(app.foreground, Foreground::Confirm(Confirm::Quit)));
     assert!(send(&mut app, key(KeyCode::Char('y'))).is_empty());
     assert!(app.quit);
 }
@@ -470,15 +471,18 @@ fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
     assert!(app.operations.running());
     send(&mut app, key(KeyCode::Char('f')));
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("Wait for the current operation before fetching")
     );
 
     // It only reads, so quit asks about the draft instead of waiting.
     send(&mut app, key(KeyCode::Char('q')));
-    assert!(matches!(app.modal(), Some(Modal::QuitConfirmation)));
+    assert!(matches!(app.foreground, Foreground::Confirm(Confirm::Quit)));
     send(&mut app, key(KeyCode::Esc));
-    assert!(!matches!(app.modal(), Some(Modal::QuitConfirmation)));
+    assert!(!matches!(
+        app.foreground,
+        Foreground::Confirm(Confirm::Quit)
+    ));
 
     send(
         &mut app,
@@ -506,9 +510,12 @@ fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
     send(&mut app, key(KeyCode::Esc));
     send(&mut app, key(KeyCode::Char('q')));
     assert!(!app.quit);
-    assert!(!matches!(app.modal(), Some(Modal::QuitConfirmation)));
+    assert!(!matches!(
+        app.foreground,
+        Foreground::Confirm(Confirm::Quit)
+    ));
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("Operation still running · O show output")
     );
 }

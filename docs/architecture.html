@@ -158,8 +158,8 @@
               <dd><code>App::update</code> builds a reducer for one message. It borrows durable feature state and keeps the clock reading, queue budget, presented metrics, and collected effects local to that update. It returns <code>Update { changed, effects }</code>.</dd>
             </div>
             <div>
-              <dt><a href="../src/ui/mod.rs">UI</a></dt>
-              <dd><code>src/ui</code> is nested under <code>app</code> for access to the application model. The draw method takes <code>&amp;App</code>, an explicit palette, and a frame time. It writes only render bookkeeping: pane measurements and cached commit wrapping.</dd>
+              <dt><a href="../src/app/ui/mod.rs">UI</a></dt>
+              <dd><code>src/app/ui</code> sits under <code>app</code> for access to the application model. The draw method takes <code>&amp;App</code>, an explicit palette, and a frame time. It writes only render bookkeeping: pane measurements and cached commit wrapping.</dd>
             </div>
           </dl>
         </div>
@@ -173,7 +173,7 @@
         <li><strong>Input.</strong> Runtime turns the terminal event into <code>Message::Input</code>. The <a href="../src/app/keymap.rs">keymap</a> decodes Down, and the <a href="../src/app/status/update.rs">Status reducer</a> moves the selection.</li>
         <li><strong>Effect.</strong> With room in the queue, the reducer emits <code>Effect::Repository(Command::Diff(request))</code> and records the pending request. It ties the staged or unstaged path to a refresh generation and a selection revision.</li>
         <li><strong>Reply.</strong> Runtime sends the command to the <a href="../src/repository/worker.rs">repository worker</a> and dispatches its <code>Completion::Diff</code> as a message. Status installs a successful result only if the pending request, generation, view, and selected key still match. Installing it queues syntax work.</li>
-        <li><strong>Frame.</strong> <a href="../src/ui/status.rs">Status can draw</a> the diff before highlighting finishes. The <a href="../src/app/replies.rs">syntax reply</a> can add styling only while that same diff snapshot is loaded.</li>
+        <li><strong>Frame.</strong> <a href="../src/app/ui/status.rs">Status can draw</a> the diff before highlighting finishes. The <a href="../src/app/replies.rs">syntax reply</a> can add styling only while that same diff snapshot is loaded.</li>
       </ol>
     </section>
 
@@ -202,7 +202,7 @@
         </section>
         <section>
           <h3>Chrome and refresh</h3>
-          <p><a href="../src/app/input.rs">Input routing</a> selects the foreground before view shortcuts. <a href="../src/app/chrome/state.rs">Chrome</a> keeps messages and deferred confirmations; <a href="../src/app/refresh.rs">refresh</a> coalesces changes and owns the refresh generation and polling fallback.</p>
+          <p><a href="../src/app/input.rs">Input routing</a> selects the foreground before view shortcuts. <a href="../src/app/overlay.rs">Overlays</a> share one line prompt and one numbered menu; each feature names their purpose. <a href="../src/app/chrome/notice.rs">Chrome</a> keeps the current notice and deferred confirmations; <a href="../src/app/refresh.rs">refresh</a> coalesces changes and owns the refresh generation and polling fallback.</p>
         </section>
       </div>
     </section>
@@ -216,11 +216,11 @@
         </div>
         <div>
           <dt>The visible foreground gets the keys</dt>
-          <dd>Input routing and drawing use the same <code>App::modal()</code>. Help can cover an asynchronously prepared <em>open</em> commit draft without hiding it. A deliberately hidden draft is distinct from an absent one, and the operation phase controls editability. Deferred confirmations become eligible after the input batch, so a trailing key cannot answer a newly revealed prompt.</dd>
+          <dd>Input routing and drawing match on the same <code>App::foreground</code>, then an open commit draft. Help can cover an asynchronously prepared <em>open</em> commit draft without hiding it. A deliberately hidden draft is distinct from an absent one, and the operation phase controls editability. Deferred confirmations become eligible after the input batch, so a trailing key cannot answer a newly revealed prompt.</dd>
         </div>
         <div>
           <dt>Input uses the last presented measurements</dt>
-          <dd>A <kbd>Page Down</kbd> keypress after a resize but before a successful draw still uses the old list height. <a href="../src/ui/metrics.rs">Frame measurements</a> publish only after presentation and merge with the last values for unmeasured panes. A new measured pane needs a UI measurement, a merge into <a href="../src/app/state.rs">last-presented metrics</a>, and a reducer consumer. Runtime supplies the last update’s monotonic time for animation and samples wall time for History when drawing.</dd>
+          <dd>A <kbd>Page Down</kbd> keypress after a resize but before a successful draw still uses the old list height. <a href="../src/app/ui/metrics.rs">Frame measurements</a> publish only after presentation and merge with the last values for unmeasured panes. A new measured pane needs a UI measurement, a merge into <a href="../src/app/state.rs">last-presented metrics</a>, and a reducer consumer. Runtime supplies the last update’s monotonic time for animation and samples wall time for History when drawing.</dd>
         </div>
       </dl>
       <p class="scope">The refactor kept the pinned Git backend, dependencies, lint policy, shortcuts, and Git behavior. Narrow Help, the footer’s byte budget, and Unicode scalar-width cutoffs are compatibility behavior, not new layout policy.</p>

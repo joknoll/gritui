@@ -6,7 +6,7 @@ mod source;
 
 use self::graph::graph_spans;
 
-use crate::app::history::{HistoryAction, HistoryInput, PageLoad};
+use crate::app::history::{HistoryAction, HistoryPrompt, PageLoad};
 use crate::app::ui::{
     RenderState,
     style::Palette,
@@ -23,39 +23,21 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-impl App {
-    pub(in crate::app) fn draw_history_input(
-        frame: &mut Frame,
-        area: Rect,
-        input: &HistoryInput,
-        palette: &Palette,
-    ) {
-        let width = widgets::sheet_width(area).saturating_sub(3);
-        let value = widgets::fit(&input.value, usize::MAX);
-        let shown = value
-            .char_indices()
-            .filter_map(|(index, _)| value.get(index..))
-            .find(|suffix| UnicodeWidthStr::width(*suffix) <= width)
-            .unwrap_or_default();
-        let line = Line::from(vec![
-            Span::styled("› ", palette.accent()),
-            Span::raw(shown.to_owned()),
-            Span::styled("▏", palette.accent()),
-        ]);
-        widgets::sheet(
-            palette,
-            frame,
-            area,
-            widgets::heading(palette, input.title, ""),
-            vec![Line::raw(""), line],
-        );
+pub(in crate::app) const fn prompt_title(purpose: &HistoryPrompt) -> &'static str {
+    match purpose {
+        HistoryPrompt::Search => "Search history",
+        HistoryPrompt::BranchSearch => "Search branches",
+        HistoryPrompt::CreateBranch { .. } => "Create branch",
+        HistoryPrompt::RenameBranch { .. } => "Rename branch",
     }
+}
 
+impl App {
     pub(in crate::app) fn draw_history_actions(
         &self,
         frame: &mut Frame,
         area: Rect,
-        selected: HistoryAction,
+        selected: usize,
         palette: &Palette,
     ) {
         let Some(entry) = self.history.selected_entry() else {
@@ -91,7 +73,7 @@ impl App {
                         index,
                         &format!("{label:<16}"),
                         &note,
-                        *action == selected,
+                        index == selected,
                     )
                 }),
         );
@@ -382,8 +364,9 @@ fn relative_age(time: i64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::history::{HistoryInputKind, tests::entry};
+    use crate::app::history::tests::entry;
     use crate::app::style::{ColorLevel, TerminalColors};
+    use crate::app::text::TextInput;
     use crate::app::{View, tests::unopened_settings, ui::FrameTime};
     use crate::highlight::theme_colors;
     use ratatui::{Terminal, backend::TestBackend};
@@ -414,16 +397,12 @@ mod tests {
 
     #[test]
     fn narrow_history_input_keeps_the_cursor_after_the_fitting_unicode_suffix() {
-        let input = HistoryInput {
-            title: "Search",
-            value: "界界a".into(),
-            kind: HistoryInputKind::Search,
-        };
+        let input = TextInput::new("界界a");
         let palette = Palette::for_test();
         for (width, suffix, cursor_x) in [(9, "a", 5), (10, "界", 7)] {
             let Ok(mut terminal) = Terminal::new(TestBackend::new(width, 5));
             let Ok(_) = terminal
-                .draw(|frame| App::draw_history_input(frame, frame.area(), &input, &palette));
+                .draw(|frame| widgets::line_input(&palette, frame, frame.area(), "Search", &input));
             let buffer = terminal.backend().buffer();
             assert_eq!(
                 buffer.cell((4, 3)).map(ratatui::buffer::Cell::symbol),

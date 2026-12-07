@@ -2,20 +2,17 @@ use super::{
     PageLoad,
     state::{RestoreSelection, SearchLoad},
 };
+use crate::app::chrome::Notice;
 use crate::app::keymap;
 use crate::app::keymap::HistoryKey;
-use crate::app::keymap::LineKey;
-use crate::app::keymap::MenuKey;
 use crate::app::keymap::Nav;
-use crate::app::keymap::TextEdit;
 use crate::app::{
     View,
-    history::{HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind},
-    input::Foreground,
+    history::{HistoryAction, HistoryFocus, HistoryPrompt},
     operations::{ConfirmAction, Confirmation},
+    overlay::MenuPurpose,
     update::Reducer,
 };
-use crate::report::error_summary;
 use crate::repository::{
     Command, HistoryCursor, HistoryPage, Mutation, RepositoryResult, ResetKind,
 };
@@ -40,7 +37,6 @@ impl Reducer<'_> {
             self.app.history.detail.open = true;
             self.app.history.detail.focus = HistoryFocus::Files;
             self.app.diff.fullscreen = false;
-            self.app.chrome.pending_g = false;
             self.request_history_diff();
             return true;
         }
@@ -53,11 +49,8 @@ impl Reducer<'_> {
                 return true;
             }
             Some(HistoryKey::Search) => {
-                self.app.foreground = Foreground::HistoryInput(HistoryInput {
-                    title: "Search history",
-                    value: self.app.history.query.clone(),
-                    kind: HistoryInputKind::Search,
-                });
+                let query = self.app.history.query.clone();
+                self.app.open_prompt(HistoryPrompt::Search, &query);
                 return true;
             }
             Some(HistoryKey::NextMatch) => return self.move_history_match(1),
@@ -67,7 +60,7 @@ impl Reducer<'_> {
                 return true;
             }
             Some(HistoryKey::Actions) if self.app.history.selected_entry().is_some() => {
-                self.app.foreground = Foreground::HistoryActions(HistoryAction::Reword);
+                self.app.open_menu(MenuPurpose::HistoryActions, 0);
                 return true;
             }
             Some(HistoryKey::Move(Nav::Down)) => {
@@ -88,12 +81,11 @@ impl Reducer<'_> {
                 self.app.history.selected = self.app.history.selected.saturating_sub(PAGE_ROWS);
             }
             Some(HistoryKey::Move(Nav::Bottom)) => self.app.history.selected = last,
-            Some(HistoryKey::Move(Nav::GPrefix)) if self.app.chrome.pending_g => {
+            Some(HistoryKey::Move(Nav::GPrefix)) if self.after_g => {
                 self.app.history.selected = 0;
-                self.app.chrome.pending_g = false;
             }
             Some(HistoryKey::Move(Nav::GPrefix)) => {
-                self.app.chrome.pending_g = true;
+                self.app.chrome.await_g();
                 return true;
             }
             Some(HistoryKey::Reword) => return self.edit_history_message(),
@@ -103,12 +95,8 @@ impl Reducer<'_> {
                 | HistoryKey::Actions
                 | HistoryKey::Move(Nav::Top | Nav::Left | Nav::Right),
             )
-            | None => {
-                self.app.chrome.pending_g = false;
-                return false;
-            }
+            | None => return false,
         }
-        self.app.chrome.pending_g = false;
         let changed = old != self.app.history.selected;
         if changed {
             self.sync_history_tree();
@@ -129,101 +117,52 @@ impl Reducer<'_> {
         changed
     }
 
-    pub(in crate::app) fn handle_history_input_key(&mut self, key: KeyEvent) -> bool {
-        if !matches!(self.app.foreground, Foreground::HistoryInput(_)) {
-            return false;
-        }
-        let action = keymap::line_input(key);
-        if matches!(action, Some(LineKey::Cancel)) {
-            self.app.foreground = Foreground::None;
-            return true;
-        }
-        if matches!(action, Some(LineKey::Submit)) {
-            let Foreground::HistoryInput(input) = std::mem::take(&mut self.app.foreground) else {
-                return false;
-            };
-            let value = input.value.trim().to_owned();
-            match input.kind {
-                kind @ (HistoryInputKind::Search | HistoryInputKind::BranchSearch) => {
-                    self.apply_history_query(&kind, value);
-                }
-                HistoryInputKind::CreateBranch { target } if !value.is_empty() => {
-                    self.app.show_confirmation(Confirmation {
-                        title: "Create branch",
-                        prompt: format!(
-                            "Create {value} at {} and check it out?",
-                            crate::repository::path::short_commit(&target)
-                        ),
-                        action: ConfirmAction::CreateBranch {
-                            name: value,
-                            target,
-                        },
-                    });
-                }
-                HistoryInputKind::RenameBranch { reference } if !value.is_empty() => self
-                    .send_mutation(Mutation::RenameBranch {
-                        reference,
-                        name: value,
-                    }),
-                HistoryInputKind::CreateBranch { .. } | HistoryInputKind::RenameBranch { .. } => {}
+    /// Uses a submitted History prompt; reports whether the prompt can close.
+    pub(in crate::app) fn submit_history_prompt(
+        &mut self,
+        purpose: &HistoryPrompt,
+        text: &str,
+    ) -> bool {
+        let name = text.to_owned();
+        match purpose {
+            HistoryPrompt::Search | HistoryPrompt::BranchSearch => {
+                self.apply_history_query(purpose, name);
             }
-            return true;
-        }
-        let Foreground::HistoryInput(input) = &mut self.app.foreground else {
-            return false;
-        };
-        match action {
-            Some(LineKey::Edit(TextEdit::Insert(character))) => input.value.push(character),
-            Some(LineKey::Edit(TextEdit::Backspace)) => {
-                input.value.pop();
+            HistoryPrompt::CreateBranch { .. } | HistoryPrompt::RenameBranch { .. }
+                if name.is_empty() => {}
+            HistoryPrompt::CreateBranch { target } => {
+                self.app.show_confirmation(Confirmation {
+                    title: "Create branch",
+                    prompt: format!(
+                        "Create {name} at {} and check it out?",
+                        crate::repository::path::short_commit(target)
+                    ),
+                    action: ConfirmAction::CreateBranch {
+                        name,
+                        target: target.clone(),
+                    },
+                });
             }
-            _ => return false,
+            HistoryPrompt::RenameBranch { reference } => {
+                self.send_mutation(Mutation::RenameBranch {
+                    reference: reference.clone(),
+                    name,
+                });
+            }
         }
-        let (kind, value) = (input.kind.clone(), input.value.clone());
-        self.apply_history_query(&kind, value);
         true
     }
 
     /// Runs a commit or branch search as its query is typed, pasted or submitted.
-    pub(in crate::app) fn apply_history_query(&mut self, kind: &HistoryInputKind, query: String) {
-        match kind {
-            HistoryInputKind::Search => self.update_history_search(query),
-            HistoryInputKind::BranchSearch => {
+    pub(in crate::app) fn apply_history_query(&mut self, purpose: &HistoryPrompt, query: String) {
+        match purpose {
+            HistoryPrompt::Search => self.update_history_search(query),
+            HistoryPrompt::BranchSearch => {
                 self.select_branch_query(&query);
                 self.app.history.branches.query = query;
             }
-            HistoryInputKind::CreateBranch { .. } | HistoryInputKind::RenameBranch { .. } => {}
+            HistoryPrompt::CreateBranch { .. } | HistoryPrompt::RenameBranch { .. } => {}
         }
-    }
-
-    pub(in crate::app) fn handle_history_action_key(&mut self, key: KeyEvent) -> bool {
-        let Foreground::HistoryActions(selected) = &mut self.app.foreground else {
-            return false;
-        };
-        let action = match keymap::menu(key) {
-            Some(MenuKey::Close) => {
-                self.app.foreground = Foreground::None;
-                return true;
-            }
-            Some(MenuKey::Down) => {
-                *selected = selected.adjacent(true);
-                return true;
-            }
-            Some(MenuKey::Up) => {
-                *selected = selected.adjacent(false);
-                return true;
-            }
-            Some(MenuKey::Choose) => *selected,
-            Some(MenuKey::Pick(index)) => {
-                let Some(&action) = HistoryAction::ALL.get(index) else {
-                    return false;
-                };
-                action
-            }
-            None => return false,
-        };
-        self.app.foreground = Foreground::None;
-        self.run_history_action(action)
     }
 
     /// Applies a reply to `request_history` if it answers the page still loading.
@@ -243,7 +182,7 @@ impl Reducer<'_> {
         self.app.history.page = PageLoad::Idle;
         match page {
             Ok(page) => self.append_history_page(cursor, page),
-            Err(error) => self.app.chrome.message = Some(error_summary(&error)),
+            Err(error) => self.app.chrome.notify(Notice::report(&error)),
         }
         true
     }
@@ -270,7 +209,7 @@ impl Reducer<'_> {
                 if matches!(self.app.history.search, SearchLoad::Loading(_)) {
                     self.app.history.search = SearchLoad::Idle;
                 }
-                self.app.chrome.message = Some(error_summary(&error));
+                self.app.chrome.notify(Notice::report(&error));
             }
         }
         true
@@ -405,7 +344,7 @@ impl Reducer<'_> {
         true
     }
 
-    fn run_history_action(&mut self, action: HistoryAction) -> bool {
+    pub(in crate::app) fn run_history_action(&mut self, action: HistoryAction) -> bool {
         let Some(entry) = self.app.history.selected_entry().cloned() else {
             return false;
         };
@@ -429,7 +368,9 @@ impl Reducer<'_> {
         let Some(head) = head.filter(|branch| branch.is_local) else {
             self.request_branches();
             let mode = if soft { "soft reset" } else { "mixed reset" };
-            self.app.chrome.message = Some(format!("{mode} requires an attached local branch"));
+            self.app
+                .chrome
+                .notify(format!("{mode} requires an attached local branch"));
             return true;
         };
         let short = crate::repository::path::short_commit(&target);

@@ -3,8 +3,8 @@ use std::{path::PathBuf, time::Instant};
 use crate::{
     app::{
         View, chrome::ChromeState, diff::DiffState, files, history::HistoryState,
-        input::Foreground, notes::NotesState, operations::OperationsState, refresh::RefreshState,
-        review::Review, status::StatusState,
+        notes::NotesState, operations::OperationsState, overlay::Foreground, refresh::RefreshState,
+        review::Review, status::StatusState, tickets::Board,
     },
     config::clamp_status_pane,
 };
@@ -23,6 +23,7 @@ pub(crate) struct RenderMetrics {
     pub(in crate::app) history_tree_height: Option<usize>,
     pub(in crate::app) unstaged_height: Option<usize>,
     pub(in crate::app) staged_height: Option<usize>,
+    pub(in crate::app) ticket_detail_max_scroll: Option<usize>,
 }
 
 /// Settings fixed for the session: where the repository is and which external commands to run.
@@ -44,6 +45,7 @@ pub(crate) struct App {
     pub(in crate::app) diff: DiffState,
     pub(in crate::app) history: HistoryState,
     pub(in crate::app) files: files::State,
+    pub(in crate::app) tickets: Board,
     pub(in crate::app) review: Review,
     pub(in crate::app) notes: NotesState,
     pub(in crate::app) operations: OperationsState,
@@ -65,6 +67,7 @@ impl App {
             diff: DiffState::default(),
             history: HistoryState::default(),
             files: files::State::new(),
+            tickets: Board::default(),
             review: Review::default(),
             notes: NotesState::default(),
             operations: OperationsState::default(),

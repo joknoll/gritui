@@ -13,6 +13,7 @@ mod remote;
 mod revert;
 mod reword;
 mod signing;
+mod tickets;
 mod watch;
 mod worker;
 mod worktree;
@@ -36,6 +37,11 @@ pub(crate) use error::{RepositoryError, RepositoryResult};
 pub(crate) use files::TrackedFileWorker;
 pub(crate) use log::{HistoryCursor, HistoryEntry, HistoryPage, commit_subject_pretty};
 pub(crate) use revert::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertStatus};
+#[cfg(test)]
+pub(crate) use tickets::TicketComment;
+pub(crate) use tickets::{
+    Ticket, TicketChange, TicketSnapshot, TicketState, TicketWrite, TicketWritten,
+};
 pub(crate) use watch::{RefreshScope, classify_path, visit_worktree_paths};
 pub(crate) use worker::RepositoryWorker;
 pub(crate) use worktree::{

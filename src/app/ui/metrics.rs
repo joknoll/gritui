@@ -7,6 +7,7 @@ pub(super) struct FrameMeasurements {
     pub(super) history_tree_height: Option<usize>,
     pub(super) unstaged_height: Option<usize>,
     pub(super) staged_height: Option<usize>,
+    pub(super) ticket_detail_max_scroll: Option<usize>,
     pub(super) help: Option<PagerBounds>,
     pub(super) operation_log: Option<PagerBounds>,
 }
@@ -21,6 +22,7 @@ impl FrameMeasurements {
         previous.history_tree_height = self.history_tree_height.or(previous.history_tree_height);
         previous.unstaged_height = self.unstaged_height.or(previous.unstaged_height);
         previous.staged_height = self.staged_height.or(previous.staged_height);
+        previous.ticket_detail_max_scroll = self.ticket_detail_max_scroll;
         previous
     }
 }

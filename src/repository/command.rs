@@ -1,6 +1,6 @@
 use super::{
     CheckoutSelection, CommitKind, ComparisonFile, FileEdit, HistoryCursor, PathScope, ResetKind,
-    RevertCommand, StatusDiffRequest,
+    RevertCommand, StatusDiffRequest, TicketWrite,
 };
 
 /// FIFO identity assigned when a mutation or reword is admitted.
@@ -96,6 +96,12 @@ pub(crate) enum Command {
     },
     Branches {
         generation: u64,
+    },
+    Tickets,
+    /// Change a ticket with `ti`, then reload the tickets.
+    TicketWrite {
+        receipt: WriteReceipt,
+        write: TicketWrite,
     },
     Revert(RevertCommand),
     BranchComparison {

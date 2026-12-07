@@ -6,7 +6,7 @@ use super::{
     style::{self, Palette},
     widgets::fit,
 };
-use crate::app::{App, View, input::Modal, operations::OperationPhase, state::PagerBounds};
+use crate::app::{App, View, chrome::Tone, operations::OperationPhase, state::PagerBounds};
 use crate::repository::{OperationKind, REVERT_IN_PROGRESS, RevertStatus};
 use ratatui::{
     Frame,
@@ -73,6 +73,7 @@ impl App {
         let width = usize::from(area.width);
         let mut spans = vec![Span::raw(" ")];
         let operation = self.operations.current.as_ref();
+        let notice = self.chrome.notice();
         if let Some(operation) = operation
             && let Some(label) = running_label(&operation.phase)
         {
@@ -84,10 +85,12 @@ impl App {
                 format!(" ({} · O log)", seconds(elapsed)),
                 palette.muted(),
             ));
-        } else if let Some(operation) = operation.filter(|operation| {
-            operation.phase.failure().is_some()
-                && operation.phase.failure() == self.chrome.message.as_deref()
-        }) {
+        } else if let Some((operation, notice)) =
+            operation.zip(notice).filter(|(operation, notice)| {
+                notice.tone == Tone::Error
+                    && operation.phase.failure() == Some(notice.text.as_str())
+            })
+        {
             spans.push(Span::styled("✗ ", Style::default().fg(palette.deleted)));
             spans.push(Span::styled(
                 format!("{} failed", title_case(operation.phase.kind().label())),
@@ -96,11 +99,18 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(" · ", palette.muted()));
-            let message = self.chrome.message.as_deref().unwrap_or_default();
-            spans.push(Span::raw(fit(message, width.saturating_sub(30))));
+            spans.push(Span::raw(fit(&notice.text, width.saturating_sub(30))));
             spans.push(Span::styled(" (O log)", palette.muted()));
-        } else if let Some(message) = self.chrome.message.as_deref() {
-            spans.push(Span::raw(fit(message, width.saturating_sub(2))));
+        } else if let Some(notice) = notice {
+            let text = fit(&notice.text, width.saturating_sub(4));
+            match notice.tone {
+                Tone::Info => spans.push(Span::raw(text)),
+                Tone::Progress => spans.push(Span::styled(text, palette.muted())),
+                Tone::Error => {
+                    spans.push(Span::styled("✗ ", Style::default().fg(palette.deleted)));
+                    spans.push(Span::raw(text));
+                }
+            }
         } else if self.operations.revert == RevertStatus::InProgress {
             spans.push(Span::styled(
                 fit(REVERT_IN_PROGRESS, width.saturating_sub(2)),
@@ -134,9 +144,10 @@ impl App {
     /// right.
     pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect, palette: &Palette) {
         let mut right = Vec::new();
-        if let Some(Modal::CommitEditor(editor)) = self.modal() {
+        if let Some(editor) = self.commit_editor() {
             let subject = editor
                 .message
+                .text()
                 .lines()
                 .next()
                 .map_or(0, |line| line.chars().count());
@@ -182,7 +193,7 @@ impl App {
         let mut shortcuts = self.context_shortcuts();
         shortcuts.truncate(FOOTER_HINTS);
         // Keep the historical byte budget for the full Help hint, including the separator.
-        let help = self.modal().is_none();
+        let help = !self.modal_open();
         let reserved = if help { " · ? all keys".len() } else { 0 };
         let mut left = hint_spans(&shortcuts, budget.saturating_sub(reserved), palette);
         if help {

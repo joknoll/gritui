@@ -118,6 +118,11 @@ fn run_worker(
                 query,
             },
             Command::Branches { generation } => load_branches(repo, generation),
+            Command::Tickets => Completion::Tickets(super::tickets::load(repo)),
+            Command::TicketWrite { receipt, write } => Completion::TicketWritten {
+                receipt,
+                result: super::tickets::write(repo, &write),
+            },
             Command::Revert(command) => Completion::Revert(revert.handle(repo, command)),
             Command::BranchComparison { revision, base } => Completion::BranchComparison {
                 revision,

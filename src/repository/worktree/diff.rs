@@ -451,7 +451,7 @@ fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) -> Reposi
             .ok_or_else(selection_changed)?
             .start;
         // A missing preceding line only limits the optional label, not the diff itself.
-        for line in lines.by_ref().take((consumed..before).len()) {
+        for line in lines.by_ref().take(before.saturating_sub(consumed)) {
             if line
                 .first()
                 .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))

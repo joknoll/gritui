@@ -78,13 +78,13 @@ fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
     );
     assert_eq!(app.files.tree.rows(0, 100).count(), 2);
     let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-    reducer(&mut app, 0).handle_files_key(key('G'));
+    reducer(&mut app, 0).handle_key(key('G'));
     assert_eq!(app.files.tree.selection().0, 1);
-    reducer(&mut app, 0).handle_files_key(key('g'));
+    reducer(&mut app, 0).handle_key(key('g'));
     assert_eq!(app.files.tree.selection().0, 1);
-    reducer(&mut app, 0).handle_files_key(key('g'));
+    reducer(&mut app, 0).handle_key(key('g'));
     assert_eq!(app.files.tree.selection().0, 0);
-    reducer(&mut app, 0).handle_files_key(key('l'));
+    reducer(&mut app, 0).handle_key(key('l'));
     assert!(
         app.files.tree.rows(0, 100).any(|row| row.label == b"nested"
             && matches!(row.kind, RowKind::Directory { collapsed: true }))
@@ -139,7 +139,7 @@ fn finder_cancel_keeps_tree_selection_and_expansion() {
     }
     assert!(finder_key(&mut app, KeyCode::Backspace).is_empty());
     assert!(finder_key(&mut app, KeyCode::Esc).is_empty());
-    assert!(app.modal().is_none());
+    assert!(!app.modal_open());
     assert_eq!(app.files.tree.selection(), before);
     assert_eq!(app.files.tree.selected_file().unwrap().0, selected);
     assert!(
@@ -356,7 +356,7 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
     app.settings.clipboard = "/bin/false".into();
     app.copy_review();
     assert!(app.review.dirty());
-    assert!(app.chrome.message.as_deref().unwrap().contains("clipboard"));
+    assert!(app.chrome.message().unwrap().contains("clipboard"));
 }
 
 #[test]

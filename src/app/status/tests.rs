@@ -137,15 +137,15 @@ fn discard_warns_only_for_an_applicable_row_without_approval() {
 
     assert!(press(&mut app, KeyCode::Char('r')).is_empty());
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("Cannot safely discard part of this diff")
     );
-    assert!(app.modal().is_none());
+    assert!(!app.modal_open());
 
     app.diff.selected = 1;
     assert!(press(&mut app, KeyCode::Char('r')).is_empty());
-    assert!(app.chrome.message.is_none());
-    assert!(app.modal().is_none());
+    assert!(app.chrome.message().is_none());
+    assert!(!app.modal_open());
 }
 
 #[test]

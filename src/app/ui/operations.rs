@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 
 /// Hook output lines the commit sheet shows under the message; `O` shows all of it.
 const COMMIT_OUTPUT_LINES: usize = 5;
+const CURSOR: char = '▏';
 
 impl App {
     /// The commit message sheet: the message with a cursor at its end, and the latest hook
@@ -50,38 +51,48 @@ impl App {
             output.push(Line::raw(""));
             output.reverse();
         }
-        let cursor = Span::styled("▏", palette.accent());
+        let cursor = Span::styled(CURSOR.to_string(), palette.accent());
         let mut message = Vec::new();
-        if editor.message.is_empty() {
+        let mut cursor_row = None;
+        if editor.message.text().is_empty() {
             message.push(Line::from(vec![
                 Span::styled("› ", palette.accent()),
                 cursor,
                 Span::styled("subject, a blank line, then the body", palette.muted()),
             ]));
         } else {
-            for (index, row) in widgets::wrap(&editor.message, message_width)
-                .into_iter()
-                .enumerate()
-            {
+            // Wrap with the cursor in the text, so it lands where the wrapped text puts it.
+            let (before, after) = editor.message.cursor_parts();
+            let text = format!("{before}{CURSOR}{after}");
+            for (index, row) in widgets::wrap(&text, message_width).into_iter().enumerate() {
                 let prefix = if index == 0 {
                     Span::styled("› ", palette.accent())
                 } else {
                     Span::raw("  ")
                 };
-                message.push(Line::from(vec![prefix, Span::raw(row)]));
-            }
-            if let Some(last) = message.last_mut() {
-                last.spans.push(cursor);
+                let mut spans = vec![prefix];
+                match row.split_once(CURSOR) {
+                    Some((left, right)) if cursor_row.is_none() => {
+                        cursor_row = Some(index);
+                        spans.extend([
+                            Span::raw(left.to_owned()),
+                            cursor.clone(),
+                            Span::raw(right.to_owned()),
+                        ]);
+                    }
+                    _ => spans.push(Span::raw(row)),
+                }
+                message.push(Line::from(spans));
             }
         }
-        // Keep the end of a long message, where the cursor is, in view.
+        // Keep the cursor's row in view.
         let room = [3, output.len()]
             .into_iter()
             .try_fold(usize::from(area.height), usize::checked_sub)
             .map_or(1, |room| room.max(1));
-        let message = message.split_off(message.len().saturating_sub(room));
+        let first = (cursor_row.unwrap_or_default() + 1).saturating_sub(room);
         let mut body = vec![Line::raw("")];
-        body.extend(message);
+        body.extend(message.into_iter().skip(first).take(room));
         body.extend(output);
         widgets::sheet(
             palette,

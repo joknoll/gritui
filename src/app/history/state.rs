@@ -109,18 +109,13 @@ impl HistoryState {
     }
 }
 
+/// What a History prompt's text is for.
 #[derive(Clone)]
-pub(in crate::app) enum HistoryInputKind {
+pub(in crate::app) enum HistoryPrompt {
     Search,
     BranchSearch,
     CreateBranch { target: String },
     RenameBranch { reference: String },
-}
-
-pub(in crate::app) struct HistoryInput {
-    pub(in crate::app) title: &'static str,
-    pub(in crate::app) value: String,
-    pub(in crate::app) kind: HistoryInputKind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,20 +134,4 @@ impl HistoryAction {
         Self::SoftReset,
         Self::MixedReset,
     ];
-
-    pub(in crate::app) fn adjacent(self, forward: bool) -> Self {
-        let next = Self::ALL
-            .iter()
-            .position(|&action| action == self)
-            .and_then(|index| {
-                if forward {
-                    index.checked_add(1)
-                } else {
-                    index.checked_sub(1)
-                }
-            });
-        next.and_then(|index| Self::ALL.get(index))
-            .copied()
-            .unwrap_or(self)
-    }
 }

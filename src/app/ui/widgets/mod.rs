@@ -11,6 +11,7 @@ use ratatui::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::style::Palette;
+use crate::app::text::TextInput;
 use crate::paths::{RowKind, Tree, byte_path_label};
 
 /// Columns before every list row's text, under the title's focus marker.
@@ -183,6 +184,47 @@ pub(in crate::app) fn sheet_width(area: Rect) -> usize {
         })
         .width,
     )
+}
+
+/// A sheet holding one text field under `title`.
+pub(in crate::app) fn line_input(
+    palette: &Palette,
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    input: &TextInput,
+) {
+    let line = input_line(palette, input, sheet_width(area));
+    sheet(
+        palette,
+        frame,
+        area,
+        heading(palette, title, ""),
+        vec![Line::raw(""), line],
+    );
+}
+
+/// `› text` with the cursor drawn where it is; the text before the cursor scrolls so the
+/// cursor stays in `width`, and the text after it is cut to fit.
+pub(in crate::app) fn input_line(
+    palette: &Palette,
+    input: &TextInput,
+    width: usize,
+) -> Line<'static> {
+    let room = width.saturating_sub(3);
+    let (before, after) = input.cursor_parts();
+    let before = before
+        .char_indices()
+        .filter_map(|(index, _)| before.get(index..))
+        .find(|suffix| suffix.width() <= room)
+        .unwrap_or_default();
+    let after = fit(after, room.saturating_sub(before.width()));
+    Line::from(vec![
+        Span::styled("› ", palette.accent()),
+        Span::raw(before.to_owned()),
+        Span::styled("▏", palette.accent()),
+        Span::raw(after),
+    ])
 }
 
 /// A numbered choice in a sheet: `› 1. Label` in the accent colour when selected, followed by a

@@ -1,12 +1,12 @@
-use super::state::{NoteAction, NoteChooser};
-use crate::app::input::Foreground;
+use super::state::NoteAction;
+use crate::app::chrome::Notice;
 use crate::app::keymap;
 use crate::app::keymap::ConfirmKey;
-use crate::app::keymap::MenuKey;
 use crate::app::keymap::NoteEditorKey;
 use crate::app::keymap::NoteJump;
 use crate::app::keymap::NoteKey;
 use crate::app::keymap::ReviewKey;
+use crate::app::overlay::{Foreground, MenuPurpose};
 use crate::app::review;
 use crate::app::update::Reducer;
 use crate::app::{
@@ -152,8 +152,8 @@ impl Reducer<'_> {
             || self.app.view == View::Status
             || self.app.view == View::Files && self.app.files.request.mode == Mode::Source;
         let delete = std::mem::take(&mut self.app.notes.pending_delete);
-        if delete && self.app.chrome.message.as_deref() == Some("d again to delete comment") {
-            self.app.chrome.message = None;
+        if delete {
+            self.app.chrome.clear_notice_if("d again to delete comment");
         }
         let direction = self.app.notes.pending_navigation.take();
         if !note_context {
@@ -178,7 +178,7 @@ impl Reducer<'_> {
                 return Some(self.choose_note(NoteAction::Delete));
             }
             self.app.notes.pending_delete = true;
-            self.app.chrome.message = Some("d again to delete comment".into());
+            self.app.chrome.notify("d again to delete comment");
             return Some(true);
         }
         if let Some(NoteKey::Navigate(direction)) = action
@@ -193,7 +193,7 @@ impl Reducer<'_> {
         None
     }
 
-    pub(in crate::app) fn choose_note(&mut self, action: NoteAction) -> bool {
+    pub(in crate::app::notes) fn choose_note(&mut self, action: NoteAction) -> bool {
         let ids = self.app.matching_note_ids();
         if ids.is_empty() {
             return false;
@@ -210,29 +210,26 @@ impl Reducer<'_> {
         {
             return self.apply_note_action(id, action);
         }
-        self.app.foreground = Foreground::NoteChooser(NoteChooser {
-            ids,
-            selected: 0,
-            action,
-        });
+        self.app.open_menu(MenuPurpose::Notes { ids, action }, 0);
         true
     }
 
-    fn apply_note_action(&mut self, id: u64, action: NoteAction) -> bool {
+    pub(in crate::app) fn apply_note_action(&mut self, id: u64, action: NoteAction) -> bool {
         if matches!(action, NoteAction::Delete) {
             self.app.review.delete(id);
             self.app.notes.active = None;
-            self.app.chrome.message = Some("Comment deleted".into());
+            self.app.chrome.notify("Comment deleted");
             return true;
         }
         let Some(note) = self.app.review.notes().iter().find(|note| note.id == id) else {
             return false;
         };
-        self.app.foreground = Foreground::NoteEditor(NoteEditor::new(
-            Some(id),
-            note.target.clone(),
-            note.text.clone(),
-        ));
+        self.app
+            .open_overlay(Foreground::NoteEditor(NoteEditor::new(
+                Some(id),
+                note.target.clone(),
+                note.text.clone(),
+            )));
         if let Some((index, _)) = self
             .app
             .note_positions()
@@ -247,7 +244,7 @@ impl Reducer<'_> {
         true
     }
 
-    pub(in crate::app) fn run_note_external_editor(&mut self) {
+    pub(in crate::app::notes) fn run_note_external_editor(&mut self) {
         let Some(command) = self.editor_command() else {
             return;
         };
@@ -259,41 +256,6 @@ impl Reducer<'_> {
             text: editor.text().to_owned(),
             target: crate::app::update::EditTarget::Note,
         });
-    }
-
-    pub(in crate::app) fn handle_note_chooser_key(&mut self, key: KeyEvent) -> bool {
-        let Foreground::NoteChooser(chooser) = &mut self.app.foreground else {
-            return false;
-        };
-        match keymap::menu(key) {
-            Some(MenuKey::Close) => self.app.foreground = Foreground::None,
-            Some(MenuKey::Up) => {
-                chooser.selected = chooser.selected.saturating_sub(1);
-            }
-            Some(MenuKey::Down) => {
-                if let Some(next) = chooser
-                    .selected
-                    .checked_add(1)
-                    .filter(|&next| next < chooser.ids.len())
-                {
-                    chooser.selected = next;
-                }
-            }
-            Some(MenuKey::Pick(index)) if index >= chooser.ids.len() => return false,
-            Some(choice @ (MenuKey::Choose | MenuKey::Pick(_))) => {
-                if let MenuKey::Pick(index) = choice {
-                    chooser.selected = index;
-                }
-                let Some(id) = chooser.ids.get(chooser.selected).copied() else {
-                    return false;
-                };
-                let action = chooser.action;
-                self.app.foreground = Foreground::None;
-                return self.apply_note_action(id, action);
-            }
-            None => return false,
-        }
-        true
     }
 
     fn navigate_note(&mut self, direction: HunkDirection) -> bool {
@@ -318,12 +280,14 @@ impl Reducer<'_> {
             }
         };
         let Some(&(index, id)) = target else {
-            self.app.chrome.message = Some("No more comments in this file".into());
+            self.app.chrome.notify("No more comments in this file");
             return true;
         };
         self.app.set_preview_cursor(index);
         self.app.notes.active = Some(id);
-        self.app.chrome.message = Some("Comment selected · e edit · E editor · dd delete".into());
+        self.app
+            .chrome
+            .notify("Comment selected · e edit · E editor · dd delete");
         true
     }
 
@@ -361,7 +325,7 @@ impl Reducer<'_> {
         };
         if editor.discard_confirmation {
             match keymap::confirm(key) {
-                Some(ConfirmKey::Accept) => self.app.foreground = Foreground::None,
+                Some(ConfirmKey::Accept) => self.app.close_overlay(),
                 Some(ConfirmKey::Decline | ConfirmKey::Dismiss) => {
                     editor.discard_confirmation = false;
                 }
@@ -374,7 +338,7 @@ impl Reducer<'_> {
                 if editor.dirty() {
                     editor.discard_confirmation = true;
                 } else {
-                    self.app.foreground = Foreground::None;
+                    self.app.close_overlay();
                 }
                 true
             }
@@ -387,13 +351,13 @@ impl Reducer<'_> {
         }
     }
 
-    pub(in crate::app) fn save_note_editor(&mut self) -> bool {
+    pub(in crate::app::notes) fn save_note_editor(&mut self) -> bool {
         let Some(mut editor) = self.app.foreground.take_note_editor() else {
             return false;
         };
         if editor.text().trim().is_empty() {
             editor.error = Some("Comment cannot be blank".into());
-            self.app.foreground = Foreground::NoteEditor(editor);
+            self.app.open_overlay(Foreground::NoteEditor(editor));
             return true;
         }
         let id = editor.id;
@@ -401,22 +365,30 @@ impl Reducer<'_> {
         if let Some(id) = id {
             self.app.review.edit(id, text);
         } else if let Err(error) = self.app.review.add(text, target) {
-            self.app.chrome.message = Some(error.current_context().to_string());
+            self.app
+                .chrome
+                .notify(Notice::error(error.current_context().to_string()));
             return true;
         }
-        self.app.chrome.message = Some("Comment saved · y copies all comments".into());
+        self.app
+            .chrome
+            .notify("Comment saved · y copies all comments");
         true
     }
 
-    pub(in crate::app) fn open_file_note(&mut self) -> bool {
+    pub(in crate::app::notes) fn open_file_note(&mut self) -> bool {
         if self.app.view == View::Files && self.app.files.request.mode == Mode::Source {
             return self.open_source_note(true);
         }
         let Some(path) = self.app.review_diff_path() else {
             return false;
         };
-        self.app.foreground =
-            Foreground::NoteEditor(NoteEditor::new(None, Target::File { path }, String::new()));
+        self.app
+            .open_overlay(Foreground::NoteEditor(NoteEditor::new(
+                None,
+                Target::File { path },
+                String::new(),
+            )));
         true
     }
 
@@ -433,17 +405,20 @@ impl Reducer<'_> {
         let (selected, visual) = self.app.preview_rows();
         match review::diff_note(diff, path, selected, visual) {
             Ok(target) => {
-                self.app.diff.visual_anchor = None;
-                self.app.files.visual = None;
-                self.app.foreground =
-                    Foreground::NoteEditor(NoteEditor::new(None, target, String::new()));
+                self.app.clear_visual_selection();
+                self.app
+                    .open_overlay(Foreground::NoteEditor(NoteEditor::new(
+                        None,
+                        target,
+                        String::new(),
+                    )));
             }
-            Err(rejection) => self.app.chrome.message = Some(rejection.message().into()),
+            Err(rejection) => self.app.chrome.notify(Notice::error(rejection.message())),
         }
         true
     }
 
-    pub(in crate::app) fn edit_note_externally(&mut self) -> bool {
+    pub(in crate::app::notes) fn edit_note_externally(&mut self) -> bool {
         if self.editor_command().is_none() {
             return true;
         }

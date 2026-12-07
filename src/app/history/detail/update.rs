@@ -1,4 +1,5 @@
 use super::DiffRequest;
+use crate::app::chrome::Notice;
 use crate::app::keymap;
 use crate::app::keymap::DetailKey;
 use crate::app::keymap::HistoryDiffKey;
@@ -7,12 +8,11 @@ use crate::app::{
     Effect, SyntaxTarget, View,
     diff::{self, DiffPreview, DiffTarget, LoadedDiff},
     history::HistoryFocus,
-    input::Foreground,
+    overlay::{Foreground, Menu, MenuPurpose},
     update::EditTarget,
     update::Reducer,
 };
 use crate::paths::{Expansion, MoveSelection};
-use crate::report::error_summary;
 use crate::repository::Command;
 use crate::repository::DiffOrigin;
 use crate::repository::{FileDiff, RepositoryResult};
@@ -37,7 +37,6 @@ impl Reducer<'_> {
                 _ => HistoryFocus::Files,
             };
             self.app.diff.fullscreen = false;
-            self.app.chrome.pending_g = false;
             if self.app.history.detail.focus == HistoryFocus::Diff {
                 self.request_history_diff();
             }
@@ -53,15 +52,13 @@ impl Reducer<'_> {
                 } else {
                     self.app.history.detail.open = false;
                 }
-                self.app.chrome.pending_g = false;
                 return true;
             }
             Some(DetailKey::Reword) => return self.edit_history_message(),
             _ => {}
         }
-        let pending_g = std::mem::take(&mut self.app.chrome.pending_g);
         if self.app.history.detail.focus == HistoryFocus::Commit {
-            return self.scroll_commit_message(action, pending_g);
+            return self.scroll_commit_message(action);
         }
         let tree_height = self.metrics.history_tree_height.unwrap_or(0);
         let movement = match action {
@@ -71,9 +68,9 @@ impl Reducer<'_> {
             Some(DetailKey::Move(Nav::PageUp)) => MoveSelection::PageUp(tree_height),
             Some(DetailKey::Move(Nav::Top)) => MoveSelection::Top,
             Some(DetailKey::Move(Nav::Bottom)) => MoveSelection::End,
-            Some(DetailKey::Move(Nav::GPrefix)) if pending_g => MoveSelection::Top,
+            Some(DetailKey::Move(Nav::GPrefix)) if self.after_g => MoveSelection::Top,
             Some(DetailKey::Move(Nav::GPrefix)) => {
-                self.app.chrome.pending_g = true;
+                self.app.chrome.await_g();
                 return true;
             }
             Some(DetailKey::Move(Nav::Left)) => MoveSelection::Left,
@@ -93,7 +90,7 @@ impl Reducer<'_> {
         self.move_history_file(movement)
     }
 
-    fn scroll_commit_message(&mut self, action: Option<DetailKey>, pending_g: bool) -> bool {
+    fn scroll_commit_message(&mut self, action: Option<DetailKey>) -> bool {
         let (height, max_scroll) = self.metrics.history_commit_viewport;
         let old = self.app.history.detail.commit_scroll;
         let page = height.saturating_sub(1).max(1);
@@ -104,9 +101,9 @@ impl Reducer<'_> {
             Some(DetailKey::Move(Nav::PageUp)) => old.saturating_sub(page),
             Some(DetailKey::Move(Nav::Top)) => 0,
             Some(DetailKey::Move(Nav::Bottom)) => max_scroll,
-            Some(DetailKey::Move(Nav::GPrefix)) if pending_g => 0,
+            Some(DetailKey::Move(Nav::GPrefix)) if self.after_g => 0,
             Some(DetailKey::Move(Nav::GPrefix)) => {
-                self.app.chrome.pending_g = true;
+                self.app.chrome.await_g();
                 return true;
             }
             _ => return false,
@@ -277,7 +274,7 @@ impl Reducer<'_> {
             }
             Err(error) => {
                 self.app.diff.open(DiffPreview::Empty);
-                self.app.chrome.message = Some(error_summary(&error));
+                self.app.chrome.notify(Notice::report(&error));
             }
         }
         true
@@ -292,8 +289,14 @@ impl Reducer<'_> {
         let changed = self.app.history.detail.id != id;
         if changed {
             // Delayed pages or searches can move the selection with the action menu open.
-            if matches!(self.app.foreground, Foreground::HistoryActions(_)) {
-                self.app.foreground = Foreground::None;
+            if matches!(
+                self.app.foreground,
+                Foreground::Menu(Menu {
+                    purpose: MenuPurpose::HistoryActions,
+                    ..
+                })
+            ) {
+                self.app.close_overlay();
             }
             self.app.history.detail.id = id;
             self.app.history.detail.commit_scroll = 0;
@@ -355,8 +358,7 @@ impl Reducer<'_> {
                 .is_some()
         {
             self.app.diff.open(DiffPreview::Empty);
-            self.app.notes.active = None;
-            self.app.notes.pending_delete = false;
+            self.app.notes.deselect();
         }
         self.app.history.detail.diff_request = None;
     }
@@ -366,7 +368,9 @@ impl Reducer<'_> {
             return false;
         };
         if entry.parents.len() > 1 {
-            self.app.chrome.message = Some("git history cannot reword merge commits".into());
+            self.app
+                .chrome
+                .notify("git history cannot reword merge commits");
             return true;
         }
         let (id, message) = (entry.id.clone(), entry.message.clone());

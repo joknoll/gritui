@@ -335,13 +335,7 @@ mod update {
         press(&mut app, "n");
         assert!(app.foreground.note_editor().is_none());
         assert_eq!(app.diff.visual_anchor, Some(0));
-        assert!(
-            app.chrome
-                .message
-                .as_ref()
-                .unwrap()
-                .contains("numbered lines")
-        );
+        assert!(app.chrome.message().unwrap().contains("numbered lines"));
         app.view = View::Files;
         app.files.source_focus = true;
         let request = app.files.request.clone();
@@ -362,8 +356,7 @@ mod update {
         assert_eq!(app.files.visual, Some(99));
         assert!(
             app.chrome
-                .message
-                .as_ref()
+                .message()
                 .unwrap()
                 .contains("no longer available")
         );

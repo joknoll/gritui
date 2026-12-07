@@ -22,7 +22,9 @@ impl Reducer<'_> {
             return false;
         };
         if branch.is_head {
-            self.app.chrome.message = Some("Select another branch to compare with HEAD".into());
+            self.app
+                .chrome
+                .notify("Select another branch to compare with HEAD");
             return true;
         }
         let review = &mut self.app.history.branch_review;
@@ -34,7 +36,6 @@ impl Reducer<'_> {
             };
         }
         review.open = true;
-        self.app.chrome.pending_g = false;
         self.invalidate_branch_review();
         true
     }
@@ -192,7 +193,6 @@ impl Reducer<'_> {
         let Some(action) = keymap::branch_review(key) else {
             return false;
         };
-        let pending_g = std::mem::take(&mut self.app.chrome.pending_g);
         let review = &mut self.app.history.branch_review;
         let has_file = review.bounds.is_some() && review.tree.selected_file().is_some();
         match action {
@@ -226,8 +226,8 @@ impl Reducer<'_> {
                 true
             }
             BranchReviewKey::ToggleViewed => review.toggle_viewed(),
-            BranchReviewKey::Move(Nav::GPrefix) if !pending_g => {
-                self.app.chrome.pending_g = true;
+            BranchReviewKey::Move(Nav::GPrefix) if !self.after_g => {
+                self.app.chrome.await_g();
                 true
             }
             BranchReviewKey::Move(nav) if review.diff_focus => review

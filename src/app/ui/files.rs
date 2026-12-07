@@ -25,25 +25,7 @@ impl App {
         palette: &Palette,
     ) {
         let width = widgets::sheet_width(area);
-        let query = widgets::fit(&finder.query, usize::MAX);
-        let mut room = width.saturating_sub(3);
-        let start = query
-            .char_indices()
-            .rev()
-            .take_while(|(_, ch)| {
-                let Some(left) = room.checked_sub(ch.width().unwrap_or_default()) else {
-                    return false;
-                };
-                room = left;
-                true
-            })
-            .last()
-            .map_or(query.len(), |(i, _)| i);
-        let mut body = vec![Line::from(vec![
-            Span::styled("› ", palette.accent()),
-            Span::raw(query.get(start..).unwrap_or_default()),
-            Span::styled("▏", palette.accent()),
-        ])];
+        let mut body = vec![widgets::input_line(palette, &finder.query, width)];
         let height = usize::from(area.height.saturating_sub(4)).min(8);
         let first = viewport_start(finder.selected, finder.matches.len(), height);
         for (index, path) in finder.matches.iter().enumerate().skip(first).take(height) {

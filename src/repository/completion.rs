@@ -3,7 +3,7 @@ use crate::repository::DiffOrigin;
 use super::{
     BranchEntry, CommitKind, FileDiff, HistoryCursor, HistoryPage, OperationKind, RepositoryError,
     RepositoryResult, RevertEvent, RevertStatus, StatusDiff, StatusDiffRequest, StatusItem,
-    WriteReceipt,
+    TicketSnapshot, TicketWritten, WriteReceipt,
 };
 use rootcause::Report;
 
@@ -36,6 +36,12 @@ pub(crate) enum Completion {
     Branches {
         generation: u64,
         entries: RepositoryResult<Vec<BranchEntry>>,
+    },
+    Tickets(RepositoryResult<TicketSnapshot>),
+    /// The tickets after a `Command::TicketWrite`, or why the change or reload failed.
+    TicketWritten {
+        receipt: WriteReceipt,
+        result: RepositoryResult<TicketWritten>,
     },
     Revert(RevertEvent),
     BranchComparison {

@@ -1,3 +1,4 @@
+use crate::app::chrome::Notice;
 use crate::app::{
     Effect, SyntaxTarget, View,
     diff::{self, DiffPreview, DiffRow, DiffTarget},
@@ -9,7 +10,6 @@ use crate::app::{
 };
 use crate::config::clamp_status_pane;
 use crate::paths::MoveSelection;
-use crate::report::error_summary;
 use crate::repository::path::storage_string;
 use crate::repository::{
     Command, DiffKey, DiffLineType, DiscardApproval, EditAction, FileEdit, Mutation,
@@ -39,12 +39,7 @@ enum PartialEdit {
 
 impl Reducer<'_> {
     pub(in crate::app) fn handle_status_key(&mut self, key: KeyEvent) -> bool {
-        let action = keymap::status(key);
-        let handled = action.is_some_and(|action| self.apply_status_key(action));
-        if !matches!(action, Some(StatusKey::Move(Nav::GPrefix))) {
-            self.app.chrome.pending_g = false;
-        }
-        handled
+        keymap::status(key).is_some_and(|action| self.apply_status_key(action))
     }
 
     fn apply_status_key(&mut self, action: StatusKey) -> bool {
@@ -101,11 +96,10 @@ impl Reducer<'_> {
             StatusKey::Move(Nav::PageUp) => self.move_selection(-PAGE_ROWS),
             StatusKey::Move(Nav::Bottom) => self.move_to_edge(true),
             StatusKey::Move(Nav::GPrefix) => {
-                if self.app.chrome.pending_g {
+                if self.after_g {
                     self.move_to_edge(false);
-                    self.app.chrome.pending_g = false;
                 } else {
-                    self.app.chrome.pending_g = true;
+                    self.app.chrome.await_g();
                 }
                 true
             }
@@ -217,7 +211,7 @@ impl Reducer<'_> {
                 self.app
                     .diff
                     .open(DiffPreview::UnavailableStatus(request.key));
-                self.app.chrome.message = Some(error_summary(&error));
+                self.app.chrome.notify(Notice::report(&error));
             }
         }
         true
@@ -292,7 +286,7 @@ impl Reducer<'_> {
     }
 
     /// Opens a directory or steps into it; on a file the caller opens the diff instead.
-    pub(in crate::app) fn move_tree_right(&mut self) -> bool {
+    pub(in crate::app::status) fn move_tree_right(&mut self) -> bool {
         let staged = self.app.status.focus == Focus::Staged;
         if self.app.status.focus == Focus::Diff || self.selected_status(staged).is_some() {
             return false;
@@ -324,7 +318,7 @@ impl Reducer<'_> {
         tree.selected_file().map(|(path, &status)| (path, status))
     }
 
-    pub(in crate::app) fn move_selection(&mut self, amount: isize) -> bool {
+    pub(in crate::app::status) fn move_selection(&mut self, amount: isize) -> bool {
         let height = match self.app.status.focus {
             Focus::Unstaged => self.metrics.unstaged_height,
             Focus::Staged => self.metrics.staged_height,
@@ -372,7 +366,7 @@ impl Reducer<'_> {
         true
     }
 
-    pub(in crate::app) fn stage_selected(&mut self) -> bool {
+    pub(in crate::app::status) fn stage_selected(&mut self) -> bool {
         if self.status_edits_wait() {
             return false;
         }
@@ -418,7 +412,7 @@ impl Reducer<'_> {
         true
     }
 
-    pub(in crate::app) fn stage_all(&mut self) -> bool {
+    pub(in crate::app::status) fn stage_all(&mut self) -> bool {
         if self.status_edits_wait() {
             return false;
         }
@@ -439,7 +433,7 @@ impl Reducer<'_> {
     }
 
     /// Asks before discarding the selected working-tree change; this never reverts a commit.
-    pub(in crate::app) fn confirm_discard(&mut self) -> bool {
+    pub(in crate::app::status) fn confirm_discard(&mut self) -> bool {
         if self.status_edits_wait() {
             return false;
         }
@@ -457,8 +451,9 @@ impl Reducer<'_> {
                 PartialEdit::Ready(edit) => Some(Mutation::Edit(edit)),
                 PartialEdit::NotApplicable => None,
                 PartialEdit::MissingDiscardApproval => {
-                    self.app.chrome.message =
-                        Some("Cannot safely discard part of this diff".into());
+                    self.app
+                        .chrome
+                        .notify("Cannot safely discard part of this diff");
                     return true;
                 }
             },
@@ -539,7 +534,7 @@ impl Reducer<'_> {
         })
     }
 
-    pub(in crate::app) fn selected_diff_row(&self) -> Option<DiffRow> {
+    pub(in crate::app::status) fn selected_diff_row(&self) -> Option<DiffRow> {
         let diff = self.app.diff.file()?;
         let (hunk, line) = diff
             .hunks

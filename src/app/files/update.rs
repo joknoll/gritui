@@ -3,7 +3,7 @@ use crate::app::keymap::FilesKey;
 use crate::app::keymap::Nav;
 use crate::app::keymap::ReviewKey;
 use crate::app::{Effect, SyntaxJob, SyntaxTarget, diff};
-use crate::app::{input::Foreground, notes::NoteEditor, review::Target, update::Reducer};
+use crate::app::{notes::NoteEditor, overlay::Foreground, review::Target, update::Reducer};
 use crate::paths::MoveSelection;
 use crate::report::error_summary;
 use crate::repository::{FileDiff, RepositoryResult};
@@ -94,7 +94,7 @@ impl Reducer<'_> {
         if self.app.files.request.mode == Mode::History {
             return self.handle_file_history_key(key);
         }
-        let g = std::mem::take(&mut self.app.chrome.pending_g);
+        let g = self.after_g;
         let Some(action) = keymap::files(key) else {
             return false;
         };
@@ -105,7 +105,7 @@ impl Reducer<'_> {
                 }
                 let mut finder = super::FileFinder::default();
                 finder.refilter(&self.app.files.tree, false);
-                self.app.foreground = Foreground::FileFinder(finder);
+                self.app.open_overlay(Foreground::FileFinder(finder));
                 return true;
             }
             FilesKey::SwitchPane => self.app.files.source_focus = !self.app.files.source_focus,
@@ -142,7 +142,7 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app) fn handle_file_finder_key(&mut self, key: KeyEvent) -> bool {
-        use keymap::{FileFinderKey, LineKey, TextEdit};
+        use keymap::{FileFinderKey, LineKey};
         let Foreground::FileFinder(finder) = &mut self.app.foreground else {
             return false;
         };
@@ -150,23 +150,20 @@ impl Reducer<'_> {
             return false;
         };
         match action {
-            FileFinderKey::Input(LineKey::Cancel) => self.app.foreground = Foreground::None,
+            FileFinderKey::Input(LineKey::Cancel) => self.app.close_overlay(),
             FileFinderKey::Input(LineKey::Submit) => {
                 let Some(path) = finder.matches.get(finder.selected) else {
                     return false;
                 };
                 self.app.files.tree.select_file(path);
                 self.app.files.reset_preview_cursor();
-                self.app.foreground = Foreground::None;
+                self.app.close_overlay();
                 self.reload_files();
             }
-            FileFinderKey::Input(LineKey::Edit(TextEdit::Insert(ch))) => {
-                finder.query.push(ch);
-                finder.refilter(&self.app.files.tree, false);
-            }
-            FileFinderKey::Input(LineKey::Edit(TextEdit::Backspace)) => {
-                finder.query.pop();
-                finder.refilter(&self.app.files.tree, false);
+            FileFinderKey::Input(LineKey::Edit(edit)) => {
+                if finder.query.edit(edit) {
+                    finder.refilter(&self.app.files.tree, false);
+                }
             }
             FileFinderKey::Up => finder.selected = finder.selected.saturating_sub(1),
             FileFinderKey::Down => {
@@ -175,7 +172,7 @@ impl Reducer<'_> {
                     .saturating_add(1)
                     .min(finder.matches.len().saturating_sub(1));
             }
-            FileFinderKey::Input(LineKey::Edit(_)) => return false,
+            FileFinderKey::Input(LineKey::SubmitAndEdit) => return false,
         }
         true
     }
@@ -184,7 +181,7 @@ impl Reducer<'_> {
         let Foreground::FileFinder(finder) = &mut self.app.foreground else {
             return false;
         };
-        finder.query.push_str(text);
+        finder.query.paste(text);
         finder.refilter(&self.app.files.tree, false);
         true
     }
@@ -200,7 +197,7 @@ impl Reducer<'_> {
             Nav::Bottom => MoveSelection::End,
             Nav::GPrefix if g => MoveSelection::Top,
             Nav::GPrefix => {
-                self.app.chrome.pending_g = true;
+                self.app.chrome.await_g();
                 return true;
             }
             Nav::Down => MoveSelection::Down,
@@ -267,7 +264,7 @@ impl Reducer<'_> {
     }
 
     fn handle_file_history_key(&mut self, key: KeyEvent) -> bool {
-        let g = std::mem::take(&mut self.app.chrome.pending_g);
+        let g = self.after_g;
         let action = keymap::files(key);
         let source_focus = self.app.files.source_focus;
         match action {
@@ -317,7 +314,7 @@ impl Reducer<'_> {
             Nav::Bottom => len.saturating_sub(1),
             Nav::GPrefix if g => 0,
             Nav::GPrefix => {
-                self.app.chrome.pending_g = true;
+                self.app.chrome.await_g();
                 return true;
             }
             Nav::Left if !history_list => {
@@ -363,14 +360,20 @@ impl Reducer<'_> {
             let start = visual.min(selected);
             let end = visual.max(selected);
             let Some(target) = Target::source_lines(path, lines, start, end) else {
-                self.app.chrome.message =
-                    Some("Selection is no longer available; clear it and select again".into());
+                self.app
+                    .chrome
+                    .notify("Selection is no longer available; clear it and select again");
                 return true;
             };
             target
         };
         self.app.files.visual = None;
-        self.app.foreground = Foreground::NoteEditor(NoteEditor::new(None, target, String::new()));
+        self.app
+            .open_overlay(Foreground::NoteEditor(NoteEditor::new(
+                None,
+                target,
+                String::new(),
+            )));
         true
     }
 }

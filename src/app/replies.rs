@@ -1,5 +1,6 @@
 //! Replies that span features: repository completions are routed to the feature that sent
 //! the request; highlights and external commands are applied here.
+use crate::app::chrome::Notice;
 use crate::app::update::EditTarget;
 use crate::app::{ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
 use crate::app::{View, diff::DiffTarget, update::Reducer};
@@ -21,8 +22,7 @@ impl Reducer<'_> {
             } => {
                 let applied = self.complete_refresh(generation, unstaged, staged, revert);
                 if applied {
-                    self.app.status.head = head;
-                    self.app.status.tracking = tracking;
+                    self.app.status.set_head(head, tracking);
                 }
                 return applied;
             }
@@ -46,6 +46,16 @@ impl Reducer<'_> {
                 generation,
                 entries,
             } => return self.complete_branches(generation, entries),
+            Completion::Tickets(result) => {
+                match result {
+                    Ok(snapshot) => self.app.tickets.replace(snapshot),
+                    Err(error) => self.app.tickets.set_error(error_summary(&error)),
+                }
+                return self.app.view == View::Tickets;
+            }
+            Completion::TicketWritten { receipt, result } => {
+                return self.complete_ticket_write(receipt, result);
+            }
             Completion::BranchComparison { revision, result } => {
                 return self.complete_branch_comparison(revision, result);
             }
@@ -163,23 +173,27 @@ impl Reducer<'_> {
                 result,
             } => match result {
                 Ok(message) if message.trim().is_empty() => {
-                    self.app.chrome.message = Some("commit message is empty".into());
+                    self.app.chrome.notify("commit message is empty");
                 }
                 Ok(message) if message.trim_end() != previous_message.trim_end() => {
                     self.prepare_reword(id, message);
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.app.chrome.message = Some(error_summary(&error));
+                    self.app.chrome.notify(Notice::report(&error));
                 }
             },
+            ExternalReply::Edited {
+                target: EditTarget::Ticket { id, previous },
+                result,
+            } => self.complete_ticket_edit(id, &previous, result),
             ExternalReply::WorktreeEdited(result) => {
                 if let Err(error) = result {
                     let missing = matches!(
                         error.current_context(),
                         ExternalError::WorktreeUnavailable(_)
                     );
-                    self.app.chrome.message = Some(error_summary(&error));
+                    self.app.chrome.notify(Notice::report(&error));
                     if missing {
                         return;
                     }
@@ -189,9 +203,9 @@ impl Reducer<'_> {
             ExternalReply::ReviewCopied { draft, result } => match result {
                 Ok(()) => {
                     self.app.review.mark_exported(draft);
-                    self.app.chrome.message = Some("Comments copied".into());
+                    self.app.chrome.notify("Comments copied");
                 }
-                Err(error) => self.app.chrome.message = Some(error_summary(&error)),
+                Err(error) => self.app.chrome.notify(Notice::report(&error)),
             },
         }
     }

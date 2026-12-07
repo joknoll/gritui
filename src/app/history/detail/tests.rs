@@ -209,7 +209,7 @@ fn reselected_history_file_is_answered_only_by_its_latest_request() {
             "first request failed",
         ))),
     ));
-    assert!(app.chrome.message.is_none());
+    assert!(app.chrome.message().is_none());
     assert_eq!(revision(&app), latest);
     app.complete(reply(other, "file-01.rs", Ok(FileDiff::default())));
     assert!(app.diff.file().is_none());
@@ -221,7 +221,7 @@ fn reselected_history_file_is_answered_only_by_its_latest_request() {
     );
     assert!(app.diff.file().is_some());
     assert!(app.history.detail.diff_request.is_none());
-    assert!(app.chrome.message.is_none());
+    assert!(app.chrome.message().is_none());
 }
 
 #[test]

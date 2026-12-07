@@ -1,5 +1,6 @@
 //! Status refreshes: the generation that retires obsolete replies, coalesced external
 //! changes, the fallback timer, and what a finished refresh reloads in each view.
+use crate::app::chrome::Notice;
 use std::time::{Duration, Instant};
 
 use crate::repository::path::storage_bytes;
@@ -7,7 +8,6 @@ use rootcause::Report;
 
 use crate::app::{View, diff::DiffPreview, history::PageLoad, update::Reducer};
 use crate::paths::Expansion;
-use crate::report::error_summary;
 use crate::repository::{Command, REVERT_IN_PROGRESS, RepositoryError, RevertStatus, StatusItem};
 
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -189,9 +189,9 @@ impl Reducer<'_> {
             .replace(entries(staged), Expansion::Expanded);
         self.app.operations.revert = revert;
         if revert != RevertStatus::InProgress
-            && self.app.chrome.message.as_deref() == Some(REVERT_IN_PROGRESS)
+            && self.app.chrome.message() == Some(REVERT_IN_PROGRESS)
         {
-            self.app.chrome.message = None;
+            self.app.chrome.clear_notice();
         }
         self.app.refresh.status_in_flight = false;
         match self.app.view {
@@ -199,7 +199,7 @@ impl Reducer<'_> {
             View::History if self.app.history.detail.open => {
                 self.request_history_diff();
             }
-            View::History | View::Files => {}
+            View::History | View::Files | View::Tickets => {}
         }
         self.flush_pending_refresh();
         if self.app.view == View::History
@@ -219,7 +219,7 @@ impl Reducer<'_> {
             return false;
         }
         self.app.refresh.status_in_flight = false;
-        self.app.chrome.message = Some(error_summary(error));
+        self.app.chrome.notify(Notice::report(error));
         self.flush_pending_refresh();
         true
     }
@@ -307,7 +307,7 @@ mod tests {
                 let full = send(&mut app, Message::Tick, seconds, 0);
                 assert!(!full.changed);
                 assert!(full.effects.is_empty());
-                assert_eq!(app.chrome.message.as_deref(), Some("branch fixture error"));
+                assert_eq!(app.chrome.message(), Some("branch fixture error"));
             }
 
             let retry = send(&mut app, Message::Tick, 4, 1);

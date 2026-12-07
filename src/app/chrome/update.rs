@@ -1,43 +1,35 @@
 use crate::app::{
     chrome::Pager,
-    input::{Foreground, Modal},
     keymap::{self, Nav, PagerKey},
+    overlay::Foreground,
     state::PagerBounds,
     update::Reducer,
 };
 use crossterm::event::KeyEvent;
 
 impl Reducer<'_> {
-    /// Pastes into the text field of the modal layer on top; other layers ignore it.
+    /// Pastes into the text field on top; one-line fields take line breaks as spaces.
     pub(in crate::app) fn handle_paste(&mut self, text: &str) -> bool {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let text: String = normalized
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
             .collect();
-        match self.app.modal() {
-            Some(Modal::NoteEditor(_)) => self.paste_note(&text),
-            Some(Modal::CommitEditor(_)) => {
+        match &self.app.foreground {
+            Foreground::NoteEditor(_) => self.paste_note(&text),
+            Foreground::Prompt(_) => self.paste_prompt(&text),
+            Foreground::FileFinder(_) => self.paste_file_finder(&text),
+            Foreground::None => {
                 if self.app.operations.running() {
                     return false;
                 }
                 let Some(editor) = self.app.operations.commit_draft.open_editor_mut() else {
                     return false;
                 };
-                editor.message.push_str(&text);
+                editor.message.insert(&text);
                 true
             }
-            Some(Modal::FileFinder(_)) => self.paste_file_finder(&text.replace(['\n', '\t'], " ")),
-            Some(Modal::HistoryInput(_)) => {
-                let Foreground::HistoryInput(input) = &mut self.app.foreground else {
-                    return false;
-                };
-                input.value.push_str(&text.replace(['\n', '\t'], " "));
-                let (kind, value) = (input.kind.clone(), input.value.clone());
-                self.apply_history_query(&kind, value);
-                true
-            }
-            _ => false,
+            Foreground::Pager(_) | Foreground::Confirm(_) | Foreground::Menu(_) => false,
         }
     }
 
@@ -51,7 +43,7 @@ impl Reducer<'_> {
         };
         match page(scroll, key, bounds) {
             Some(true) => {}
-            Some(false) => self.app.foreground = Foreground::None,
+            Some(false) => self.app.close_overlay(),
             None => return false,
         }
         true

@@ -1,3 +1,4 @@
+use crate::app::text::TextInput;
 use crate::highlight::StyledSpan;
 use crate::report::error_summary;
 use crate::repository::path::storage_string;
@@ -11,14 +12,14 @@ use crate::{
 
 #[derive(Default)]
 pub(in crate::app) struct FileFinder {
-    pub(in crate::app) query: String,
+    pub(in crate::app) query: TextInput,
     pub(in crate::app) matches: Vec<Vec<u8>>,
     pub(in crate::app) selected: usize,
 }
 
 impl FileFinder {
     pub(super) fn refilter(&mut self, tree: &Tree<()>, preserve_selection: bool) {
-        let query = self.query.to_lowercase();
+        let query = self.query.text().to_lowercase();
         let matches: Vec<_> = tree
             .file_paths()
             .filter(|path| {

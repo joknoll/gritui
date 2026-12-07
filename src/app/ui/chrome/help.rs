@@ -1,8 +1,9 @@
 use crate::app::{
     App, View,
-    history::HistoryFocus,
-    input::Modal,
+    history::{HistoryFocus, HistoryPrompt},
+    overlay::{Foreground, Menu, MenuPurpose, Prompt, PromptPurpose},
     status::Focus,
+    tickets::{Lane, Load, TicketPrompt},
     ui::{RenderState, style::Palette, widgets},
 };
 use ratatui::{
@@ -22,7 +23,7 @@ const fn shortcut(keys: &'static str, label: &'static str) -> Shortcut {
 }
 
 const GLOBAL: &[Shortcut] = &[
-    shortcut("1 / 2 / 3", "status / history / files"),
+    shortcut("1 / 2 / 3 / 4", "status / history / files / tickets"),
     shortcut("tab / shift-tab", "change pane focus"),
     shortcut("j/k / arrows", "move selection"),
     shortcut("pgup / pgdn", "move one page"),
@@ -31,6 +32,16 @@ const GLOBAL: &[Shortcut] = &[
     shortcut("?", "all keys"),
     shortcut("q", "quit"),
 ];
+const TEXT: &[Shortcut] = &[
+    shortcut("←/→ home/end", "move the cursor"),
+    shortcut("backspace/delete", "delete before / after the cursor"),
+    shortcut(
+        "ctrl-w",
+        "delete the word before the cursor; also alt-backspace",
+    ),
+    shortcut("ctrl-u", "delete to the start of the line"),
+];
+
 const NOTES: &[Shortcut] = &[
     shortcut("n", "comment on line or selected range"),
     shortcut("C", "comment on file"),
@@ -50,54 +61,74 @@ impl App {
     /// The keys of the modal layer that takes them, else of the focused view, most useful first.
     pub(super) fn context_shortcuts(&self) -> Vec<Shortcut> {
         let confirm = || vec![shortcut("y/enter", "confirm"), shortcut("n/esc", "cancel")];
-        match self.modal() {
-            Some(Modal::OperationLog(_) | Modal::Help(_)) => {
+        let menu = |choose| {
+            vec![
+                shortcut("enter / 1-9", choose),
+                shortcut("j/k", "select"),
+                shortcut("esc", "cancel"),
+            ]
+        };
+        match &self.foreground {
+            Foreground::Pager(_) => {
                 return vec![
                     shortcut("j/k", "scroll"),
                     shortcut("pgup/pgdn", "page"),
                     shortcut("esc", "close"),
                 ];
             }
-            Some(Modal::Confirmation(_) | Modal::QuitConfirmation) => return confirm(),
-            Some(Modal::NoteEditor(editor)) if editor.discard_confirmation => return confirm(),
-            Some(Modal::NoteChooser(_) | Modal::HistoryActions(_)) => {
-                return vec![
-                    shortcut("enter", "choose"),
-                    shortcut("j/k", "select"),
-                    shortcut("esc", "cancel"),
-                ];
-            }
-            Some(Modal::FileFinder(_)) => {
-                return vec![
-                    shortcut("enter", "open file"),
-                    shortcut("↑/↓", "select"),
-                    shortcut("esc", "cancel"),
-                ];
-            }
-            Some(Modal::HistoryInput(_)) => {
-                return vec![shortcut("enter", "apply"), shortcut("esc", "cancel")];
-            }
-            Some(Modal::NoteEditor(_)) => {
+            Foreground::Confirm(_) => return confirm(),
+            Foreground::NoteEditor(editor) if editor.discard_confirmation => return confirm(),
+            Foreground::NoteEditor(_) => {
                 return vec![
                     shortcut("enter", "save"),
                     shortcut("shift-enter", "newline"),
                     shortcut("esc", "cancel"),
                 ];
             }
-            Some(Modal::CommitEditor(_)) if self.operations.running() => {
+            Foreground::Menu(Menu { purpose, .. }) => {
+                return menu(match purpose {
+                    MenuPurpose::TicketState { .. } => "set state",
+                    MenuPurpose::HistoryActions | MenuPurpose::Notes { .. } => "choose",
+                });
+            }
+            Foreground::FileFinder(_) => {
                 return vec![
-                    shortcut("esc", "browse while running"),
-                    shortcut("1/2/3", "switch view"),
+                    shortcut("enter", "open file"),
+                    shortcut("↑/↓", "select"),
+                    shortcut("esc", "cancel"),
                 ];
             }
-            Some(Modal::CommitEditor(_)) => {
+            Foreground::Prompt(Prompt { purpose, .. }) => {
+                let submit = match purpose {
+                    PromptPurpose::History(HistoryPrompt::CreateBranch { .. }) => "create",
+                    PromptPurpose::History(HistoryPrompt::RenameBranch { .. }) => "rename",
+                    PromptPurpose::History(HistoryPrompt::Search | HistoryPrompt::BranchSearch)
+                    | PromptPurpose::Tickets(TicketPrompt::Filter) => "apply",
+                    PromptPurpose::Tickets(TicketPrompt::Comment { .. }) => "add comment",
+                    PromptPurpose::Tickets(TicketPrompt::New) => {
+                        return vec![
+                            shortcut("enter", "create"),
+                            shortcut("ctrl-e", "create and edit"),
+                            shortcut("esc", "cancel"),
+                        ];
+                    }
+                };
+                return vec![shortcut("enter", submit), shortcut("esc", "cancel")];
+            }
+            Foreground::None if self.operations.running() && self.commit_editor().is_some() => {
+                return vec![
+                    shortcut("esc", "browse while running"),
+                    shortcut("1/2/3/4", "switch view"),
+                ];
+            }
+            Foreground::None if self.commit_editor().is_some() => {
                 return vec![
                     shortcut("ctrl-s", "commit"),
                     shortcut("ctrl-a", "amend"),
                     shortcut("esc", "cancel"),
                 ];
             }
-            None => {}
+            Foreground::None => {}
         }
         if self.notes.pending_navigation.is_some() && self.preview_focused() {
             return vec![
@@ -261,7 +292,50 @@ impl App {
                 ]);
                 hints
             }
+            View::Tickets => self.ticket_shortcuts(),
         }
+    }
+
+    fn ticket_shortcuts(&self) -> Vec<Shortcut> {
+        let refresh = shortcut("R", "refresh tickets");
+        if !matches!(self.tickets.load, Load::Ready) {
+            return vec![refresh];
+        }
+        let writable = self.tickets.writable();
+        let actions = [
+            shortcut("s", "set state"),
+            shortcut("c", "comment"),
+            shortcut("e", "edit"),
+            shortcut("A", "assign to me"),
+        ];
+        if self.tickets.detail_scroll.is_some() {
+            let mut hints = vec![shortcut("esc/enter", "back")];
+            if writable {
+                hints.extend(actions);
+            }
+            hints.extend([shortcut("j/k", "scroll"), refresh]);
+            return hints;
+        }
+        let backlog = self.tickets.lane() == Lane::Backlog;
+        let mut hints = vec![shortcut("enter", "details")];
+        if writable {
+            hints.push(if backlog {
+                shortcut("L", "promote to Todo")
+            } else {
+                shortcut("H/L", "move card")
+            });
+            hints.push(shortcut("n", "new ticket"));
+            hints.extend(actions);
+        }
+        hints.extend([
+            shortcut("b", if backlog { "board" } else { "backlog" }),
+            shortcut("/", "filter"),
+        ]);
+        if !backlog {
+            hints.push(shortcut("h/l", "switch lanes"));
+        }
+        hints.extend([shortcut("j/k", "select"), refresh]);
+        hints
     }
 
     /// Every key of the current view, then the keys that work everywhere and in comments, in the
@@ -285,7 +359,7 @@ impl App {
             for hint in shortcuts {
                 let keys = format!("    {:<18} ", hint.keys);
                 let indent = keys.width();
-                let label_width = (indent..width).len();
+                let label_width = width.saturating_sub(indent);
                 for (index, label) in widgets::wrap(hint.label, label_width)
                     .into_iter()
                     .enumerate()
@@ -305,6 +379,7 @@ impl App {
         section(self.view.title(), &self.view_shortcuts());
         section("Everywhere", GLOBAL);
         section("Comments in source and diffs", NOTES);
+        section("Text fields", TEXT);
         render.measurements.help = Some(super::draw_pager(
             frame, area, "keys", rows, scroll, palette,
         ));

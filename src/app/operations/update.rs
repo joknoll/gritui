@@ -1,13 +1,15 @@
+use crate::app::chrome::Notice;
 use crate::app::{
     View,
-    chrome::{Pager, Prompt},
-    input::{Foreground, Modal},
-    keymap::{self, CommitEditorKey, ConfirmKey, TextEdit},
+    chrome::{Confirm, Pager},
+    keymap::{self, CommitEditorKey, ConfirmKey},
     operations::{
         CommitDraft, CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState,
     },
+    overlay::Foreground,
     refresh::WriteRefresh,
     status::Focus,
+    text::TextBuffer,
     update::Reducer,
 };
 use crate::report::error_summary;
@@ -50,12 +52,12 @@ impl Reducer<'_> {
                 let Some(editor) = self.app.operations.commit_draft.open_editor() else {
                     return false;
                 };
-                if editor.message.trim().is_empty() {
-                    self.app.chrome.message = Some("commit message is empty".into());
+                if editor.message.text().trim().is_empty() {
+                    self.app.chrome.notify("commit message is empty");
                 } else {
                     let command = Command::Commit {
                         kind: editor.kind,
-                        message: editor.message.clone(),
+                        message: editor.message.text().to_owned(),
                     };
                     self.send_commit(command);
                 }
@@ -65,21 +67,7 @@ impl Reducer<'_> {
                 let Some(editor) = self.app.operations.commit_draft.open_editor_mut() else {
                     return false;
                 };
-                match edit {
-                    TextEdit::Insert(character) => editor.message.push(character),
-                    TextEdit::Newline => editor.message.push('\n'),
-                    TextEdit::Backspace => {
-                        editor.message.pop();
-                    }
-                    TextEdit::Indent
-                    | TextEdit::Left
-                    | TextEdit::Right
-                    | TextEdit::Home
-                    | TextEdit::End
-                    | TextEdit::Up
-                    | TextEdit::Down
-                    | TextEdit::Delete => return false,
-                }
+                editor.message.edit(edit);
                 true
             }
             Some(CommitEditorKey::Hide | CommitEditorKey::HideAndForward) | None => false,
@@ -92,23 +80,24 @@ impl Reducer<'_> {
         };
         match action {
             ConfirmKey::Accept => {
-                if matches!(self.app.modal(), Some(Modal::Confirmation(confirmation)) if confirmation.action.is_revert())
+                if matches!(&self.app.foreground, Foreground::Confirm(Confirm::Repository(confirmation)) if confirmation.action.is_revert())
                     && self.app.operations.changing()
                 {
-                    self.app.chrome.message = Some(
-                        "Wait for the current operation before changing the repository".into(),
-                    );
+                    self.app
+                        .chrome
+                        .notify("Wait for the current operation before changing the repository");
                     return true;
                 }
-                let Some(Prompt::Repository(confirmation)) = self.app.foreground.take_prompt()
+                let Some(Confirm::Repository(confirmation)) = self.app.foreground.take_confirm()
                 else {
                     return false;
                 };
                 match confirmation.action {
                     ConfirmAction::ApprovePush => {
                         if self.app.operations.changing() {
-                            self.app.chrome.message =
-                                Some("Wait for the current operation before pushing".into());
+                            self.app
+                                .chrome
+                                .notify("Wait for the current operation before pushing");
                             self.app.show_confirmation(confirmation);
                         } else {
                             self.queue_operation(RemoteOperation::Push);
@@ -132,7 +121,7 @@ impl Reducer<'_> {
                 }
             }
             ConfirmKey::Decline | ConfirmKey::Dismiss => {
-                let Some(Prompt::Repository(confirmation)) = self.app.foreground.take_prompt()
+                let Some(Confirm::Repository(confirmation)) = self.app.foreground.take_confirm()
                 else {
                     return matches!(action, ConfirmKey::Dismiss);
                 };
@@ -163,7 +152,9 @@ impl Reducer<'_> {
         command: crate::repository::RevertCommand,
     ) -> bool {
         if self.app.operations.revert == RevertStatus::InProgress {
-            self.app.chrome.message = Some(crate::repository::REVERT_IN_PROGRESS.into());
+            self.app
+                .chrome
+                .notify(crate::repository::REVERT_IN_PROGRESS);
             return true;
         }
         if self.app.operations.changing() {
@@ -174,8 +165,9 @@ impl Reducer<'_> {
             crate::repository::RevertCommand::PreviewPrepare { .. }
         ) && self.app.operations.commit_draft.exists()
         {
-            self.app.chrome.message =
-                Some("Close the existing commit editor before preparing a revert".into());
+            self.app
+                .chrome
+                .notify("Close the existing commit editor before preparing a revert");
             return true;
         }
         let approving = matches!(command, crate::repository::RevertCommand::Approve(_));
@@ -191,13 +183,15 @@ impl Reducer<'_> {
                 .deferred_confirmations
                 .retain(|prompt| !prompt.action.is_revert());
         }
-        self.app.chrome.message = None;
+        self.app.chrome.clear_notice();
         true
     }
 
     pub(in crate::app) fn prepare_commit(&mut self, amend: bool) -> bool {
         if self.app.operations.revert == RevertStatus::InProgress {
-            self.app.chrome.message = Some(crate::repository::REVERT_IN_PROGRESS.into());
+            self.app
+                .chrome
+                .notify(crate::repository::REVERT_IN_PROGRESS);
             return true;
         }
         // Queued edits can still change what is staged.
@@ -223,8 +217,9 @@ impl Reducer<'_> {
                 .opening_generation()
                 .is_some_and(|opening| opening != self.app.refresh.generation)
         {
-            self.app.chrome.message =
-                Some("Status changed; refresh and select the file again".into());
+            self.app
+                .chrome
+                .notify("Status changed; refresh and select the file again");
             return;
         }
         if self.wait_for_operation() {
@@ -238,16 +233,23 @@ impl Reducer<'_> {
         });
     }
 
-    fn request_write(&mut self, command: impl FnOnce(WriteReceipt) -> Command) {
+    /// Queues a write in FIFO order; quitting waits until the worker answers it.
+    pub(in crate::app) fn request_write(
+        &mut self,
+        command: impl FnOnce(WriteReceipt) -> Command,
+    ) -> Option<WriteReceipt> {
         let Some(receipt) = self.app.operations.next_write() else {
-            self.app.chrome.message = Some("repository write identifiers exhausted".into());
-            return;
+            self.app
+                .chrome
+                .notify(Notice::error("repository write identifiers exhausted"));
+            return None;
         };
         if self.queue_repository(command(receipt)).is_err() {
-            return;
+            return None;
         }
         self.app.operations.admit_write(receipt);
-        self.app.chrome.message = None;
+        self.app.chrome.clear_notice();
+        Some(receipt)
     }
 
     /// Sends a `Command::Commit`; the commit shows in the operation drawer like Fetch and Push.
@@ -255,7 +257,7 @@ impl Reducer<'_> {
         if self.wait_for_operation() || self.queue_repository(command).is_err() {
             return;
         }
-        self.app.chrome.message = None;
+        self.app.chrome.clear_notice();
         // A commit keeps the output of the operation before it; hooks append to it.
         if let Some(operation) = &mut self.app.operations.current {
             operation.phase = OperationPhase::Running(OperationKind::Commit);
@@ -267,8 +269,9 @@ impl Reducer<'_> {
 
     fn wait_for_operation(&mut self) -> bool {
         if self.app.operations.running() {
-            self.app.chrome.message =
-                Some("Wait for the current operation before changing the repository".into());
+            self.app
+                .chrome
+                .notify("Wait for the current operation before changing the repository");
         }
         self.app.operations.running()
     }
@@ -279,8 +282,9 @@ impl Reducer<'_> {
                 RemoteOperation::Fetch => "fetching",
                 RemoteOperation::Push => "pushing",
             };
-            self.app.chrome.message =
-                Some(format!("Wait for the current operation before {action}"));
+            self.app
+                .chrome
+                .notify(format!("Wait for the current operation before {action}"));
             return true;
         }
         if matches!(operation, RemoteOperation::Push) {
@@ -298,7 +302,7 @@ impl Reducer<'_> {
         if self.queue_repository(Command::Operate(operation)).is_err() {
             return false;
         }
-        self.app.chrome.message = None;
+        self.app.chrome.clear_notice();
         self.start_operation_state(OperationPhase::Running(operation.into()));
         true
     }
@@ -348,8 +352,11 @@ impl Reducer<'_> {
         if !self.finish_commit_preparation() {
             return;
         }
-        self.app.chrome.message = None;
-        self.app.operations.commit_draft = CommitDraft::Open(CommitEditor { kind, message });
+        self.app.chrome.clear_notice();
+        self.app.operations.commit_draft = CommitDraft::Open(CommitEditor {
+            kind,
+            message: TextBuffer::new(message),
+        });
     }
 
     pub(in crate::app) fn fail_commit_preparation(&mut self, error: &Report<RepositoryError>) {
@@ -359,7 +366,7 @@ impl Reducer<'_> {
         }
         self.app.operations.commit_draft.reopen();
         self.append_operation_output(format!("{message}\n").as_bytes());
-        self.app.chrome.message = Some(message);
+        self.app.chrome.notify(Notice::error(message));
     }
 
     fn finish_commit_preparation(&mut self) -> bool {
@@ -415,7 +422,7 @@ impl Reducer<'_> {
                     action: ConfirmAction::Reword { preview: revision },
                 });
             }
-            Err(error) => self.app.chrome.message = Some(error_summary(&error)),
+            Err(error) => self.app.chrome.notify(Notice::report(&error)),
         }
         true
     }
@@ -428,15 +435,20 @@ impl Reducer<'_> {
         if !self.app.operations.finish_write(receipt) {
             return false;
         }
-        if let Ok(MutationOutcome::Reworded(id)) = &result {
-            self.app.review.mark_commit_stale(id);
-            self.app.history.restore_row_after_reword();
+        match result {
+            Ok(outcome) => {
+                if let MutationOutcome::Reworded(id) = outcome {
+                    self.app.review.mark_commit_stale(&id);
+                    self.app.history.restore_row_after_reword();
+                }
+                self.app.chrome.clear_notice();
+            }
+            Err(error) => self.app.chrome.notify(Notice::report(&error)),
         }
-        self.app.chrome.message = result.err().as_ref().map(error_summary);
         // A failed mutation may have changed the repository too.
         let refresh = match self.app.view {
             View::History => WriteRefresh::HistoryAndBranches,
-            View::Status | View::Files => WriteRefresh::Status,
+            View::Status | View::Files | View::Tickets => WriteRefresh::Status,
         };
         self.reload_after_write(refresh);
         true
@@ -459,7 +471,7 @@ impl Reducer<'_> {
         let summary = match &outcome {
             Ok(()) => format!("{} finished\n", kind.label()),
             Err(error) => {
-                self.app.chrome.message = Some(error.clone());
+                self.app.chrome.notify(Notice::error(error.clone()));
                 format!("{} failed: {error}\n", kind.label())
             }
         };
@@ -494,7 +506,7 @@ impl Reducer<'_> {
             }
             RevertEvent::Preview(_) => return,
         }
-        let (message, refresh) = match event {
+        let (notice, refresh): (Notice, _) = match event {
             RevertEvent::Preview(Ok(preview)) => {
                 self.app.offer_confirmation(Confirmation {
                     title: "Revert commit",
@@ -519,17 +531,17 @@ impl Reducer<'_> {
                 }
             }
             RevertEvent::Finished(Err(error)) => {
-                (error_summary(&error), Some(WriteRefresh::Status))
+                (Notice::report(&error), Some(WriteRefresh::Status))
             }
-            RevertEvent::Preview(Err(error)) => (error_summary(&error), None),
+            RevertEvent::Preview(Err(error)) => (Notice::report(&error), None),
         };
-        self.append_operation_output(format!("{message}\n").as_bytes());
+        self.append_operation_output(format!("{}\n", notice.text).as_bytes());
         if let Some(refresh) = refresh {
             self.reload_after_write(refresh);
         } else {
             self.reload();
         }
-        self.app.chrome.message = Some(message);
+        self.app.chrome.notify(notice);
     }
 }
 

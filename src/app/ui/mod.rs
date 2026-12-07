@@ -8,6 +8,7 @@ pub(super) mod notes;
 mod operations;
 mod status;
 pub(crate) mod style;
+mod tickets;
 pub(super) mod widgets;
 
 use std::time::Instant;
@@ -17,7 +18,11 @@ use ratatui::{
     layout::{Constraint, Layout},
 };
 
-use crate::app::{App, RenderMetrics, View, input::Modal};
+use crate::app::{
+    App, RenderMetrics, View,
+    chrome::{Confirm, Pager},
+    overlay::{Foreground, Menu, MenuPurpose, Prompt, PromptPurpose},
+};
 use metrics::FrameMeasurements;
 use style::Palette;
 
@@ -90,32 +95,60 @@ impl App {
             View::Status => self.draw_status(frame, body, render, palette),
             View::History => self.draw_history(frame, body, render, time.unix_seconds, palette),
             View::Files => self.draw_source_view(frame, body, palette),
+            View::Tickets => self.draw_tickets(frame, body, render, palette),
         }
         self.draw_activity(frame, activity, time.now, palette);
         self.draw_footer(frame, footer, palette);
         // Only the layer that takes keys is drawn, so sheets never stack.
-        match self.modal() {
-            Some(Modal::OperationLog(scroll)) => {
-                self.draw_operation_log(frame, render, scroll, palette);
+        match &self.foreground {
+            Foreground::Pager(Pager::OperationLog(scroll)) => {
+                self.draw_operation_log(frame, render, *scroll, palette);
             }
-            Some(Modal::Confirmation(confirmation)) => Self::draw_confirmation_prompt(
+            Foreground::Pager(Pager::Help(scroll)) => {
+                self.draw_help(frame, render, *scroll, palette);
+            }
+            Foreground::Confirm(Confirm::Repository(confirmation)) => {
+                Self::draw_confirmation_prompt(
+                    frame,
+                    body,
+                    confirmation.title,
+                    &confirmation.prompt,
+                    palette,
+                );
+            }
+            Foreground::Confirm(Confirm::Quit) => Self::draw_confirmation_prompt(
                 frame,
                 body,
-                confirmation.title,
-                &confirmation.prompt,
+                "Quit without copying comments",
+                "Comments changed since you last copied them with y. Quit and discard them?",
                 palette,
             ),
-            Some(Modal::NoteChooser(chooser)) => {
-                self.draw_note_chooser(frame, body, chooser, palette);
+            Foreground::Prompt(Prompt { purpose, input }) => {
+                let title = match purpose {
+                    PromptPurpose::History(purpose) => history::prompt_title(purpose).to_owned(),
+                    PromptPurpose::Tickets(purpose) => tickets::prompt_title(purpose),
+                };
+                let title = widgets::fit(&title, widgets::sheet_width(body));
+                widgets::line_input(palette, frame, body, &title, input);
             }
-            Some(Modal::FileFinder(finder)) => Self::draw_file_finder(frame, body, finder, palette),
-            Some(Modal::HistoryInput(input)) => {
-                Self::draw_history_input(frame, body, input, palette);
-            }
-            Some(Modal::HistoryActions(selected)) => {
-                self.draw_history_actions(frame, body, selected, palette);
-            }
-            Some(Modal::NoteEditor(editor)) => {
+            Foreground::Menu(Menu { purpose, selected }) => match purpose {
+                MenuPurpose::HistoryActions => {
+                    self.draw_history_actions(frame, body, *selected, palette);
+                }
+                MenuPurpose::Notes { ids, action } => {
+                    self.draw_note_chooser(frame, body, (ids, *action, *selected), palette);
+                }
+                MenuPurpose::TicketState { title, current, .. } => {
+                    tickets::draw_lifecycle_picker(
+                        frame,
+                        body,
+                        (title, *current, *selected),
+                        palette,
+                    );
+                }
+            },
+            Foreground::FileFinder(finder) => Self::draw_file_finder(frame, body, finder, palette),
+            Foreground::NoteEditor(editor) => {
                 if editor.discard_confirmation {
                     Self::draw_confirmation_prompt(
                         frame,
@@ -126,16 +159,11 @@ impl App {
                     );
                 }
             }
-            Some(Modal::CommitEditor(editor)) => self.draw_editor(frame, body, editor, palette),
-            Some(Modal::Help(scroll)) => self.draw_help(frame, render, scroll, palette),
-            Some(Modal::QuitConfirmation) => Self::draw_confirmation_prompt(
-                frame,
-                body,
-                "Quit without copying comments",
-                "Comments changed since you last copied them with y. Quit and discard them?",
-                palette,
-            ),
-            None => {}
+            Foreground::None => {
+                if let Some(editor) = self.commit_editor() {
+                    self.draw_editor(frame, body, editor, palette);
+                }
+            }
         }
     }
 }

@@ -1,12 +1,12 @@
 # GritUI guide
 
-See [installation and first use](../README.md) for a quick start. This guide covers the three views, comments, and settings.
+See [installation and first use](../README.md) for a quick start. This guide covers the views, comments, and settings.
 
 ## Navigation
 
 | Keys | Action |
 | --- | --- |
-| `1` / `2` / `3` | Status / History / Files |
+| `1` / `2` / `3` / `4` | Status / History / Files / Tickets |
 | `Tab` / `Shift-Tab` | Change pane focus |
 | `j` / `k` or `↓` / `↑` | Move the selection or scroll |
 | `PgUp` / `PgDn` | Move one page |
@@ -22,6 +22,19 @@ The header shows the views, the repository's directory name and the checked-out 
 The line above the footer shows the latest status or error message. While a commit, fetch or push runs it shows a spinner, what is running and for how long; afterwards it shows whether it finished or failed, with the error. The log behind `O` keeps the operation's output, with ANSI escapes stripped and capped at 1 MiB.
 
 If a revert or reword preview finishes while another prompt or editor is open, its confirmation waits until you close the current one.
+
+### Text fields
+
+Every text field edits the same way: searches, branch names, the file finder, ticket prompts, the commit editor and comments.
+
+| Keys | Action |
+| --- | --- |
+| `←` / `→`, `Home` / `End` | Move the cursor; in a multi-line editor `Home` / `End` work on the current line and `↑` / `↓` move between lines |
+| `Backspace` / `Delete` | Delete before / after the cursor |
+| `Ctrl-w` or `Alt-Backspace` | Delete the word before the cursor |
+| `Ctrl-u` | Delete to the start of the line |
+
+Paste inserts at the cursor. One-line fields turn pasted line breaks and tabs into spaces.
 
 ## Status
 
@@ -48,7 +61,7 @@ Staging a conflicted file marks it resolved. Discard is refused if the displayed
 
 ### Commit
 
-In the Staged list, `c` opens the message editor at the bottom of the screen when changes are staged. It loads a pending Git message if one exists. Type to append text, use `Enter` for a newline and `Backspace` to delete. The footer counts the subject's characters and flags subjects over 50; they are still accepted.
+In the Staged list, `c` opens the message editor at the bottom of the screen when changes are staged. It loads a pending Git message if one exists. Type at the cursor, use `Enter` for a newline and `Tab` to indent; the [text field keys](#text-fields) move and delete. The footer counts the subject's characters and flags subjects over 50; they are still accepted.
 
 - `Ctrl-s` or `Ctrl-d` submits. `Ctrl-a` loads the `HEAD` message and switches to amend. An amend is refused if `HEAD` moved after the editor opened.
 - `Esc` cancels editing. While a commit runs, `Esc` hides the editor and `1` / `2` / `3` switch views.
@@ -120,6 +133,27 @@ Browse tracked paths in the index. Within each directory, subdirectories come fi
 
 In the Files tree, `/` finds tracked files by any part of their full path, ignoring case. Results include files in collapsed directories. Use `↑` / `↓` to select, `Enter` to reveal and preview the file, or `Esc` to leave the tree as it was.
 
+## Tickets
+
+Press `4` to browse the repository's TicGit board. Todo contains assigned tickets, In Progress includes blocked and review tickets, and Done contains resolved, duplicate, and won't-fix tickets. Press `b` for the backlog of new tickets. Invalid tickets are hidden. Each card shows the title, the exact TicGit state, the priority, the owner, and the tags. The line above the lanes shows `local · editable` for the local TicGit store, or `read-only` and the ref for a serialized snapshot. Use `h` / `l` to switch lanes, `j` / `k` to select a ticket, and `Enter` to read its description and comments. Use `/` to filter and `Esc` to close the details or clear the filter.
+
+The board reads the same local git-meta database as `ti list`, including changes that you have yet to sync. Press `R` to reload after editing tickets in TicGit. For a repository without a local TicGit database, the board can also read a serialized git-meta snapshot. With the default namespace, fetch a shared snapshot with `git fetch origin refs/meta/main:refs/meta/remotes/main` and press `R`.
+
+### Changing tickets
+
+When the repository has a local TicGit store (`ti init`), you can change tickets from the board. GritUI runs the installed `ti` command in the worktree with the full ticket ID, so `ti` and tiui see each change at once. Nothing is serialized or synced. A board read from a serialized snapshot is read-only.
+
+| Keys | Action |
+| --- | --- |
+| `n` | Create a ticket. Type the title, then press `Enter`, or `Ctrl-E` to also open it in the external editor for a description. The ticket starts in Backlog, unassigned |
+| `H` / `L` | Move the card to the previous / next lane. `L` in Backlog promotes the ticket to Todo, and `H` in Todo returns it to Backlog |
+| `s` | Choose the exact state, such as `blocked`, `review`, `wontfix`, or `invalid` |
+| `A` | Assign the ticket to the repository's `user.email` without changing its state |
+| `e` | Edit the title and description in the external editor. The first line is the title |
+| `c` | Add a comment |
+
+A card moved into a lane gets that lane's state: `new` in Backlog, `assigned` in Todo, `in-progress` in In Progress, and `resolved` in Done. TicGit sets the matching open or closed status. Assigning a person never moves a card. After a change, the board reloads and keeps the ticket selected in its new lane; a created ticket is selected in Backlog. If `ti` fails, the selection stays and the error appears above the footer. `s`, `A`, `e`, and `c` also work in a ticket's details.
+
 ## Comments
 
 Leave comments on Status and History diffs, Files source, or file-history diffs. GritUI keeps them for the session only, with no saved copy or posting to a hosting service. `y` copies all comments to the clipboard as Markdown. Each comment appears under its target as a tinted block with a bar in the comment colour. The footer counts comments and shows `not copied` when they changed after the last copy; quitting then asks first.
@@ -138,7 +172,7 @@ Comments on a commit diff appear in both History and Files history for that comm
 | `y` | Copy all comments as Markdown |
 
 - **Selection:** In source, select contiguous lines. In a diff, the range must be contiguous and on one side of one hunk. Deleted lines refer to the old side. Comments appear under their target. When several comments match the cursor, `e`, `E`, and `dd` open a chooser; pick with `j` / `k` and `Enter` or by number.
-- **Editing:** `Enter` or `Ctrl-s` saves. `Shift-Enter` inserts a newline, `Tab` indents, and arrows and `Home` / `End` move the cursor. Paste works; blank comments are rejected. `Esc` asks before discarding unsaved changes. `E` opens the comment in a temporary Markdown file for the external editor. On an uncommented line, it starts a new comment.
+- **Editing:** `Enter` or `Ctrl-s` saves. `Shift-Enter` inserts a newline, `Tab` indents, and the [text field keys](#text-fields) move and delete. Paste works; blank comments are rejected. `Esc` asks before discarding unsaved changes. `E` opens the comment in a temporary Markdown file for the external editor. On an uncommented line, it starts a new comment.
 - **Anchors:** A comment moves when its excerpt and context match a unique location. If there is no unique match, the comment is kept but marked stale. Renamed paths, reworded commits, and source paths no longer tracked also leave stale comments.
 - **Export:** Copy sends a numbered `## Review notes` list with targets such as `` `path:12-14` ``, `` `path:7 (old)` ``, `` `abcd1234:path:3` ``, or `` `path:3` (source) ``. Stale comments are labeled `(stale)`. Copy has a five-second timeout; success clears `not copied`.
 

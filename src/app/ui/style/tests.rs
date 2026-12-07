@@ -150,12 +150,12 @@ fn shimmer_preserves_the_band_across_unicode_text_and_colour_levels() {
 /// Views name roles; only this module turns them into colours.
 #[test]
 fn no_view_picks_its_own_colour() {
-    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/ui");
     let mut offenders = Vec::new();
     let mut pending = vec![ui];
     while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(&dir).expect("listing src/ui") {
-            let path = entry.expect("reading src/ui entry").path();
+        for entry in fs::read_dir(&dir).expect("listing src/app/ui") {
+            let path = entry.expect("reading src/app/ui entry").path();
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())

@@ -1,13 +1,12 @@
-use crate::app::input::Foreground;
+use crate::app::chrome::Notice;
 use crate::app::keymap;
 use crate::app::keymap::BranchKey;
 use crate::app::keymap::Nav;
 use crate::app::{
-    history::{HistoryInput, HistoryInputKind},
+    history::HistoryPrompt,
     operations::{ConfirmAction, Confirmation},
     update::Reducer,
 };
-use crate::report::error_summary;
 use crate::repository::{BranchEntry, CheckoutSelection, Command, Mutation, RepositoryResult};
 use crossterm::event::KeyEvent;
 
@@ -30,11 +29,7 @@ impl Reducer<'_> {
                     self.app.history.branches.selected.saturating_sub(1);
             }
             Some(BranchKey::Search) => {
-                self.app.foreground = Foreground::HistoryInput(HistoryInput {
-                    title: "Search branches",
-                    value: String::new(),
-                    kind: HistoryInputKind::BranchSearch,
-                });
+                self.app.open_prompt(HistoryPrompt::BranchSearch, "");
             }
             Some(BranchKey::NextMatch) => return self.move_branch_match(1),
             Some(BranchKey::PreviousMatch) => return self.move_branch_match(-1),
@@ -49,11 +44,8 @@ impl Reducer<'_> {
                 else {
                     return false;
                 };
-                self.app.foreground = Foreground::HistoryInput(HistoryInput {
-                    title: "Create branch",
-                    value: String::new(),
-                    kind: HistoryInputKind::CreateBranch { target },
-                });
+                self.app
+                    .open_prompt(HistoryPrompt::CreateBranch { target }, "");
             }
             Some(BranchKey::Rename) => {
                 let Some(branch) = self
@@ -66,13 +58,11 @@ impl Reducer<'_> {
                 else {
                     return false;
                 };
-                self.app.foreground = Foreground::HistoryInput(HistoryInput {
-                    title: "Rename branch",
-                    value: branch.name.clone(),
-                    kind: HistoryInputKind::RenameBranch {
-                        reference: branch.reference.clone(),
-                    },
-                });
+                let purpose = HistoryPrompt::RenameBranch {
+                    reference: branch.reference.clone(),
+                };
+                let name = branch.name.clone();
+                self.app.open_prompt(purpose, &name);
             }
             Some(BranchKey::Delete) => {
                 let Some(branch) = self
@@ -191,12 +181,12 @@ impl Reducer<'_> {
                     .unwrap_or(0)
                     .min(self.app.history.branches.entries.len().saturating_sub(1));
             }
-            Err(error) => self.app.chrome.message = Some(error_summary(&error)),
+            Err(error) => self.app.chrome.notify(Notice::report(&error)),
         }
         true
     }
 
-    pub(in crate::app) fn select_branch_query(&mut self, query: &str) {
+    pub(in crate::app::history) fn select_branch_query(&mut self, query: &str) {
         if query.is_empty() {
             return;
         }

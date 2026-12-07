@@ -137,7 +137,7 @@ fn comment_card_row(
         };
         // The scalar cutoff can leave a joined glyph wider than its budget.
         // Keep the text for Ratatui to clip, without adding padding for nonexistent space.
-        room = (content.width()..room).len();
+        room = room.saturating_sub(content.width());
         spans.push(Span::styled(content, text_style.patch(span.style)));
     }
     let mut padding = " ".repeat(room);
@@ -289,6 +289,25 @@ pub(in crate::app) fn note_editor_projection(
         ));
     }
     (rows, cursor_row)
+}
+
+/// A whole comment behind the comment bar: `heading`, then `text` wrapped to the card.
+pub(in crate::app) fn comment_card(
+    heading: Line<'static>,
+    text: &str,
+    width: usize,
+    palette: &Palette,
+) -> Vec<Line<'static>> {
+    let (indent, card_width, content_width) = comment_card_dimensions(width);
+    let rows = text
+        .lines()
+        .count()
+        .saturating_add(text.width() / content_width.max(1));
+    let (body, _) = comment_lines(text, content_width, rows.saturating_add(1));
+    std::iter::once(heading)
+        .chain(body)
+        .map(|row| comment_card_row(row, indent, card_width, palette))
+        .collect()
 }
 
 pub(in crate::app) fn note_lines(

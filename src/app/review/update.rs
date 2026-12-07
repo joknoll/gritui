@@ -116,6 +116,7 @@ impl App {
                     && self.history.detail.focus == HistoryFocus::Diff
             }
             View::Files => self.files.source_focus,
+            View::Tickets => false,
         }
     }
 
@@ -143,6 +144,12 @@ impl App {
         } else {
             self.diff.selected = row;
         }
+    }
+
+    /// Ends a line-range selection in both the diff and the Files source.
+    pub(in crate::app) const fn clear_visual_selection(&mut self) {
+        self.diff.visual_anchor = None;
+        self.files.visual = None;
     }
 
     fn preview_visual_mut(&mut self) -> &mut Option<usize> {
@@ -206,9 +213,8 @@ impl Reducer<'_> {
                     .preview_cursor()
                     .saturating_add_signed(amount)
                     .min(self.app.preview_len().saturating_sub(1));
-                self.app.notes.pending_delete = false;
                 self.app.set_preview_cursor(cursor);
-                self.app.notes.active = None;
+                self.app.notes.deselect();
                 return Some(true);
             }
         }

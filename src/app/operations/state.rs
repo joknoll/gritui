@@ -1,3 +1,4 @@
+use crate::app::text::TextBuffer;
 use crate::repository::{CommitKind, Mutation, OperationKind, RevertStatus, WriteReceipt};
 use std::{collections::VecDeque, time::Instant};
 
@@ -29,11 +30,11 @@ impl OperationPhase {
         }
     }
 
-    pub(in crate::app) const fn writing(&self) -> bool {
+    pub(in crate::app::operations) const fn writing(&self) -> bool {
         matches!(self, Self::Running(_) | Self::Reverting)
     }
 
-    pub(in crate::app) const fn running(&self) -> bool {
+    pub(in crate::app::operations) const fn running(&self) -> bool {
         self.writing() || matches!(self, Self::PreparingCommit)
     }
 
@@ -56,7 +57,7 @@ impl OperationPhase {
 
 pub(in crate::app) struct CommitEditor {
     pub(in crate::app) kind: CommitKind,
-    pub(in crate::app) message: String,
+    pub(in crate::app) message: TextBuffer,
 }
 
 /// A draft can stay open under another foreground layer or be explicitly hidden.
@@ -127,7 +128,7 @@ pub(in crate::app) enum ConfirmAction {
 }
 
 impl ConfirmAction {
-    pub(in crate::app) const fn is_revert(&self) -> bool {
+    pub(in crate::app::operations) const fn is_revert(&self) -> bool {
         matches!(self, Self::ApproveRevert(_))
     }
 }
@@ -156,7 +157,7 @@ impl OperationsState {
         self.queued_writes.push_back(receipt);
     }
 
-    pub(super) fn finish_write(&mut self, receipt: WriteReceipt) -> bool {
+    pub(in crate::app) fn finish_write(&mut self, receipt: WriteReceipt) -> bool {
         if self.queued_writes.front() != Some(&receipt) {
             return false;
         }
@@ -168,7 +169,7 @@ impl OperationsState {
     }
 
     #[cfg(test)]
-    pub(in crate::app) fn queued_write_count(&self) -> usize {
+    pub(in crate::app::operations) fn queued_write_count(&self) -> usize {
         self.queued_writes.len()
     }
 

@@ -64,7 +64,7 @@ fn branch_review_uses_merge_base_and_retires_only_changed_viewed_files() {
     assert!(app.handle_key(key(KeyCode::Char('='))));
     assert!(!app.history.branch_review.open);
     assert_eq!(
-        app.chrome.message.as_deref(),
+        app.chrome.message(),
         Some("Select another branch to compare with HEAD")
     );
 

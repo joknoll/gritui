@@ -1,6 +1,6 @@
+use crate::app::chrome::Notice;
 use crate::app::{App, RefreshScope, RenderMetrics, View, review};
 use crate::highlight::StyledSpan;
-use crate::report::error_summary;
 use crate::repository::Command;
 use crate::repository::{Completion, StatusDiffRequest, files::Request};
 use crossterm::event::KeyEvent;
@@ -94,6 +94,11 @@ pub(crate) enum SyntaxTarget {
 
 pub(crate) enum EditTarget {
     Note,
+    /// A ticket's title on the first line, then its description.
+    Ticket {
+        id: String,
+        previous: String,
+    },
     Commit {
         id: String,
         previous_message: String,
@@ -159,6 +164,8 @@ pub(super) struct Reducer<'a> {
     repository_slots: usize,
     pub(super) metrics: RenderMetrics,
     pub(super) effects: Vec<Effect>,
+    /// Whether the key being handled follows a `g`, completing a `gg` chord.
+    pub(super) after_g: bool,
 }
 
 impl<'a> Reducer<'a> {
@@ -174,6 +181,7 @@ impl<'a> Reducer<'a> {
             repository_slots,
             metrics,
             effects: Vec::new(),
+            after_g: false,
         }
     }
 
@@ -181,15 +189,19 @@ impl<'a> Reducer<'a> {
         match message {
             Message::Start => {
                 self.reload();
-                if self.app.view == View::History {
-                    self.request_history();
-                    self.request_branches();
+                match self.app.view {
+                    View::History => {
+                        self.request_history();
+                        self.request_branches();
+                    }
+                    View::Tickets => self.request_tickets(),
+                    View::Status | View::Files => {}
                 }
                 true
             }
             Message::Input(input) => match input {
                 Input::Key(key) => {
-                    let dismissed = self.app.chrome.message.take().is_some();
+                    let dismissed = self.app.chrome.dismiss_notice();
                     self.handle_key(key) || dismissed
                 }
                 Input::Paste(text) => self.handle_paste(&text),
@@ -201,7 +213,7 @@ impl<'a> Reducer<'a> {
                 true
             }
             Message::Repository(RepositoryMessage::WatchFailed(error)) => {
-                self.app.chrome.message = Some(error_summary(&error));
+                self.app.chrome.notify(Notice::report(&error));
                 true
             }
             Message::Files(reply) => self.complete_files(reply),
@@ -221,7 +233,7 @@ impl<'a> Reducer<'a> {
     /// Queues a command into a slot the runtime reported free, or tells the user the queue is full.
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
         let Some(slots) = self.repository_slots.checked_sub(1) else {
-            self.app.chrome.message = Some(QUEUE_FULL.into());
+            self.app.chrome.notify(Notice::error(QUEUE_FULL));
             return Err(QueueFull);
         };
         self.repository_slots = slots;
@@ -240,8 +252,9 @@ impl<'a> Reducer<'a> {
     /// The configured external editor; without one, tells the user how to set it.
     pub(super) fn editor_command(&mut self) -> Option<String> {
         if self.app.settings.editor.is_none() {
-            self.app.chrome.message =
-                Some("no editor configured; set editor, $VISUAL, or $EDITOR".into());
+            self.app
+                .chrome
+                .notify("no editor configured; set editor, $VISUAL, or $EDITOR");
         }
         self.app.settings.editor.clone()
     }
@@ -254,7 +267,7 @@ impl<'a> Reducer<'a> {
         let text = match review::markdown(self.app.review.draft()) {
             Ok(text) => text,
             Err(error) => {
-                self.app.chrome.message = Some(error_summary(&error));
+                self.app.chrome.notify(Notice::report(&error));
                 return true;
             }
         };

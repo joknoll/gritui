@@ -14,6 +14,14 @@ pub(in crate::app) struct StatusState {
     pub(in crate::app) focus: Focus,
 }
 
+impl StatusState {
+    /// Records the branch and upstream an applied Status refresh saw.
+    pub(in crate::app) fn set_head(&mut self, head: String, tracking: String) {
+        self.head = head;
+        self.tracking = tracking;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app) enum Focus {
     #[default]

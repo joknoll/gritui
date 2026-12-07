@@ -1,10 +1,10 @@
 use crate::app::{
     RenderMetrics, RenderState, View,
-    chrome::Pager,
-    input::Modal,
+    chrome::{Confirm, Pager},
     operations::{
         CommitDraft, CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState,
     },
+    overlay::Foreground,
     state::PagerBounds,
     style::Palette,
     tests::{TestApp, loaded_status_diff, reducer, unopened_settings},
@@ -35,7 +35,7 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
         assert!(!text.contains("Worktrees"));
         assert!(!text.contains(&app.settings.root.display().to_string()));
         if width >= 80 {
-            assert!(text.contains("Status   History   Files"));
+            assert!(text.contains("Status   History   Files   Tickets"));
             assert!(text.contains("? all keys"));
         }
     }
@@ -93,7 +93,7 @@ fn help_is_modal_and_legacy_view_falls_back_to_status() {
         "the configured width applies"
     );
     app.handle(Event::Key(KeyEvent::new(
-        KeyCode::Char('4'),
+        KeyCode::Char('5'),
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::Status);
@@ -101,20 +101,14 @@ fn help_is_modal_and_legacy_view_falls_back_to_status() {
         KeyCode::Char('?'),
         KeyModifiers::NONE,
     )));
-    assert!(matches!(
-        app.foreground,
-        crate::app::input::Foreground::Pager(Pager::Help(_))
-    ));
+    assert!(matches!(app.foreground, Foreground::Pager(Pager::Help(_))));
     app.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('2'),
         KeyModifiers::NONE,
     )));
     assert_eq!(app.view, View::Status);
     app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
-    assert!(matches!(
-        app.foreground,
-        crate::app::input::Foreground::None
-    ));
+    assert!(matches!(app.foreground, Foreground::None));
     assert!(!app.quit);
 }
 
@@ -126,11 +120,11 @@ fn pasted_commands_are_never_executed_and_messages_remain_multiline() {
     assert_eq!(app.view, View::Status);
     app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
-        message: String::new(),
+        message: String::new().into(),
     });
     app.handle(Event::Paste("subject\r\n\r\nbody\u{1b}".into()));
     assert_eq!(
-        app.operations.commit_draft.editor().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message.text(),
         "subject\n\nbody"
     );
     assert!(!app.operations.changing());
@@ -162,7 +156,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
     )));
     assert!(!app.quit);
     assert_eq!(
-        app.operations.commit_draft.editor().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message.text(),
         "keep this message"
     );
     app.complete(Completion::OperationFinished {
@@ -173,7 +167,7 @@ fn running_commit_allows_browsing_and_restores_failed_message() {
     });
     assert!(app.operations.commit_draft.open_editor().is_some());
     assert_eq!(
-        app.operations.commit_draft.editor().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message.text(),
         "keep this message"
     );
     app.operations.current.as_mut().unwrap().phase = OperationPhase::Running(OperationKind::Commit);
@@ -224,13 +218,12 @@ fn failed_amend_preparation_releases_operation_and_preserves_draft() {
     assert!(!app.operations.changing());
     assert!(app.operations.commit_draft.open_editor().is_some());
     assert_eq!(
-        app.operations.commit_draft.editor().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message.text(),
         "initial commit draft"
     );
     assert!(
         app.chrome
-            .message
-            .as_ref()
+            .message()
             .unwrap()
             .contains("opening commit editor failed")
     );
@@ -259,16 +252,17 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
         action: ConfirmAction::ApproveRevert(0),
     });
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(matches!(app.modal(), Some(Modal::Confirmation(_))));
+    assert!(matches!(
+        app.foreground,
+        Foreground::Confirm(Confirm::Repository(_))
+    ));
     assert!(
         app.chrome
-            .message
-            .as_ref()
+            .message()
             .unwrap()
             .contains("Wait for the current operation")
     );
-    app.foreground =
-        crate::app::input::Foreground::HistoryActions(crate::app::history::HistoryAction::Reword);
+    app.open_menu(crate::app::overlay::MenuPurpose::HistoryActions, 0);
     app.complete(Completion::OperationFinished {
         kind: OperationKind::Commit,
         result: Err(rootcause::Report::new(
@@ -286,7 +280,7 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
     }
     assert!(!reducer(&mut app, 0).handle_paste("unexpected paste"));
     assert_eq!(
-        app.operations.commit_draft.editor().unwrap().message,
+        app.operations.commit_draft.editor().unwrap().message.text(),
         "preserved message"
     );
 }
@@ -294,7 +288,7 @@ fn running_commit_blocks_revert_and_modal_paste_cannot_change_failed_message() {
 #[test]
 fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     let (_temp, mut app) = super::super::tests::history_app(0);
-    app.foreground = crate::app::input::Foreground::Pager(Pager::Help(50));
+    app.foreground = Foreground::Pager(Pager::Help(50));
     let metrics = RenderMetrics {
         help: Some(PagerBounds {
             maximum: 5,
@@ -304,14 +298,11 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     };
     Reducer::new(&mut app, Instant::now(), 0, metrics)
         .handle_pager_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert!(matches!(
-        app.foreground,
-        crate::app::input::Foreground::Pager(Pager::Help(4))
-    ));
-    app.foreground = crate::app::input::Foreground::None;
+    assert!(matches!(app.foreground, Foreground::Pager(Pager::Help(4))));
+    app.foreground = Foreground::None;
     app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
-        message: String::new(),
+        message: String::new().into(),
     });
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     terminal
@@ -408,7 +399,7 @@ fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
 
 #[test]
 fn opening_log_and_scrolling_in_one_batch_uses_previous_log_bounds() {
-    use crate::app::{Input, Message, input::Foreground};
+    use crate::app::{Input, Message, overlay::Foreground};
 
     let now = Instant::now();
     let mut app = crate::app::App::new(unopened_settings(), View::Status, now);
@@ -559,9 +550,10 @@ fn activity_line_reports_running_finished_and_failed_work() {
         at: started + Duration::from_secs(2),
         outcome: Err("remote rejected main".into()),
     };
-    app.chrome.message = Some("remote rejected main".into());
+    app.chrome
+        .notify(crate::app::chrome::Notice::error("remote rejected main"));
     assert!(line(&app).contains("✗ Push failed · remote rejected main (O log)"));
-    app.chrome.message = Some("Comment saved".into());
+    app.chrome.notify("Comment saved");
     assert!(line(&app).contains("Comment saved"));
     assert!(!line(&app).contains("failed"));
 }
@@ -592,7 +584,7 @@ fn prompts_and_the_commit_message_share_one_sheet_above_the_activity_line() {
     assert_eq!(row(19), "  › 1. Yes  (y)");
     assert_eq!(row(20), "    2. No  (n)");
     assert_eq!(row(21), "");
-    app.foreground = crate::app::input::Foreground::None;
+    app.foreground = Foreground::None;
     app.operations.commit_draft = CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
         message: "A subject that is quite a lot longer than fifty chars\n\nbody".into(),

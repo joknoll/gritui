@@ -1,0 +1,420 @@
+use std::time::Instant;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::{Column, Lane, TicketPrompt};
+use crate::{
+    app::{
+        App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View,
+        overlay::{Foreground, Menu, MenuPurpose, Prompt, PromptPurpose},
+        tests::unopened_settings,
+        update::{EditTarget, ExternalReply},
+    },
+    repository::{
+        Command, Completion, RepositoryError, Ticket, TicketChange, TicketSnapshot, TicketState,
+        TicketWrite, TicketWritten, WriteReceipt,
+    },
+};
+
+const PLAN: &str = "34c62a60-e199-4033-bc42-af68e8ef6923";
+const BUILD: &str = "5b0f4d1e-2a6c-4f7e-9d3b-8c1a2e4f6b70";
+const SHIP: &str = "7d2e9f40-1b3c-4a5d-8e6f-0a9b8c7d6e5f";
+
+#[test]
+fn l_promotes_a_backlog_ticket_and_the_board_follows_it_to_todo() {
+    let mut app = board(
+        true,
+        &[(PLAN, TicketState::New), (BUILD, TicketState::Assigned)],
+    );
+    send(&mut app, key('b'));
+    assert_eq!(app.tickets.lane(), Lane::Backlog);
+
+    let (receipt, write) = sent_write(send(&mut app, shifted('L')));
+    assert_eq!(
+        write,
+        Sent {
+            id: PLAN.to_owned(),
+            change: TicketChange::Lifecycle(TicketState::Assigned),
+        }
+    );
+    // One change at a time: a second move would start from the stale lane.
+    assert!(send(&mut app, shifted('L')).is_empty());
+    assert_eq!(
+        app.chrome.message(),
+        Some("Wait for the ticket change to finish")
+    );
+    send(&mut app, key('q'));
+    assert!(!app.quit, "quitting waits for the accepted write");
+
+    send(
+        &mut app,
+        written(
+            receipt,
+            PLAN,
+            Ok(snapshot(
+                true,
+                &[
+                    (PLAN, TicketState::Assigned),
+                    (BUILD, TicketState::Assigned),
+                ],
+            )),
+        ),
+    );
+    assert_eq!(app.tickets.lane(), Lane::Column(Column::Todo));
+    assert_eq!(selected(&app), Some(PLAN));
+    assert!(app.tickets.pending.is_none());
+    assert!(!app.operations.writing());
+}
+
+#[test]
+fn a_failed_move_keeps_the_selection_and_shows_the_error() {
+    let mut app = board(
+        true,
+        &[
+            (BUILD, TicketState::Assigned),
+            (SHIP, TicketState::Assigned),
+        ],
+    );
+    send(&mut app, key('j'));
+    assert_eq!(selected(&app), Some(SHIP));
+
+    let (receipt, write) = sent_write(send(&mut app, shifted('H')));
+    assert_eq!(write.id, SHIP);
+    assert_eq!(write.change, TicketChange::Lifecycle(TicketState::New));
+    send(
+        &mut app,
+        written(
+            receipt,
+            SHIP,
+            Err(
+                rootcause::Report::<RepositoryError>::new(RepositoryError::Operation("ti failed"))
+                    .attach("database is locked".to_owned()),
+            ),
+        ),
+    );
+    assert_eq!(app.tickets.lane(), Lane::Column(Column::Todo));
+    assert_eq!(selected(&app), Some(SHIP));
+    assert_eq!(app.chrome.message(), Some("ti failed (database is locked)"));
+    assert!(app.tickets.pending.is_none());
+}
+
+#[test]
+fn moves_use_the_lane_state_and_stop_at_the_board_edges() {
+    let mut app = board(
+        true,
+        &[
+            (BUILD, TicketState::Blocked),
+            (SHIP, TicketState::Duplicate),
+        ],
+    );
+    send(&mut app, key('l'));
+    assert_eq!(app.tickets.lane(), Lane::Column(Column::InProgress));
+    let (receipt, write) = sent_write(send(&mut app, shifted('L')));
+    assert_eq!(write.change, TicketChange::Lifecycle(TicketState::Resolved));
+    send(
+        &mut app,
+        written(
+            receipt,
+            BUILD,
+            Ok(snapshot(
+                true,
+                &[
+                    (BUILD, TicketState::Resolved),
+                    (SHIP, TicketState::Duplicate),
+                ],
+            )),
+        ),
+    );
+    assert_eq!(app.tickets.lane(), Lane::Column(Column::Done));
+    assert_eq!(selected(&app), Some(BUILD));
+    assert!(
+        send(&mut app, shifted('L')).is_empty(),
+        "Done is the last lane"
+    );
+    send(&mut app, key('b'));
+    assert!(
+        send(&mut app, shifted('H')).is_empty(),
+        "Backlog has no lane before it"
+    );
+}
+
+#[test]
+fn serialized_snapshots_are_read_only() {
+    let mut app = board(false, &[(PLAN, TicketState::New)]);
+    send(&mut app, key('b'));
+    for action in [shifted('L'), shifted('A'), key('s'), key('c'), key('e')] {
+        assert!(send(&mut app, action).is_empty());
+        assert!(!app.modal_open());
+        assert!(
+            app.chrome
+                .message()
+                .is_some_and(|message| message.contains("read-only"))
+        );
+    }
+}
+
+#[test]
+fn ticket_actions_send_explicit_changes_without_moving_the_card() {
+    let mut app = board(true, &[(BUILD, TicketState::Review)]);
+    app.settings.editor = Some("true".into());
+    send(&mut app, key('l'));
+
+    let (receipt, write) = sent_write(send(&mut app, shifted('A')));
+    assert_eq!(write.change, TicketChange::AssignToMe);
+    send(
+        &mut app,
+        written(
+            receipt,
+            BUILD,
+            Ok(snapshot(true, &[(BUILD, TicketState::Review)])),
+        ),
+    );
+    assert_eq!(app.chrome.message(), Some("Assigned to you"));
+    assert_eq!(app.tickets.lane(), Lane::Column(Column::InProgress));
+
+    send(&mut app, key('s'));
+    let Foreground::Menu(Menu {
+        purpose: MenuPurpose::TicketState { .. },
+        selected,
+    }) = app.foreground
+    else {
+        panic!("s opens the lifecycle picker");
+    };
+    assert_eq!(selected, 4, "the current state is preselected");
+    assert!(
+        send(&mut app, key('5')).is_empty(),
+        "choosing the current state changes nothing"
+    );
+    send(&mut app, key('s'));
+    let (receipt, write) = sent_write(send(&mut app, key('4')));
+    assert_eq!(write.change, TicketChange::Lifecycle(TicketState::Blocked));
+    send(
+        &mut app,
+        written(
+            receipt,
+            BUILD,
+            Ok(snapshot(true, &[(BUILD, TicketState::Blocked)])),
+        ),
+    );
+
+    send(&mut app, key('\n'));
+    assert!(app.tickets.detail_scroll.is_some(), "Enter opens details");
+    send(&mut app, key('c'));
+    send(&mut app, key(' '));
+    send(&mut app, key('\n'));
+    assert!(
+        matches!(
+            &app.foreground,
+            Foreground::Prompt(Prompt {
+                purpose: PromptPurpose::Tickets(TicketPrompt::Comment { .. }),
+                ..
+            })
+        ),
+        "a blank comment stays open"
+    );
+    for character in "-x works".chars() {
+        send(&mut app, key(character));
+    }
+    let (receipt, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(write.change, TicketChange::Comment("-x works".into()));
+    assert!(!app.modal_open());
+    send(
+        &mut app,
+        written(
+            receipt,
+            BUILD,
+            Ok(snapshot(true, &[(BUILD, TicketState::Blocked)])),
+        ),
+    );
+    assert!(
+        app.tickets.detail_scroll.is_some(),
+        "details stay on the ticket"
+    );
+    assert_eq!(app.chrome.message(), Some("Comment added"));
+
+    let effects = send(&mut app, key('e'));
+    let [Effect::EditText { text, target, .. }] = effects.as_slice() else {
+        panic!("e opens the external editor");
+    };
+    assert_eq!(text, &format!("{BUILD} title\n"));
+    let EditTarget::Ticket { id, previous } = target else {
+        panic!("the editor edits the ticket");
+    };
+    let edited = |text: &str| {
+        Message::External(ExternalReply::Edited {
+            target: EditTarget::Ticket {
+                id: id.clone(),
+                previous: previous.clone(),
+            },
+            result: Ok(text.to_owned()),
+        })
+    };
+    assert!(
+        send(&mut app, edited(text)).is_empty(),
+        "unchanged text is not saved"
+    );
+    assert!(send(&mut app, edited("\n\nBody\n")).is_empty());
+    assert_eq!(app.chrome.message(), Some("Ticket title cannot be empty"));
+    let (_, write) = sent_write(send(
+        &mut app,
+        edited("New title\r\n\r\nFirst\r\nSecond\r\n"),
+    ));
+    assert_eq!(
+        write.change,
+        TicketChange::Edit {
+            title: "New title".into(),
+            description: "First\nSecond".into(),
+        }
+    );
+}
+
+#[test]
+fn n_creates_a_ticket_and_the_board_follows_it_into_backlog() {
+    let mut app = board(true, &[(BUILD, TicketState::Assigned)]);
+    app.settings.editor = Some("true".into());
+    send(&mut app, key('n'));
+    assert!(matches!(
+        &app.foreground,
+        Foreground::Prompt(Prompt {
+            purpose: PromptPurpose::Tickets(TicketPrompt::New),
+            input,
+        }) if input.text().is_empty()
+    ));
+    send(&mut app, key('\n'));
+    assert_eq!(app.chrome.message(), Some("Ticket title cannot be empty"));
+    for character in "Plan it".chars() {
+        send(&mut app, key(character));
+    }
+    let effects = send(
+        &mut app,
+        Message::Input(Input::Key(KeyEvent::new(
+            KeyCode::Char('e'),
+            KeyModifiers::CONTROL,
+        ))),
+    );
+    let (receipt, write) = sent(effects);
+    assert_eq!(
+        write,
+        TicketWrite::Create {
+            title: "Plan it".into()
+        }
+    );
+    assert!(!app.modal_open());
+
+    // ti chose the UUID; the board follows it from Todo into Backlog, then opens the editor.
+    let effects = send(
+        &mut app,
+        written(
+            receipt,
+            PLAN,
+            Ok(snapshot(
+                true,
+                &[(BUILD, TicketState::Assigned), (PLAN, TicketState::New)],
+            )),
+        ),
+    );
+    assert_eq!(app.tickets.lane(), Lane::Backlog);
+    assert_eq!(selected(&app), Some(PLAN));
+    assert_eq!(app.chrome.message(), Some("Ticket created"));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::EditText {
+            target: EditTarget::Ticket { id, .. },
+            ..
+        }] if id == PLAN
+    ));
+}
+
+fn board(writable: bool, tickets: &[(&str, TicketState)]) -> App {
+    let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
+    app.tickets.replace(snapshot(writable, tickets));
+    app
+}
+
+fn snapshot(writable: bool, tickets: &[(&str, TicketState)]) -> TicketSnapshot {
+    TicketSnapshot::Loaded {
+        source: if writable {
+            "git-meta.sqlite"
+        } else {
+            "refs/meta/main"
+        }
+        .to_owned(),
+        writable,
+        tickets: tickets
+            .iter()
+            .map(|&(id, state)| Ticket {
+                id: id.to_owned(),
+                title: format!("{id} title"),
+                description: None,
+                state,
+                assigned: None,
+                priority: None,
+                tags: Vec::new(),
+                comments: Vec::new(),
+            })
+            .collect(),
+    }
+}
+
+fn send(app: &mut App, message: Message) -> Vec<Effect> {
+    app.update(message, Instant::now(), 4, RenderMetrics::default())
+        .effects
+}
+
+/// A change the board sent for an existing ticket.
+#[derive(Debug, PartialEq, Eq)]
+struct Sent {
+    id: String,
+    change: TicketChange,
+}
+
+fn sent(effects: Vec<Effect>) -> (WriteReceipt, TicketWrite) {
+    let mut effects = effects.into_iter();
+    match (effects.next(), effects.next()) {
+        (Some(Effect::Repository(Command::TicketWrite { receipt, write })), None) => {
+            (receipt, write)
+        }
+        _ => panic!("expected exactly one ticket write"),
+    }
+}
+
+fn sent_write(effects: Vec<Effect>) -> (WriteReceipt, Sent) {
+    match sent(effects) {
+        (receipt, TicketWrite::Change { id, change }) => (receipt, Sent { id, change }),
+        (_, TicketWrite::Create { .. }) => panic!("expected a change to a ticket"),
+    }
+}
+
+fn written(
+    receipt: WriteReceipt,
+    id: &str,
+    result: crate::repository::RepositoryResult<TicketSnapshot>,
+) -> Message {
+    let result = result.map(|snapshot| TicketWritten {
+        id: id.to_owned(),
+        snapshot,
+    });
+    Message::Repository(RepositoryMessage::Completed(Completion::TicketWritten {
+        receipt,
+        result,
+    }))
+}
+
+fn selected(app: &App) -> Option<&str> {
+    app.tickets.selected().map(|ticket| ticket.id.as_str())
+}
+
+fn key(character: char) -> Message {
+    let code = match character {
+        '\n' => KeyCode::Enter,
+        character => KeyCode::Char(character),
+    };
+    Message::Input(Input::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+}
+
+fn shifted(character: char) -> Message {
+    Message::Input(Input::Key(KeyEvent::new(
+        KeyCode::Char(character),
+        KeyModifiers::SHIFT,
+    )))
+}
