@@ -14,6 +14,7 @@ impl Reducer<'_> {
             Completion::Status {
                 generation,
                 head,
+                tracking,
                 unstaged,
                 staged,
                 revert,
@@ -21,6 +22,7 @@ impl Reducer<'_> {
                 let applied = self.complete_refresh(generation, unstaged, staged, revert);
                 if applied {
                     self.app.status.head = head;
+                    self.app.status.tracking = tracking;
                 }
                 return applied;
             }
@@ -44,6 +46,15 @@ impl Reducer<'_> {
                 generation,
                 entries,
             } => return self.complete_branches(generation, entries),
+            Completion::BranchComparison { revision, result } => {
+                return self.complete_branch_comparison(revision, result);
+            }
+            Completion::BranchComparisonDiff { revision, result } => {
+                return self.complete_branch_comparison_diff(revision, result);
+            }
+            Completion::CommitSource { revision, result } => {
+                return self.complete_commit_source(revision, result);
+            }
             Completion::CommitFileDiff {
                 origin: DiffOrigin::History,
                 revision,
@@ -116,6 +127,12 @@ impl Reducer<'_> {
                     .app
                     .files
                     .apply_source_syntax(&request, &path, snapshot, syntax);
+            }
+            SyntaxTarget::BranchComparison { revision } => {
+                return self.apply_branch_comparison_syntax(revision, syntax);
+            }
+            SyntaxTarget::CommitSource { revision } => {
+                return self.apply_commit_source_syntax(revision, syntax);
             }
             SyntaxTarget::Status(_) | SyntaxTarget::History { .. } => return false,
         }

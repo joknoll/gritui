@@ -1,6 +1,7 @@
 mod branches;
 mod command;
 mod commit;
+mod comparison;
 mod completion;
 mod diff;
 mod discovery;
@@ -24,6 +25,7 @@ pub(crate) use command::{
     Command, DiffOrigin, Mutation, OperationKind, RemoteOperation, WriteReceipt,
 };
 pub(crate) use commit::CommitKind;
+pub(crate) use comparison::{Comparison, ComparisonBounds, ComparisonFile};
 pub(crate) use completion::{Completion, MutationOutcome};
 // The app reaches hunks through `FileDiff`; tests build them.
 #[cfg(test)]

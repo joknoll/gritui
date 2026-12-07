@@ -64,6 +64,7 @@ fn tree_moves_with_h_and_l_keep_the_preview_on_the_file_enter_stages() {
         Message::Repository(RepositoryMessage::Completed(Completion::Status {
             head: "main".into(),
             generation: 1,
+            tracking: String::new(),
             unstaged: unstaged_items,
             staged: Vec::new(),
             revert: RevertStatus::None,
@@ -158,6 +159,7 @@ fn reselected_status_diff_and_highlight_require_the_latest_request() {
         Message::Repository(RepositoryMessage::Completed(Completion::Status {
             head: "main".into(),
             generation: 1,
+            tracking: String::new(),
             unstaged: ["a.txt", "b.txt"]
                 .map(|path| StatusItem {
                     path: path.into(),

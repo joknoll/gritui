@@ -1,6 +1,8 @@
+mod branch_review;
 mod branches;
 pub(in crate::app) mod commit;
 pub(in crate::app) mod graph;
+mod source;
 
 use self::graph::graph_spans;
 
@@ -111,12 +113,18 @@ impl App {
         unix_seconds: u64,
         palette: &Palette,
     ) {
+        if self.history.branch_review.open {
+            self.draw_branch_review(frame, area, render, palette);
+            return;
+        }
         if self.history.branches.open {
             self.draw_branches(frame, area, palette);
             return;
         }
         if self.history.detail.open {
-            if self.diff.fullscreen {
+            if self.history.detail.source_open() {
+                self.draw_commit_source(frame, area, palette);
+            } else if self.diff.fullscreen {
                 self.draw_history_diff(frame, area, palette);
             } else if area.width < 100 {
                 match self.history.detail.focus {

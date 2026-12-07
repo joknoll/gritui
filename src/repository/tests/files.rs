@@ -55,6 +55,15 @@ fn files_source_and_history_use_the_exact_index_path() {
         mode: Mode::Source,
     };
     let target = SessionTarget::discover(root).expect("discover fixture");
+    let id = git(root, &["rev-parse", "HEAD"]);
+    let committed = crate::repository::files::commit_source(
+        &target,
+        id.trim(),
+        &crate::repository::path::storage_string(raw),
+        false,
+    )
+    .expect("read exact committed path");
+    assert_eq!(committed.source.lines, ["raw source"]);
     let loaded = load(&target, &request).expect("load exact source");
     assert_eq!(loaded.paths, [utf8.as_bytes().to_vec(), raw.to_vec()]);
     assert_eq!(loaded.path.as_deref(), Some(raw.as_slice()));
@@ -98,4 +107,40 @@ fn unavailable_sources_are_not_read_as_text() {
         std::os::unix::fs::symlink("binary", dir.path().join("link")).unwrap();
         assert!(read_source(dir.path(), b"link").is_err());
     }
+}
+
+#[test]
+fn commit_source_uses_exact_revision_and_rejects_non_source_blobs() {
+    use crate::repository::files::commit_source;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_repo(root);
+    std::fs::write(root.join("code"), "parent text\n").unwrap();
+    stage_and_commit(root, "code", "initial");
+    let parent = git(root, &["rev-parse", "HEAD"]);
+    std::fs::write(root.join("code"), "commit text\n").unwrap();
+    std::fs::write(root.join("binary"), b"a\0b").unwrap();
+    std::fs::write(root.join("invalid"), [0xff]).unwrap();
+    std::fs::File::create(root.join("large"))
+        .unwrap()
+        .set_len(SOURCE_LIMIT + 1)
+        .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("code", root.join("link")).unwrap();
+    stage_and_commit(root, ".", "changed");
+    let id = git(root, &["rev-parse", "HEAD"]);
+    std::fs::write(root.join("code"), "worktree text").unwrap();
+    let target = SessionTarget::discover(root).unwrap();
+    let read = |path, parent| commit_source(&target, id.trim(), path, parent);
+    let new = read("code", false).unwrap();
+    assert_eq!(new.id, id.trim());
+    assert_eq!(new.source.lines, ["commit text"]);
+    let old = read("code", true).unwrap();
+    assert_eq!(old.id, parent.trim());
+    assert_eq!(old.source.lines, ["parent text"]);
+    for path in ["binary", "invalid", "large", "../code", "/code", "missing"] {
+        assert!(read(path, false).is_err(), "{path}");
+    }
+    #[cfg(unix)]
+    assert!(read("link", false).is_err());
 }

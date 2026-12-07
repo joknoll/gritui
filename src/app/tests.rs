@@ -235,6 +235,7 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
         let reply = if succeeds {
             Completion::Status {
                 head: "main".into(),
+                tracking: String::new(),
                 generation: 1,
                 unstaged: Vec::new(),
                 staged: Vec::new(),
@@ -511,6 +512,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     app.complete(Completion::Status {
         head: "main".into(),
         generation: 5,
+        tracking: String::new(),
         unstaged: vec![status("alpha"), status("beta")],
         staged: Vec::new(),
         revert: RevertStatus::None,
@@ -520,6 +522,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     app.complete(Completion::Status {
         head: "main".into(),
         generation: 4,
+        tracking: String::new(),
         unstaged: vec![status("stale")],
         staged: Vec::new(),
         revert: RevertStatus::None,
@@ -537,6 +540,7 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     app.complete(Completion::Status {
         head: "main".into(),
         generation: 5,
+        tracking: String::new(),
         unstaged: vec![status("gamma"), status("beta")],
         staged: Vec::new(),
         revert: RevertStatus::None,

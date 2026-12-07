@@ -39,6 +39,7 @@ impl Reducer<'_> {
             Some(BranchKey::NextMatch) => return self.move_branch_match(1),
             Some(BranchKey::PreviousMatch) => return self.move_branch_match(-1),
             Some(BranchKey::Checkout) => return self.checkout_selected_branch(),
+            Some(BranchKey::CompareWithHead) => return self.open_branch_review(),
             Some(BranchKey::Create) => {
                 let Some(target) = self
                     .app

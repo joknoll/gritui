@@ -9,6 +9,38 @@ use crate::{
     },
 };
 
+#[derive(Default)]
+pub(in crate::app) struct FileFinder {
+    pub(in crate::app) query: String,
+    pub(in crate::app) matches: Vec<Vec<u8>>,
+    pub(in crate::app) selected: usize,
+}
+
+impl FileFinder {
+    pub(super) fn refilter(&mut self, tree: &Tree<()>, preserve_selection: bool) {
+        let query = self.query.to_lowercase();
+        let matches: Vec<_> = tree
+            .file_paths()
+            .filter(|path| {
+                query.is_empty()
+                    || crate::repository::path::byte_path_label(path)
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .map(<[u8]>::to_vec)
+            .collect();
+        self.selected = if preserve_selection {
+            self.matches
+                .get(self.selected)
+                .and_then(|path| matches.binary_search(path).ok())
+                .unwrap_or_else(|| self.selected.min(matches.len().saturating_sub(1)))
+        } else {
+            0
+        };
+        self.matches = matches;
+    }
+}
+
 pub(in crate::app) struct State {
     pub(in crate::app) tree: Tree<()>,
     pub(in crate::app) request: Request,

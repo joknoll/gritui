@@ -67,6 +67,13 @@ impl App {
                     shortcut("esc", "cancel"),
                 ];
             }
+            Some(Modal::FileFinder(_)) => {
+                return vec![
+                    shortcut("enter", "open file"),
+                    shortcut("↑/↓", "select"),
+                    shortcut("esc", "cancel"),
+                ];
+            }
             Some(Modal::HistoryInput(_)) => {
                 return vec![shortcut("enter", "apply"), shortcut("esc", "cancel")];
             }
@@ -153,8 +160,36 @@ impl App {
                 ]);
                 hints
             }
+            View::History if self.history.branch_review.open => {
+                let review = &self.history.branch_review;
+                let mut hints = if review.diff_focus {
+                    vec![
+                        shortcut("tab/esc", "files"),
+                        shortcut("j/k", "move"),
+                        shortcut("h/l", "scroll sideways"),
+                    ]
+                } else {
+                    vec![
+                        shortcut("enter/l", "open diff"),
+                        shortcut("esc", "branches"),
+                    ]
+                };
+                if let Some((_, file)) = review.tree.selected_file()
+                    && review.bounds.is_some()
+                {
+                    let label = if review.is_viewed(file) {
+                        "unmark viewed"
+                    } else {
+                        "mark viewed"
+                    };
+                    hints.push(shortcut("v", label));
+                }
+                hints.push(shortcut("R", "refresh"));
+                hints
+            }
             View::History if self.history.branches.open => vec![
                 shortcut("enter", "checkout"),
+                shortcut("=", "compare HEAD"),
                 shortcut("c", "create"),
                 shortcut("r", "rename"),
                 shortcut("d", "delete"),
@@ -162,11 +197,19 @@ impl App {
                 shortcut("esc", "history"),
                 shortcut("n/N", "search match"),
             ],
+            View::History if self.history.detail.source_open() => vec![
+                shortcut("esc", "back to diff"),
+                shortcut("j/k", "move"),
+                shortcut("h/l", "scroll sideways"),
+                shortcut("pgup/pgdn", "page"),
+                shortcut("gg/G", "first/last line"),
+            ],
             View::History if self.history.detail.open => {
                 let mut hints = vec![shortcut("tab", "change pane")];
                 if self.history.detail.focus == HistoryFocus::Diff {
                     hints.extend([
                         shortcut("n", "comment"),
+                        shortcut("s", "source at commit"),
                         shortcut("l", "fullscreen"),
                         shortcut("o", "open file"),
                         shortcut("y", "copy comments"),
@@ -192,11 +235,16 @@ impl App {
             View::Files => {
                 let mut hints = vec![shortcut("tab", "change pane")];
                 match self.files.request.mode {
-                    crate::repository::files::Mode::Source => hints.extend([
-                        shortcut("n", "comment"),
-                        shortcut("C", "file comment"),
-                        shortcut("H", "file history"),
-                    ]),
+                    crate::repository::files::Mode::Source => {
+                        if !self.files.source_focus {
+                            hints.push(shortcut("/", "find file"));
+                        }
+                        hints.extend([
+                            shortcut("n", "comment"),
+                            shortcut("C", "file comment"),
+                            shortcut("H", "file history"),
+                        ]);
+                    }
                     crate::repository::files::Mode::History => {
                         if self.files.source_focus {
                             hints.push(shortcut("n", "comment"));

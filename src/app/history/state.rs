@@ -1,5 +1,5 @@
 use super::graph::{Graph, GraphCommit, GraphRow};
-use super::{branches::BranchesState, detail::DetailState};
+use super::{branch_review::BranchReview, branches::BranchesState, detail::DetailState};
 use crate::repository::{HistoryCursor, HistoryEntry};
 
 #[derive(Default, PartialEq)]
@@ -36,6 +36,7 @@ pub(in crate::app) struct HistoryState {
     lanes: Graph,
     pub(in crate::app) detail: DetailState,
     pub(in crate::app) branches: BranchesState,
+    pub(in crate::app) branch_review: BranchReview,
     pub(in crate::app) query: String,
     pub(super) search: SearchLoad,
     pub(in crate::app) matches: Vec<String>,

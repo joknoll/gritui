@@ -25,6 +25,9 @@ const PAGE_ROWS: isize = 10;
 
 impl Reducer<'_> {
     pub(in crate::app::history) fn handle_history_detail_key(&mut self, key: KeyEvent) -> bool {
+        if self.app.history.detail.source_open() {
+            return self.handle_history_source_key(key);
+        }
         let action = keymap::history_detail(key);
         if let Some(DetailKey::NextPane | DetailKey::PreviousPane) = action {
             let backwards = matches!(action, Some(DetailKey::PreviousPane));
@@ -114,6 +117,7 @@ impl Reducer<'_> {
 
     pub(in crate::app) fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
         match keymap::history_diff(key) {
+            Some(HistoryDiffKey::ViewSource) => self.open_commit_source(),
             Some(HistoryDiffKey::Back) => {
                 if self.app.diff.fullscreen {
                     self.app.diff.fullscreen = false;
@@ -341,6 +345,7 @@ impl Reducer<'_> {
     }
 
     fn clear_history_diff(&mut self) {
+        self.app.history.detail.source = None;
         if self.app.view == View::History
             || self
                 .app

@@ -91,6 +91,65 @@ fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
     );
 }
 
+fn finder_key(app: &mut App, code: KeyCode) -> Vec<Effect> {
+    let mut update = reducer(app, 1);
+    assert!(update.handle_key(KeyEvent::new(code, KeyModifiers::NONE)));
+    update.effects
+}
+
+fn finder_paths(app: &mut App, paths: &[&[u8]]) {
+    let request = app.files.request.clone();
+    reducer(app, 0).complete_files(FilesCompletion::Loaded {
+        request,
+        paths: paths.iter().map(|path| path.to_vec()).collect(),
+        path: paths.first().map(|path| path.to_vec()),
+        content: Content::Unavailable("test".into()),
+    });
+}
+
+#[test]
+fn finder_opens_collapsed_raw_path_only_on_submit() {
+    let mut app = App::new(unopened_settings(), View::Files, Instant::now());
+    let target = b"src/Jk/\xff";
+    finder_paths(&mut app, &[b"src/Jk/aaa", target]);
+    for ch in "/RC/jk/".chars() {
+        assert!(finder_key(&mut app, KeyCode::Char(ch)).is_empty());
+    }
+    assert!(finder_key(&mut app, KeyCode::Down).is_empty());
+    // A refresh inserts an earlier hit. The highlighted raw path stays selected.
+    finder_paths(&mut app, &[b"src/Jk/000", b"src/Jk/aaa", target]);
+    assert!(app.files.tree.selected_file().is_none());
+    let effects = finder_key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Files(request)] if request.path.as_deref() == Some(target.as_slice()))
+    );
+    assert_eq!(app.files.tree.selected_file().unwrap().0, target);
+}
+
+#[test]
+fn finder_cancel_keeps_tree_selection_and_expansion() {
+    let mut app = App::new(unopened_settings(), View::Files, Instant::now());
+    finder_paths(&mut app, &[b"dir/a", b"dir/b", b"other/deep/c"]);
+    finder_key(&mut app, KeyCode::Right);
+    finder_key(&mut app, KeyCode::Down);
+    let before = app.files.tree.selection();
+    let selected = app.files.tree.selected_file().unwrap().0.to_vec();
+    for ch in "/deep/c".chars() {
+        assert!(finder_key(&mut app, KeyCode::Char(ch)).is_empty());
+    }
+    assert!(finder_key(&mut app, KeyCode::Backspace).is_empty());
+    assert!(finder_key(&mut app, KeyCode::Esc).is_empty());
+    assert!(app.modal().is_none());
+    assert_eq!(app.files.tree.selection(), before);
+    assert_eq!(app.files.tree.selected_file().unwrap().0, selected);
+    assert!(
+        app.files
+            .tree
+            .rows(0, 100)
+            .any(|row| matches!(row.kind, RowKind::Directory { collapsed: true }))
+    );
+}
+
 #[test]
 fn natural_navigation_keeps_the_selected_file_when_refresh_reorders_rows() {
     let mut app = App::new(unopened_settings(), View::Files, Instant::now());

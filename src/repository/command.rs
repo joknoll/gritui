@@ -1,6 +1,6 @@
 use super::{
-    CheckoutSelection, CommitKind, FileEdit, HistoryCursor, PathScope, ResetKind, RevertCommand,
-    StatusDiffRequest,
+    CheckoutSelection, CommitKind, ComparisonFile, FileEdit, HistoryCursor, PathScope, ResetKind,
+    RevertCommand, StatusDiffRequest,
 };
 
 /// FIFO identity assigned when a mutation or reword is admitted.
@@ -98,6 +98,20 @@ pub(crate) enum Command {
         generation: u64,
     },
     Revert(RevertCommand),
+    BranchComparison {
+        revision: u64,
+        base: String,
+    },
+    BranchComparisonDiff {
+        revision: u64,
+        file: Box<ComparisonFile>,
+    },
+    CommitSource {
+        revision: u64,
+        id: String,
+        path: String,
+        parent: bool,
+    },
     /// One file as a commit changed it. `revision` is the requesting view's request identity.
     CommitFileDiff {
         origin: DiffOrigin,

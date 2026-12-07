@@ -36,6 +36,9 @@ impl Reducer<'_> {
                     Expansion::Collapsed,
                 );
                 let tree = &self.app.files.tree;
+                if let Foreground::FileFinder(finder) = &mut self.app.foreground {
+                    finder.refilter(tree, true);
+                }
                 self.app
                     .review
                     .mark_untracked_sources(|path| tree.contains_file(&storage_bytes(path)));
@@ -96,6 +99,15 @@ impl Reducer<'_> {
             return false;
         };
         match action {
+            FilesKey::Find => {
+                if self.app.files.source_focus {
+                    return false;
+                }
+                let mut finder = super::FileFinder::default();
+                finder.refilter(&self.app.files.tree, false);
+                self.app.foreground = Foreground::FileFinder(finder);
+                return true;
+            }
             FilesKey::SwitchPane => self.app.files.source_focus = !self.app.files.source_focus,
             FilesKey::Back => {
                 self.app.files.source_focus = false;
@@ -126,6 +138,54 @@ impl Reducer<'_> {
             FilesKey::Open => return false,
         }
         self.app.files.set_selected(self.app.files.selected());
+        true
+    }
+
+    pub(in crate::app) fn handle_file_finder_key(&mut self, key: KeyEvent) -> bool {
+        use keymap::{FileFinderKey, LineKey, TextEdit};
+        let Foreground::FileFinder(finder) = &mut self.app.foreground else {
+            return false;
+        };
+        let Some(action) = keymap::file_finder(key) else {
+            return false;
+        };
+        match action {
+            FileFinderKey::Input(LineKey::Cancel) => self.app.foreground = Foreground::None,
+            FileFinderKey::Input(LineKey::Submit) => {
+                let Some(path) = finder.matches.get(finder.selected) else {
+                    return false;
+                };
+                self.app.files.tree.select_file(path);
+                self.app.files.reset_preview_cursor();
+                self.app.foreground = Foreground::None;
+                self.reload_files();
+            }
+            FileFinderKey::Input(LineKey::Edit(TextEdit::Insert(ch))) => {
+                finder.query.push(ch);
+                finder.refilter(&self.app.files.tree, false);
+            }
+            FileFinderKey::Input(LineKey::Edit(TextEdit::Backspace)) => {
+                finder.query.pop();
+                finder.refilter(&self.app.files.tree, false);
+            }
+            FileFinderKey::Up => finder.selected = finder.selected.saturating_sub(1),
+            FileFinderKey::Down => {
+                finder.selected = finder
+                    .selected
+                    .saturating_add(1)
+                    .min(finder.matches.len().saturating_sub(1));
+            }
+            FileFinderKey::Input(LineKey::Edit(_)) => return false,
+        }
+        true
+    }
+
+    pub(in crate::app) fn paste_file_finder(&mut self, text: &str) -> bool {
+        let Foreground::FileFinder(finder) = &mut self.app.foreground else {
+            return false;
+        };
+        finder.query.push_str(text);
+        finder.refilter(&self.app.files.tree, false);
         true
     }
 

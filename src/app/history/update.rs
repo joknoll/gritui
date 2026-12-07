@@ -26,6 +26,9 @@ const PAGE_ROWS: usize = 10;
 
 impl Reducer<'_> {
     pub(in crate::app) fn handle_history_key(&mut self, key: KeyEvent) -> bool {
+        if self.app.history.branch_review.open {
+            return self.handle_branch_review_key(key);
+        }
         if self.app.history.branches.open {
             return self.handle_branch_key(key);
         }

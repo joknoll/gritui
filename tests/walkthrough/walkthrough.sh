@@ -98,6 +98,7 @@ git_client() (
     printf 'fixture\nsecond\n' > tracked.txt
     git commit --quiet -am 'Second fixture'
     git branch topic HEAD~1
+    git branch --set-upstream-to=topic main >/dev/null
     printf 'fn main() {\n    println!("change");\n}\n' > src/main.rs
     printf 'staged\n' >> tracked.txt
     git add tracked.txt
@@ -108,7 +109,8 @@ git_client() (
     mkdir -p "$XDG_CONFIG_HOME/gritui"
     printf 'clipboard = "%s"\n' "$clipboard" > "$XDG_CONFIG_HOME/gritui/config.toml"
     start "$PWD" gritui
-    capture git-01-status 'Staged 1'
+    capture git-01-status 'upstream topic ↑1 ↓0'
+    grep -Fq 'Staged 1' "$screens/git-01-status.txt"
     keys j
     capture git-02-diff 'println!("change");'
     keys shift+c
@@ -129,11 +131,25 @@ git_client() (
     capture git-03-history 'Second fixture'
     keys b
     capture git-04-branches '› Branches'
-    keys esc a
+    keys j =
+    capture git-branch-review 'main against topic'
+    keys v
+    capture git-branch-viewed '1/1 viewed'
+    keys esc esc a
     capture git-05-actions 'Mixed reset here'
+    keys esc enter enter
+    capture git-commit-diff '@@ -1 +1,2 @@'
+    keys s
+    capture git-commit-source '2 second'
+    grep -Fq "Commit $(git rev-parse HEAD)" "$screens/git-commit-source.txt"
     keys esc 3
     capture git-06-tree 'tracked.txt'
-    keys j
+    keys /
+    capture git-find-path 'Find tracked path'
+    type_text 'src/main.rs'
+    capture git-find-nested 'main.rs source ·'
+    keys /
+    type_text 'tracked.txt'
     capture git-07-source 'tracked.txt source ·'
     keys shift+h
     capture git-09-file-history '@@ -1 +1,2 @@'

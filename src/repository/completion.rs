@@ -18,6 +18,7 @@ pub(crate) enum Completion {
         generation: u64,
         /// The checked-out branch for the header.
         head: String,
+        tracking: String,
         unstaged: Vec<StatusItem>,
         staged: Vec<StatusItem>,
         revert: RevertStatus,
@@ -37,6 +38,18 @@ pub(crate) enum Completion {
         entries: RepositoryResult<Vec<BranchEntry>>,
     },
     Revert(RevertEvent),
+    BranchComparison {
+        revision: u64,
+        result: RepositoryResult<super::Comparison>,
+    },
+    BranchComparisonDiff {
+        revision: u64,
+        result: RepositoryResult<FileDiff>,
+    },
+    CommitSource {
+        revision: u64,
+        result: RepositoryResult<super::files::CommitSource>,
+    },
     CommitFileDiff {
         origin: DiffOrigin,
         revision: u64,

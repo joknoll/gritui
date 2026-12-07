@@ -187,8 +187,13 @@ pub(super) fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
     if metadata.len() > SOURCE_LIMIT {
         return Err(Report::new(FilesError::TooLarge));
     }
+    read_source_text(file)
+}
+
+/// The same byte limit and text checks apply to worktree files and Git blobs.
+fn read_source_text(input: impl Read) -> FilesResult<Source> {
     let mut bytes = Vec::new();
-    let mut reader = file.take(SOURCE_READ_LIMIT);
+    let mut reader = input.take(SOURCE_READ_LIMIT);
     reader
         .read_to_end(&mut bytes)
         .context(FilesError::Operation("reading source file"))?;
@@ -208,6 +213,76 @@ pub(super) fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
         lines: text.lines().map(str::to_owned).collect(),
         text,
         snapshot: hash.finish(),
+    })
+}
+
+pub(crate) struct CommitSource {
+    pub(crate) id: String,
+    pub(crate) source: Source,
+}
+
+pub(super) fn commit_source(
+    target: &SessionTarget,
+    id: &str,
+    path: &str,
+    parent: bool,
+) -> super::RepositoryResult<CommitSource> {
+    use super::{RepositoryError::Operation, error::fail, path::storage_bytes};
+    use grit_lib::objects::{FileMode, ObjectKind};
+    let path = storage_bytes(path);
+    if path
+        .split(|&b| b == b'/')
+        .any(|p| p.is_empty() || p == b"." || p == b".." || p.contains(&0))
+    {
+        return Err(fail("invalid source path"));
+    }
+    let repo = target
+        .open()
+        .context(Operation("opening source repository"))?;
+    let mut id = id
+        .parse::<ObjectId>()
+        .context(Operation("reading source commit id"))?;
+    let mut commit = repo
+        .objects()
+        .read_commit(&id)
+        .context(Operation("reading source commit"))?;
+    if parent {
+        id = *commit
+            .parents
+            .first()
+            .ok_or_else(|| fail("commit has no parent"))?;
+        commit = repo
+            .objects()
+            .read_commit(&id)
+            .context(Operation("reading parent commit"))?;
+    }
+    let entry = repo
+        .odb()
+        .tree_entry_at_path(&commit.tree, &path)
+        .context(Operation("reading source tree"))?
+        .ok_or_else(|| fail("file not found at this revision"))?;
+    if !matches!(entry.mode, FileMode::REGULAR | FileMode::EXECUTABLE) {
+        return Err(fail("not a regular source file"));
+    }
+    let info = repo
+        .odb()
+        .read_info(&entry.oid)
+        .context(Operation("reading blob header"))?;
+    if info.kind != ObjectKind::Blob {
+        return Err(fail("source is not a blob"));
+    }
+    if info.size > SOURCE_LIMIT {
+        return Err(fail("source exceeds 2 MiB"));
+    }
+    let source = repo
+        .odb()
+        .with_stream(&entry.oid, |stream| Ok(read_source_text(stream.reader)))
+        .context(Operation("reading source blob"))?
+        .ok_or_else(|| fail("missing source blob"))?
+        .context(Operation("reading commit source"))?;
+    Ok(CommitSource {
+        id: id.to_string(),
+        source,
     })
 }
 

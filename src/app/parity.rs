@@ -125,6 +125,7 @@ fn watched_status_change() -> Message {
 fn status(generation: u64, staged: Vec<StatusItem>) -> Completion {
     Completion::Status {
         head: "fixture-head".into(),
+        tracking: String::new(),
         generation,
         unstaged: Vec::new(),
         staged,

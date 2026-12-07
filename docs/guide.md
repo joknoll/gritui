@@ -59,6 +59,8 @@ In the Staged list, `c` opens the message editor at the bottom of the screen whe
 - `f` fetches every configured remote and reports the ref-result count per remote. A failed remote does not stop the rest.
 - `p` asks for confirmation, then pushes using Git's configured destination, refspecs, and `push.pushOption` values. It reports each ref as `updated`, `up to date`, `deleted`, `non-fast-forward`, or `fetch first`. Any rejection fails the push. `push.autoSetupRemote` can set the upstream after a successful push.
 
+Beside the checked-out branch in Status, `↑` counts commits only in the local branch and `↓` counts commits only in its upstream. These counts use the **local tracking ref**; fetch updates remote-tracking refs. They are not a live server comparison or a preview of the push destination. A branch without a configured upstream shows `no upstream`.
+
 Use Git for pull, merge, rebase, stash, and force-push.
 
 ## History
@@ -74,7 +76,7 @@ History draws connected commit nodes on Ghostty, kitty 0.36.2 or newer, and Rex 
 `Enter` or `l` opens a commit. `Tab` cycles three panes; below 100 columns, only the focused pane is shown.
 
 - **Files:** Browse the changed-file tree. `Enter` or `l` on a file opens its diff.
-- **Diff:** Inspect that file's change. `l` goes fullscreen and `o` opens the working-tree file at the selected line when available. Review comments work here.
+- **Diff:** Inspect that file's change. `l` goes fullscreen and `o` opens the working-tree file at the selected line when available. Review comments work here. Press `s` to read the full file as it was in this commit, starting at the selected line. On a deleted line it opens the first-parent version instead. The source preview is read-only and shows the revision it loaded; `Esc` returns to the same diff. As in Files, binary, non-UTF-8, symlink, and oversized files cannot be previewed.
 - **Commit:** Read the author, date, ID, refs, and full message. Scroll with `j` / `k`, `PgUp` / `PgDn`, `Home` / `End`, or `gg` / `G`.
 
 `Esc` returns from the diff or message to Files and then to the commit list.
@@ -89,6 +91,13 @@ History draws connected commit nodes on Ghostty, kitty 0.36.2 or newer, and Rex 
 | `c` | Name a branch at the commit selected in History. Then `y` creates and checks it out, `n` creates it without checkout, and `Esc` cancels. |
 | `r` | Rename a local branch. |
 | `d` | Delete a local branch other than the current one. The confirmation shows a `git branch <name> <id>` recovery command. Merged-branch and worktree checks apply. |
+| `=` | Compare the current branch with the selected branch as the base. Does not check out either branch. |
+
+### Compare branches
+
+The comparison shows committed changes on the current branch since it diverged from the selected branch. The heading names both branches and shows the exact merge base and `HEAD` being compared.
+
+`Enter` or `l` focuses a file's diff. On narrow terminals only the focused pane is shown. `v` marks or unmarks a file as viewed. `R` refreshes the comparison and clears marks for files whose diffs changed. `Esc` backs out to the file list and then to Branches. The comparison is read-only and does not take inline comments.
 
 ### Commit actions
 
@@ -108,6 +117,8 @@ Browse tracked paths in the index. Within each directory, subdirectories come fi
 | --- | --- |
 | `s` | **Source:** working-tree text with syntax highlighting when available. Files over 2 MiB, symlinks, and files containing NUL or invalid UTF-8 cannot be previewed; only file-level comments are available for them. |
 | `H` | **File history:** commits reachable from `HEAD` whose content at the exact path differs from their first parent, in date order. No rename following or mode-only changes. Select a commit and press `Enter` or `l` to focus the file diff. |
+
+In the Files tree, `/` finds tracked files by any part of their full path, ignoring case. Results include files in collapsed directories. Use `↑` / `↓` to select, `Enter` to reveal and preview the file, or `Esc` to leave the tree as it was.
 
 ## Comments
 

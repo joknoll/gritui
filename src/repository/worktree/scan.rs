@@ -4,9 +4,13 @@ use grit_lib::{
     config::ConfigSet,
     diff::{DiffEntry, DiffStatus},
     index::IndexLoadOptions,
+    objects::ObjectId,
     porcelain::status::{RenameDetection, StatusOptions},
     progress::{CancelToken, NullProgress},
+    refs::{check_ref_format::RefNameRef, store::RefStoreError},
+    repo::Repository,
     repo_relpath::storage_bytes,
+    revwalk::AheadBehindOptions,
     state::HeadState,
 };
 use rootcause::prelude::ResultExt;
@@ -71,6 +75,7 @@ fn load_worktree(target: &SessionTarget, stored_path: &str) -> RepositoryResult<
 pub(in crate::repository) struct StatusRows {
     /// The checked-out branch, `detached at` a short id, or empty when HEAD is unreadable.
     pub(in crate::repository) head: String,
+    pub(in crate::repository) tracking: String,
     pub(in crate::repository) unstaged: Vec<StatusItem>,
     pub(in crate::repository) staged: Vec<StatusItem>,
     pub(in crate::repository) revert: revert::RevertStatus,
@@ -82,9 +87,25 @@ pub(in crate::repository) struct StatusTargets {
     pub(crate) stage: bulk::BulkStageTargets,
 }
 
+#[cfg(test)]
 pub(in crate::repository) fn status(
     target: &SessionTarget,
     generation: u64,
+) -> RepositoryResult<(StatusRows, StatusTargets)> {
+    scan_status(target, generation, &mut None)
+}
+
+/// One worker owns one repository; commit reachability depends on tips and shallow boundaries.
+pub(in crate::repository) struct Divergence {
+    tips: (ObjectId, ObjectId),
+    shallow: std::collections::HashSet<ObjectId>,
+    counts: (usize, usize),
+}
+
+pub(in crate::repository) fn scan_status(
+    target: &SessionTarget,
+    generation: u64,
+    divergence: &mut Option<Divergence>,
 ) -> RepositoryResult<(StatusRows, StatusTargets)> {
     // Reopen on refresh so config edits made outside GritUI are visible.
     let repo = target
@@ -134,6 +155,7 @@ pub(in crate::repository) fn status(
     };
     Ok((
         StatusRows {
+            tracking: tracking_label(&repo, &config, &model.head, divergence),
             head,
             unstaged,
             staged,
@@ -145,6 +167,93 @@ pub(in crate::repository) fn status(
         },
         targets,
     ))
+}
+
+fn tracking_label(
+    repo: &Repository,
+    config: &ConfigSet,
+    head: &HeadState,
+    cache: &mut Option<Divergence>,
+) -> String {
+    let HeadState::Branch {
+        short_name, oid, ..
+    } = head
+    else {
+        return String::new();
+    };
+    let Some(head) = *oid else {
+        return "unborn".into();
+    };
+    let Some(reference) = repo.branches().upstream_tracking_full_ref(short_name) else {
+        if config
+            .get(&format!("branch.{short_name}.merge"))
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return "upstream not mapped locally".into();
+        }
+        return "no upstream".into();
+    };
+    let display = reference
+        .strip_prefix("refs/remotes/")
+        .or_else(|| reference.strip_prefix("refs/heads/"))
+        .unwrap_or(&reference);
+    let label = format!("upstream {display}");
+    let Ok(name) = RefNameRef::new(&reference) else {
+        return format!("{label} (invalid ref)");
+    };
+    let upstream = match repo.references().resolve(name) {
+        Ok(oid) => oid,
+        Err(grit_lib::error::Error::Ref(grit_lib::error::RefError::Store(
+            RefStoreError::NotFound { .. },
+        ))) => return format!("{label} (missing locally)"),
+        Err(_) => return format!("{label} (unavailable)"),
+    };
+    if head == upstream {
+        return format!("{label} ↑0 ↓0");
+    }
+    let cacheable = stable_ancestry(repo, config);
+    let walk = repo.revwalk();
+    let shallow = walk.shallow_boundary_oids();
+    let tips = (head, upstream);
+    let (ahead, behind) = if let Some(hit) = cache
+        .as_ref()
+        .filter(|hit| cacheable && hit.tips == tips && hit.shallow == shallow)
+    {
+        hit.counts
+    } else {
+        let Ok(result) = walk.ahead_behind(head, upstream, &AheadBehindOptions::default()) else {
+            return format!("{label} (counts unavailable)");
+        };
+        let counts = (result.ahead, result.behind);
+        *cache = cacheable.then_some(Divergence {
+            tips,
+            shallow,
+            counts,
+        });
+        counts
+    };
+    format!("{label} ↑{ahead} ↓{behind}")
+}
+
+// Grafts, replace refs, and promisor object availability can change parents without a tip move.
+fn stable_ancestry(repo: &Repository, config: &ConfigSet) -> bool {
+    if grit_lib::objects::promisor::repo_treats_promisor_packs(config)
+        || !matches!(
+            repo.common_git_dir().join("info/grafts").try_exists(),
+            Ok(false)
+        )
+        || repo.environment().git_replace_ref_base.is_some()
+    {
+        return false;
+    }
+    let mut replaced = false;
+    let refs = repo.ref_store().for_each_ref("refs/replace/", &mut |_| {
+        replaced = true;
+        std::ops::ControlFlow::Break(())
+    });
+    refs.is_ok() && !replaced
 }
 
 // TODO(grit): Remove once the pinned library exposes rename policy independently of

@@ -18,6 +18,55 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthChar;
 
 impl App {
+    pub(in crate::app) fn draw_file_finder(
+        frame: &mut Frame,
+        area: Rect,
+        finder: &crate::app::files::FileFinder,
+        palette: &Palette,
+    ) {
+        let width = widgets::sheet_width(area);
+        let query = widgets::fit(&finder.query, usize::MAX);
+        let mut room = width.saturating_sub(3);
+        let start = query
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| {
+                let Some(left) = room.checked_sub(ch.width().unwrap_or_default()) else {
+                    return false;
+                };
+                room = left;
+                true
+            })
+            .last()
+            .map_or(query.len(), |(i, _)| i);
+        let mut body = vec![Line::from(vec![
+            Span::styled("› ", palette.accent()),
+            Span::raw(query.get(start..).unwrap_or_default()),
+            Span::styled("▏", palette.accent()),
+        ])];
+        let height = usize::from(area.height.saturating_sub(4)).min(8);
+        let first = viewport_start(finder.selected, finder.matches.len(), height);
+        for (index, path) in finder.matches.iter().enumerate().skip(first).take(height) {
+            let label = crate::repository::path::byte_path_label(path);
+            body.push(widgets::list_row(
+                palette,
+                vec![Span::raw(widgets::fit(&label, width.saturating_sub(2)))],
+                width,
+                index == finder.selected,
+            ));
+        }
+        if finder.matches.is_empty() {
+            body.push(Line::styled("No matching tracked paths", palette.muted()));
+        }
+        widgets::sheet(
+            palette,
+            frame,
+            area,
+            widgets::heading(palette, "Find tracked path", ""),
+            body,
+        );
+    }
+
     fn draw_file_history(
         &self,
         frame: &mut Frame,

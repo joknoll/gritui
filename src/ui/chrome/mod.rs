@@ -52,6 +52,12 @@ impl App {
             right.push(Span::styled(" · ", palette.muted()));
             right.push(Span::styled(self.status.head.clone(), palette.accent()));
         }
+        if self.view == View::Status && !self.status.tracking.is_empty() {
+            right.push(Span::styled(
+                format!(" · {}", self.status.tracking),
+                palette.muted(),
+            ));
+        }
         right.push(Span::raw(" "));
         frame.render_widget(Paragraph::new(spread(spans, right, area.width)), area);
     }

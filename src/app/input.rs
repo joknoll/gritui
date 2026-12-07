@@ -20,6 +20,7 @@ pub(in crate::app) enum Foreground {
     None,
     Pager(Pager),
     Prompt(Prompt),
+    FileFinder(super::files::FileFinder),
     HistoryInput(HistoryInput),
     HistoryActions(HistoryAction),
     NoteChooser(NoteChooser),
@@ -65,6 +66,7 @@ pub(in crate::app) enum Modal<'a> {
     OperationLog(u16),
     Confirmation(&'a Confirmation),
     NoteChooser(&'a NoteChooser),
+    FileFinder(&'a super::files::FileFinder),
     HistoryInput(&'a HistoryInput),
     HistoryActions(HistoryAction),
     NoteEditor(&'a NoteEditor),
@@ -82,6 +84,7 @@ impl App {
                 Modal::Confirmation(confirmation)
             }
             Foreground::Prompt(Prompt::Quit) => Modal::QuitConfirmation,
+            Foreground::FileFinder(finder) => Modal::FileFinder(finder),
             Foreground::HistoryInput(input) => Modal::HistoryInput(input),
             Foreground::HistoryActions(action) => Modal::HistoryActions(*action),
             Foreground::NoteChooser(chooser) => Modal::NoteChooser(chooser),
@@ -128,6 +131,7 @@ impl Reducer<'_> {
             Some(Modal::OperationLog(_) | Modal::Help(_)) => return self.handle_pager_key(key),
             Some(Modal::Confirmation(_)) => return self.handle_confirmation_key(key),
             Some(Modal::NoteChooser(_)) => return self.handle_note_chooser_key(key),
+            Some(Modal::FileFinder(_)) => return self.handle_file_finder_key(key),
             Some(Modal::HistoryInput(_)) => return self.handle_history_input_key(key),
             Some(Modal::HistoryActions(_)) => return self.handle_history_action_key(key),
             Some(Modal::NoteEditor(_)) => return self.handle_note_editor_key(key),
@@ -214,6 +218,7 @@ impl Reducer<'_> {
         let changed = self.app.view != view;
         self.app.view = view;
         if changed {
+            self.app.history.detail.source = None;
             self.app.diff.fullscreen = false;
             self.app.diff.visual_anchor = None;
             self.app.files.visual = None;
@@ -225,8 +230,12 @@ impl Reducer<'_> {
                 View::Files => self.reload_files(),
                 View::Status => self.request_selected_diff(),
                 View::History => {
-                    self.request_history_diff();
-                    self.request_branches();
+                    if self.app.history.branch_review.open {
+                        self.invalidate_branch_review();
+                    } else {
+                        self.request_history_diff();
+                        self.request_branches();
+                    }
                 }
             }
         }

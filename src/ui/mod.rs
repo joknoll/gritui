@@ -108,6 +108,7 @@ impl App {
             Some(Modal::NoteChooser(chooser)) => {
                 self.draw_note_chooser(frame, body, chooser, palette);
             }
+            Some(Modal::FileFinder(finder)) => Self::draw_file_finder(frame, body, finder, palette),
             Some(Modal::HistoryInput(input)) => {
                 Self::draw_history_input(frame, body, input, palette);
             }

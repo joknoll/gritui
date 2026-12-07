@@ -27,6 +27,7 @@ impl Reducer<'_> {
                 editor.message.push_str(&text);
                 true
             }
+            Some(Modal::FileFinder(_)) => self.paste_file_finder(&text.replace(['\n', '\t'], " ")),
             Some(Modal::HistoryInput(_)) => {
                 let Foreground::HistoryInput(input) = &mut self.app.foreground else {
                     return false;

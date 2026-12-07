@@ -140,6 +140,10 @@ impl Reducer<'_> {
         {
             self.request_branches();
         }
+        if pending.write >= Some(WriteRefresh::History) || pending.external == RefreshScope::History
+        {
+            self.invalidate_branch_review();
+        }
         true
     }
 
@@ -155,6 +159,7 @@ impl Reducer<'_> {
             self.has_repository_capacity() && self.flush_pending_refresh()
         };
         self.retry_history_search();
+        self.retry_branch_review();
         self.app.reveal_confirmation() || operation_active || refresh_changed
     }
 
@@ -245,6 +250,7 @@ mod tests {
             completed(Completion::Status {
                 generation,
                 head: "main".into(),
+                tracking: String::new(),
                 unstaged: Vec::new(),
                 staged: Vec::new(),
                 revert: RevertStatus::None,

@@ -278,3 +278,90 @@ fn commit_dates_are_formatted_as_iso_dates() {
     assert_eq!(format_commit_date(0, 0), "1970-01-01");
     assert_eq!(format_commit_date(0, -60), "1969-12-31");
 }
+
+#[test]
+fn commit_source_tracks_diff_side_and_restores_underlying_cursor() {
+    use crate::repository::{
+        Command, DiffLine, DiffLinePosition, DiffLineType, Hunk,
+        files::{CommitSource, Source},
+    };
+    let (_temp, mut app) = app();
+    app.history.detail.open = true;
+    app.history.detail.focus = HistoryFocus::Diff;
+    assert!(reducer(&mut app, 1).request_history_diff());
+    let req = app.history.detail.diff_request.clone().unwrap();
+    let lines = [
+        (DiffLineType::Add, None, Some(12)),
+        (DiffLineType::Delete, Some(4), None),
+    ]
+    .map(|(line_type, old_lineno, new_lineno)| DiffLine {
+        line_type,
+        position: DiffLinePosition {
+            old_lineno,
+            new_lineno,
+        },
+        ..Default::default()
+    });
+    app.complete(Completion::CommitFileDiff {
+        origin: DiffOrigin::History,
+        revision: req.revision,
+        id: req.id,
+        path: req.path,
+        result: Ok(FileDiff {
+            hunks: vec![Hunk {
+                header_hash: 1,
+                lines: lines.into(),
+            }],
+            lines: 2,
+            ..Default::default()
+        }),
+    });
+    app.diff.fullscreen = true;
+    app.diff.horizontal = 3;
+    let mut previous = 0;
+    for (index, parent, row) in [(0, false, 11), (1, true, 3)] {
+        app.diff.selected = index;
+        let mut r = reducer(&mut app, 1);
+        assert!(r.handle_history_key(key(KeyCode::Char('s'))));
+        let [
+            Effect::Repository(Command::CommitSource {
+                revision,
+                parent: requested_parent,
+                ..
+            }),
+        ] = r.effects.as_slice()
+        else {
+            panic!("expected commit source read")
+        };
+        assert_eq!(*requested_parent, parent);
+        let revision = *revision;
+        let source = || {
+            Ok(CommitSource {
+                id: "exact-revision".into(),
+                source: Source {
+                    text: "line\n".repeat(16),
+                    lines: vec!["line".into(); 16],
+                    snapshot: 0,
+                },
+            })
+        };
+        assert!(!r.complete_commit_source(previous, source()));
+        assert!(r.complete_commit_source(revision, source()));
+        assert_eq!(app.history.detail.source.as_ref().unwrap().row, row);
+        let label = if parent {
+            "Parent exact-revision"
+        } else {
+            "Commit exact-revision"
+        };
+        assert!(render(&app, 100, 20).contains(label));
+        assert!(!reducer(&mut app, 0).apply_commit_source_syntax(previous, vec![]));
+        assert!(reducer(&mut app, 0).handle_history_key(key(KeyCode::Down)));
+        assert!(reducer(&mut app, 0).handle_history_key(key(KeyCode::Esc)));
+        assert_eq!(app.diff.selected, index);
+        assert_eq!(app.diff.horizontal, 3);
+        assert!(app.diff.fullscreen);
+        assert_eq!(app.history.detail.focus, HistoryFocus::Diff);
+        assert!(!reducer(&mut app, 0).apply_commit_source_syntax(revision, vec![]));
+        previous = revision;
+    }
+}

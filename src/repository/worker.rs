@@ -13,8 +13,9 @@ use rootcause::prelude::ResultExt;
 use super::{
     Command, CommitKind, Completion, EditAction, FileEdit, Mutation, MutationOutcome,
     OperationKind, PathScope, RemoteOperation, RepositoryError, RepositoryResult, SessionTarget,
-    branches, commit, diff,
+    branches, commit, comparison, diff,
     error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
+    files,
     log::{self, HistoryTraversal},
     remote, revert,
     reword::PendingReword,
@@ -83,6 +84,7 @@ fn run_worker(
     let mut history_session = 0_u64;
     let mut pending_reword = None;
     let mut status_targets = None;
+    let mut divergence = None;
     let mut revert = revert::RevertWorker::default();
     while let Ok(command) = commands.recv() {
         if stopping.load(Ordering::Acquire) {
@@ -91,7 +93,7 @@ fn run_worker(
         let completion = match command {
             Command::Refresh { generation } => {
                 history = None;
-                refresh(repo, generation, &mut status_targets)
+                refresh(repo, generation, &mut status_targets, &mut divergence)
             }
             Command::History { generation, cursor } => {
                 let page = (|| {
@@ -117,6 +119,23 @@ fn run_worker(
             },
             Command::Branches { generation } => load_branches(repo, generation),
             Command::Revert(command) => Completion::Revert(revert.handle(repo, command)),
+            Command::BranchComparison { revision, base } => Completion::BranchComparison {
+                revision,
+                result: comparison::load(repo, &base),
+            },
+            Command::BranchComparisonDiff { revision, file } => Completion::BranchComparisonDiff {
+                revision,
+                result: comparison::load_file(repo, *file),
+            },
+            Command::CommitSource {
+                revision,
+                id,
+                path,
+                parent,
+            } => Completion::CommitSource {
+                revision,
+                result: files::commit_source(repo, &id, &path, parent),
+            },
             Command::PrepareReword {
                 revision,
                 id,
@@ -189,13 +208,15 @@ fn refresh(
     repo: &SessionTarget,
     generation: u64,
     status_targets: &mut Option<status::StatusTargets>,
+    divergence: &mut Option<status::Divergence>,
 ) -> Completion {
     let result = {
         *status_targets = None;
-        status::status(repo, generation).map(|(rows, targets)| {
+        status::scan_status(repo, generation, divergence).map(|(rows, targets)| {
             *status_targets = Some(targets);
             let status::StatusRows {
                 head,
+                tracking,
                 unstaged,
                 staged,
                 revert,
@@ -203,6 +224,7 @@ fn refresh(
             Completion::Status {
                 generation,
                 head,
+                tracking,
                 unstaged,
                 staged,
                 revert,

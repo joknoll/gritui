@@ -174,6 +174,14 @@ impl<T> Tree<T> {
         node.is_directory().then(|| without_final_slash(&node.path))
     }
 
+    /// All file paths in Git order, regardless of directory expansion.
+    pub(crate) fn file_paths(&self) -> impl Iterator<Item = &[u8]> {
+        self.nodes
+            .iter()
+            .filter(|node| !node.is_directory())
+            .map(|node| node.path.as_slice())
+    }
+
     pub(crate) fn contains_file(&self, path: &[u8]) -> bool {
         self.find_file(path).is_some()
     }

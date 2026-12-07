@@ -131,6 +131,7 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
         completed(Completion::Status {
             head: "main".into(),
             generation: 1,
+            tracking: String::new(),
             unstaged: vec![StatusItem {
                 path: "file.txt".into(),
                 status: StatusItemType::Modified,
@@ -337,6 +338,7 @@ fn app_after_first_status(view: View, now: Instant) -> App {
         completed(Completion::Status {
             head: "main".into(),
             generation: 1,
+            tracking: String::new(),
             unstaged: Vec::new(),
             staged: Vec::new(),
             revert: RevertStatus::None,
@@ -370,6 +372,7 @@ fn app_with_review_draft() -> App {
         completed(Completion::Status {
             head: "main".into(),
             generation: 1,
+            tracking: String::new(),
             unstaged: Vec::new(),
             staged: vec![StatusItem {
                 path: "file.txt".into(),

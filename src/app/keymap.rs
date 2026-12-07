@@ -43,6 +43,13 @@ pub(in crate::app) enum PagerKey {
     Move(Nav),
 }
 
+/// File finder arrows move the result, while character keys still edit the query.
+pub(in crate::app) enum FileFinderKey {
+    Up,
+    Down,
+    Input(LineKey),
+}
+
 /// A vertical menu: the note chooser and the History action list.
 pub(in crate::app) enum MenuKey {
     Close,
@@ -169,9 +176,24 @@ pub(in crate::app) enum HistoryDiffKey {
     Back,
     Fullscreen,
     OpenFile,
+    ViewSource,
     Reword,
     Move(Nav),
     Review(ReviewKey),
+}
+
+pub(in crate::app) enum HistorySourceKey {
+    Back,
+    Move(Nav),
+}
+
+pub(in crate::app) enum BranchReviewKey {
+    Back,
+    SwitchPane,
+    Open,
+    Reload,
+    ToggleViewed,
+    Move(Nav),
 }
 
 pub(in crate::app) enum BranchKey {
@@ -181,6 +203,7 @@ pub(in crate::app) enum BranchKey {
     NextMatch,
     PreviousMatch,
     Checkout,
+    CompareWithHead,
     Create,
     Rename,
     Delete,
@@ -193,6 +216,7 @@ pub(in crate::app) enum FilesKey {
     Reload,
     ShowHistory,
     ShowSource,
+    Find,
     Open,
     Move(Nav),
     Review(ReviewKey),
@@ -337,6 +361,14 @@ pub(in crate::app) const fn line_input(key: KeyEvent) -> Option<LineKey> {
         [Enter] => LineKey::Submit,
         [Backspace] => LineKey::Edit(TextEdit::Backspace),
     )
+}
+
+pub(in crate::app) fn file_finder(key: KeyEvent) -> Option<FileFinderKey> {
+    bindings!(key.code;
+        [Up] => FileFinderKey::Up,
+        [Down] => FileFinderKey::Down,
+    )
+    .or_else(|| line_input(key).map(FileFinderKey::Input))
 }
 
 /// During its own commit, Escape hides the editor and view keys also pass through.
@@ -546,10 +578,39 @@ pub(in crate::app) fn history_diff(key: KeyEvent) -> Option<HistoryDiffKey> {
         [Esc] => HistoryDiffKey::Back,
         [Char('l')] => HistoryDiffKey::Fullscreen,
         [Char('o')] => HistoryDiffKey::OpenFile,
+        [Char('s')] => HistoryDiffKey::ViewSource,
         [Char('r')] => HistoryDiffKey::Reword,
     )
     .or_else(|| list_nav(key.code).map(HistoryDiffKey::Move))
     .or_else(|| review(key.code).map(HistoryDiffKey::Review))
+}
+
+pub(in crate::app) fn history_source(key: KeyEvent) -> Option<HistorySourceKey> {
+    bindings!(key.code;
+        [Esc] => HistorySourceKey::Back,
+        [Home] => HistorySourceKey::Move(Nav::Top),
+        [End, Char('G')] => HistorySourceKey::Move(Nav::Bottom),
+        [Char('g')] => HistorySourceKey::Move(Nav::GPrefix),
+        [Left, Char('h')] => HistorySourceKey::Move(Nav::Left),
+        [Right, Char('l')] => HistorySourceKey::Move(Nav::Right),
+    )
+    .or_else(|| list_nav(key.code).map(HistorySourceKey::Move))
+}
+
+pub(in crate::app) fn branch_review(key: KeyEvent) -> Option<BranchReviewKey> {
+    bindings!(key.code;
+        [Esc] => BranchReviewKey::Back,
+        [Tab, BackTab] => BranchReviewKey::SwitchPane,
+        [Enter] => BranchReviewKey::Open,
+        [Char('R')] => BranchReviewKey::Reload,
+        [Char('v')] => BranchReviewKey::ToggleViewed,
+        [Home] => BranchReviewKey::Move(Nav::Top),
+        [End, Char('G')] => BranchReviewKey::Move(Nav::Bottom),
+        [Char('g')] => BranchReviewKey::Move(Nav::GPrefix),
+        [Left, Char('h')] => BranchReviewKey::Move(Nav::Left),
+        [Right, Char('l')] => BranchReviewKey::Move(Nav::Right),
+    )
+    .or_else(|| list_nav(key.code).map(BranchReviewKey::Move))
 }
 
 pub(in crate::app) const fn branches(key: KeyEvent) -> Option<BranchKey> {
@@ -559,6 +620,7 @@ pub(in crate::app) const fn branches(key: KeyEvent) -> Option<BranchKey> {
         [Char('n')] => BranchKey::NextMatch,
         [Char('N')] => BranchKey::PreviousMatch,
         [Enter] => BranchKey::Checkout,
+        [Char('=')] => BranchKey::CompareWithHead,
         [Char('c')] => BranchKey::Create,
         [Char('r')] => BranchKey::Rename,
         [Char('d')] => BranchKey::Delete,
@@ -579,6 +641,7 @@ pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
         [Char('R')] => FilesKey::Reload,
         [Char('H')] => FilesKey::ShowHistory,
         [Char('s')] => FilesKey::ShowSource,
+        [Char('/')] => FilesKey::Find,
         [Enter] => FilesKey::Open,
         [Char('G')] => FilesKey::Move(Nav::Bottom),
         [Char('g')] => FilesKey::Move(Nav::GPrefix),

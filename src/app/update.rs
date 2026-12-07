@@ -68,6 +68,12 @@ pub(crate) struct Highlighted {
 /// Identifies the pane a highlight was requested for, so an obsolete reply is dropped.
 pub(crate) enum SyntaxTarget {
     Status(StatusDiffRequest),
+    BranchComparison {
+        revision: u64,
+    },
+    CommitSource {
+        revision: u64,
+    },
     History {
         generation: u64,
         revision: u64,

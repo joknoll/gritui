@@ -3,4 +3,4 @@ mod state;
 mod tests;
 mod update;
 
-pub(super) use state::State;
+pub(super) use state::{FileFinder, State};
