@@ -8,11 +8,12 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{RepositoryError, RepositoryResult, discovery::discover_with_options, error::fail};
+use super::{RepositoryError, RepositoryResult, SessionTarget, error::fail};
 
 // TODO(grit): Drop this when SSH signing expands `~/` using the repository environment.
 // Until then, resolve the key in a signing-only handle without changing Git config.
 pub(super) fn signing_repository(
+    session: &SessionTarget,
     repo: &Repository,
     config: &ConfigSet,
 ) -> RepositoryResult<Option<Repository>> {
@@ -42,11 +43,9 @@ pub(super) fn signing_repository(
     let setting = ConfigOverride::new("user.signingkey", Some(resolved.to_owned()))
         .context(RepositoryError::Operation("resolving SSH signing key"))?;
     environment.push_config_override(&setting);
-    let root = repo
-        .work_tree()
-        .ok_or_else(|| fail("signing operation requires a worktree"))?;
     let options = RepositoryOptions::with_environment(environment);
-    let signing = discover_with_options(root, &options)
+    let signing = session
+        .open_with_options(&options)
         .context(RepositoryError::Operation("opening signing repository"))?;
     Ok(Some(signing))
 }

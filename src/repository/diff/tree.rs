@@ -1,6 +1,5 @@
 //! Diffs read against trees: a commit's file against its parent, the index against HEAD,
 //! and the files a commit changed.
-use std::path::Path;
 
 use grit_lib::{
     diff::{DiffEntry, DiffStatus, DiffTarget, TreeDiffOptions, TreeDiffStructured},
@@ -13,7 +12,7 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{append_file, diff_options, split_type_change};
-use crate::repository::{FileDiff, RepositoryError, RepositoryResult, discovery::discover};
+use crate::repository::{FileDiff, RepositoryError, RepositoryResult, SessionTarget};
 
 #[derive(Clone, Debug)]
 pub(crate) struct HistoryFile {
@@ -21,9 +20,13 @@ pub(crate) struct HistoryFile {
     pub(crate) status: char,
 }
 
-pub(in crate::repository) fn staged(root: &Path, path: &str) -> RepositoryResult<FileDiff> {
-    let repo =
-        discover(root).context(RepositoryError::Operation("opening staged diff repository"))?;
+pub(in crate::repository) fn staged(
+    target: &SessionTarget,
+    path: &str,
+) -> RepositoryResult<FileDiff> {
+    let repo = target
+        .open()
+        .context(RepositoryError::Operation("opening staged diff repository"))?;
     let index = repo
         .index()
         .load(&IndexLoadOptions::default())
@@ -153,9 +156,14 @@ pub(in crate::repository) fn changed_files(
     Ok(files)
 }
 
-pub(in crate::repository) fn load(root: &Path, id: &str, path: &str) -> RepositoryResult<FileDiff> {
-    let repo =
-        discover(root).context(RepositoryError::Operation("opening commit diff repository"))?;
+pub(in crate::repository) fn load(
+    target: &SessionTarget,
+    id: &str,
+    path: &str,
+) -> RepositoryResult<FileDiff> {
+    let repo = target
+        .open()
+        .context(RepositoryError::Operation("opening commit diff repository"))?;
     let id = id
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading commit id"))?;

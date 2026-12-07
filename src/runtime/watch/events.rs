@@ -3,14 +3,14 @@ use notify::{Config, Event, EventKind, RecommendedWatcher, Watcher};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
 use thiserror::Error;
 
 use super::paths::update_watches;
-use crate::repository::{RefreshScope, WatchTopology, classify_path};
+use crate::repository::{RefreshScope, SessionTarget, classify_path};
 
 const EVENT_CAPACITY: usize = 1;
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -20,6 +20,8 @@ const RECEIVE_INTERVAL: Duration = Duration::from_millis(50);
 pub(crate) enum WatchError {
     #[error("repository watcher unavailable")]
     Unavailable,
+    #[error("repository watcher stopped unexpectedly; using polling")]
+    Stopped,
     #[error("repository watcher error")]
     Event,
     #[error("repository watcher rebuild failed")]
@@ -41,15 +43,29 @@ pub(crate) struct RepositoryWatcher {
 }
 
 impl RepositoryWatcher {
-    pub(crate) fn start(root: PathBuf) -> Self {
+    pub(crate) fn start(target: SessionTarget) -> Self {
         let (events_tx, events) = bounded(EVENT_CAPACITY);
         let (stop, stop_rx) = bounded(1);
-        let thread = thread::spawn(move || run(&root, events_tx, &stop_rx));
+        let thread = thread::spawn(move || run(&target, events_tx, &stop_rx));
         Self {
             events,
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// Check once after the event sender disconnects. A reported setup failure is not a panic.
+    pub(crate) fn take_thread_panic(&mut self) -> bool {
+        if !self
+            .thread
+            .as_ref()
+            .is_some_and(thread::JoinHandle::is_finished)
+        {
+            return false;
+        }
+        self.thread
+            .take()
+            .is_some_and(|thread| thread.join().is_err())
     }
 }
 
@@ -65,32 +81,24 @@ impl Drop for RepositoryWatcher {
     }
 }
 
-fn run(root: &Path, events: Sender<WatchEvent>, stop: &Receiver<()>) {
+fn run(target: &SessionTarget, events: Sender<WatchEvent>, stop: &Receiver<()>) {
     let (raw_tx, raw_rx) = unbounded();
     let mut sink = EventSink {
         sender: events,
         pending_scope: RefreshScope::None,
         pending_failure: None,
     };
-    let (mut watcher, repository) = match open_watcher(root, raw_tx) {
+    let mut watcher = match open_watcher(raw_tx) {
         Ok(opened) => opened,
         Err(error) => {
-            sink.report(error.attach(root.display().to_string()));
+            sink.report(error.attach(target.worktree().display().to_string()));
             sink.flush();
             return;
         }
     };
-    let (git_dir, common_dir) = (repository.git_dir(), repository.common_git_dir());
+    let (git_dir, common_dir) = (target.git_dir(), target.common_git_dir());
     let mut installed = HashSet::new();
-    update_watches(
-        &mut watcher,
-        &repository,
-        root,
-        git_dir,
-        common_dir,
-        &mut installed,
-        &mut sink,
-    );
+    update_watches(&mut watcher, target, &mut installed, &mut sink);
 
     loop {
         if stop.try_recv().is_ok() {
@@ -107,32 +115,20 @@ fn run(root: &Path, events: Sender<WatchEvent>, stop: &Receiver<()>) {
             sink.report(failure);
         }
         if outcome.rebuild {
-            update_watches(
-                &mut watcher,
-                &repository,
-                root,
-                git_dir,
-                common_dir,
-                &mut installed,
-                &mut sink,
-            );
+            update_watches(&mut watcher, target, &mut installed, &mut sink);
         }
         sink.refresh(outcome.scope);
     }
 }
 
 fn open_watcher(
-    root: &Path,
     raw: Sender<notify::Result<Event>>,
-) -> Result<(RecommendedWatcher, WatchTopology), Report<WatchError>> {
+) -> Result<RecommendedWatcher, Report<WatchError>> {
     let forward = move |event: notify::Result<Event>| {
         // The channel is unbounded, so failure means the watcher is already gone.
         drop(raw.send(event));
     };
-    let watcher =
-        RecommendedWatcher::new(forward, Config::default()).context(WatchError::Unavailable)?;
-    let repository = WatchTopology::open(root).context(WatchError::Unavailable)?;
-    Ok((watcher, repository))
+    RecommendedWatcher::new(forward, Config::default()).context(WatchError::Unavailable)
 }
 
 fn collect_batch(

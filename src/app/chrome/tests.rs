@@ -5,8 +5,9 @@ use crate::app::{
     operations::{
         CommitDraft, CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState,
     },
+    state::PagerBounds,
     style::Palette,
-    tests::{TestApp, loaded_status_diff, reducer},
+    tests::{TestApp, loaded_status_diff, reducer, unopened_settings},
     update::Reducer,
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
@@ -16,6 +17,7 @@ use ratatui::{
     Terminal,
     backend::TestBackend,
     buffer::{Buffer, Cell},
+    style::{Color, Modifier},
     text::Line,
 };
 use std::time::{Duration, Instant};
@@ -36,6 +38,48 @@ fn chrome_hides_unfinished_view_and_path_at_supported_sizes() {
             assert!(text.contains("Status   History   Files"));
             assert!(text.contains("? all keys"));
         }
+    }
+}
+
+#[test]
+fn active_tab_uses_terminal_foreground_and_underline() {
+    let palette = Palette::for_test();
+    for active in View::ALL {
+        let mut app = crate::app::App::new(unopened_settings(), active, Instant::now());
+        app.status.head = "fixture-branch".into();
+        let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+        terminal
+            .draw(|frame| app.draw_header(frame, frame.area(), &palette))
+            .unwrap();
+        let mut words = terminal
+            .backend()
+            .buffer()
+            .content()
+            .split(|cell| cell.symbol() == " ")
+            .filter(|cells| !cells.is_empty());
+        for tab in View::ALL {
+            let cells = words.next().expect("tab label");
+            assert_eq!(
+                cells.iter().map(Cell::symbol).collect::<String>(),
+                tab.title()
+            );
+            let (foreground, modifier) = if tab == active {
+                (Color::Reset, Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                (palette.muted, Modifier::empty())
+            };
+            assert!(
+                cells
+                    .iter()
+                    .all(|cell| cell.fg == foreground && cell.modifier == modifier)
+            );
+        }
+        let branch = words.next_back().expect("branch label");
+        assert_eq!(
+            branch.iter().map(Cell::symbol).collect::<String>(),
+            "fixture-branch"
+        );
+        assert!(branch.iter().all(|cell| cell.fg == palette.accent));
     }
 }
 
@@ -252,7 +296,10 @@ fn help_scroll_recovers_after_resize_and_editor_hints_match_bindings() {
     let (_temp, mut app) = super::super::tests::history_app(0);
     app.foreground = crate::app::input::Foreground::Pager(Pager::Help(50));
     let metrics = RenderMetrics {
-        pager_max_scroll: 5,
+        help: Some(PagerBounds {
+            maximum: 5,
+            page_height: 1,
+        }),
         ..RenderMetrics::default()
     };
     Reducer::new(&mut app, Instant::now(), 0, metrics)
@@ -310,11 +357,7 @@ fn help_preserves_the_hanging_indent_when_the_terminal_is_narrow() {
 
 #[test]
 fn narrow_history_footer_keeps_the_original_hint_budget() {
-    let app = crate::app::App::new(
-        super::super::tests::unopened_settings(),
-        View::History,
-        Instant::now(),
-    );
+    let app = crate::app::App::new(unopened_settings(), View::History, Instant::now());
     let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
     terminal
         .draw(|frame| app.draw_test(frame, &mut RenderState::default()))
@@ -329,26 +372,29 @@ fn narrow_history_footer_keeps_the_original_hint_budget() {
 
 #[test]
 fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
-    let mut render = RenderState::default();
     let palette = Palette::for_test();
     for (width, height, maximum) in [(1, 1, 2), (20, 4, 2)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut bounds = None;
         terminal
             .draw(|frame| {
-                crate::app::ui::chrome::draw_pager(
+                bounds = Some(crate::app::ui::chrome::draw_pager(
                     frame,
                     frame.area(),
                     "log",
                     ["first", "second", "last"].map(Line::raw).into(),
                     u16::MAX,
-                    &mut render,
                     &palette,
-                );
+                ));
             })
             .unwrap();
-        let metrics = render.take_metrics(RenderMetrics::default());
-        assert_eq!(metrics.pager_page_height, 1);
-        assert_eq!(metrics.pager_max_scroll, maximum);
+        assert_eq!(
+            bounds,
+            Some(PagerBounds {
+                maximum,
+                page_height: 1
+            })
+        );
         if width == 20 {
             let rows = screen_rows(terminal.backend().buffer());
             assert_eq!(rows.get(1).map(String::as_str), Some("last"));
@@ -358,6 +404,55 @@ fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
             );
         }
     }
+}
+
+#[test]
+fn opening_log_and_scrolling_in_one_batch_uses_previous_log_bounds() {
+    use crate::app::{Input, Message, input::Foreground};
+
+    let now = Instant::now();
+    let mut app = crate::app::App::new(unopened_settings(), View::Status, now);
+    app.operations.current = Some(OperationState {
+        phase: OperationPhase::Running(OperationKind::Fetch),
+        started: now,
+        output: b"remote output\n".repeat(150),
+        ansi_escape: false,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(100, 100)).unwrap();
+    let mut render = RenderState::default();
+    let press = |app: &mut crate::app::App, code, metrics| {
+        app.update(
+            Message::Input(Input::Key(KeyEvent::new(code, KeyModifiers::NONE))),
+            now,
+            0,
+            metrics,
+        );
+    };
+    press(&mut app, KeyCode::Char('O'), RenderMetrics::default());
+    terminal
+        .draw(|frame| app.draw_test(frame, &mut render))
+        .unwrap();
+    let log_presented = render.take_metrics(RenderMetrics::default());
+    let expected = log_presented
+        .operation_log
+        .unwrap()
+        .maximum
+        .checked_sub(1)
+        .unwrap();
+    press(&mut app, KeyCode::Esc, log_presented);
+    press(&mut app, KeyCode::Char('?'), log_presented);
+    terminal
+        .draw(|frame| app.draw_test(frame, &mut render))
+        .unwrap();
+    let help_presented = render.take_metrics(log_presented);
+    assert_eq!(help_presented.help.unwrap().maximum, 0);
+
+    for code in [KeyCode::Esc, KeyCode::Char('O'), KeyCode::Up] {
+        press(&mut app, code, help_presented);
+    }
+    assert!(
+        matches!(app.foreground, Foreground::Pager(Pager::OperationLog(scroll)) if scroll == expected)
+    );
 }
 
 #[test]

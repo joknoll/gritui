@@ -52,6 +52,69 @@ fn sorts_raw_paths_in_git_order_keeps_payloads_and_folds_only_directory_chains()
 }
 
 #[test]
+fn natural_order_sorts_each_sibling_group_without_changing_raw_paths() {
+    let paths: [&[u8]; 10] = [
+        b"a.txt",
+        b"pack.2/file",
+        b"pack/only/file",
+        b"v10/z",
+        b"v2/file10",
+        b"v2/file2",
+        b"v2/z3/n",
+        b"v2/z20/n",
+        b"v2/\xff",
+        b"v2/\xef\xbf\xbd",
+    ];
+    let mut tree = Tree::with_natural_order();
+    tree.replace(entries(paths), Expansion::Expanded);
+    let expected: &[(&[u8], usize)] = &[
+        (b"pack/only", 0),
+        (b"file", 1),
+        (b"pack.2", 0),
+        (b"file", 1),
+        (b"v2", 0),
+        (b"z3", 1),
+        (b"n", 2),
+        (b"z20", 1),
+        (b"n", 2),
+        (b"file2", 1),
+        (b"file10", 1),
+        (b"\xef\xbf\xbd", 1),
+        (b"\xff", 1),
+        (b"v10", 0),
+        (b"z", 1),
+        (b"a.txt", 0),
+    ];
+    assert_eq!(labels(&tree), expected);
+
+    let mut git_order = Tree::default();
+    git_order.replace(entries(paths), Expansion::Collapsed);
+    assert_eq!(
+        labels(&git_order),
+        [
+            (b"a.txt".as_slice(), 0),
+            (b"pack.2", 0),
+            (b"pack/only", 0),
+            (b"v10", 0),
+            (b"v2", 0)
+        ]
+    );
+
+    tree.select_file(b"v2/\xff");
+    assert_eq!(tree.selected_file(), Some((b"v2/\xff".as_slice(), &9)));
+    assert!(tree.move_selection(Move::Left));
+    assert_eq!(tree.selected_directory(), Some(b"v2".as_slice()));
+    assert!(tree.move_selection(Move::Left));
+    assert!(!tree.rows(0, usize::MAX).any(|row| row.label == b"file2"));
+    tree.select_file(b"v2/\xef\xbf\xbd");
+    assert_eq!(
+        tree.selected_file(),
+        Some((b"v2/\xef\xbf\xbd".as_slice(), &10))
+    );
+    assert_eq!(labels(&tree), expected);
+}
+
+#[test]
 fn motion_and_paging_use_visible_rows() {
     let mut tree = Tree::default();
     tree.replace(

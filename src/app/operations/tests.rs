@@ -1,11 +1,14 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::{
     app::{
         App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View,
         input::Modal,
-        operations::{OperationPhase, OperationState, update::OPERATION_OUTPUT_LIMIT},
+        operations::{
+            ConfirmAction, Confirmation, OperationPhase, OperationState,
+            update::OPERATION_OUTPUT_LIMIT,
+        },
         review::{ReviewPath, Target},
         status::Focus,
         tests::{TestApp, unopened_settings},
@@ -13,8 +16,9 @@ use crate::{
     },
     fixture::init_repo,
     repository::{
-        Command, CommitKind, Completion, EditAction, FileEdit, Mutation, OperationKind,
-        RemoteOperation, RevertStatus, StatusItem, StatusItemType,
+        Command, CommitKind, Completion, EditAction, FileEdit, HistoryPage, Mutation,
+        MutationOutcome, OperationKind, RemoteOperation, RepositoryError, RevertCommand,
+        RevertEvent, RevertStatus, StatusItem, StatusItemType,
     },
 };
 
@@ -86,7 +90,7 @@ fn operation_updates_use_their_own_budget_and_time() {
     assert!(app.update(fetch(), now, 0, metrics).effects.is_empty());
     assert!(app.operations.current.is_none());
 
-    let started = now.checked_add(std::time::Duration::from_secs(1)).unwrap();
+    let started = now.checked_add(Duration::from_secs(1)).unwrap();
     let accepted = app.update(fetch(), started, 1, metrics);
     assert!(matches!(
         accepted.effects.as_slice(),
@@ -94,9 +98,7 @@ fn operation_updates_use_their_own_budget_and_time() {
     ));
     assert_eq!(app.operations.current.as_ref().unwrap().started, started);
 
-    let finished = started
-        .checked_add(std::time::Duration::from_secs(2))
-        .unwrap();
+    let finished = started.checked_add(Duration::from_secs(2)).unwrap();
     let completed = app.update(
         completed(Completion::OperationFinished {
             kind: OperationKind::Fetch,
@@ -164,7 +166,7 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
         &mut app,
         completed(Completion::Mutation {
             receipt: crate::repository::WriteReceipt::default(),
-            result: Ok(crate::repository::MutationOutcome::Applied),
+            result: Ok(MutationOutcome::Applied),
         }),
     );
     assert!(unmatched.is_empty());
@@ -175,7 +177,7 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
         &mut app,
         completed(Completion::Mutation {
             receipt: *receipt,
-            result: Ok(crate::repository::MutationOutcome::Applied),
+            result: Ok(MutationOutcome::Applied),
         }),
     );
     assert!(matches!(
@@ -186,6 +188,164 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
     assert!(app.refresh.status_in_flight);
     send(&mut app, key(KeyCode::Char('q')));
     assert!(app.quit);
+}
+
+#[test]
+fn denied_mutation_refresh_retries_history_and_branches_after_retiring_the_receipt() {
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+    for succeeds in [true, false] {
+        let mut app = app_after_first_status(View::History, now);
+        app.update(
+            completed(Completion::History {
+                generation: 1,
+                cursor: None,
+                page: Ok(HistoryPage {
+                    entries: Vec::new(),
+                    next: None,
+                }),
+            }),
+            now,
+            3,
+            metrics,
+        );
+        app.show_confirmation(Confirmation {
+            title: "Create branch",
+            prompt: "Create topic?".into(),
+            action: ConfirmAction::CreateBranch {
+                name: "topic".into(),
+                target: "abcdef12".into(),
+            },
+        });
+        let accepted = app.update(key(KeyCode::Char('y')), now, 1, metrics);
+        let [Effect::Repository(Command::Mutate { receipt, .. })] = accepted.effects.as_slice()
+        else {
+            panic!("expected a branch write");
+        };
+        assert_eq!(app.operations.queued_write_count(), 1);
+
+        let result = if succeeds {
+            Ok(MutationOutcome::Applied)
+        } else {
+            Err(rootcause::Report::new(RepositoryError::Operation(
+                "branch write failed",
+            )))
+        };
+        let finished_at = now.checked_add(Duration::from_secs(1)).unwrap();
+        let finished = app.update(
+            completed(Completion::Mutation {
+                receipt: *receipt,
+                result,
+            }),
+            finished_at,
+            0,
+            metrics,
+        );
+        assert!(finished.changed);
+        assert!(finished.effects.is_empty());
+        assert!(!app.operations.has_queued_writes());
+        assert_eq!(app.refresh.generation, 1);
+        assert_eq!(app.history.generation, Some(1));
+        assert!(!app.refresh.status_in_flight);
+        assert_eq!(app.refresh.last_fallback, now);
+
+        let full = app.update(Message::Tick, finished_at, 0, metrics);
+        assert!(!full.changed);
+        assert!(full.effects.is_empty());
+
+        let retry_at = now.checked_add(Duration::from_secs(2)).unwrap();
+        let retry = app.update(Message::Tick, retry_at, 3, metrics);
+        assert!(retry.changed);
+        assert!(matches!(
+            retry.effects.as_slice(),
+            [
+                Effect::Repository(Command::Refresh { generation: 2 }),
+                Effect::Repository(Command::History {
+                    generation: 2,
+                    cursor: None
+                }),
+                Effect::Repository(Command::Branches { generation: 2 }),
+            ]
+        ));
+        assert_eq!(app.refresh.last_fallback, retry_at);
+        assert_eq!(app.history.generation, Some(2));
+    }
+}
+
+#[test]
+fn clean_revert_queues_history_only_after_the_new_status_generation_is_admitted() {
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+    for slots in [0, 1, 2] {
+        let mut app = app_after_first_status(View::Status, now);
+        app.show_confirmation(Confirmation {
+            title: "Revert commit",
+            prompt: "Revert this commit?".into(),
+            action: ConfirmAction::ApproveRevert(42),
+        });
+        let accepted = app.update(key(KeyCode::Char('y')), now, 1, metrics);
+        assert!(matches!(
+            accepted.effects.as_slice(),
+            [Effect::Repository(Command::Revert(RevertCommand::Approve(
+                42
+            )))]
+        ));
+        let finished = app.update(
+            completed(Completion::Revert(RevertEvent::Finished(Ok(
+                RevertStatus::None,
+            )))),
+            now,
+            slots,
+            metrics,
+        );
+        assert!(!app.operations.running());
+        assert_eq!(app.chrome.message.as_deref(), Some("Revert committed"));
+
+        let admitted = if slots == 0 {
+            assert!(finished.effects.is_empty());
+            assert_eq!(app.refresh.generation, 1);
+            assert!(app.history.generation.is_none());
+            app.update(Message::Tick, now, 2, metrics)
+        } else {
+            finished
+        };
+        if slots == 1 {
+            assert!(matches!(
+                admitted.effects.as_slice(),
+                [Effect::Repository(Command::Refresh { generation: 2 })]
+            ));
+        } else {
+            assert!(matches!(
+                admitted.effects.as_slice(),
+                [
+                    Effect::Repository(Command::Refresh { generation: 2 }),
+                    Effect::Repository(Command::History {
+                        generation: 2,
+                        cursor: None
+                    }),
+                ]
+            ));
+        }
+    }
+}
+
+fn app_after_first_status(view: View, now: Instant) -> App {
+    let mut app = App::new(unopened_settings(), view, now);
+    let metrics = RenderMetrics::default();
+    app.update(Message::Start, now, 3, metrics);
+    app.update(
+        completed(Completion::Status {
+            head: "main".into(),
+            generation: 1,
+            unstaged: Vec::new(),
+            staged: Vec::new(),
+            revert: RevertStatus::None,
+        }),
+        now,
+        3,
+        metrics,
+    );
+    app
 }
 
 fn send(app: &mut App, message: Message) -> Vec<Effect> {

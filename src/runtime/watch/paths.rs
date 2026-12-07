@@ -1,5 +1,5 @@
-use crate::repository::WatchTopology;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use crate::repository::{SessionTarget, visit_worktree_paths};
+use notify::{ErrorKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rootcause::{Report, prelude::ResultExt};
 use std::{
     collections::HashSet,
@@ -16,50 +16,41 @@ pub(super) struct WatchSpec {
 
 pub(super) fn update_watches(
     watcher: &mut RecommendedWatcher,
-    repository: &WatchTopology,
-    root: &Path,
-    git_dir: &Path,
-    common_dir: &Path,
+    target: &SessionTarget,
     installed: &mut HashSet<WatchSpec>,
     sink: &mut EventSink,
 ) {
-    let desired = desired_watches(repository, root, git_dir, common_dir, sink);
+    let desired = desired_watches(target, sink);
     if let Err(error) = replace_watches(watcher, installed, desired) {
         sink.report(error);
     }
 }
 
-fn desired_watches(
-    repository: &WatchTopology,
-    root: &Path,
-    git_dir: &Path,
-    common_dir: &Path,
-    sink: &mut EventSink,
-) -> HashSet<WatchSpec> {
+fn desired_watches(target: &SessionTarget, sink: &mut EventSink) -> HashSet<WatchSpec> {
     let mut watches = HashSet::from([WatchSpec {
-        path: root.to_path_buf(),
+        path: target.worktree().to_path_buf(),
         mode: RecursiveMode::NonRecursive,
     }]);
-    watches.extend(metadata_watches(git_dir, common_dir));
-    if let Err(error) = add_worktree_watches(repository, root, &mut watches) {
-        sink.report(error.attach(root.display().to_string()));
+    watches.extend(metadata_watches(target.git_dir(), target.common_git_dir()));
+    if let Err(error) = add_worktree_watches(target, &mut watches) {
+        sink.report(error.attach(target.worktree().display().to_string()));
     }
     watches
 }
 
 pub(super) fn add_worktree_watches(
-    repository: &WatchTopology,
-    root: &Path,
+    target: &SessionTarget,
     watches: &mut HashSet<WatchSpec>,
 ) -> Result<(), Report<WatchError>> {
-    repository
-        .visit_worktree_paths(|relative| add_parent_watches(root, relative, watches))
-        .map_err(|failure| {
-            failure
-                .cause
-                .context(WatchError::Paths)
-                .attach(failure.step)
-        })
+    visit_worktree_paths(target, |relative| {
+        add_parent_watches(target.worktree(), relative, watches);
+    })
+    .map_err(|failure| {
+        failure
+            .cause
+            .context(WatchError::Paths)
+            .attach(failure.step)
+    })
 }
 
 fn add_parent_watches(root: &Path, relative: &Path, watches: &mut HashSet<WatchSpec>) {
@@ -118,8 +109,8 @@ pub(super) fn metadata_watches(git_dir: &Path, common_dir: &Path) -> HashSet<Wat
     watches
 }
 
-fn replace_watches(
-    watcher: &mut RecommendedWatcher,
+pub(super) fn replace_watches(
+    watcher: &mut impl Watcher,
     installed: &mut HashSet<WatchSpec>,
     desired: HashSet<WatchSpec>,
 ) -> Result<(), Report<WatchError>> {
@@ -139,7 +130,10 @@ fn replace_watches(
     }
     let removals = installed.difference(&desired).cloned().collect::<Vec<_>>();
     for watch in removals {
-        if let Err(error) = watcher.unwatch(&watch.path) {
+        // A backend may drop a watch itself when the directory disappears.
+        if let Err(error) = watcher.unwatch(&watch.path)
+            && !matches!(error.kind, ErrorKind::WatchNotFound)
+        {
             installed.extend(added);
             return Err(error)
                 .context(WatchError::Rebuild)

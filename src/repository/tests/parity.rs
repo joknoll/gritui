@@ -41,7 +41,7 @@ fn unstage_status_path_preserves_the_raw_name() {
     fs::write(&twin_path, b"UTF-8 edit\n").expect("edit UTF-8 path");
     git(root, &["add", "--", "."]);
 
-    let (rows, targets) = status(root, 0).expect("load Status");
+    let (rows, targets) = status(&fixture.target, 0).expect("load Status");
     assert_eq!(rows.staged.len(), 2);
     let row = rows
         .staged
@@ -49,7 +49,7 @@ fn unstage_status_path_preserves_the_raw_name() {
         .find(|row| storage_bytes(&row.path) == raw)
         .expect("raw path in Status");
     worker::mutate(
-        root,
+        &fixture.target,
         edit(&row.path, EditAction::Unstage),
         Some((0, &targets)),
     )
@@ -155,7 +155,7 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
     fs::write(root.join(".gitattributes"), b"file.txt text eol=crlf\n").expect("write attributes");
     stage_and_commit(root, ".gitattributes", "normalize line endings for diff");
     fixture.write("one\r\ninserted\ntwo\r\nthree\r\n");
-    let (_, targets) = status(root, 0).expect("load Status before approval");
+    let (_, targets) = status(&fixture.target, 0).expect("load Status before approval");
     let shown = fixture.status_diff(false);
     let selection = PartialSelection::Line(changed_line(&shown.diff));
     let discard = |snapshot| {
@@ -183,7 +183,7 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
     let index_before = fs::read(&index).expect("read index before stale discard");
 
     let error = worker::mutate(
-        root,
+        &fixture.target,
         discard(shown.discard_snapshot.expect("original discard snapshot")),
         Some((0, &targets)),
     )
@@ -204,7 +204,7 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
     assert!(!root.join(".git/index.lock").exists());
 
     worker::mutate(
-        root,
+        &fixture.target,
         discard(fresh.discard_snapshot.expect("fresh discard snapshot")),
         Some((0, &targets)),
     )
@@ -221,7 +221,7 @@ fn partial_stage_respects_an_existing_index_lock() {
     let root = &fixture.path;
     let edited = "one\ninserted\ntwo\nthree\n";
     fixture.write(edited);
-    let (_, targets) = status(root, 0).expect("load Status");
+    let (_, targets) = status(&fixture.target, 0).expect("load Status");
     let shown = fixture.status_diff(false);
     let stage = || {
         edit(
@@ -238,7 +238,7 @@ fn partial_stage_respects_an_existing_index_lock() {
     let lock = root.join(".git/index.lock");
     fs::write(&lock, b"another writer's lock").expect("hold index lock");
 
-    let error = worker::mutate(root, stage(), Some((0, &targets)))
+    let error = worker::mutate(&fixture.target, stage(), Some((0, &targets)))
         .expect_err("partial stage cannot acquire the index lock");
     assert!(
         error.to_string().contains("locking index for file edit"),
@@ -259,7 +259,8 @@ fn partial_stage_respects_an_existing_index_lock() {
     assert_eq!(git(root, &["count-objects", "-v"]), objects_before);
 
     fs::remove_file(lock).expect("release index lock");
-    worker::mutate(root, stage(), Some((0, &targets))).expect("retry the same selection");
+    worker::mutate(&fixture.target, stage(), Some((0, &targets)))
+        .expect("retry the same selection");
     assert_eq!(
         git_bytes(root, &["cat-file", "blob", ":file.txt"]),
         edited.as_bytes()

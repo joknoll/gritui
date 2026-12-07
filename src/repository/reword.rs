@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use crate::repository::error::{REWORD_TARGET_CHANGED, fail};
 use grit_lib::{
     command_runner::hooks::PostOperationHooks,
@@ -15,12 +13,11 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{
-    RepositoryError, RepositoryResult, discovery::discover, log::short_commit_id,
+    RepositoryError, RepositoryResult, SessionTarget, log::short_commit_id,
     signing::signing_repository,
 };
 
 pub(in crate::repository) struct PendingReword {
-    repo: Repository,
     commit: ObjectId,
     edit: RewordOptions,
     options: RewriteOptions,
@@ -29,12 +26,13 @@ pub(in crate::repository) struct PendingReword {
 
 impl PendingReword {
     pub(in crate::repository) fn prepare(
-        root: &Path,
+        session: &SessionTarget,
         id: String,
         message: String,
     ) -> RepositoryResult<(Self, String)> {
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening reword repository"))?;
+        let repo = session
+            .open()
+            .context(RepositoryError::Operation("opening reword repository"))?;
         let commit = id
             .parse::<ObjectId>()
             .context(RepositoryError::Operation("reading commit id"))
@@ -72,7 +70,6 @@ impl PendingReword {
         );
         Ok((
             Self {
-                repo,
                 commit,
                 edit,
                 options,
@@ -82,14 +79,16 @@ impl PendingReword {
         ))
     }
 
-    pub(in crate::repository) fn apply(mut self) -> RepositoryResult<String> {
+    pub(in crate::repository) fn apply(
+        mut self,
+        session: &SessionTarget,
+    ) -> RepositoryResult<String> {
         let id = self.commit.to_string();
-        self.check_targets().attach_with(|| id.clone())?;
-        self.repo
-            .reload_config()
-            .context(RepositoryError::Operation("reloading reword configuration"))?;
-        let config = self
-            .repo
+        let repo = session
+            .open()
+            .context(RepositoryError::Operation("reopening reword repository"))?;
+        self.check_targets(&repo).attach_with(|| id.clone())?;
+        let config = repo
             .config()
             .snapshot()
             .context(RepositoryError::Operation("reading reword configuration"))?;
@@ -97,15 +96,15 @@ impl PendingReword {
             .get_bool("commit.gpgsign")
             .context(RepositoryError::Operation("reading reword signing policy"))?
             .unwrap_or(false);
-        let history = self.repo.history();
+        let history = repo.history();
         if sign {
             // The pinned engine signs while planning, not during apply. Keep preview
             // unsigned and accept a signed replacement only for the same approved edit.
             self.options.sign = true;
-            let signing_repo = signing_repository(&self.repo, &config)?;
+            let signing_repo = signing_repository(session, &repo, &config)?;
             let signed = signing_repo
                 .as_ref()
-                .unwrap_or(&self.repo)
+                .unwrap_or(&repo)
                 .history()
                 .reword(self.commit, &self.edit, &self.options)
                 .context(RepositoryError::Operation("signing reworded commits"))
@@ -114,7 +113,7 @@ impl PendingReword {
                 return Err(fail(REWORD_TARGET_CHANGED).attach(id));
             }
             self.plan = signed;
-            self.check_targets().attach_with(|| id.clone())?;
+            self.check_targets(&repo).attach_with(|| id.clone())?;
         }
         // The existing `git history reword` operation did not run these hooks.
         let apply = ApplyOptions::new(self.options.committer, format!("reword: updating {id}"))
@@ -126,8 +125,8 @@ impl PendingReword {
         Ok(id)
     }
 
-    fn check_targets(&self) -> RepositoryResult<()> {
-        let refs = self.repo.references();
+    fn check_targets(&self, repo: &Repository) -> RepositoryResult<()> {
+        let refs = repo.references();
         let head = refs
             .head()
             .context(RepositoryError::Operation("reading reword HEAD"))?;
@@ -150,8 +149,7 @@ impl PendingReword {
                 return Err(fail(REWORD_TARGET_CHANGED).attach(name.to_owned()));
             }
             if let Some(branch) = name.strip_prefix("refs/heads/") {
-                self.repo
-                    .worktrees()
+                repo.worktrees()
                     .ensure_branch_not_checked_out_elsewhere(branch)
                     .context(RepositoryError::Operation("checking reword worktrees"))
                     .attach_with(|| name.to_owned())?;

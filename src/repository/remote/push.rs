@@ -1,4 +1,4 @@
-use std::{borrow::Cow, path::Path};
+use std::borrow::Cow;
 
 use crate::repository::error::fail;
 use crossbeam_channel::Sender;
@@ -13,14 +13,16 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{http::ReadOnlyHttp, report_progress};
-use crate::repository::{Completion, RepositoryError, RepositoryResult, discovery::discover};
+use crate::repository::{Completion, RepositoryError, RepositoryResult, SessionTarget};
 
 pub(in crate::repository) fn run(
-    root: &Path,
+    target: &SessionTarget,
     completions: &Sender<Completion>,
 ) -> RepositoryResult<()> {
     const OPERATION: &str = "pushing to the configured remote";
-    let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
+    let repo = target
+        .open()
+        .context(RepositoryError::Operation(OPERATION))?;
     let config = repo
         .config()
         .snapshot()

@@ -3,7 +3,7 @@ mod command;
 mod commit;
 mod completion;
 mod diff;
-pub(crate) mod discovery;
+mod discovery;
 mod error;
 pub(crate) mod files;
 mod log;
@@ -29,11 +29,12 @@ pub(crate) use completion::{Completion, MutationOutcome};
 #[cfg(test)]
 pub(crate) use diff::Hunk;
 pub(crate) use diff::{DiffLine, DiffLinePosition, DiffLineType, FileDiff, HistoryFile};
+pub(crate) use discovery::SessionTarget;
 pub(crate) use error::{RepositoryError, RepositoryResult};
 pub(crate) use files::TrackedFileWorker;
 pub(crate) use log::{HistoryCursor, HistoryEntry, HistoryPage, commit_subject_pretty};
 pub(crate) use revert::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertStatus};
-pub(crate) use watch::{RefreshScope, WatchTopology, classify_path};
+pub(crate) use watch::{RefreshScope, classify_path, visit_worktree_paths};
 pub(crate) use worker::RepositoryWorker;
 pub(crate) use worktree::{
     DiffKey, DiscardApproval, EditAction, FileEdit, PartialSelection, PathScope, StageSnapshot,

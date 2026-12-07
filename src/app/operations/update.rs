@@ -6,6 +6,7 @@ use crate::app::{
     operations::{
         CommitDraft, CommitEditor, ConfirmAction, Confirmation, OperationPhase, OperationState,
     },
+    refresh::WriteRefresh,
     status::Focus,
     update::Reducer,
 };
@@ -333,7 +334,10 @@ impl Reducer<'_> {
         }
         // An open log at its end keeps following new output.
         if let Foreground::Pager(Pager::OperationLog(scroll)) = &mut self.app.foreground
-            && *scroll >= self.metrics.pager_max_scroll
+            && self
+                .metrics
+                .operation_log
+                .is_none_or(|bounds| *scroll >= bounds.maximum)
         {
             *scroll = u16::MAX;
         }
@@ -426,15 +430,15 @@ impl Reducer<'_> {
         }
         if let Ok(MutationOutcome::Reworded(id)) = &result {
             self.app.review.mark_commit_stale(id);
-            self.app.history.restore = None;
-            self.app.history.reword_index = Some(self.app.history.selected);
+            self.app.history.restore_row_after_reword();
         }
         self.app.chrome.message = result.err().as_ref().map(error_summary);
-        self.reload();
-        if self.app.view == View::History {
-            self.request_history();
-            self.request_branches();
-        }
+        // A failed mutation may have changed the repository too.
+        let refresh = match self.app.view {
+            View::History => WriteRefresh::HistoryAndBranches,
+            View::Status | View::Files => WriteRefresh::Status,
+        };
+        self.reload_after_write(refresh);
         true
     }
 
@@ -464,16 +468,15 @@ impl Reducer<'_> {
             at: self.now,
             outcome,
         };
+        let mut refresh = WriteRefresh::Status;
         if refresh_history {
             self.app.operations.commit_draft = CommitDraft::Empty;
+            refresh = WriteRefresh::History;
         } else if kind == OperationKind::Commit {
             self.app.operations.commit_draft.reopen();
         }
         self.append_operation_output(summary.as_bytes());
-        self.reload();
-        if refresh_history {
-            self.request_history();
-        }
+        self.reload_after_write(refresh);
     }
 
     pub(in crate::app) fn complete_revert(&mut self, event: RevertEvent) {
@@ -491,7 +494,7 @@ impl Reducer<'_> {
             }
             RevertEvent::Preview(_) => return,
         }
-        let message = match event {
+        let (message, refresh) = match event {
             RevertEvent::Preview(Ok(preview)) => {
                 self.app.offer_confirmation(Confirmation {
                     title: "Revert commit",
@@ -506,19 +509,26 @@ impl Reducer<'_> {
                     self.app.view = View::Status;
                     self.app.status.focus = Focus::Unstaged;
                     self.app.diff.fullscreen = false;
-                    "Revert has conflicts. Resolve them, then run git revert --continue or --abort."
-                        .into()
+                    (
+                        "Revert has conflicts. Resolve them, then run git revert --continue or --abort."
+                            .into(),
+                        Some(WriteRefresh::Status),
+                    )
                 } else {
-                    self.request_history();
-                    "Revert committed".into()
+                    ("Revert committed".into(), Some(WriteRefresh::History))
                 }
             }
-            RevertEvent::Preview(Err(error)) | RevertEvent::Finished(Err(error)) => {
-                error_summary(&error)
+            RevertEvent::Finished(Err(error)) => {
+                (error_summary(&error), Some(WriteRefresh::Status))
             }
+            RevertEvent::Preview(Err(error)) => (error_summary(&error), None),
         };
         self.append_operation_output(format!("{message}\n").as_bytes());
-        self.reload();
+        if let Some(refresh) = refresh {
+            self.reload_after_write(refresh);
+        } else {
+            self.reload();
+        }
         self.app.chrome.message = Some(message);
     }
 }

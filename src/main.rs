@@ -13,6 +13,7 @@ use app::{App, Settings};
 use clap::Parser;
 use config::{Config, DEFAULT_CLIPBOARD};
 use preferences::Preferences;
+use repository::SessionTarget;
 use rootcause::{Report, prelude::ResultExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -31,10 +32,6 @@ struct Args {
 enum FatalError {
     #[error("discovering Git repository")]
     Discover,
-    #[error("repository has no working tree")]
-    NoWorktree,
-    #[error("experimental Grit reads do not support the {0} override")]
-    RepositoryOverride(&'static str),
     #[error("loading configuration")]
     Config,
     #[error("loading UI state")]
@@ -57,11 +54,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Report<FatalError>> {
     let args = Args::parse();
-    let root = discover_worktree(&args.repository)?;
+    let target = discover_target(&args.repository)?;
     let config = Config::load().context(FatalError::Config)?;
     let state = Preferences::load().context(FatalError::LoadState)?;
     let settings = Settings {
-        root: root.clone(),
+        root: target.worktree().to_path_buf(),
         clipboard: config
             .clipboard
             .unwrap_or_else(|| DEFAULT_CLIPBOARD.to_owned()),
@@ -72,7 +69,7 @@ fn run() -> Result<(), Report<FatalError>> {
     };
     let mut app = App::new(settings, state.view, std::time::Instant::now());
 
-    let result = runtime::run(&mut app, root).context(FatalError::Run);
+    let result = runtime::run(&mut app, target).context(FatalError::Run);
     let saved = Preferences {
         status_pane_percent: Some(app.settings.status_pane_percent),
         view: app.view,
@@ -88,19 +85,8 @@ fn run() -> Result<(), Report<FatalError>> {
     }
 }
 
-fn discover_worktree(path: &Path) -> Result<PathBuf, Report<FatalError>> {
-    // All workers reopen the repository from the resolved worktree. Keep target
-    // overrides from redirecting one of those opens away from that worktree.
-    if let Some(name) = repository::discovery::target_override() {
-        return Err(Report::new(FatalError::RepositoryOverride(name)));
-    }
-    let worktree = repository::discovery::worktree(path)
+fn discover_target(path: &Path) -> Result<SessionTarget, Report<FatalError>> {
+    SessionTarget::discover(path)
         .context(FatalError::Discover)
-        .attach_with(|| path.display().to_string())?;
-    let Some(worktree) = worktree else {
-        return Err(
-            Report::<FatalError>::new(FatalError::NoWorktree).attach(path.display().to_string())
-        );
-    };
-    Ok(worktree)
+        .attach_with(|| path.display().to_string())
 }

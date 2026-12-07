@@ -14,11 +14,38 @@ const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) use crate::repository::RefreshScope;
 
+/// The dependent reads a completed write needs after its Status refresh is admitted.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::app) enum WriteRefresh {
+    Status,
+    History,
+    HistoryAndBranches,
+}
+
+/// Both sources can be satisfied by the same Status refresh, but have different follow-ups.
+struct PendingRefresh {
+    external: RefreshScope,
+    write: Option<WriteRefresh>,
+    denied: bool,
+}
+
+impl PendingRefresh {
+    const EMPTY: Self = Self {
+        external: RefreshScope::None,
+        write: None,
+        denied: false,
+    };
+
+    const fn is_empty(&self) -> bool {
+        matches!(self.external, RefreshScope::None) && self.write.is_none()
+    }
+}
+
 /// Repository refresh bookkeeping; the generation retires replies to older refreshes.
 pub(in crate::app) struct RefreshState {
     pub(in crate::app) generation: u64,
     pub(in crate::app) last_fallback: Instant,
-    pub(in crate::app) pending: RefreshScope,
+    pending: PendingRefresh,
     pub(in crate::app) status_in_flight: bool,
 }
 
@@ -27,7 +54,7 @@ impl RefreshState {
         Self {
             generation: 0,
             last_fallback: now,
-            pending: RefreshScope::None,
+            pending: PendingRefresh::EMPTY,
             status_in_flight: false,
         }
     }
@@ -35,9 +62,19 @@ impl RefreshState {
 
 impl Reducer<'_> {
     pub(in crate::app) fn reload(&mut self) {
-        if !self.request_status_refresh() {
-            return;
+        if self.request_status_refresh() {
+            self.finish_reload();
         }
+    }
+
+    pub(in crate::app) fn reload_after_write(&mut self, refresh: WriteRefresh) {
+        // Unlike a watch event, a completed write can immediately supersede a refresh
+        // that was already queued. If denied, leave that generation eligible to complete.
+        self.app.refresh.pending.write = self.app.refresh.pending.write.max(Some(refresh));
+        self.try_pending_refresh();
+    }
+
+    fn finish_reload(&mut self) {
         self.app.refresh.last_fallback = self.now;
         self.app.diff.open(DiffPreview::Empty);
     }
@@ -66,42 +103,59 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app) fn schedule_external_refresh(&mut self, refresh: RefreshScope) {
-        self.app.refresh.pending.merge(refresh);
-        self.flush_external_refresh();
+        self.app.refresh.pending.external.merge(refresh);
+        self.flush_pending_refresh();
     }
 
-    pub(in crate::app) fn flush_external_refresh(&mut self) {
+    fn flush_pending_refresh(&mut self) -> bool {
+        // An initial denial reports the full queue and may reload Files independently.
+        // Once denied, retries wait for room instead of repeating those side effects.
+        let pending = &self.app.refresh.pending;
         if self.app.refresh.status_in_flight
-            || matches!(self.app.refresh.pending, RefreshScope::None)
+            || pending.is_empty()
+            || pending.denied && !self.has_repository_capacity()
         {
-            return;
+            return false;
         }
-        let refresh = std::mem::take(&mut self.app.refresh.pending);
-        let refresh_history = matches!(refresh, RefreshScope::History)
-            && (self.app.view == View::History || !self.app.history.rows().is_empty());
-        if self.request_status_refresh() {
-            if refresh_history {
-                self.request_history();
-            }
-            // The refresh advances the generation and can obsolete a branch
-            // list already requested by the checkout completion.
-            if self.app.history.branches.open {
-                self.request_branches();
-            }
-        } else {
-            self.app.refresh.pending.merge(refresh);
+        self.try_pending_refresh()
+    }
+
+    fn try_pending_refresh(&mut self) -> bool {
+        if !self.request_status_refresh() {
+            self.app.refresh.pending.denied = true;
+            return false;
         }
+        let pending = std::mem::replace(&mut self.app.refresh.pending, PendingRefresh::EMPTY);
+        if pending.write.is_some() {
+            self.finish_reload();
+        }
+        if pending.write >= Some(WriteRefresh::History)
+            || pending.external == RefreshScope::History
+                && (self.app.view == View::History || !self.app.history.rows().is_empty())
+        {
+            self.request_history();
+        }
+        if pending.write == Some(WriteRefresh::HistoryAndBranches)
+            || pending.external != RefreshScope::None && self.app.history.branches.open
+        {
+            self.request_branches();
+        }
+        true
     }
 
     pub(in crate::app) fn tick(&mut self) -> bool {
         let operation_active = self.app.operations.running();
         let fallback_due =
             self.now.duration_since(self.app.refresh.last_fallback) >= FALLBACK_REFRESH_INTERVAL;
-        if fallback_due {
+        let refresh_changed = if fallback_due {
             self.app.refresh.last_fallback = self.now;
             self.schedule_external_refresh(RefreshScope::History);
-        }
-        self.app.reveal_confirmation() || operation_active || fallback_due
+            true
+        } else {
+            self.has_repository_capacity() && self.flush_pending_refresh()
+        };
+        self.retry_history_search();
+        self.app.reveal_confirmation() || operation_active || refresh_changed
     }
 
     /// Installs the current refresh's Status rows, then reloads what the shown view needs.
@@ -142,7 +196,7 @@ impl Reducer<'_> {
             }
             View::History | View::Files => {}
         }
-        self.flush_external_refresh();
+        self.flush_pending_refresh();
         if self.app.view == View::History
             && self.app.history.generation != Some(self.app.refresh.generation)
         {
@@ -161,7 +215,116 @@ impl Reducer<'_> {
         }
         self.app.refresh.status_in_flight = false;
         self.app.chrome.message = Some(error_summary(error));
-        self.flush_external_refresh();
+        self.flush_pending_refresh();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::tests::unopened_settings;
+    use crate::app::{App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View};
+    use crate::repository::{Command, Completion, RefreshScope, RepositoryError, RevertStatus};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rootcause::Report;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn refused_watch_refresh_retries_on_tick_without_repeating_the_files_load_while_full() {
+        let now = Instant::now();
+        let send = |app: &mut App, message, seconds, slots| {
+            app.update(
+                message,
+                now.checked_add(Duration::from_secs(seconds)).unwrap(),
+                slots,
+                RenderMetrics::default(),
+            )
+        };
+        let completed = |reply| Message::Repository(RepositoryMessage::Completed(reply));
+        let status = |generation| {
+            completed(Completion::Status {
+                generation,
+                head: "main".into(),
+                unstaged: Vec::new(),
+                staged: Vec::new(),
+                revert: RevertStatus::None,
+            })
+        };
+        for status_in_flight in [false, true] {
+            let mut app = App::new(unopened_settings(), View::History, now);
+            send(&mut app, Message::Start, 0, 3);
+            if !status_in_flight {
+                send(&mut app, status(1), 0, 3);
+            }
+            send(
+                &mut app,
+                Message::Input(Input::Key(KeyEvent::new(
+                    KeyCode::Char('3'),
+                    KeyModifiers::NONE,
+                ))),
+                0,
+                3,
+            );
+            assert_eq!(app.view, View::Files);
+
+            let watched = send(
+                &mut app,
+                Message::Repository(RepositoryMessage::Changed(RefreshScope::Status)),
+                1,
+                0,
+            );
+            let refused = if status_in_flight {
+                assert!(watched.effects.is_empty());
+                send(&mut app, status(1), 1, 0)
+            } else {
+                watched
+            };
+            assert!(matches!(refused.effects.as_slice(), [Effect::Files(_)]));
+            assert_eq!(app.refresh.generation, 1);
+            assert!(!app.refresh.status_in_flight);
+
+            // The outstanding branches read is still applicable and doesn't drain the intent.
+            let branches = send(
+                &mut app,
+                completed(Completion::Branches {
+                    generation: 1,
+                    entries: Err(Report::new(RepositoryError::Operation(
+                        "branch fixture error",
+                    ))),
+                }),
+                2,
+                1,
+            );
+            assert!(branches.changed);
+            assert!(branches.effects.is_empty());
+            for seconds in [2, 3] {
+                let full = send(&mut app, Message::Tick, seconds, 0);
+                assert!(!full.changed);
+                assert!(full.effects.is_empty());
+                assert_eq!(app.chrome.message.as_deref(), Some("branch fixture error"));
+            }
+
+            let retry = send(&mut app, Message::Tick, 4, 1);
+            assert!(retry.changed);
+            assert!(matches!(
+                retry.effects.as_slice(),
+                [
+                    Effect::Files(_),
+                    Effect::Repository(Command::Refresh { generation: 2 })
+                ]
+            ));
+            send(&mut app, status(2), 5, 1);
+            assert!(!send(&mut app, Message::Tick, 59, 1).changed);
+
+            // A watch retry doesn't move the existing 60-second polling deadline.
+            let fallback = send(&mut app, Message::Tick, 60, 1);
+            assert!(matches!(
+                fallback.effects.as_slice(),
+                [
+                    Effect::Files(_),
+                    Effect::Repository(Command::Refresh { generation: 3 })
+                ]
+            ));
+        }
     }
 }

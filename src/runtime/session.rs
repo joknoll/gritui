@@ -13,7 +13,7 @@ use super::{
     input::{InputGate, InputPump, POLL_INTERVAL, PumpEvent, input_message},
     syntax::SyntaxWorker,
     terminal::{self, AlternateScreen, TerminalError, TerminalResult},
-    watch::{RepositoryWatcher, WatchEvent},
+    watch::{RepositoryWatcher, WatchError, WatchEvent},
 };
 use crate::{
     app::{
@@ -21,14 +21,14 @@ use crate::{
         RepositoryMessage,
         ui::{FrameTime, RenderState, style::Palette},
     },
-    repository::{RepositoryWorker, TrackedFileWorker},
+    repository::{RepositoryWorker, SessionTarget, TrackedFileWorker},
 };
 
 const INPUT_BATCH: usize = 32;
 const COMPLETION_BATCH: usize = 32;
 
-pub(crate) fn run(app: &mut App, root: PathBuf) -> RuntimeResult<()> {
-    let mut runtime = Runtime::start(root);
+pub(crate) fn run(app: &mut App, target: SessionTarget) -> RuntimeResult<()> {
+    let mut runtime = Runtime::start(target);
     runtime.dispatch(app, Message::Start)?;
     let mut screen =
         AlternateScreen::enter().context(RuntimeError::Terminal("initializing terminal"))?;
@@ -85,12 +85,12 @@ impl ClipboardPhase {
 }
 
 impl Runtime {
-    pub(crate) fn start(root: PathBuf) -> Self {
+    pub(crate) fn start(target: SessionTarget) -> Self {
         Self {
-            repository: RepositoryWorker::start(root.clone()),
-            files: TrackedFileWorker::start(root.clone()),
+            repository: RepositoryWorker::start(target.clone()),
+            files: TrackedFileWorker::start(target.clone()),
             syntax: SyntaxWorker::start(),
-            watcher: RepositoryWatcher::start(root),
+            watcher: RepositoryWatcher::start(target),
             render: RenderState::default(),
             presented: RenderMetrics::default(),
             last_update: Instant::now(),
@@ -105,10 +105,10 @@ impl Runtime {
         let mut changed = false;
         let queued = match self.clipboard_phase {
             ClipboardPhase::Copying => {
-                changed = self.receive_clipboard(app, POLL_INTERVAL)?;
-                if matches!(self.clipboard_phase, ClipboardPhase::Copying) {
-                    return Ok(changed);
-                }
+                let Some(reply) = self.poll_clipboard(POLL_INTERVAL)? else {
+                    return Ok(false);
+                };
+                changed = self.dispatch(app, Message::External(reply))?;
                 // Replay the bounded queue snapshot before a background reply can retarget a key.
                 let count = pump.events.len();
                 self.clipboard_phase = ClipboardPhase::replay(count);
@@ -148,21 +148,27 @@ impl Runtime {
         Ok(changed)
     }
 
+    fn poll_clipboard(&self, timeout: Duration) -> RuntimeResult<Option<ExternalReply>> {
+        match self.clipboard.replies.recv_timeout(timeout) {
+            Ok(reply) => Ok(Some(reply)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(Report::new(RuntimeError::WorkerStopped("clipboard")))
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn receive_clipboard(
         &mut self,
         app: &mut App,
         timeout: Duration,
     ) -> RuntimeResult<bool> {
-        match self.clipboard.replies.recv_timeout(timeout) {
-            Ok(reply) => {
-                self.clipboard_phase = ClipboardPhase::Idle;
-                self.dispatch(app, Message::External(reply))
-            }
-            Err(RecvTimeoutError::Timeout) => Ok(false),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(Report::new(RuntimeError::WorkerStopped("clipboard")))
-            }
-        }
+        let Some(reply) = self.poll_clipboard(timeout)? else {
+            return Ok(false);
+        };
+        self.clipboard_phase = ClipboardPhase::Idle;
+        self.dispatch(app, Message::External(reply))
     }
 
     fn handle_pump_event(&mut self, app: &mut App, event: PumpEvent) -> RuntimeResult<bool> {
@@ -343,10 +349,19 @@ impl Runtime {
                 Message::Repository(RepositoryMessage::Completed(reply)),
             )?;
         }
-        // The watcher stops on its own after reporting a failure; refresh then falls back to polling.
+        // A setup failure is already reported. A panic also leaves polling active,
+        // but the worker could not send its own diagnostic.
         for _ in 0..COMPLETION_BATCH {
-            let Ok(event) = self.watcher.events.try_recv() else {
-                break;
+            let event = match self.watcher.events.try_recv() {
+                Ok(event) => event,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if self.watcher.take_thread_panic() {
+                        let event = WatchEvent::Failed(Report::new(WatchError::Stopped));
+                        changed |= self.dispatch(app, Message::Repository(watch_message(event)))?;
+                    }
+                    break;
+                }
             };
             changed |= self.dispatch(app, Message::Repository(watch_message(event)))?;
         }
@@ -398,16 +413,154 @@ mod tests {
     use super::*;
     use crate::{
         app::{EditTarget, Settings, View},
-        fixture::init_repo,
-        repository::Completion,
+        fixture::{git, git_command, git_stdout, init_repo, stage_and_commit},
+        repository::{
+            Command, Completion,
+            files::{Content, FileLoad, Mode, Request},
+        },
     };
+    use std::fs;
+
+    #[test]
+    fn startup_workers_keep_the_admin_repository_when_its_worktree_is_inside_another_repo() {
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let outer = temp.path();
+        init_repo(outer);
+        fs::write(outer.join("outer.txt"), "outer contents\n").unwrap();
+        stage_and_commit(outer, "outer.txt", "outer commit");
+        git(outer, &["branch", "-m", "outer-main"]);
+
+        let admin = outer.join("admin");
+        let checkout = outer.join("checkout");
+        fs::create_dir(&admin).unwrap();
+        fs::create_dir(&checkout).unwrap();
+        init_repo(&admin);
+        fs::write(admin.join("inner.txt"), "inner baseline\n").unwrap();
+        stage_and_commit(&admin, "inner.txt", "inner commit");
+        git(&admin, &["branch", "-m", "inner-main"]);
+        let git_dir = admin.join(".git");
+        git_stdout(
+            git_command(&admin)
+                .args(["config", "core.worktree"])
+                .arg(&checkout),
+        );
+        fs::remove_file(admin.join("inner.txt")).unwrap();
+        fs::write(checkout.join("inner.txt"), "inner worktree edit\n").unwrap();
+        fs::write(checkout.join("scratch.txt"), "untracked\n").unwrap();
+        assert!(!checkout.join(".git").exists());
+
+        let target = crate::discover_target(&admin).expect("startup discovery");
+        assert_eq!(target.worktree().file_name().unwrap(), "checkout");
+        let mut app = App::new(
+            Settings {
+                root: target.worktree().to_path_buf(),
+                clipboard: String::new(),
+                editor: None,
+                status_pane_percent: 32,
+            },
+            View::Files,
+            Instant::now(),
+        );
+        let mut runtime = Runtime::start(target);
+        let timeout = Duration::from_secs(10);
+        assert_inner_worktree_on_start(&mut runtime, &mut app, timeout);
+
+        let refresh = |generation| {
+            runtime
+                .repository
+                .commands
+                .send(Command::Refresh { generation })
+                .unwrap();
+            runtime
+                .repository
+                .completions
+                .recv_timeout(timeout)
+                .expect("Status reply")
+        };
+        let config = |key: &str, value: &std::ffi::OsStr| {
+            git_stdout(
+                git_command(&checkout)
+                    .arg("--git-dir")
+                    .arg(&git_dir)
+                    .args(["config", key])
+                    .arg(value),
+            );
+        };
+        config("status.showUntrackedFiles", "no".as_ref());
+        let Completion::Status { head, unstaged, .. } = refresh(2) else {
+            panic!("expected Status after reloading config");
+        };
+        assert_eq!(head, "inner-main");
+        assert_eq!(
+            unstaged
+                .iter()
+                .map(|row| row.path.as_str())
+                .collect::<Vec<_>>(),
+            ["inner.txt"]
+        );
+
+        // A worktree-only change must be rejected even with the same Git and common dirs.
+        config("core.worktree", admin.as_os_str());
+        assert!(matches!(refresh(3), Completion::RefreshFailed { error, .. }
+            if error.to_string().contains("repository location changed")));
+        config("core.worktree", checkout.as_os_str());
+        assert!(matches!(refresh(4), Completion::Status { head, .. } if head == "inner-main"));
+
+        // Losing the anchor's .git would let plain discovery walk up to outer-main.
+        fs::rename(&git_dir, admin.join("metadata-moved")).unwrap();
+        assert!(matches!(refresh(5), Completion::RefreshFailed { error, .. }
+            if error.to_string().contains("repository location changed")));
+        runtime.files.request(Request {
+            revision: 6,
+            path: None,
+            mode: Mode::Source,
+        });
+        let rejected = runtime
+            .files
+            .completions
+            .recv_timeout(timeout)
+            .expect("Files rejection");
+        assert!(matches!(rejected, FileLoad::Failed { error, .. }
+            if error.to_string().contains("repository location changed")));
+    }
+
+    fn assert_inner_worktree_on_start(runtime: &mut Runtime, app: &mut App, timeout: Duration) {
+        runtime.dispatch(app, Message::Start).unwrap();
+        let initial_status = runtime
+            .repository
+            .completions
+            .recv_timeout(timeout)
+            .expect("Status reply");
+        assert!(
+            matches!(initial_status, Completion::Status { head, unstaged, .. }
+            if head == "inner-main" && unstaged.iter().any(|row| row.path == "scratch.txt"))
+        );
+
+        let scan = runtime
+            .files
+            .completions
+            .recv_timeout(timeout)
+            .expect("tracked paths");
+        assert!(matches!(&scan, FileLoad::Loaded { paths, path: None, .. }
+            if paths == &[b"inner.txt".to_vec()]));
+        runtime.dispatch(app, Message::Files(scan)).unwrap();
+        let preview = runtime
+            .files
+            .completions
+            .recv_timeout(timeout)
+            .expect("Files preview");
+        assert!(
+            matches!(preview, FileLoad::Loaded { paths, content: Content::Source(source), .. }
+            if paths == [b"inner.txt".to_vec()] && source.text == "inner worktree edit\n")
+        );
+    }
 
     #[test]
     fn immediate_reply_cannot_spend_an_outer_effects_reserved_slot() {
         let temp = tempfile::tempdir().unwrap();
         init_repo(temp.path());
         let root = temp.path().to_path_buf();
-        let mut runtime = Runtime::start(root.clone());
+        let mut runtime = Runtime::start(SessionTarget::discover(&root).unwrap());
         let mut app = App::new(
             Settings {
                 root,

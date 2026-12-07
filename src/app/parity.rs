@@ -17,8 +17,8 @@ use super::{
     update::{EditTarget, Update},
 };
 use crate::repository::{
-    Command, CommitKind, Completion, HistoryEntry, HistoryPage, RevertStatus, StatusItem,
-    StatusItemType,
+    Command, CommitKind, Completion, DiffOrigin, FileDiff, HistoryEntry, HistoryFile, HistoryPage,
+    RepositoryError, RevertStatus, StatusItem, StatusItemType,
     files::{FileLoad, FilesError, Request},
 };
 
@@ -47,6 +47,22 @@ impl Session {
         let started = session.send(Message::Start);
         session.complete(status(refresh_generation(&started), staged));
         session
+    }
+
+    fn with_history(entries: Vec<HistoryEntry>) -> (Self, u64) {
+        let mut session = Self::new(View::History);
+        let started = session.send(Message::Start);
+        let generation = refresh_generation(&started);
+        session.complete(status(generation, Vec::new()));
+        session.complete(Completion::History {
+            generation,
+            cursor: None,
+            page: Ok(HistoryPage {
+                entries,
+                next: None,
+            }),
+        });
+        (session, generation)
     }
 
     fn send(&mut self, message: Message) -> Update {
@@ -270,66 +286,212 @@ fn a_deferred_preview_cannot_take_a_trailing_key_until_tick_reveals_it() {
     ));
 }
 
-#[test]
-fn history_search_a_b_a_matches_query_and_refresh_generation_not_typing_order() {
-    let mut session = Session::new(View::History);
-    let started = session.send(Message::Start);
-    let generation = refresh_generation(&started);
-    session.complete(status(generation, Vec::new()));
-    let id = "1234567890abcdef1234567890abcdef12345678";
-    session.complete(Completion::History {
-        generation,
-        cursor: None,
-        page: Ok(HistoryPage {
-            entries: vec![HistoryEntry {
-                id: id.into(),
-                subject: "Alpha commit".into(),
-                message: "Alpha commit".into(),
-                parents: Vec::new(),
-                author: "Test".into(),
-                email: "test@example.com".into(),
-                time: 0,
-                time_offset_minutes: 0,
-                decorations: Vec::new(),
-                files: Vec::new(),
-            }],
-            next: None,
-        }),
-    });
-    let assert_search = |update: &Update, expected_generation, expected_query: &str| {
-        assert!(matches!(
-            update.effects.as_slice(),
-            [Effect::Repository(Command::HistorySearch { generation, query })]
-                if *generation == expected_generation && query == expected_query
-        ));
-    };
-    session.key(Char('/'));
-    assert_search(&session.key(Char('A')), generation, "A");
-    session.key(Backspace);
-    assert_search(&session.key(Char('B')), generation, "B");
-    session.key(Backspace);
-    assert_search(&session.key(Char('A')), generation, "A");
-    session.key(Esc);
+fn history_entry(id: &str, subject: &str) -> HistoryEntry {
+    HistoryEntry {
+        id: id.into(),
+        subject: subject.into(),
+        message: subject.into(),
+        parents: Vec::new(),
+        author: "Test".into(),
+        email: "test@example.com".into(),
+        time: 0,
+        time_offset_minutes: 0,
+        decorations: Vec::new(),
+        files: Vec::new(),
+    }
+}
 
-    let reply = |generation, query: &str, ids| Completion::HistorySearch {
+fn assert_history_search(update: &Update, expected_generation: u64, expected_query: &str) {
+    assert!(matches!(
+        update.effects.as_slice(),
+        [Effect::Repository(Command::HistorySearch { generation, query })]
+            if *generation == expected_generation && query == expected_query
+    ));
+}
+
+fn history_matches(generation: u64, query: &str, ids: &[&str]) -> Completion {
+    Completion::HistorySearch {
         generation,
         query: query.into(),
-        ids: Ok(ids),
-    };
+        ids: Ok(ids.iter().map(|&id| id.into()).collect()),
+    }
+}
+
+#[test]
+fn history_search_a_b_a_matches_query_and_refresh_generation_not_typing_order() {
+    let id = "1234567890abcdef1234567890abcdef12345678";
+    let (mut session, generation) = Session::with_history(vec![history_entry(id, "Alpha commit")]);
+    session.key(Char('/'));
+    assert_history_search(&session.key(Char('A')), generation, "A");
+    session.key(Backspace);
+    assert_history_search(&session.key(Char('B')), generation, "B");
+    session.key(Backspace);
+    assert_history_search(&session.key(Char('A')), generation, "A");
+    session.key(Esc);
+
     // The first A is eligible again before the last A has answered.
     assert!(
         session
-            .complete(reply(generation, "A", vec![id.into()]))
+            .complete(history_matches(generation, "A", &[id]))
             .changed
     );
-    assert!(!session.complete(reply(generation, "B", Vec::new())).changed);
+    assert!(
+        !session
+            .complete(history_matches(generation, "B", &[]))
+            .changed
+    );
     assert!(session.draw().contains("search 1 of 1"));
 
     let refreshed = refresh_generation(&session.send(watched_status_change()));
     session.key(Char('/'));
-    assert_search(&session.key(Enter), refreshed, "A");
-    assert!(!session.complete(reply(generation, "A", Vec::new())).changed);
+    assert_history_search(&session.key(Enter), refreshed, "A");
+    assert!(
+        !session
+            .complete(history_matches(generation, "A", &[]))
+            .changed
+    );
     assert!(session.draw().contains("search 1 of 1"));
-    assert!(session.complete(reply(refreshed, "A", Vec::new())).changed);
+    assert!(
+        session
+            .complete(history_matches(refreshed, "A", &[]))
+            .changed
+    );
     assert!(session.draw().contains("search 0 of 0"));
+}
+
+#[test]
+fn history_search_clears_old_matches_and_retries_only_the_latest_denied_query() {
+    let id = "1234567890abcdef1234567890abcdef12345678";
+    let (mut session, generation) = Session::with_history(vec![history_entry(id, "Alpha commit")]);
+    session.key(Char('/'));
+    assert_history_search(&session.key(Char('A')), generation, "A");
+    session.complete(history_matches(generation, "A", &[id]));
+    assert!(session.draw().contains("search 1 of 1"));
+
+    let refused = session.send_with_slots(key(Char('B'), KeyModifiers::NONE), 0);
+    assert!(refused.changed && refused.effects.is_empty());
+    assert!(session.draw().contains("search 0 of 0"));
+    let overwritten = session.send_with_slots(key(Char('C'), KeyModifiers::NONE), 0);
+    assert!(overwritten.changed && overwritten.effects.is_empty());
+    session.key(Esc);
+    assert!(!session.key(Char('n')).changed);
+    assert!(
+        !session
+            .complete(history_matches(generation, "A", &[id]))
+            .changed
+    );
+
+    let blocked = session.send_with_slots(Message::Tick, 0);
+    assert!(!blocked.changed && blocked.effects.is_empty());
+    assert_history_search(&session.send(Message::Tick), generation, "ABC");
+    assert!(session.send(Message::Tick).effects.is_empty());
+
+    let failed = session.complete(Completion::HistorySearch {
+        generation,
+        query: "ABC".into(),
+        ids: Err(Report::new(RepositoryError::Operation(
+            "fixture search failure",
+        ))),
+    });
+    assert!(failed.changed && failed.effects.is_empty());
+    let screen = session.draw();
+    assert!(screen.contains("fixture search failure"));
+    assert!(screen.contains("search 0 of 0"));
+    assert!(session.send(Message::Tick).effects.is_empty());
+}
+
+#[test]
+fn history_search_retries_an_interrupted_request_but_not_a_cleared_query() {
+    let (mut session, generation) = Session::with_history(Vec::new());
+    session.key(Char('/'));
+    assert_history_search(&session.key(Char('A')), generation, "A");
+    session.key(Esc);
+    let refreshed = refresh_generation(&session.send(watched_status_change()));
+    assert!(
+        !session
+            .complete(history_matches(generation, "A", &[]))
+            .changed
+    );
+    assert_history_search(&session.send(Message::Tick), refreshed, "A");
+
+    session.key(Char('/'));
+    let refused = session.send_with_slots(key(Char('B'), KeyModifiers::NONE), 0);
+    assert!(refused.changed && refused.effects.is_empty());
+    session.key(Esc); // Close the search input.
+    session.key(Esc); // Clear the pending query.
+    assert!(
+        !session
+            .complete(history_matches(refreshed, "A", &[]))
+            .changed
+    );
+    assert!(session.send(Message::Tick).effects.is_empty());
+}
+
+#[test]
+fn delayed_search_closes_the_history_action_menu_before_retargeting_it() {
+    let a = "1111111111111111111111111111111111111111";
+    let b = "2222222222222222222222222222222222222222";
+    let (mut session, generation) = Session::with_history(vec![
+        history_entry(a, "Alpha commit"),
+        history_entry(b, "Beta commit"),
+    ]);
+    session.key(Char('/'));
+    assert_history_search(&session.key(Char('B')), generation, "B");
+    session.key(Esc);
+    session.key(Char('a'));
+    session.key(Char('j')); // Revert
+    assert!(session.draw().contains("Commit 11111111"));
+
+    assert!(
+        session
+            .complete(history_matches(generation, "B", &[b]))
+            .changed
+    );
+    assert!(!session.draw().contains("Soft reset here"));
+    // Enter now opens the commit details, rather than reverting the newly selected commit.
+    assert!(session.key(Enter).effects.is_empty());
+    session.key(Esc);
+    session.key(Char('a'));
+    assert!(session.draw().contains("Commit 22222222"));
+}
+
+#[test]
+fn retired_history_diff_reply_redraws_its_loading_label_without_applying_the_payload() {
+    let id = "1234567890abcdef1234567890abcdef12345678";
+    let mut entry = history_entry(id, "Alpha commit");
+    entry.files.push(HistoryFile {
+        path: b"alpha.rs".to_vec(),
+        status: 'M',
+    });
+    let (mut session, generation) = Session::with_history(vec![entry]);
+    let opened = session.key(Enter);
+    let [
+        Effect::Repository(Command::CommitFileDiff {
+            origin: DiffOrigin::History,
+            revision,
+            id,
+            path,
+        }),
+    ] = opened.effects.as_slice()
+    else {
+        panic!("expected a History diff request");
+    };
+    assert!(session.draw().contains("Loading commit diff"));
+    let refreshed = refresh_generation(&session.send(watched_status_change()));
+    assert_ne!(refreshed, generation);
+    let reply = |revision| Completion::CommitFileDiff {
+        origin: DiffOrigin::History,
+        revision,
+        id: id.clone(),
+        path: path.clone(),
+        result: Ok(FileDiff::default()),
+    };
+    let unrelated = session.complete(reply(revision.wrapping_add(1)));
+    assert!(!unrelated.changed && unrelated.effects.is_empty());
+    let stale = session.complete(reply(*revision));
+    assert!(stale.changed && stale.effects.is_empty());
+    assert!(session.app.diff.file().is_none());
+    let screen = session.draw();
+    assert!(!screen.contains("Loading commit diff"));
+    assert!(screen.contains("Select a file to view its diff"));
 }

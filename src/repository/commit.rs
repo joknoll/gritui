@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use crate::repository::error::fail;
 use grit_lib::{
     objects::ObjectId,
@@ -8,7 +6,7 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{RepositoryError, RepositoryResult, discovery::discover, signing::signing_repository};
+use super::{RepositoryError, RepositoryResult, SessionTarget, signing::signing_repository};
 
 /// A new commit, or an amend of the HEAD the editor was opened on.
 #[derive(Clone, Copy, Debug)]
@@ -19,10 +17,12 @@ pub(crate) enum CommitKind {
 
 /// The kind of commit and the message the editor starts with.
 pub(in crate::repository) fn prepare(
-    root: &Path,
+    session: &SessionTarget,
     amend: bool,
 ) -> RepositoryResult<(CommitKind, String)> {
-    let repo = discover(root).context(RepositoryError::Operation("opening commit repository"))?;
+    let repo = session
+        .open()
+        .context(RepositoryError::Operation("opening commit repository"))?;
     if !amend {
         let message = repo
             .commits()
@@ -48,16 +48,18 @@ pub(in crate::repository) fn prepare(
 }
 
 pub(in crate::repository) fn submit(
-    root: &Path,
+    session: &SessionTarget,
     kind: CommitKind,
     message: &str,
 ) -> RepositoryResult<()> {
-    let repo = discover(root).context(RepositoryError::Operation("opening commit repository"))?;
+    let repo = session
+        .open()
+        .context(RepositoryError::Operation("opening commit repository"))?;
     let config = repo
         .config()
         .snapshot()
         .context(RepositoryError::Operation("reading commit configuration"))?;
-    let signing = signing_repository(&repo, &config)?;
+    let signing = signing_repository(session, &repo, &config)?;
     let repo = signing.as_ref().unwrap_or(&repo);
     let mut request = CommitRequest::new(message);
     request.amend = matches!(kind, CommitKind::Amend(_));

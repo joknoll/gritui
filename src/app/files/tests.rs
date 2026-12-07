@@ -92,10 +92,66 @@ fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
 }
 
 #[test]
+fn natural_navigation_keeps_the_selected_file_when_refresh_reorders_rows() {
+    let mut app = App::new(unopened_settings(), View::Files, Instant::now());
+    let request = app.files.request.clone();
+    let paths = |names: &[&str]| names.iter().map(|name| name.as_bytes().to_vec()).collect();
+    assert!(
+        reducer(&mut app, 0).complete_files(FilesCompletion::Loaded {
+            request,
+            paths: paths(&["a1.txt", "a10.txt", "a2.txt", "z10/run", "z2/run"]),
+            path: Some(b"a1.txt".to_vec()),
+            content: Content::Unavailable("not selected".into()),
+        })
+    );
+    assert_eq!(app.files.tree.selected_directory(), Some(b"z2".as_slice()));
+    let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+    reducer(&mut app, 0).handle_files_key(key('G'));
+    assert_eq!(
+        app.files.request.path.as_deref(),
+        Some(b"a10.txt".as_slice())
+    );
+    reducer(&mut app, 0).handle_files_key(key('k'));
+    let request = app.files.request.clone();
+    assert_eq!(request.path.as_deref(), Some(b"a2.txt".as_slice()));
+
+    // The old visual position now belongs to a different file.
+    let old_row = app.files.tree.selection().0;
+    let mut update = reducer(&mut app, 0);
+    assert!(update.complete_files(FilesCompletion::Loaded {
+        request,
+        paths: paths(&["a0.txt", "a1.txt", "a10.txt", "a2.txt", "z10/run", "z2/run"]),
+        path: Some(b"a2.txt".to_vec()),
+        content: Content::Unavailable("selected file".into()),
+    }));
+    assert!(update.effects.is_empty());
+    assert_eq!(app.files.path(), Some("a2.txt"));
+    assert_ne!(app.files.tree.selection().0, old_row);
+}
+
+#[test]
+fn a_reply_for_an_unselected_file_does_not_change_its_notes() {
+    let mut app = App::new(unopened_settings(), View::Files, Instant::now());
+    let target = Target::source_lines("file10".into(), &["original".into()], 0, 0).unwrap();
+    app.review.add("note".into(), target).unwrap();
+    let request = app.files.request.clone();
+    let mut update = reducer(&mut app, 0);
+    assert!(update.complete_files(FilesCompletion::Loaded {
+        request,
+        paths: vec![b"file10".to_vec(), b"file2".to_vec()],
+        path: Some(b"file10".to_vec()),
+        content: Content::Unavailable("fallback preview".into()),
+    }));
+    assert!(matches!(
+        update.effects.as_slice(),
+        [Effect::Files(request)] if request.path.as_deref() == Some(b"file2".as_slice())
+    ));
+    assert!(!app.review.notes().first().unwrap().is_stale());
+}
+
+#[test]
 fn refresh_loads_the_leaf_at_the_previous_visual_position() {
-    let dir = tempfile::tempdir().expect("fixture directory");
-    init_repo(dir.path());
-    let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
+    let mut app = App::new(unopened_settings(), View::Files, Instant::now());
     app.files.tree.replace(
         [b"a", b"b", b"c", b"d"].map(|path| (path.to_vec(), ())),
         crate::paths::Expansion::Collapsed,

@@ -121,7 +121,7 @@ struct PreviewCursor {
 impl State {
     pub(in crate::app) fn new() -> Self {
         Self {
-            tree: Tree::default(),
+            tree: Tree::with_natural_order(),
             request: Request {
                 revision: 0,
                 path: None,

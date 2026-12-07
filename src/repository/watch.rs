@@ -4,13 +4,12 @@ use std::path::Path;
 use grit_lib::{
     index::{IndexLoadOptions, worktree_path_from_index_rel},
     progress::{CancelToken, NullProgress},
-    repo::Repository,
     repo_relpath::storage_bytes,
     status::{UntrackedCachePolicy, UntrackedOptions},
 };
 use rootcause::Report;
 
-use super::discovery::{DiscoveryResult, discover};
+use super::SessionTarget;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RefreshScope {
@@ -43,58 +42,40 @@ impl WatchPathError {
     }
 }
 
-/// The discovery handle is reused so each rebuild can refresh its configuration.
-pub(crate) struct WatchTopology(Repository);
-
-impl WatchTopology {
-    pub(crate) fn open(root: &Path) -> DiscoveryResult<Self> {
-        discover(root).map(Self)
+/// Visit tracked paths first, so their coverage survives a later untracked scan error.
+pub(crate) fn visit_worktree_paths(
+    target: &SessionTarget,
+    mut visit: impl FnMut(&Path),
+) -> Result<(), WatchPathError> {
+    let repo = target.open().map_err(|error| WatchPathError {
+        step: "opening watcher repository",
+        cause: error.into_dynamic(),
+    })?;
+    let mut index = repo
+        .index()
+        .load(&IndexLoadOptions::default())
+        .map_err(|error| WatchPathError::new("loading watcher index", error))?;
+    for entry in index.entries() {
+        visit(&worktree_path_from_index_rel(Path::new(""), &entry.path));
     }
-
-    pub(crate) fn git_dir(&self) -> &Path {
-        self.0.git_dir()
+    // Directory coverage is independent of Status's untracked-file setting.
+    let (untracked, _) = repo
+        .status()
+        .untracked(
+            &mut index,
+            &UntrackedOptions::default()
+                .with_show_all(true)
+                .with_cache(UntrackedCachePolicy::Skip),
+            &mut NullProgress,
+            &CancelToken::never(),
+        )
+        .map_err(|error| WatchPathError::new("discovering untracked watch paths", error))?;
+    for stored in &untracked {
+        // An embedded repository is a single entry, not another tree to watch.
+        let bytes = storage_bytes(stored.trim_end_matches('/'));
+        visit(&worktree_path_from_index_rel(Path::new(""), &bytes));
     }
-
-    pub(crate) fn common_git_dir(&self) -> &Path {
-        self.0.common_git_dir()
-    }
-
-    /// Visit tracked paths first, so their coverage survives a later untracked scan error.
-    pub(crate) fn visit_worktree_paths(
-        &self,
-        mut visit: impl FnMut(&Path),
-    ) -> Result<(), WatchPathError> {
-        self.0
-            .reload_config()
-            .map_err(|error| WatchPathError::new("reloading watcher configuration", error))?;
-        let mut index = self
-            .0
-            .index()
-            .load(&IndexLoadOptions::default())
-            .map_err(|error| WatchPathError::new("loading watcher index", error))?;
-        for entry in index.entries() {
-            visit(&worktree_path_from_index_rel(Path::new(""), &entry.path));
-        }
-        // Directory coverage is independent of Status's untracked-file setting.
-        let (untracked, _) = self
-            .0
-            .status()
-            .untracked(
-                &mut index,
-                &UntrackedOptions::default()
-                    .with_show_all(true)
-                    .with_cache(UntrackedCachePolicy::Skip),
-                &mut NullProgress,
-                &CancelToken::never(),
-            )
-            .map_err(|error| WatchPathError::new("discovering untracked watch paths", error))?;
-        for stored in &untracked {
-            // An embedded repository is a single entry, not another tree to watch.
-            let bytes = storage_bytes(stored.trim_end_matches('/'));
-            visit(&worktree_path_from_index_rel(Path::new(""), &bytes));
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 pub(crate) struct PathChange {

@@ -1,6 +1,6 @@
 use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{
-    discovery::discover,
+    SessionTarget,
     files::{Content, LoadedFiles, Mode, Request, SOURCE_LIMIT, file_history, load, read_source},
 };
 
@@ -12,27 +12,24 @@ fn tracked_membership_and_dirty_source_are_independent() {
     git(dir.path(), &["add", "--", "tracked"]);
     std::fs::write(dir.path().join("tracked"), "edited\n").unwrap();
     std::fs::write(dir.path().join("untracked"), "ignore").unwrap();
-    let LoadedFiles { paths, content, .. } = load(
-        dir.path(),
-        &Request {
-            revision: 1,
-            path: None,
-            mode: Mode::Source,
-        },
-    )
-    .unwrap();
-    assert_eq!(paths, vec![b"tracked".to_vec()]);
+    let target = SessionTarget::discover(dir.path()).expect("discover fixture");
+    let mut request = Request {
+        revision: 1,
+        path: None,
+        mode: Mode::Source,
+    };
+    for path in [None, Some(b"untracked".to_vec())] {
+        request.path = path;
+        let loaded = load(&target, &request).unwrap();
+        assert_eq!(loaded.paths, vec![b"tracked".to_vec()]);
+        assert!(loaded.path.is_none());
+        assert!(matches!(loaded.content, Content::Unavailable(_)));
+    }
+    request.path = Some(b"tracked".to_vec());
+    let LoadedFiles { content, .. } = load(&target, &request).unwrap();
     assert!(matches!(content, Content::Source(source) if source.lines == ["edited"]));
     std::fs::remove_file(dir.path().join("tracked")).unwrap();
-    let LoadedFiles { paths, content, .. } = load(
-        dir.path(),
-        &Request {
-            revision: 2,
-            path: None,
-            mode: Mode::Source,
-        },
-    )
-    .unwrap();
+    let LoadedFiles { paths, content, .. } = load(&target, &request).unwrap();
     assert_eq!(paths.len(), 1);
     assert!(matches!(content, Content::Unavailable(_)));
 }
@@ -57,13 +54,14 @@ fn files_source_and_history_use_the_exact_index_path() {
         path: Some(raw.to_vec()),
         mode: Mode::Source,
     };
-    let loaded = load(root, &request).expect("load exact source");
+    let target = SessionTarget::discover(root).expect("discover fixture");
+    let loaded = load(&target, &request).expect("load exact source");
     assert_eq!(loaded.paths, [utf8.as_bytes().to_vec(), raw.to_vec()]);
     assert_eq!(loaded.path.as_deref(), Some(raw.as_slice()));
     assert!(matches!(loaded.content, Content::Source(source) if source.lines == ["raw source"]));
     request.mode = Mode::History;
     assert!(
-        matches!(load(root, &request).expect("load exact history").content,
+        matches!(load(&target, &request).expect("load exact history").content,
         Content::History(rows) if rows.len() == 1 && rows.first().is_some_and(|row| row.subject == "initial"))
     );
 }
@@ -74,7 +72,8 @@ fn history_preserves_worktree_edits() {
     init_repo(dir.path());
     std::fs::write(dir.path().join("a"), "old\n").unwrap();
     stage_and_commit(dir.path(), "a", "initial");
-    let repo = discover(dir.path()).expect("discover fixture repository");
+    let target = SessionTarget::discover(dir.path()).expect("discover fixture");
+    let repo = target.open().expect("open fixture repository");
     std::fs::write(dir.path().join("a"), "edited\n").unwrap();
     assert_eq!(file_history(&repo, b"a").unwrap().len(), 1);
     assert_eq!(

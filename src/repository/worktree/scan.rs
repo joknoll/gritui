@@ -16,7 +16,7 @@ use super::{
     index::status_untracked_mode,
 };
 use crate::repository::{
-    DiffKey, FileDiff, RepositoryError, RepositoryResult, diff::tree, discovery::discover,
+    DiffKey, FileDiff, RepositoryError, RepositoryResult, SessionTarget, diff::tree,
     log::short_commit_id, revert,
 };
 
@@ -27,21 +27,24 @@ pub(crate) struct StatusDiff {
     pub(crate) discard_snapshot: Option<Arc<DiscardDiffSnapshot>>,
 }
 
-pub(in crate::repository) fn load_diff(repo: &Path, key: &DiffKey) -> RepositoryResult<StatusDiff> {
+pub(in crate::repository) fn load_diff(
+    target: &SessionTarget,
+    key: &DiffKey,
+) -> RepositoryResult<StatusDiff> {
     let result = if key.staged {
-        tree::staged(repo, &key.path).map(|diff| StatusDiff {
+        tree::staged(target, &key.path).map(|diff| StatusDiff {
             diff,
             stage_snapshot: None,
             discard_snapshot: None,
         })
     } else {
-        load_worktree(repo, &key.path)
+        load_worktree(target, &key.path)
     };
     result.attach_with(|| key.path.clone())
 }
 
-fn load_worktree(root: &Path, stored_path: &str) -> RepositoryResult<StatusDiff> {
-    let repo = discover(root).context(RepositoryError::Operation(
+fn load_worktree(target: &SessionTarget, stored_path: &str) -> RepositoryResult<StatusDiff> {
+    let repo = target.open().context(RepositoryError::Operation(
         "opening worktree diff repository",
     ))?;
     let index = repo
@@ -80,11 +83,13 @@ pub(in crate::repository) struct StatusTargets {
 }
 
 pub(in crate::repository) fn status(
-    path: &Path,
+    target: &SessionTarget,
     generation: u64,
 ) -> RepositoryResult<(StatusRows, StatusTargets)> {
     // Reopen on refresh so config edits made outside GritUI are visible.
-    let repo = discover(path).context(RepositoryError::Operation("opening status repository"))?;
+    let repo = target
+        .open()
+        .context(RepositoryError::Operation("opening status repository"))?;
     let config = repo
         .config()
         .snapshot()

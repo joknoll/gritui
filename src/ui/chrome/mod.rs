@@ -6,7 +6,7 @@ use super::{
     style::{self, Palette},
     widgets::fit,
 };
-use crate::app::{App, View, input::Modal, operations::OperationPhase};
+use crate::app::{App, View, input::Modal, operations::OperationPhase, state::PagerBounds};
 use crate::repository::{OperationKind, REVERT_IN_PROGRESS, RevertStatus};
 use ratatui::{
     Frame,
@@ -34,7 +34,10 @@ impl App {
                 spans.push(Span::raw("   "));
             }
             spans.push(if *view == self.view {
-                Span::styled(view.title(), palette.accent().add_modifier(Modifier::BOLD))
+                Span::styled(
+                    view.title(),
+                    Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                )
             } else {
                 Span::styled(view.title(), palette.muted())
             });
@@ -206,7 +209,14 @@ impl App {
             .map(|line| Line::raw(line.to_owned()))
             .collect();
         let title = format!("{} log", operation.phase.kind().label());
-        draw_pager(frame, frame.area(), &title, lines, scroll, render, palette);
+        render.measurements.operation_log = Some(draw_pager(
+            frame,
+            frame.area(),
+            &title,
+            lines,
+            scroll,
+            palette,
+        ));
     }
 }
 
@@ -255,9 +265,8 @@ pub(in crate::app) fn draw_pager(
     title: &str,
     lines: Vec<Line<'_>>,
     scroll: u16,
-    render: &mut RenderState,
     palette: &Palette,
-) {
+) -> PagerBounds {
     let [band, body, rule, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -269,10 +278,6 @@ pub(in crate::app) fn draw_pager(
     let maximum =
         u16::try_from(lines.len().saturating_sub(usize::from(body.height))).unwrap_or(u16::MAX);
     let scroll = scroll.min(maximum);
-    render.measurements.pager = Some(super::metrics::PagerBounds {
-        maximum,
-        page_height,
-    });
     frame.render_widget(Clear, area);
     let spaced: String = title
         .to_uppercase()
@@ -316,6 +321,10 @@ pub(in crate::app) fn draw_pager(
         ))),
         keys,
     );
+    PagerBounds {
+        maximum,
+        page_height,
+    }
 }
 
 /// `left` and `right` on one line, the gap between them filled.

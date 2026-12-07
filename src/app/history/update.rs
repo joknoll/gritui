@@ -1,4 +1,7 @@
-use super::PageLoad;
+use super::{
+    PageLoad,
+    state::{RestoreSelection, SearchLoad},
+};
 use crate::app::keymap;
 use crate::app::keymap::HistoryKey;
 use crate::app::keymap::LineKey;
@@ -6,6 +9,7 @@ use crate::app::keymap::MenuKey;
 use crate::app::keymap::Nav;
 use crate::app::keymap::TextEdit;
 use crate::app::{
+    View,
     history::{HistoryAction, HistoryFocus, HistoryInput, HistoryInputKind},
     input::Foreground,
     operations::{ConfirmAction, Confirmation},
@@ -56,12 +60,10 @@ impl Reducer<'_> {
             Some(HistoryKey::NextMatch) => return self.move_history_match(1),
             Some(HistoryKey::PreviousMatch) => return self.move_history_match(-1),
             Some(HistoryKey::ClearSearch) if !self.app.history.query.is_empty() => {
-                self.app.history.query.clear();
-                self.app.history.matches.clear();
-                self.app.history.match_index = 0;
+                self.update_history_search(String::new());
                 return true;
             }
-            Some(HistoryKey::Actions) => {
+            Some(HistoryKey::Actions) if self.app.history.selected_entry().is_some() => {
                 self.app.foreground = Foreground::HistoryActions(HistoryAction::Reword);
                 return true;
             }
@@ -95,6 +97,7 @@ impl Reducer<'_> {
             Some(
                 HistoryKey::Open
                 | HistoryKey::ClearSearch
+                | HistoryKey::Actions
                 | HistoryKey::Move(Nav::Top | Nav::Left | Nav::Right),
             )
             | None => {
@@ -112,11 +115,10 @@ impl Reducer<'_> {
                 self.app
                     .history
                     .selected_entry()
-                    .map(|entry| entry.id.clone())
+                    .map(|entry| RestoreSelection::CommitId(entry.id.clone()))
             } else {
                 None
             };
-            self.app.history.reword_index = None;
         }
         if self.app.history.selected.saturating_add(40) >= self.app.history.rows().len() {
             self.request_history();
@@ -243,7 +245,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Applies search matches if they answer the current query.
+    /// Matches the current generation and query, including an earlier A after A → B → A.
     pub(in crate::app) fn complete_history_search(
         &mut self,
         generation: u64,
@@ -255,11 +257,18 @@ impl Reducer<'_> {
         }
         match ids {
             Ok(ids) => {
+                self.app.history.search = SearchLoad::Idle;
                 self.app.history.matches = ids;
                 self.app.history.match_index = 0;
                 self.select_history_match();
             }
-            Err(error) => self.app.chrome.message = Some(error_summary(&error)),
+            Err(error) => {
+                // An earlier attempt may fail while the current query is still waiting for a slot.
+                if matches!(self.app.history.search, SearchLoad::Loading(_)) {
+                    self.app.history.search = SearchLoad::Idle;
+                }
+                self.app.chrome.message = Some(error_summary(&error));
+            }
         }
         true
     }
@@ -270,13 +279,7 @@ impl Reducer<'_> {
             self.app.history.clear_rows();
             self.app.history.selected = 0;
         }
-        if let Some(id) = &self.app.history.restore
-            && let Some(index) = page.entries.iter().position(|entry| &entry.id == id)
-            && let Some(selected) = self.app.history.rows().len().checked_add(index)
-        {
-            self.app.history.selected = selected;
-            self.app.history.restore = None;
-        }
+        let first_new_row = self.app.history.rows().len();
         self.app.history.append_entries(page.entries);
         self.app.history.cursor = page.next;
         self.app.history.page = if page.next.is_none() {
@@ -284,23 +287,14 @@ impl Reducer<'_> {
         } else {
             PageLoad::Idle
         };
-        if let Some(index) = self.app.history.reword_index
-            && (index < self.app.history.rows().len()
-                || self.app.history.page == PageLoad::Exhausted)
-        {
-            self.app.history.selected = index.min(self.app.history.rows().len().saturating_sub(1));
-            self.app.history.reword_index = None;
-        }
-        if self.app.history.page == PageLoad::Exhausted {
-            self.app.history.restore = None;
-        }
+        self.app.history.restore_selection(first_new_row);
         if cursor.is_none() || self.app.history.selected != previous_selection {
             self.sync_history_tree();
         }
         if !self.app.history.query.is_empty() {
             self.select_history_match();
         }
-        if self.app.history.restore.is_some() || self.app.history.reword_index.is_some() {
+        if self.app.history.restore.is_some() {
             self.request_history();
         }
     }
@@ -313,12 +307,12 @@ impl Reducer<'_> {
             self.app.history.page = PageLoad::Idle;
             self.app.history.cursor = None;
 
-            if self.app.history.restore.is_none() && self.app.history.reword_index.is_none() {
+            if self.app.history.restore.is_none() {
                 self.app.history.restore = self
                     .app
                     .history
                     .selected_entry()
-                    .map(|entry| entry.id.clone());
+                    .map(|entry| RestoreSelection::CommitId(entry.id.clone()));
             }
         }
         if self.app.history.page != PageLoad::Idle {
@@ -336,17 +330,40 @@ impl Reducer<'_> {
         }
     }
 
-    pub(in crate::app) fn update_history_search(&mut self, query: String) {
-        self.app.history.query.clone_from(&query);
-        if query.is_empty() {
+    fn update_history_search(&mut self, query: String) {
+        if query != self.app.history.query {
+            self.app.history.query = query;
             self.app.history.matches.clear();
             self.app.history.match_index = 0;
-        } else {
-            // A full queue is reported by `queue_repository`; typing again retries.
-            self.offer_read(Command::HistorySearch {
-                generation: self.app.refresh.generation,
-                query,
-            });
+        }
+        if self.app.history.query.is_empty() {
+            self.app.history.search = SearchLoad::Idle;
+            return;
+        }
+        self.request_history_search();
+    }
+
+    /// Called on Tick after refresh retries, so the search uses the current generation.
+    pub(in crate::app) fn retry_history_search(&mut self) {
+        if self.app.view != View::History || !self.has_repository_capacity() {
+            return;
+        }
+        match self.app.history.search {
+            SearchLoad::Idle => {}
+            SearchLoad::Loading(generation) if generation == self.app.refresh.generation => {}
+            SearchLoad::Pending | SearchLoad::Loading(_) => self.request_history_search(),
+        }
+    }
+
+    fn request_history_search(&mut self) {
+        let generation = self.app.refresh.generation;
+        let query = self.app.history.query.clone();
+        self.app.history.search = SearchLoad::Pending;
+        if self
+            .queue_repository(Command::HistorySearch { generation, query })
+            .is_ok()
+        {
+            self.app.history.search = SearchLoad::Loading(generation);
         }
     }
 
@@ -362,7 +379,6 @@ impl Reducer<'_> {
             .position(|row| &row.entry.id == id)
         {
             self.app.history.restore = None;
-            self.app.history.reword_index = None;
             if self.app.history.selected != index {
                 self.app.history.selected = index;
                 self.sync_history_tree();

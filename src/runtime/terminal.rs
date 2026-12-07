@@ -48,9 +48,14 @@ pub(crate) struct AlternateScreen {
 
 impl AlternateScreen {
     pub(crate) fn enter() -> TerminalResult<Self> {
+        let owner = std::thread::current().id();
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            restore();
+            // A worker can fail while the session keeps drawing (for example,
+            // a watcher failure falls back to polling). Only the owner restores.
+            if std::thread::current().id() == owner {
+                restore();
+            }
             previous(info);
         }));
         enable_raw_mode().context(TerminalError::Operation("enabling terminal raw mode"))?;

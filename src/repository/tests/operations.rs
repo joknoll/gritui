@@ -10,7 +10,7 @@ use std::{fs, time::Duration};
 fn reword_applies_only_the_preview_matching_its_request_revision() {
     let fixture = Fixture::new();
     let original = fixture.head();
-    let worker = RepositoryWorker::start(fixture.path.clone());
+    let worker = RepositoryWorker::start(fixture.target.clone());
     let request = |command| {
         worker.commands.send(command).expect("queue reword command");
         worker
@@ -84,7 +84,7 @@ fn fetch_and_push_use_configured_remote() {
 
     let branch = git(&fixture.path, &["symbolic-ref", "--short", "HEAD"]);
     let branch = branch.trim();
-    remote::push::run(&fixture.path, &events).expect("push configured remote");
+    remote::push::run(&fixture.target, &events).expect("push configured remote");
     let head = fixture.head();
     assert_eq!(
         git(
@@ -98,7 +98,7 @@ fn fetch_and_push_use_configured_remote() {
     // Push may already have populated the tracking ref. Make fetch prove it can recreate it.
     let tracking = format!("refs/remotes/origin/{branch}");
     git(&fixture.path, &["update-ref", "-d", &tracking]);
-    let worker = RepositoryWorker::start(fixture.path.clone());
+    let worker = RepositoryWorker::start(fixture.target.clone());
     worker
         .commands
         .send(Command::Operate(RemoteOperation::Fetch))
@@ -149,7 +149,7 @@ fn commit_runs_hooks_in_order_and_accepts_message_mutation() {
         &format!("printf 'post\\n' >> '{marker_arg}'"),
     );
 
-    commit(&fixture.path, CommitKind::Normal, "subject").expect("commit with hooks");
+    commit(&fixture.target, CommitKind::Normal, "subject").expect("commit with hooks");
 
     assert!(git(&fixture.path, &["log", "-1", "--format=%B", "HEAD"]).contains("from-hook"));
     assert_eq!(
@@ -171,7 +171,7 @@ fn rejected_pre_commit_does_not_advance_head() {
     let before = fixture.head();
 
     let error =
-        commit(&fixture.path, CommitKind::Normal, "subject").expect_err("hook rejects commit");
+        commit(&fixture.target, CommitKind::Normal, "subject").expect_err("hook rejects commit");
 
     assert!(error.to_string().contains("blocked"));
     assert_eq!(fixture.head(), before);

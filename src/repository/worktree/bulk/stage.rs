@@ -26,8 +26,7 @@ use crate::repository::worktree::{
     path::{self, is_below, parents},
 };
 use crate::repository::{
-    PathScope, RepositoryError, RepositoryResult,
-    discovery::discover,
+    PathScope, RepositoryError, RepositoryResult, SessionTarget,
     error::{fail, selection_changed},
 };
 
@@ -172,15 +171,20 @@ impl BulkStageTargets {
 
     pub(in crate::repository) fn apply(
         &self,
-        root: &Path,
+        session: &SessionTarget,
         generation: u64,
         scope: &PathScope,
     ) -> RepositoryResult<()> {
-        self.apply_scope(root, generation, scope)
+        self.apply_scope(session, generation, scope)
             .attach_with(|| scope.label().to_owned())
     }
 
-    fn apply_scope(&self, root: &Path, generation: u64, scope: &PathScope) -> RepositoryResult<()> {
+    fn apply_scope(
+        &self,
+        session: &SessionTarget,
+        generation: u64,
+        scope: &PathScope,
+    ) -> RepositoryResult<()> {
         if generation != self.generation {
             return Err(selection_changed().attach("status generation no longer matches"));
         }
@@ -210,8 +214,9 @@ impl BulkStageTargets {
             return Err(selection_changed().attach("no worktree files in the selected scope"));
         }
 
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening bulk stage repository"))?;
+        let repo = session
+            .open()
+            .context(RepositoryError::Operation("opening bulk stage repository"))?;
         let worktree = repo
             .work_tree()
             .ok_or_else(|| fail("bulk stage requires a worktree"))?;

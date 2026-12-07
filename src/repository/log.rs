@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
     str,
 };
 
@@ -13,9 +12,9 @@ use grit_lib::{
 };
 use rootcause::{Report, prelude::ResultExt};
 
-use super::{diff, discovery::discover};
+use super::diff;
 use crate::repository::{
-    HistoryFile, RepositoryError, RepositoryResult,
+    HistoryFile, RepositoryError, RepositoryResult, SessionTarget,
     error::{HISTORY_CURSOR_EXPIRED, fail},
 };
 
@@ -81,12 +80,13 @@ pub(in crate::repository) struct HistoryTraversal {
 
 impl HistoryTraversal {
     pub(in crate::repository) fn new(
-        root: &Path,
+        target: &SessionTarget,
         generation: u64,
         session: u64,
     ) -> RepositoryResult<Self> {
-        let repo =
-            discover(root).context(RepositoryError::Operation("opening history repository"))?;
+        let repo = target
+            .open()
+            .context(RepositoryError::Operation("opening history repository"))?;
         let (mut tips, decorations) = history_refs(&repo)?;
         if let Ok(head) = repo.references().head()
             && let Some(&oid) = head.oid()
@@ -195,9 +195,14 @@ impl HistoryTraversal {
     }
 }
 
-pub(in crate::repository) fn search(root: &Path, query: &str) -> RepositoryResult<Vec<String>> {
+pub(in crate::repository) fn search(
+    target: &SessionTarget,
+    query: &str,
+) -> RepositoryResult<Vec<String>> {
     const OPERATION: &str = "searching history";
-    let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
+    let repo = target
+        .open()
+        .context(RepositoryError::Operation(OPERATION))?;
     // The legacy search starts from named refs only, in ref iteration order. In particular,
     // an otherwise unreachable detached HEAD may be displayed but is not searched.
     let (tips, decorations) = history_refs(&repo)?;

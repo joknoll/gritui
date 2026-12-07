@@ -100,7 +100,7 @@ Resets require an attached local branch and an earlier commit on that branch. Th
 
 ## Files
 
-Browse tracked paths in the index. Directories start collapsed. Expand them with `l` or `Enter`; on a file, those keys focus its content. `Tab` switches panes, `h` / `l` scroll horizontally in content, and `Esc` returns to the tree or leaves file history. `R` reloads.
+Browse tracked paths in the index. Within each directory, subdirectories come first, and names sort with numbers in natural order (`file2` before `file10`). The sort ignores ASCII case. Directories start collapsed. Expand them with `l` or `Enter`; on a file, those keys focus its content. `Tab` switches panes, `h` / `l` scroll horizontally in content, and `Esc` returns to the tree or leaves file history. `R` reloads.
 
 | Key | Mode |
 | --- | --- |

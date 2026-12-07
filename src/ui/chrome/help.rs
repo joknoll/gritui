@@ -257,6 +257,8 @@ impl App {
         section(self.view.title(), &self.view_shortcuts());
         section("Everywhere", GLOBAL);
         section("Comments in source and diffs", NOTES);
-        super::draw_pager(frame, area, "keys", rows, scroll, render, palette);
+        render.measurements.help = Some(super::draw_pager(
+            frame, area, "keys", rows, scroll, palette,
+        ));
     }
 }

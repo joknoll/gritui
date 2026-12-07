@@ -1,4 +1,7 @@
 //! Repository-relative byte paths and the rows exposed by their current expansion.
+mod natural;
+
+use natural::NaturalSiblings;
 use std::{collections::HashSet, mem};
 
 #[derive(Clone, Copy)]
@@ -21,12 +24,13 @@ pub(crate) enum Expansion {
 
 pub(crate) struct Tree<T> {
     nodes: Vec<Node<T>>,
+    natural_siblings: Option<NaturalSiblings>,
     visible: VisibleRows,
     collapsed: HashSet<Vec<u8>>,
     file_count: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct NodeId(usize);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -68,6 +72,7 @@ impl<T> Default for Tree<T> {
     fn default() -> Self {
         Self {
             nodes: Vec::new(),
+            natural_siblings: None,
             visible: VisibleRows::default(),
             collapsed: HashSet::new(),
             file_count: 0,
@@ -76,6 +81,14 @@ impl<T> Default for Tree<T> {
 }
 
 impl<T> Tree<T> {
+    /// Browse directories first, with natural names within each sibling group.
+    pub(crate) fn with_natural_order() -> Self {
+        Self {
+            natural_siblings: Some(NaturalSiblings::default()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn replace(
         &mut self,
         entries: impl IntoIterator<Item = (Vec<u8>, T)>,
@@ -91,6 +104,9 @@ impl<T> Tree<T> {
         entries.sort_by(|(a, _), (b, _)| a.cmp(b));
         self.file_count = entries.len();
         self.nodes = build_nodes(entries, old_nodes);
+        if let Some(siblings) = &mut self.natural_siblings {
+            siblings.replace(&self.nodes);
+        }
         if first && matches!(initial, Expansion::Collapsed) {
             self.collapsed = self
                 .nodes
@@ -110,7 +126,7 @@ impl<T> Tree<T> {
                     .nodes_at(&path)
                     .find_map(|(id, node)| node.is_directory().then_some(id));
                 if let Some(id) = id {
-                    self.visible.select(id);
+                    self.select_visible(id);
                 }
             } else {
                 self.select_file(&path);
@@ -175,7 +191,7 @@ impl<T> Tree<T> {
         if revealed {
             self.rebuild_visible();
         }
-        self.visible.select(id);
+        self.select_visible(id);
     }
 
     pub(crate) fn move_selection(&mut self, movement: MoveSelection) -> bool {
@@ -207,7 +223,7 @@ impl<T> Tree<T> {
             return true;
         }
         let parent = node.parent;
-        parent.is_some_and(|id| self.visible.select(id))
+        parent.is_some_and(|id| self.select_visible(id))
     }
 
     fn move_right(&mut self) -> bool {
@@ -245,20 +261,41 @@ impl<T> Tree<T> {
             .map(|(index, node)| (NodeId(index), node))
     }
 
-    fn rebuild_visible(&mut self) {
-        let mut next = Some(NodeId(0));
-        self.visible.replace(std::iter::from_fn(|| {
-            let id = next?;
-            let node = self.nodes.get(id.0)?;
-            next = match node.kind {
-                Kind::Directory { after_subtree } if directory_closed(node, &self.collapsed) => {
-                    after_subtree
-                }
-                Kind::Directory { .. } | Kind::File(_) => id.0.checked_add(1).map(NodeId),
-            };
-            Some(id)
-        }));
+    fn select_visible(&mut self, id: NodeId) -> bool {
+        let rows = &self.visible.nodes;
+        let index = if self.natural_siblings.is_some() {
+            rows.iter().position(|&node| node == id)
+        } else {
+            rows.binary_search(&id).ok()
+        };
+        index.is_some_and(|index| self.visible.set_selection(RowIndex(index)))
     }
+
+    fn rebuild_visible(&mut self) {
+        if let Some(siblings) = &self.natural_siblings {
+            self.visible
+                .replace(siblings.visible(&self.nodes, &self.collapsed));
+        } else {
+            self.visible
+                .replace(git_order_rows(&self.nodes, &self.collapsed));
+        }
+    }
+}
+
+fn git_order_rows<'a, T>(
+    nodes: &'a [Node<T>],
+    collapsed: &'a HashSet<Vec<u8>>,
+) -> impl Iterator<Item = NodeId> + 'a {
+    let mut next = Some(NodeId(0));
+    std::iter::from_fn(move || {
+        let id = next?;
+        let node = nodes.get(id.0)?;
+        next = match node.kind {
+            Kind::Directory { after_subtree } if directory_closed(node, collapsed) => after_subtree,
+            Kind::Directory { .. } | Kind::File(_) => id.0.checked_add(1).map(NodeId),
+        };
+        Some(id)
+    })
 }
 
 impl RowIndex {
@@ -295,13 +332,6 @@ impl VisibleRows {
         // If a path disappeared, keep its old visual position within the new list.
         let preferred = self.selected.unwrap_or(RowIndex::FIRST);
         self.selected = self.last_index().map(|last| preferred.min(last));
-    }
-
-    fn select(&mut self, id: NodeId) -> bool {
-        let Ok(index) = self.nodes.binary_search(&id) else {
-            return false;
-        };
-        self.set_selection(RowIndex(index))
     }
 
     fn move_up(&mut self, count: usize) -> bool {

@@ -1,6 +1,6 @@
 use crate::fixture::{git, history_commit, init_repo};
 use crate::repository::{
-    HistoryCursor,
+    HistoryCursor, SessionTarget,
     log::{HISTORY_PAGE_SIZE, HistoryTraversal},
 };
 
@@ -19,7 +19,8 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
     std::fs::write(root.join(utf8), "UTF-8 payload\n").expect("write UTF-8 path");
     crate::fixture::stage_and_commit(root, ".", "keep filenames distinct");
     let head = git(root, &["rev-parse", "HEAD"]);
-    let mut traversal = HistoryTraversal::new(root, 1, 1).expect("walk history");
+    let target = SessionTarget::discover(root).expect("discover fixture");
+    let mut traversal = HistoryTraversal::new(&target, 1, 1).expect("walk history");
     let page = traversal.page(1, None).expect("read history");
     let files = &page.entries.first().expect("commit").files;
     let listed = crate::fixture::git_command(root)
@@ -49,7 +50,7 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
             .find(|line| line.starts_with('+') && !line.starts_with("+++"))
             .expect("Git diff body");
         let diff = crate::repository::diff::tree::load(
-            root,
+            &target,
             head.trim(),
             &storage_string(path.as_bytes()),
         )
@@ -93,8 +94,8 @@ fn history_pages_are_bounded_duplicate_free_and_topological_across_refs() {
     let mut expected = vec![disconnected, remote, merge];
     expected.extend(left.into_iter().rev());
     expected.extend([right, root]);
-    let repository = path;
-    let mut traversal = HistoryTraversal::new(repository, 7, 11).expect("traversal");
+    let target = SessionTarget::discover(path).expect("discover fixture");
+    let mut traversal = HistoryTraversal::new(&target, 7, 11).expect("traversal");
     let mut cursor = None;
     let mut entries = Vec::new();
     loop {
@@ -153,7 +154,8 @@ fn history_exhaustion_covers_empty_and_exact_page_boundaries() {
     let temp = tempfile::tempdir().expect("repository directory");
     let repository = temp.path();
     init_repo(repository);
-    let mut empty = HistoryTraversal::new(repository, 1, 1).expect("empty traversal");
+    let target = SessionTarget::discover(repository).expect("discover fixture");
+    let mut empty = HistoryTraversal::new(&target, 1, 1).expect("empty traversal");
     let page = empty.page(1, None).expect("empty page");
     assert_eq!(page.entries.len(), 0);
     assert!(page.next.is_none());
@@ -170,7 +172,7 @@ fn history_exhaustion_covers_empty_and_exact_page_boundaries() {
         ));
     }
     git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
-    let mut traversal = HistoryTraversal::new(repository, 2, 2).expect("traversal");
+    let mut traversal = HistoryTraversal::new(&target, 2, 2).expect("traversal");
     let page = traversal.page(2, None).expect("exact page");
     assert_eq!(page.entries.len(), HISTORY_PAGE_SIZE);
     assert!(page.next.is_none());
@@ -192,8 +194,8 @@ fn history_cursors_reject_wrong_generations_sessions_and_replays() {
         ));
     }
     git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
-    let repository = path;
-    let mut traversal = HistoryTraversal::new(repository, 3, 8).expect("traversal");
+    let target = SessionTarget::discover(path).expect("discover fixture");
+    let mut traversal = HistoryTraversal::new(&target, 3, 8).expect("traversal");
     let first = traversal.page(3, None).expect("first page");
     let cursor = first.next.expect("next cursor");
     assert!(traversal.page(2, Some(cursor)).is_err());
@@ -214,7 +216,7 @@ fn history_cursors_reject_wrong_generations_sessions_and_replays() {
     assert_eq!(last.entries.len(), 1);
     assert!(last.next.is_none());
     assert!(traversal.page(3, Some(cursor)).is_err());
-    let mut refreshed = HistoryTraversal::new(repository, 4, 9).expect("refreshed traversal");
+    let mut refreshed = HistoryTraversal::new(&target, 4, 9).expect("refreshed traversal");
     assert!(refreshed.page(4, Some(cursor)).is_err());
     let refreshed_first = refreshed.page(4, None).expect("new first page");
     assert_eq!(

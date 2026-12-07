@@ -1,5 +1,4 @@
 use crate::repository::error::fail;
-use std::path::Path;
 
 use grit_lib::{
     config::ident_resolve::{IdentRole, resolve_signature_with},
@@ -16,7 +15,7 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{
-    RepositoryError, RepositoryResult, discovery::discover, log::short_commit_id,
+    RepositoryError, RepositoryResult, SessionTarget, log::short_commit_id,
     signing::signing_repository,
 };
 
@@ -62,26 +61,32 @@ struct Approval {
 impl RevertWorker {
     pub(in crate::repository) fn handle(
         &mut self,
-        root: &Path,
+        session: &SessionTarget,
         command: RevertCommand,
     ) -> RevertEvent {
         match command {
             RevertCommand::PreviewPrepare { source } => {
-                RevertEvent::Preview(self.preview_start(root, &source))
+                RevertEvent::Preview(self.preview_start(session, &source))
             }
             RevertCommand::Approve(id) => match self.approval.take() {
                 Some((saved, Approval { head, source })) if saved == id => {
-                    RevertEvent::Finished(start(root, &head, source))
+                    RevertEvent::Finished(start(session, &head, source))
                 }
                 _ => RevertEvent::Finished(Err(fail("revert approval expired; select it again"))),
             },
         }
     }
 
-    fn preview_start(&mut self, root: &Path, source: &str) -> RepositoryResult<RevertPreview> {
+    fn preview_start(
+        &mut self,
+        session: &SessionTarget,
+        source: &str,
+    ) -> RepositoryResult<RevertPreview> {
         const OPERATION: &str = "reading revert target";
         self.approval = None;
-        let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
+        let repo = session
+            .open()
+            .context(RepositoryError::Operation(OPERATION))?;
         if repo.git_dir().join("REVERT_HEAD").exists() {
             return Err(fail(REVERT_IN_PROGRESS));
         }
@@ -116,10 +121,16 @@ impl RevertWorker {
     }
 }
 
-fn start(root: &Path, head: &HeadState, source: ObjectId) -> RepositoryResult<RevertStatus> {
+fn start(
+    session: &SessionTarget,
+    head: &HeadState,
+    source: ObjectId,
+) -> RepositoryResult<RevertStatus> {
     const OPERATION: &str = "reverting selected commit";
-    let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
-    let (committer, signing) = replay_identity(&repo)?;
+    let repo = session
+        .open()
+        .context(RepositoryError::Operation(OPERATION))?;
+    let (committer, signing) = replay_identity(session, &repo)?;
     let repo = signing.as_ref().unwrap_or(&repo);
     if repo
         .references()
@@ -144,7 +155,10 @@ fn start(root: &Path, head: &HeadState, source: ObjectId) -> RepositoryResult<Re
     }
 }
 
-fn replay_identity(repo: &Repository) -> RepositoryResult<(Signature, Option<Repository>)> {
+fn replay_identity(
+    session: &SessionTarget,
+    repo: &Repository,
+) -> RepositoryResult<(Signature, Option<Repository>)> {
     const OPERATION: &str = "reading revert identity";
     let config = repo
         .config()
@@ -157,5 +171,5 @@ fn replay_identity(repo: &Repository) -> RepositoryResult<(Signature, Option<Rep
         repo.identity_now(),
     )
     .context(RepositoryError::Operation(OPERATION))?;
-    Ok((committer, signing_repository(repo, &config)?))
+    Ok((committer, signing_repository(session, repo, &config)?))
 }

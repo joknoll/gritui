@@ -1,8 +1,8 @@
 use crate::app::{
-    RenderMetrics,
     chrome::Pager,
     input::{Foreground, Modal},
     keymap::{self, Nav, PagerKey},
+    state::PagerBounds,
     update::Reducer,
 };
 use crossterm::event::KeyEvent;
@@ -41,12 +41,14 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app) fn handle_pager_key(&mut self, key: KeyEvent) -> bool {
-        let Foreground::Pager(Pager::Help(scroll) | Pager::OperationLog(scroll)) =
-            &mut self.app.foreground
-        else {
+        let Foreground::Pager(pager) = &mut self.app.foreground else {
             return false;
         };
-        match page(scroll, key, self.metrics) {
+        let (scroll, bounds) = match pager {
+            Pager::Help(scroll) => (scroll, self.metrics.help),
+            Pager::OperationLog(scroll) => (scroll, self.metrics.operation_log),
+        };
+        match page(scroll, key, bounds) {
             Some(true) => {}
             Some(false) => self.app.foreground = Foreground::None,
             None => return false,
@@ -56,13 +58,15 @@ impl Reducer<'_> {
 }
 
 /// Scrolls a pager for `key`: `Some(true)` when it moved, `Some(false)` when it asks to close.
-fn page(scroll: &mut u16, key: KeyEvent, metrics: RenderMetrics) -> Option<bool> {
-    let max_scroll = metrics.pager_max_scroll;
-    let page = metrics.pager_page_height;
-    let current = (*scroll).min(max_scroll);
+fn page(scroll: &mut u16, key: KeyEvent, bounds: Option<PagerBounds>) -> Option<bool> {
     match keymap::pager(key)? {
         PagerKey::Close => Some(false),
         PagerKey::Move(nav) => {
+            let PagerBounds {
+                maximum: max_scroll,
+                page_height: page,
+            } = bounds?;
+            let current = (*scroll).min(max_scroll);
             *scroll = match nav {
                 Nav::Down => current.saturating_add(1).min(max_scroll),
                 Nav::Up => current.saturating_sub(1),

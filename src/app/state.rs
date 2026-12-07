@@ -9,27 +9,20 @@ use crate::{
     config::clamp_status_pane,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app) struct PagerBounds {
+    pub(in crate::app) maximum: u16,
+    pub(in crate::app) page_height: u16,
+}
+
+#[derive(Clone, Copy, Default)]
 pub(crate) struct RenderMetrics {
     pub(in crate::app) history_commit_viewport: (usize, usize),
-    pub(in crate::app) pager_max_scroll: u16,
-    pub(in crate::app) pager_page_height: u16,
+    pub(in crate::app) help: Option<PagerBounds>,
+    pub(in crate::app) operation_log: Option<PagerBounds>,
     pub(in crate::app) history_tree_height: Option<usize>,
     pub(in crate::app) unstaged_height: Option<usize>,
     pub(in crate::app) staged_height: Option<usize>,
-}
-
-impl Default for RenderMetrics {
-    fn default() -> Self {
-        Self {
-            history_commit_viewport: (0, 0),
-            pager_max_scroll: 0,
-            pager_page_height: 1,
-            history_tree_height: None,
-            unstaged_height: None,
-            staged_height: None,
-        }
-    }
 }
 
 /// Settings fixed for the session: where the repository is and which external commands to run.

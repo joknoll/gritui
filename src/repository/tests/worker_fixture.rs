@@ -3,10 +3,11 @@ use crate::{
     fixture::{git, init_repo, stage_and_commit},
     repository::{
         DiffKey, DiffLinePosition, DiffLineType, EditAction, FileDiff, FileEdit, Mutation,
-        RepositoryResult, worker,
+        RepositoryError, RepositoryResult, SessionTarget, worker,
         worktree::{self as status_ops, StatusDiff, load_diff},
     },
 };
+use rootcause::prelude::ResultExt;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -17,6 +18,7 @@ use tempfile::TempDir;
 pub(super) struct Fixture {
     _temp: TempDir,
     pub(super) path: PathBuf,
+    pub(super) target: SessionTarget,
 }
 
 impl Fixture {
@@ -38,6 +40,7 @@ impl Fixture {
         stage_and_commit(path, "file.txt", "initial");
         Self {
             path: path.to_path_buf(),
+            target: SessionTarget::discover(path).expect("discover fixture"),
             _temp: temp,
         }
     }
@@ -52,7 +55,7 @@ impl Fixture {
 
     pub(super) fn status_diff(&self, staged: bool) -> StatusDiff {
         load_diff(
-            &self.path,
+            &self.target,
             &DiffKey {
                 path: "file.txt".into(),
                 staged,
@@ -76,8 +79,10 @@ impl Fixture {
 }
 
 pub(super) fn mutate(repo: &Path, mutation: Mutation) -> RepositoryResult<()> {
-    let (_, targets) = status_ops::status(repo, 0)?;
-    worker::mutate(repo, mutation, Some((0, &targets)))
+    let target =
+        SessionTarget::discover(repo).context(RepositoryError::Operation("discovering fixture"))?;
+    let (_, targets) = status_ops::status(&target, 0)?;
+    worker::mutate(&target, mutation, Some((0, &targets)))
 }
 
 /// An exact edit of `path` as Status sends it.

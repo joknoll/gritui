@@ -10,19 +10,34 @@ pub(in crate::app) enum PageLoad {
     Exhausted,
 }
 
+/// Admission and retry state for the current nonempty query, not reply identity.
+#[derive(Default)]
+pub(super) enum SearchLoad {
+    #[default]
+    Idle,
+    Pending,
+    Loading(u64),
+}
+
+/// A refresh normally follows the same commit, but rewording gives it a new ID.
+pub(in crate::app) enum RestoreSelection {
+    CommitId(String),
+    RowAfterReword(usize),
+}
+
 #[derive(Default)]
 pub(in crate::app) struct HistoryState {
     pub(super) rows: Vec<HistoryRow>,
     pub(in crate::app) selected: usize,
-    pub(in crate::app) reword_index: Option<usize>,
     pub(in crate::app) page: PageLoad,
     pub(in crate::app) generation: Option<u64>,
     pub(in crate::app) cursor: Option<HistoryCursor>,
-    pub(in crate::app) restore: Option<String>,
+    pub(in crate::app) restore: Option<RestoreSelection>,
     lanes: Graph,
     pub(in crate::app) detail: DetailState,
     pub(in crate::app) branches: BranchesState,
     pub(in crate::app) query: String,
+    pub(super) search: SearchLoad,
     pub(in crate::app) matches: Vec<String>,
     pub(in crate::app) match_index: usize,
 }
@@ -39,6 +54,34 @@ impl HistoryState {
 
     pub(in crate::app) fn selected_entry(&self) -> Option<&HistoryEntry> {
         self.rows.get(self.selected).map(|row| &row.entry)
+    }
+
+    pub(in crate::app) fn restore_row_after_reword(&mut self) {
+        self.restore = Some(RestoreSelection::RowAfterReword(self.selected));
+    }
+
+    pub(super) fn restore_selection(&mut self, first_new_row: usize) {
+        let selected = match &self.restore {
+            Some(RestoreSelection::CommitId(id)) => self
+                .rows
+                .iter()
+                .enumerate()
+                .skip(first_new_row)
+                .find_map(|(index, row)| (row.entry.id == *id).then_some(index)),
+            Some(RestoreSelection::RowAfterReword(index)) if self.page == PageLoad::Exhausted => {
+                Some((*index).min(self.rows.len().saturating_sub(1)))
+            }
+            Some(RestoreSelection::RowAfterReword(index)) if *index < self.rows.len() => {
+                Some(*index)
+            }
+            Some(RestoreSelection::RowAfterReword(_)) | None => None,
+        };
+        if let Some(selected) = selected {
+            self.selected = selected;
+        }
+        if selected.is_some() || self.page == PageLoad::Exhausted {
+            self.restore = None;
+        }
     }
 
     pub(super) fn clear_rows(&mut self) {

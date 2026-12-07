@@ -25,6 +25,18 @@ const DIFF_SCROLL_COLUMNS: u16 = 4;
 /// Percentage points `<`/`>` move the Status pane divider.
 const PANE_STEP: u16 = 2;
 
+#[derive(Clone, Copy)]
+enum PartialEditIntent {
+    StageOrUnstage,
+    Discard,
+}
+
+enum PartialEdit {
+    NotApplicable,
+    MissingDiscardApproval,
+    Ready(FileEdit),
+}
+
 impl Reducer<'_> {
     pub(in crate::app) fn handle_status_key(&mut self, key: KeyEvent) -> bool {
         let action = keymap::status(key);
@@ -394,7 +406,10 @@ impl Reducer<'_> {
                 },
                 |(path, _)| Some(file_edit(path, EditAction::Unstage)),
             ),
-            Focus::Diff => self.diff_edit(false),
+            Focus::Diff => match self.partial_edit(PartialEditIntent::StageOrUnstage) {
+                PartialEdit::Ready(edit) => Some(Mutation::Edit(edit)),
+                PartialEdit::NotApplicable | PartialEdit::MissingDiscardApproval => None,
+            },
         };
         let Some(mutation) = mutation else {
             return false;
@@ -428,38 +443,26 @@ impl Reducer<'_> {
         if self.status_edits_wait() {
             return false;
         }
-        let mutation =
-            match self.app.status.focus {
-                Focus::Unstaged => self.selected_status(false).map(|(path, _)| {
-                    file_edit(
-                        path,
-                        EditAction::Discard {
-                            opening_generation: self.app.refresh.generation,
-                        },
-                    )
-                }),
-                Focus::Staged => None,
-                Focus::Diff => {
-                    let mutation = self.diff_edit(true);
-                    if mutation.is_none()
-                        && self.app.diff.status_key().is_some_and(|key| {
-                            !key.staged && self.selected_key().as_ref() == Some(key)
-                        })
-                        && matches!(
-                            self.selected_diff_row(),
-                            Some(
-                                DiffRow::Header(_)
-                                    | DiffRow::Line(_, DiffLineType::Add | DiffLineType::Delete)
-                            )
-                        )
-                    {
-                        self.app.chrome.message =
-                            Some("Cannot safely discard part of this diff".into());
-                        return true;
-                    }
-                    mutation
+        let mutation = match self.app.status.focus {
+            Focus::Unstaged => self.selected_status(false).map(|(path, _)| {
+                file_edit(
+                    path,
+                    EditAction::Discard {
+                        opening_generation: self.app.refresh.generation,
+                    },
+                )
+            }),
+            Focus::Staged => None,
+            Focus::Diff => match self.partial_edit(PartialEditIntent::Discard) {
+                PartialEdit::Ready(edit) => Some(Mutation::Edit(edit)),
+                PartialEdit::NotApplicable => None,
+                PartialEdit::MissingDiscardApproval => {
+                    self.app.chrome.message =
+                        Some("Cannot safely discard part of this diff".into());
+                    return true;
                 }
-            };
+            },
+        };
         let Some(mutation) = mutation else {
             return false;
         };
@@ -481,51 +484,59 @@ impl Reducer<'_> {
 
     /// The exact edit of the hunk or line under the diff cursor; the shown side decides
     /// between staging and unstaging, and only the worktree side can be discarded.
-    fn diff_edit(&self, discard: bool) -> Option<Mutation> {
-        let loaded = self.app.diff.loaded()?;
+    fn partial_edit(&self, intent: PartialEditIntent) -> PartialEdit {
+        let Some(loaded) = self.app.diff.loaded() else {
+            return PartialEdit::NotApplicable;
+        };
         let DiffTarget::Status {
             request,
             stage_snapshot,
             discard_approval,
         } = &loaded.target
         else {
-            return None;
+            return PartialEdit::NotApplicable;
         };
         let key = &request.key;
-        if (discard && key.staged) || self.selected_key().as_ref() != Some(key) {
-            return None;
+        if self.selected_key().as_ref() != Some(key) {
+            return PartialEdit::NotApplicable;
         }
-        let selection = match self.selected_diff_row()? {
-            DiffRow::Header(hash) => PartialSelection::Hunk(hash),
-            DiffRow::Line(line, DiffLineType::Add | DiffLineType::Delete) => {
+        let selection = match self.selected_diff_row() {
+            Some(DiffRow::Header(hash)) => PartialSelection::Hunk(hash),
+            Some(DiffRow::Line(line, DiffLineType::Add | DiffLineType::Delete)) => {
                 PartialSelection::Line(line)
             }
-            DiffRow::Line(_, DiffLineType::None | DiffLineType::Header) => return None,
+            Some(DiffRow::Line(_, DiffLineType::None | DiffLineType::Header)) | None => {
+                return PartialEdit::NotApplicable;
+            }
         };
         let current = |generation: u64| generation == self.app.refresh.generation;
-        let action = if discard {
-            EditAction::DiscardPart {
-                selection,
-                approval: discard_approval
+        let action = match intent {
+            PartialEditIntent::Discard if key.staged => return PartialEdit::NotApplicable,
+            PartialEditIntent::Discard => {
+                let Some(approval) = discard_approval
                     .as_ref()
                     .filter(|approval| current(approval.generation))
-                    .cloned()?,
+                else {
+                    return PartialEdit::MissingDiscardApproval;
+                };
+                EditAction::DiscardPart {
+                    selection,
+                    approval: approval.clone(),
+                }
             }
-        } else if key.staged {
-            EditAction::UnstagePart {
+            PartialEditIntent::StageOrUnstage if key.staged => EditAction::UnstagePart {
                 selection,
                 snapshot: status_diff_snapshot(&loaded.file),
-            }
-        } else {
-            EditAction::StagePart {
+            },
+            PartialEditIntent::StageOrUnstage => EditAction::StagePart {
                 selection,
                 snapshot: stage_snapshot.filter(|_| current(request.generation)),
-            }
+            },
         };
-        Some(Mutation::Edit(FileEdit {
+        PartialEdit::Ready(FileEdit {
             path: key.path.clone(),
             action,
-        }))
+        })
     }
 
     pub(in crate::app) fn selected_diff_row(&self) -> Option<DiffRow> {

@@ -78,15 +78,16 @@ impl TestApp {
         editor: Option<String>,
         clipboard: Option<String>,
     ) -> Self {
+        let target = crate::repository::SessionTarget::discover(&root).expect("discover fixture");
         let settings = Settings {
-            root: root.clone(),
+            root,
             clipboard: clipboard.unwrap_or_else(|| DEFAULT_CLIPBOARD.to_owned()),
             editor,
             status_pane_percent: ratio,
         };
         let mut app = Self {
             state: App::new(settings, view, Instant::now()),
-            runtime: Runtime::start(root),
+            runtime: Runtime::start(target),
         };
         app.dispatch(Message::Start);
         app

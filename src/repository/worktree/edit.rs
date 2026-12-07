@@ -31,8 +31,7 @@ use super::{
     selection::{PartialSelection, PathScope},
 };
 use crate::repository::{
-    RepositoryError, RepositoryResult,
-    discovery::discover,
+    RepositoryError, RepositoryResult, SessionTarget,
     error::{fail, selection_changed},
 };
 
@@ -227,17 +226,17 @@ impl FileEditTargets {
 
     pub(in crate::repository) fn apply(
         &self,
-        root: &Path,
+        session: &SessionTarget,
         generation: u64,
         edit: &FileEdit,
     ) -> RepositoryResult<()> {
-        self.apply_exact(root, generation, &edit.path, &edit.action)
+        self.apply_exact(session, generation, &edit.path, &edit.action)
             .attach_with(|| edit.path.clone())
     }
 
     fn apply_exact(
         &self,
-        root: &Path,
+        session: &SessionTarget,
         generation: u64,
         stored_path: &str,
         action: &EditAction,
@@ -279,7 +278,9 @@ impl FileEditTargets {
         }
         let staged_target = self.staged.get(stored_path);
         let path = storage_bytes(stored_path);
-        let repo = discover(root).context(RepositoryError::Operation("opening file repository"))?;
+        let repo = session
+            .open()
+            .context(RepositoryError::Operation("opening file repository"))?;
         let index_file = repo.index();
         let mut lock = index_file
             .begin_update()
@@ -485,12 +486,12 @@ impl FileEditTargets {
 
     pub(in crate::repository) fn unstage_bulk(
         &self,
-        root: &Path,
+        session: &SessionTarget,
         generation: u64,
         scope: &PathScope,
     ) -> RepositoryResult<()> {
         let result = if generation == self.generation {
-            self.bulk_unstage.unstage(root, scope, &self.head)
+            self.bulk_unstage.unstage(session, scope, &self.head)
         } else {
             Err(selection_changed().attach("status generation no longer matches"))
         };

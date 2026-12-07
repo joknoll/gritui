@@ -1,5 +1,4 @@
 use std::{
-    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,8 +12,8 @@ use rootcause::prelude::ResultExt;
 
 use super::{
     Command, CommitKind, Completion, EditAction, FileEdit, Mutation, MutationOutcome,
-    OperationKind, PathScope, RemoteOperation, RepositoryError, RepositoryResult, branches, commit,
-    diff,
+    OperationKind, PathScope, RemoteOperation, RepositoryError, RepositoryResult, SessionTarget,
+    branches, commit, diff,
     error::{HISTORY_CURSOR_EXPIRED, REWORD_PREVIEW_EXPIRED, fail, selection_changed},
     log::{self, HistoryTraversal},
     remote, revert,
@@ -34,12 +33,12 @@ pub(crate) struct RepositoryWorker {
 }
 
 impl RepositoryWorker {
-    pub(crate) fn start(root: PathBuf) -> Self {
+    pub(crate) fn start(target: SessionTarget) -> Self {
         let (commands, queued) = bounded(COMMAND_CAPACITY);
         let (sender, completions) = bounded(COMPLETION_CAPACITY);
         let stopping = Arc::new(AtomicBool::new(false));
         let worker_stopping = Arc::clone(&stopping);
-        let thread = thread::spawn(move || run_worker(&root, &queued, &sender, &worker_stopping));
+        let thread = thread::spawn(move || run_worker(&target, &queued, &sender, &worker_stopping));
         Self {
             commands,
             completions,
@@ -75,7 +74,7 @@ impl Drop for RepositoryWorker {
 }
 
 fn run_worker(
-    repo: &Path,
+    repo: &SessionTarget,
     commands: &Receiver<Command>,
     completions: &Sender<Completion>,
     stopping: &AtomicBool,
@@ -135,7 +134,7 @@ fn run_worker(
                 let result = pending_reword
                     .take_if(|(id, _)| *id == preview)
                     .ok_or_else(|| fail(REWORD_PREVIEW_EXPIRED))
-                    .and_then(|(_, pending)| pending.apply())
+                    .and_then(|(_, pending)| pending.apply(repo))
                     .map(MutationOutcome::Reworded);
                 Completion::Mutation { receipt, result }
             }
@@ -187,7 +186,7 @@ fn run_worker(
 }
 
 fn refresh(
-    repo: &Path,
+    repo: &SessionTarget,
     generation: u64,
     status_targets: &mut Option<status::StatusTargets>,
 ) -> Completion {
@@ -211,12 +210,12 @@ fn refresh(
         })
     };
     result
-        .attach_with(|| repo.display().to_string())
+        .attach_with(|| repo.worktree().display().to_string())
         .unwrap_or_else(|error| Completion::RefreshFailed { generation, error })
 }
 
-fn load_branches(repo: &Path, generation: u64) -> Completion {
-    let entries = branches::list(repo).attach_with(|| repo.display().to_string());
+fn load_branches(repo: &SessionTarget, generation: u64) -> Completion {
+    let entries = branches::list(repo).attach_with(|| repo.worktree().display().to_string());
     Completion::Branches {
         generation,
         entries,
@@ -225,7 +224,7 @@ fn load_branches(repo: &Path, generation: u64) -> Completion {
 
 /// Applies one mutation against the Status snapshot of `generation`.
 pub(super) fn mutate(
-    repo: &Path,
+    repo: &SessionTarget,
     mutation: Mutation,
     status_targets: Option<(u64, &status::StatusTargets)>,
 ) -> RepositoryResult<()> {
@@ -265,7 +264,7 @@ pub(super) fn mutate(
 /// A collapsed untracked directory in Status has no exact entry: staging it stages the files
 /// below it.
 fn edit_file(
-    repo: &Path,
+    repo: &SessionTarget,
     edit: &FileEdit,
     status_targets: Option<(u64, &status::StatusTargets)>,
 ) -> RepositoryResult<()> {
@@ -278,7 +277,7 @@ fn edit_file(
     targets.index.apply(repo, generation, edit)
 }
 
-fn prepare_commit(repo: &Path, amend: bool) -> Completion {
+fn prepare_commit(repo: &SessionTarget, amend: bool) -> Completion {
     let result = commit::prepare(repo, amend);
     match result.context(RepositoryError::Operation("opening commit editor failed")) {
         Ok((kind, message)) => Completion::PreparedCommit { kind, message },
@@ -287,7 +286,7 @@ fn prepare_commit(repo: &Path, amend: bool) -> Completion {
 }
 
 fn operate(
-    repo: &Path,
+    repo: &SessionTarget,
     operation: RemoteOperation,
     completions: &Sender<Completion>,
 ) -> Completion {
@@ -303,6 +302,10 @@ fn operate(
     Completion::OperationFinished { kind, result }
 }
 
-pub(super) fn commit(repo: &Path, kind: CommitKind, message: &str) -> RepositoryResult<()> {
+pub(super) fn commit(
+    repo: &SessionTarget,
+    kind: CommitKind,
+    message: &str,
+) -> RepositoryResult<()> {
     commit::submit(repo, kind, message).context(RepositoryError::Operation("committing changes"))
 }

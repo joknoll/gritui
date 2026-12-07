@@ -7,6 +7,7 @@ use crate::app::{
     Effect, SyntaxTarget, View,
     diff::{self, DiffPreview, DiffTarget, LoadedDiff},
     history::HistoryFocus,
+    input::Foreground,
     update::EditTarget,
     update::Reducer,
 };
@@ -230,11 +231,14 @@ impl Reducer<'_> {
         else {
             return false;
         };
+        let loading_may_be_visible = self.app.view == View::History
+            && self.app.history.detail.open
+            && !self.app.history.branches.open;
         if request.generation != self.app.refresh.generation
             || request.id != id
             || request.path != path
         {
-            return false;
+            return loading_may_be_visible;
         }
         let selected = self.app.view == View::History
             && self
@@ -250,7 +254,7 @@ impl Reducer<'_> {
                 .selected_file()
                 .is_some_and(|(file, _)| file == storage_bytes(&path).as_ref());
         if !selected {
-            return false;
+            return loading_may_be_visible;
         }
         match result {
             Ok(diff) => {
@@ -283,6 +287,10 @@ impl Reducer<'_> {
             .map(|entry| entry.id.clone());
         let changed = self.app.history.detail.id != id;
         if changed {
+            // Delayed pages or searches can move the selection with the action menu open.
+            if matches!(self.app.foreground, Foreground::HistoryActions(_)) {
+                self.app.foreground = Foreground::None;
+            }
             self.app.history.detail.id = id;
             self.app.history.detail.commit_scroll = 0;
             if self

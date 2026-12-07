@@ -35,17 +35,6 @@ impl Reducer<'_> {
                     paths.into_iter().map(|path| (path, ())),
                     Expansion::Collapsed,
                 );
-                if let Some(path) = &path
-                    && request.mode == Mode::Source
-                {
-                    let source = match &content {
-                        Content::Source(source) => Some(source.lines.as_slice()),
-                        Content::History(_) | Content::Unavailable(_) => None,
-                    };
-                    self.app
-                        .review
-                        .reconcile_source(&storage_string(path), source);
-                }
                 let tree = &self.app.files.tree;
                 self.app
                     .review
@@ -56,6 +45,15 @@ impl Reducer<'_> {
                         // file at the restored visual position, not the worker's fallback.
                         self.reload_files();
                         return true;
+                    }
+                    if request.mode == Mode::Source {
+                        let source = match &content {
+                            Content::Source(source) => Some(source.lines.as_slice()),
+                            Content::History(_) | Content::Unavailable(_) => None,
+                        };
+                        self.app
+                            .review
+                            .reconcile_source(&storage_string(file), source);
                     }
                     if let Content::Source(source) = &content {
                         self.effects.push(Effect::Highlight(SyntaxJob {

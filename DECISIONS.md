@@ -27,3 +27,11 @@ Keep the original byte budget for the footer's Help hint and the hanging indent 
 ## D7. Move update time out with the reducer
 
 The reducer borrows durable state for one message and owns its queue budget and effects. Runtime retains the last update's monotonic clock reading for operation animation, which used to read that timestamp from App, and separately samples wall time for History when drawing. Each frame reports only the bounds it measured; a successful presentation merges them into the previous bounds. No input reads partially measured bounds.
+
+## D8. A worktree path is not a repository identity
+
+The path used to discover a repository can differ from its worktree. The session keeps the discovery anchor and the resolved Git directory, common Git directory, and worktree. Reopening from the anchor reloads configuration and rechecks ownership, but a different resolved target fails rather than falling back to another repository. The worktree remains the base for editor paths and source file reads.
+
+## D9. Queue pressure delays invalidation; it does not erase it
+
+A watcher event or completed write retains refresh intent when no command slot is available. The reducer retries after input and background batches, before issuing dependent reads against the new generation. This does not change D3: only admission publishes a generation. History results belong to the current query, while replies remain eligible by generation and query, including `A → B → A`.

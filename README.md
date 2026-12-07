@@ -34,3 +34,5 @@ GritUI can fetch and push. Use Git for pull, merge, or rebase. If the pinned [Gr
 ## Guide
 
 The [user guide](docs/guide.md) covers shortcuts, staging hunks and lines, commits and branches, resets, comments, and settings.
+
+The [architecture guide](docs/architecture.html) explains what changed in the refactor and traces how a keypress becomes a terminal frame. The HTML page opens directly in a browser.

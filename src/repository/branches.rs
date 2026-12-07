@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use grit_lib::{
     config::{
         ConfigScope, ConfigWriteOptions, ident_resolve::resolve_loose_committer_identity_with,
@@ -25,7 +23,7 @@ use grit_lib::{
 use rootcause::{Report, prelude::ResultExt};
 
 use super::{
-    RepositoryError, RepositoryResult, discovery::discover, error::fail, log::commit_subject_pretty,
+    RepositoryError, RepositoryResult, SessionTarget, error::fail, log::commit_subject_pretty,
 };
 
 pub(crate) struct CheckoutSelection {
@@ -44,14 +42,16 @@ pub(crate) struct BranchEntry {
     pub(crate) upstream: Option<String>,
 }
 
-fn open(root: &Path) -> RepositoryResult<Repository> {
-    discover(root).context(RepositoryError::Operation("opening branch repository"))
+fn open(session: &SessionTarget) -> RepositoryResult<Repository> {
+    session
+        .open()
+        .context(RepositoryError::Operation("opening branch repository"))
 }
 
-pub(super) fn list(root: &Path) -> RepositoryResult<Vec<BranchEntry>> {
+pub(super) fn list(session: &SessionTarget) -> RepositoryResult<Vec<BranchEntry>> {
     use grit_lib::{refs::check_ref_format::RefNameRef, state::HeadState};
 
-    let repo = open(root)?;
+    let repo = open(session)?;
     let refs = repo.references();
     let head = refs
         .head()
@@ -96,10 +96,10 @@ pub(super) fn list(root: &Path) -> RepositoryResult<Vec<BranchEntry>> {
 }
 
 pub(in crate::repository) fn checkout(
-    root: &Path,
+    session: &SessionTarget,
     selection: &CheckoutSelection,
 ) -> RepositoryResult<()> {
-    let repo = open(root)?;
+    let repo = open(session)?;
     let tip = selection
         .observed_tip
         .parse::<ObjectId>()
@@ -148,7 +148,7 @@ pub(crate) enum ResetKind {
 }
 
 pub(in crate::repository) fn reset(
-    root: &Path,
+    session: &SessionTarget,
     branch: &str,
     observed_tip: &str,
     target: &str,
@@ -159,7 +159,9 @@ pub(in crate::repository) fn reset(
         ResetKind::Soft => ResetMode::Soft,
         ResetKind::Mixed => ResetMode::Mixed,
     };
-    let repo = discover(root).context(RepositoryError::Operation(OPERATION))?;
+    let repo = session
+        .open()
+        .context(RepositoryError::Operation(OPERATION))?;
     let observed_tip = observed_tip
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading observed branch tip"))
@@ -206,13 +208,13 @@ pub(in crate::repository) fn reset(
 }
 
 pub(in crate::repository) fn create(
-    root: &Path,
+    session: &SessionTarget,
     name: &str,
     target: &str,
     upstream: Option<&str>,
     checkout: bool,
 ) -> RepositoryResult<()> {
-    let repo = open(root)?;
+    let repo = open(session)?;
     let oid = target
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading branch start commit"))
@@ -245,14 +247,14 @@ pub(in crate::repository) fn create(
 }
 
 pub(in crate::repository) fn rename(
-    root: &Path,
+    session: &SessionTarget,
     reference: &str,
     name: &str,
 ) -> RepositoryResult<()> {
     let old = reference
         .strip_prefix("refs/heads/")
         .ok_or_else(|| fail("can only rename local branches").attach(reference.to_owned()))?;
-    let repo = open(root)?;
+    let repo = open(session)?;
     repo.branches()
         .rename(&BranchRenameOptions::new(old, name))
         .context(RepositoryError::Operation("renaming branch"))
@@ -261,11 +263,11 @@ pub(in crate::repository) fn rename(
 }
 
 pub(in crate::repository) fn delete(
-    root: &Path,
+    session: &SessionTarget,
     reference: &str,
     observed_tip: &str,
 ) -> RepositoryResult<()> {
-    let repo = open(root)?;
+    let repo = open(session)?;
     let name = reference
         .strip_prefix("refs/heads/")
         .ok_or_else(|| fail("can only delete local branches").attach(reference.to_owned()))?;

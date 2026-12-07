@@ -208,6 +208,10 @@ impl<'a> Reducer<'a> {
         }
     }
 
+    pub(super) const fn has_repository_capacity(&self) -> bool {
+        self.repository_slots > 0
+    }
+
     /// Queues a command into a slot the runtime reported free, or tells the user the queue is full.
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
         let Some(slots) = self.repository_slots.checked_sub(1) else {

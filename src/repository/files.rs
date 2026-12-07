@@ -9,14 +9,14 @@ use thiserror::Error;
 
 use crate::{
     paths::stored_path_label,
-    repository::{commit_subject_pretty, discovery::discover},
+    repository::{SessionTarget, commit_subject_pretty},
 };
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
     thread,
 };
 
@@ -94,13 +94,13 @@ pub(crate) struct TrackedFileWorker {
 }
 
 impl TrackedFileWorker {
-    pub(crate) fn start(root: PathBuf) -> Self {
+    pub(crate) fn start(target: SessionTarget) -> Self {
         let (sender, pending) = bounded::<Request>(1);
         let requests = pending.clone();
         let (output, completions) = unbounded();
         thread::spawn(move || {
             while let Ok(request) = requests.recv() {
-                let completion = match load(&root, &request) {
+                let completion = match load(&target, &request) {
                     Ok(LoadedFiles {
                         paths,
                         path,
@@ -211,33 +211,34 @@ pub(super) fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
     })
 }
 
-pub(super) fn load(root: &Path, request: &Request) -> FilesResult<LoadedFiles> {
-    let repo = discover(root)
-        .context(FilesError::Operation("discovering Git repository"))
-        .attach_with(|| root.display().to_string())?;
+pub(super) fn load(target: &SessionTarget, request: &Request) -> FilesResult<LoadedFiles> {
+    let repo = target
+        .open()
+        .context(FilesError::Operation("opening Files repository"))
+        .attach_with(|| target.worktree().display().to_string())?;
     let paths = tracked_paths(&repo)?;
-    let path = request
+    // Return membership without choosing a fallback preview. The reducer owns
+    // the visible order and can request the actual selection after replacing it.
+    let Some(selected) = request
         .path
         .as_ref()
         .filter(|path| paths.binary_search(path).is_ok())
-        .or_else(|| paths.first())
-        .cloned();
-    let Some(selected) = &path else {
+    else {
         return Ok(LoadedFiles {
             paths,
             path: None,
-            content: Content::Unavailable("No tracked files".into()),
+            content: Content::Unavailable("No tracked file selected".into()),
         });
     };
     let content = match request.mode {
-        Mode::Source => read_source(root, selected).map(Content::Source),
+        Mode::Source => read_source(target.worktree(), selected).map(Content::Source),
         Mode::History => file_history(&repo, selected).map(Content::History),
     }
     .attach_with(|| stored_path_label(&storage_string(selected)).into_owned())
     .unwrap_or_else(|error| Content::Unavailable(error_summary(&error)));
     Ok(LoadedFiles {
         paths,
-        path,
+        path: Some(selected.clone()),
         content,
     })
 }

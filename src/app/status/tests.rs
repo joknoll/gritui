@@ -1,9 +1,10 @@
 use crate::app::{
-    App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View, tests::unopened_settings,
+    App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View,
+    tests::{loaded_status_diff, unopened_settings},
 };
 use crate::repository::{
-    Command, Completion, DiffKey, EditAction, FileDiff, FileEdit, Mutation, RevertStatus,
-    StatusDiff, StatusDiffRequest, StatusItem, StatusItemType,
+    Command, Completion, DiffKey, DiffLine, DiffLineType, EditAction, FileDiff, FileEdit, Hunk,
+    Mutation, RevertStatus, StatusDiff, StatusDiffRequest, StatusItem, StatusItemType,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
@@ -105,6 +106,45 @@ fn tree_moves_with_h_and_l_keep_the_preview_on_the_file_enter_stages() {
             ..
         })] if path == "dir/a.txt"
     ));
+}
+
+#[test]
+fn discard_warns_only_for_an_applicable_row_without_approval() {
+    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
+    app.status.unstaged_tree.replace(
+        [(b"a.txt".to_vec(), StatusItemType::Modified)],
+        crate::paths::Expansion::Expanded,
+    );
+    app.status.focus = super::Focus::Diff;
+    app.diff.open(loaded_status_diff(
+        "a.txt",
+        FileDiff {
+            lines: 2,
+            hunks: vec![Hunk {
+                header_hash: 1,
+                lines: vec![
+                    DiffLine {
+                        line_type: DiffLineType::Header,
+                        ..DiffLine::default()
+                    },
+                    DiffLine::default(),
+                ],
+            }],
+            ..FileDiff::default()
+        },
+    ));
+
+    assert!(press(&mut app, KeyCode::Char('r')).is_empty());
+    assert_eq!(
+        app.chrome.message.as_deref(),
+        Some("Cannot safely discard part of this diff")
+    );
+    assert!(app.modal().is_none());
+
+    app.diff.selected = 1;
+    assert!(press(&mut app, KeyCode::Char('r')).is_empty());
+    assert!(app.chrome.message.is_none());
+    assert!(app.modal().is_none());
 }
 
 #[test]

@@ -1,5 +1,4 @@
 use rootcause::Report;
-use std::path::Path;
 
 use crossbeam_channel::Sender;
 use grit_lib::{
@@ -9,13 +8,15 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{http::ReadOnlyHttp, report_progress};
-use crate::repository::{Completion, RepositoryError, RepositoryResult, discovery::discover};
+use crate::repository::{Completion, RepositoryError, RepositoryResult, SessionTarget};
 
 pub(in crate::repository) fn run(
-    root: &Path,
+    target: &SessionTarget,
     completions: &Sender<Completion>,
 ) -> RepositoryResult<()> {
-    let repo = discover(root).context(RepositoryError::Operation("opening fetch repository"))?;
+    let repo = target
+        .open()
+        .context(RepositoryError::Operation("opening fetch repository"))?;
     let results = repo
         .remotes()
         .fetch_all(

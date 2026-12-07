@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    path::Path,
-};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use grit_lib::{
     config::ConfigSet,
@@ -22,8 +19,7 @@ use crate::repository::worktree::{
     path::{check_path, is_below, parents},
 };
 use crate::repository::{
-    PathScope, RepositoryError, RepositoryResult,
-    discovery::discover,
+    PathScope, RepositoryError, RepositoryResult, SessionTarget,
     error::{fail, selection_changed},
 };
 
@@ -93,7 +89,7 @@ impl BulkUnstageTargets {
     /// that the snapshot is still the current one.
     pub(in crate::repository::worktree) fn unstage(
         &self,
-        root: &Path,
+        session: &SessionTarget,
         scope: &PathScope,
         head: &HeadSnapshot,
     ) -> RepositoryResult<()> {
@@ -108,7 +104,9 @@ impl BulkUnstageTargets {
             return Err(selection_changed().attach("no staged Status paths in the selected scope"));
         }
 
-        let repo = discover(root).context(RepositoryError::Operation("opening file repository"))?;
+        let repo = session
+            .open()
+            .context(RepositoryError::Operation("opening file repository"))?;
         let index_file = repo.index();
         let mut lock = index_file
             .begin_update()
