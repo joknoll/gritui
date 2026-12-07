@@ -38,42 +38,7 @@ impl Reducer<'_> {
             }
             Some(BranchKey::NextMatch) => return self.move_branch_match(1),
             Some(BranchKey::PreviousMatch) => return self.move_branch_match(-1),
-            Some(BranchKey::Checkout) => {
-                let Some(branch) = self
-                    .app
-                    .history
-                    .branches
-                    .entries
-                    .get(self.app.history.branches.selected)
-                else {
-                    return false;
-                };
-                if branch.is_local {
-                    self.send_mutation(Mutation::CheckoutBranch {
-                        selection: CheckoutSelection {
-                            name: branch.name.clone(),
-                            reference: branch.reference.clone(),
-                            observed_tip: branch.id.clone(),
-                        },
-                    });
-                } else {
-                    let name = branch
-                        .name
-                        .split_once('/')
-                        .map_or(branch.name.as_str(), |(_, name)| name)
-                        .to_owned();
-                    self.app.show_confirmation(Confirmation {
-                        title: "Track remote branch",
-                        prompt: format!("Create and check out local branch {name}?"),
-                        action: ConfirmAction::Mutation(Mutation::CreateBranch {
-                            name,
-                            target: branch.id.clone(),
-                            checkout: true,
-                            upstream: Some(branch.reference.clone()),
-                        }),
-                    });
-                }
-            }
+            Some(BranchKey::Checkout) => return self.checkout_selected_branch(),
             Some(BranchKey::Create) => {
                 let Some(target) = self
                     .app
@@ -136,6 +101,54 @@ impl Reducer<'_> {
             }
             Some(BranchKey::Move(_)) | None => return false,
         }
+        true
+    }
+
+    fn checkout_selected_branch(&mut self) -> bool {
+        let branches = &self.app.history.branches;
+        let Some(branch) = branches.entries.get(branches.selected) else {
+            return false;
+        };
+        let checkout = |branch: &BranchEntry| Mutation::CheckoutBranch {
+            selection: CheckoutSelection {
+                reference: branch.reference.clone(),
+                observed_tip: branch.id.clone(),
+            },
+        };
+        if branch.is_local {
+            self.send_mutation(checkout(branch));
+            return true;
+        }
+
+        let name = branch
+            .name
+            .split_once('/')
+            .map_or(branch.name.as_str(), |(_, name)| name);
+        let confirmation = branches
+            .entries
+            .iter()
+            .find(|local| local.is_local && local.name == name)
+            .map_or_else(
+                || Confirmation {
+                    title: "Track remote branch",
+                    prompt: format!("Create and check out local branch {name}?"),
+                    action: ConfirmAction::Mutation(Mutation::CreateBranch {
+                        name: name.to_owned(),
+                        target: branch.id.clone(),
+                        checkout: true,
+                        upstream: Some(branch.reference.clone()),
+                    }),
+                },
+                |local| {
+                    let tip = crate::repository::path::short_commit(&local.id);
+                    Confirmation {
+                        title: "Check out local branch",
+                        prompt: format!("Check out existing local branch {name} at {tip}?"),
+                        action: ConfirmAction::Mutation(checkout(local)),
+                    }
+                },
+            );
+        self.app.show_confirmation(confirmation);
         true
     }
 

@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use grit_lib::{
     config::{
         ConfigScope, ConfigWriteOptions, ident_resolve::resolve_loose_committer_identity_with,
@@ -27,7 +29,6 @@ use super::{
 };
 
 pub(crate) struct CheckoutSelection {
-    pub(crate) name: String,
     pub(crate) reference: String,
     pub(crate) observed_tip: String,
 }
@@ -58,39 +59,43 @@ pub(super) fn list(session: &SessionTarget) -> RepositoryResult<Vec<BranchEntry>
         .context(RepositoryError::Operation("reading branch HEAD"))?;
     let mut entries = Vec::new();
     for (prefix, is_local) in [("refs/heads/", true), ("refs/remotes/", false)] {
-        for (reference, oid) in refs
-            .list(prefix)
-            .context(RepositoryError::Operation("listing branch refs"))
-            .attach(prefix)?
-        {
-            let Some(name) = reference.as_str().strip_prefix(prefix) else {
-                continue;
-            };
-            // Like the old branch list, skip refs that do not resolve to a readable commit.
-            let Ok(oid) = repo.revwalk().peel_to_commit(oid) else {
-                continue;
-            };
-            let Ok(commit) = repo.objects().read_commit(&oid) else {
-                continue;
-            };
-            let is_head = is_local
-                && matches!(&head, HeadState::Branch { refname, .. } if refname == reference.as_str());
-            let upstream = is_local
-                .then(|| repo.branches().upstream_tracking_full_ref(name))
-                .flatten()
-                .filter(|upstream| {
-                    RefNameRef::new(upstream).is_ok_and(|name| refs.resolve(name).is_ok())
+        repo.ref_store()
+            .for_each_ref(prefix, &mut |entry| {
+                // Symbolic refs such as origin/HEAD are aliases, not checkout targets.
+                let RawRef::Direct(oid) = entry.value else {
+                    return ControlFlow::Continue(());
+                };
+                let reference = entry.name.as_str();
+                let Some(name) = reference.strip_prefix(prefix) else {
+                    return ControlFlow::Continue(());
+                };
+                let Ok(oid) = repo.revwalk().peel_to_commit(oid) else {
+                    return ControlFlow::Continue(());
+                };
+                let Ok(commit) = repo.objects().read_commit(&oid) else {
+                    return ControlFlow::Continue(());
+                };
+                let is_head = is_local
+                    && matches!(&head, HeadState::Branch { refname, .. } if refname == reference);
+                let upstream = is_local
+                    .then(|| repo.branches().upstream_tracking_full_ref(name))
+                    .flatten()
+                    .filter(|upstream| {
+                        RefNameRef::new(upstream).is_ok_and(|name| refs.resolve(name).is_ok())
+                    });
+                entries.push(BranchEntry {
+                    name: name.to_owned(),
+                    reference: reference.to_owned(),
+                    id: oid.to_string(),
+                    subject: commit_subject_pretty(&commit.message),
+                    is_local,
+                    is_head,
+                    upstream,
                 });
-            entries.push(BranchEntry {
-                name: name.to_owned(),
-                reference: reference.into(),
-                id: oid.to_string(),
-                subject: commit_subject_pretty(&commit.message),
-                is_local,
-                is_head,
-                upstream,
-            });
-        }
+                ControlFlow::Continue(())
+            })
+            .context(RepositoryError::Operation("listing branch refs"))
+            .attach(prefix)?;
     }
     Ok(entries)
 }
@@ -106,8 +111,6 @@ pub(in crate::repository) fn checkout(
         .context(RepositoryError::Operation("reading selected branch tip"))
         .attach_with(|| selection.observed_tip.clone())?;
     checkout_exact(&repo, &selection.reference, tip)
-        .context(RepositoryError::Operation("checking out branch"))
-        .attach_with(|| format!("{} ({}) at {tip}", selection.name, selection.reference))
 }
 
 fn checkout_exact(repo: &Repository, reference: &str, tip: ObjectId) -> RepositoryResult<()> {
@@ -121,9 +124,7 @@ fn checkout_exact(repo: &Repository, reference: &str, tip: ObjectId) -> Reposito
         .read_raw(&name)
         .context(RepositoryError::Operation(OPERATION))?;
     if current != Some(RawRef::Direct(tip)) {
-        return Err(fail(
-            "branch no longer points at the selected commit; select it again",
-        ));
+        return Err(fail("Branch tip changed. Select the branch again."));
     }
     repo.checkout()
         .switch(
@@ -134,7 +135,7 @@ fn checkout_exact(repo: &Repository, reference: &str, tip: ObjectId) -> Reposito
             &mut NullProgress,
             &CancelToken::never(),
         )
-        .context(RepositoryError::Operation(OPERATION))?;
+        .map_err(RepositoryError::Checkout)?;
     Ok(())
 }
 

@@ -97,6 +97,115 @@ fn complete_until(app: &mut TestApp, done: impl Fn(&App) -> bool) {
 }
 
 #[test]
+fn checking_out_a_remote_row_uses_the_existing_local_branch() {
+    let temp = tempfile::tempdir().expect("temporary repository");
+    let path = temp.path();
+    init_repo(path);
+    std::fs::write(path.join("file.txt"), "local\n").expect("write fixture");
+    stage_and_commit(path, "file.txt", "local");
+    let local_tip = git(path, &["rev-parse", "HEAD"]);
+    git(path, &["branch", "topic"]);
+
+    std::fs::write(path.join("file.txt"), "remote\n").expect("write newer fixture");
+    stage_and_commit(path, "file.txt", "remote");
+    git(path, &["remote", "add", "origin", "/unused-remote"]);
+    git(path, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    git(
+        path,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/topic",
+        ],
+    );
+    git(path, &["branch", "--set-upstream-to=origin/topic", "topic"]);
+
+    let mut app = TestApp::new(path.to_path_buf(), View::History, 30, None, None);
+    app.handle_key(key(KeyCode::Char('b')));
+    complete_until(&mut app, |app| {
+        app.history
+            .branches
+            .entries
+            .iter()
+            .any(|branch| branch.name == "origin/topic")
+    });
+    app.handle_key(key(KeyCode::Char('/')));
+    for character in "origin/topic".chars() {
+        app.handle_key(key(KeyCode::Char(character)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('y')));
+    complete_until(&mut app, |app| {
+        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
+    });
+
+    assert_eq!(app.chrome.message, None);
+    assert_eq!(
+        git(path, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/topic"
+    );
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), local_tip);
+    assert_eq!(
+        std::fs::read_to_string(path.join("file.txt")).unwrap(),
+        "local\n"
+    );
+    assert!(
+        app.history
+            .branches
+            .entries
+            .iter()
+            .all(|branch| branch.name != "origin/HEAD"),
+        "symbolic remote HEAD is an alias"
+    );
+}
+
+#[test]
+fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
+    let temp = tempfile::tempdir().expect("temporary repository");
+    let path = temp.path().join("repo");
+    std::fs::create_dir(&path).expect("create repository directory");
+    init_repo(&path);
+    std::fs::write(path.join("file.txt"), "base\n").expect("write fixture");
+    stage_and_commit(&path, "file.txt", "base");
+    git(&path, &["branch", "topic-free"]);
+    crate::fixture::git_stdout(
+        crate::fixture::git_command(&path)
+            .args(["worktree", "add", "-b", "topic-busy"])
+            .arg(temp.path().join("other-checkout")),
+    );
+
+    let mut app = TestApp::new(path.clone(), View::Status, 30, None, None);
+    assert!(!app.handle_key(key(KeyCode::Char('b'))));
+    app.handle_key(key(KeyCode::Char('2')));
+    app.handle_key(key(KeyCode::Char('b')));
+    complete_until(&mut app, |app| app.history.branches.entries.len() == 3);
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter));
+    complete_until(&mut app, |app| {
+        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
+    });
+    assert_eq!(
+        app.chrome.message.as_deref(),
+        Some("Already checked out in worktree other-checkout")
+    );
+    assert_eq!(git(&path, &["branch", "--show-current"]).trim(), "main");
+
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter));
+    complete_until(&mut app, |app| {
+        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
+    });
+    assert_eq!(app.chrome.message, None);
+    assert_eq!(app.view, View::History);
+    assert_eq!(app.status.head, "topic-free");
+    assert_eq!(
+        git(&path, &["branch", "--show-current"]).trim(),
+        "topic-free"
+    );
+}
+
+#[test]
 fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     let temp = tempfile::tempdir().expect("temporary repository");
     let path = temp.path();
