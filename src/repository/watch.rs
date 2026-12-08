@@ -83,6 +83,23 @@ pub(crate) struct PathChange {
     pub(crate) rebuild: bool,
 }
 
+/// For a file of the local `TicGit` store, whether it holds ticket data: the database and its
+/// write-ahead log do; SQLite's shared-memory index and rollback journal do not. `None` for
+/// any other path. Readers such as the Tickets board touch only the index, so they cannot
+/// trigger themselves.
+pub(crate) fn ticket_store_file(path: &Path, git_dir: &Path) -> Option<bool> {
+    let name = path
+        .strip_prefix(git_dir)
+        .ok()?
+        .to_str()?
+        .strip_prefix(super::tickets::DATABASE)?;
+    match name {
+        "" | "-wal" => Some(true),
+        "-shm" | "-journal" => Some(false),
+        _ => None,
+    }
+}
+
 pub(crate) fn classify_path(path: &Path, git_dir: &Path, common_dir: &Path) -> PathChange {
     let rebuild = path.file_name().is_some_and(|name| name == ".gitignore")
         || path == common_dir.join("config")

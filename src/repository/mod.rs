@@ -42,7 +42,7 @@ pub(crate) use tickets::TicketComment;
 pub(crate) use tickets::{
     Ticket, TicketChange, TicketSnapshot, TicketState, TicketWrite, TicketWritten, Users,
 };
-pub(crate) use watch::{RefreshScope, classify_path, visit_worktree_paths};
+pub(crate) use watch::{RefreshScope, classify_path, ticket_store_file, visit_worktree_paths};
 pub(crate) use worker::RepositoryWorker;
 pub(crate) use worktree::{
     DiffKey, DiscardApproval, EditAction, FileEdit, PartialSelection, PathScope, StageSnapshot,

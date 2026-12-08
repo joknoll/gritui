@@ -46,13 +46,7 @@ impl Reducer<'_> {
                 generation,
                 entries,
             } => return self.complete_branches(generation, entries),
-            Completion::Tickets(result) => {
-                match result {
-                    Ok(snapshot) => self.app.tickets.replace(snapshot),
-                    Err(error) => self.app.tickets.set_error(error_summary(&error)),
-                }
-                return self.app.view == View::Tickets;
-            }
+            Completion::Tickets(result) => return self.complete_tickets(result),
             Completion::TicketWritten { receipt, result } => {
                 return self.complete_ticket_write(receipt, result);
             }

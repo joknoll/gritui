@@ -229,6 +229,50 @@ fn tags_send_what_was_added_and_removed() {
     );
 }
 
+fn store_changed() -> Message {
+    Message::Repository(RepositoryMessage::TicketsChanged)
+}
+
+fn loaded(snapshot: TicketSnapshot) -> Message {
+    Message::Repository(RepositoryMessage::Completed(Completion::Tickets(Ok(
+        snapshot,
+    ))))
+}
+
+fn loads(effects: &[Effect]) -> bool {
+    matches!(effects, [Effect::Repository(Command::Tickets)])
+}
+
+#[test]
+fn store_changes_reload_the_shown_board_in_place() {
+    let mut app = board(true, &[(PLAN, TicketState::Assigned)]);
+    assert!(loads(&send(&mut app, store_changed())));
+    assert!(
+        matches!(app.tickets.load, Load::Ready),
+        "the board stays on screen while it reloads"
+    );
+    assert!(
+        send(&mut app, store_changed()).is_empty(),
+        "one load at a time"
+    );
+
+    let moved = snapshot(true, &[(PLAN, TicketState::InProgress)]);
+    assert!(
+        loads(&send(&mut app, loaded(moved.clone()))),
+        "a change during the load reloads once more"
+    );
+    assert_eq!(selected(&app), Some(PLAN));
+    assert_eq!(app.tickets.lane(), Lane::Column(Column::InProgress));
+    assert!(send(&mut app, loaded(moved)).is_empty());
+}
+
+#[test]
+fn store_changes_wait_until_the_board_is_shown() {
+    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
+    assert!(send(&mut app, store_changed()).is_empty());
+    assert!(loads(&send(&mut app, key('4'))), "opening Tickets loads it");
+}
+
 #[test]
 fn a_failed_move_keeps_the_selection_and_shows_the_error() {
     let mut app = board(

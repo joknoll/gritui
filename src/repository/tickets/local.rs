@@ -13,7 +13,8 @@ use super::{
     fail,
 };
 
-const DATABASE: &str = "git-meta.sqlite";
+/// The local store `ti` writes, one per git directory.
+pub(in crate::repository) const DATABASE: &str = "git-meta.sqlite";
 const READ_DATABASE: RepositoryError = RepositoryError::Operation("reading local TicGit metadata");
 
 pub(super) fn load(repo: &Repository) -> RepositoryResult<Option<TicketSnapshot>> {

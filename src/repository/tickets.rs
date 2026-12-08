@@ -3,6 +3,8 @@
 mod local;
 mod write;
 
+pub(super) use local::DATABASE;
+
 pub(crate) use write::{TicketChange, TicketWrite, TicketWritten, write};
 
 use std::collections::BTreeMap;

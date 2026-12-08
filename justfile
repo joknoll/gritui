@@ -16,4 +16,27 @@ walkthrough:
 
 # Install or update gritui in Cargo's bin directory.
 install:
-    cargo install --locked --path . --force
+    #!/bin/sh
+    status() {
+        if [ -t 2 ]; then
+            printf '\033]7501;state=%s:app=gritui:id=install\033\\' "$1" >&2 || :
+        fi
+    }
+
+    progress() {
+        if [ -t 2 ]; then
+            printf '\033]9;4;%s;0\033\\' "$1" >&2 || :
+        fi
+    }
+
+    status working
+    progress 3 # Indeterminate progress.
+    if cargo install --locked --path . --force; then
+        progress 0 # Clear the progress indicator.
+        status done
+    else
+        code=$?
+        progress 0
+        status error
+        exit "$code"
+    fi

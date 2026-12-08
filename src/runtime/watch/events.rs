@@ -10,7 +10,7 @@ use std::{
 use thiserror::Error;
 
 use super::paths::update_watches;
-use crate::repository::{RefreshScope, SessionTarget, classify_path};
+use crate::repository::{RefreshScope, SessionTarget, classify_path, ticket_store_file};
 
 const EVENT_CAPACITY: usize = 1;
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -33,6 +33,8 @@ pub(crate) enum WatchError {
 /// What the watcher reports; the runtime turns it into an app message.
 pub(crate) enum WatchEvent {
     Changed(RefreshScope),
+    /// The local `TicGit` store changed, for example through `ti` in another terminal.
+    TicketsChanged,
     Failed(Report<WatchError>),
 }
 
@@ -86,6 +88,7 @@ fn run(target: &SessionTarget, events: Sender<WatchEvent>, stop: &Receiver<()>) 
     let mut sink = EventSink {
         sender: events,
         pending_scope: RefreshScope::None,
+        pending_tickets: false,
         pending_failure: None,
     };
     let mut watcher = match open_watcher(raw_tx) {
@@ -118,6 +121,7 @@ fn run(target: &SessionTarget, events: Sender<WatchEvent>, stop: &Receiver<()>) 
             update_watches(&mut watcher, target, &mut installed, &mut sink);
         }
         sink.refresh(outcome.scope);
+        sink.pending_tickets |= outcome.tickets;
     }
 }
 
@@ -161,15 +165,17 @@ fn classify_result(
         Err(error) => BatchOutcome {
             scope: RefreshScope::History,
             rebuild: true,
+            tickets: true,
             failure: Some(Report::<notify::Error>::new(error).context(WatchError::Event)),
         },
     }
 }
 
 #[derive(Default)]
-struct BatchOutcome {
-    scope: RefreshScope,
-    rebuild: bool,
+pub(super) struct BatchOutcome {
+    pub(super) scope: RefreshScope,
+    pub(super) rebuild: bool,
+    pub(super) tickets: bool,
     failure: Option<Report<WatchError>>,
 }
 
@@ -177,6 +183,7 @@ impl BatchOutcome {
     fn merge(&mut self, other: Self) {
         self.scope.merge(other.scope);
         self.rebuild |= other.rebuild;
+        self.tickets |= other.tickets;
         if other.failure.is_some() {
             self.failure = other.failure;
         }
@@ -186,6 +193,7 @@ impl BatchOutcome {
 pub(super) struct EventSink {
     sender: Sender<WatchEvent>,
     pending_scope: RefreshScope,
+    pending_tickets: bool,
     pending_failure: Option<Report<WatchError>>,
 }
 
@@ -209,6 +217,12 @@ impl EventSink {
                 Err(TrySendError::Disconnected(_) | TrySendError::Full(_)) => return,
             }
         }
+        if self.pending_tickets {
+            match self.sender.try_send(WatchEvent::TicketsChanged) {
+                Ok(()) => self.pending_tickets = false,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => return,
+            }
+        }
         if self.pending_scope == RefreshScope::None {
             return;
         }
@@ -222,19 +236,23 @@ impl EventSink {
     }
 }
 
-fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
-    let mut outcome = BatchOutcome {
-        rebuild: matches!(
-            event.kind,
-            EventKind::Create(_)
-                | EventKind::Remove(_)
-                | EventKind::Modify(notify::event::ModifyKind::Name(_))
-        ),
-        ..BatchOutcome::default()
-    };
+pub(super) fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> BatchOutcome {
+    let created_or_removed = matches!(
+        event.kind,
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(notify::event::ModifyKind::Name(_))
+    );
+    let mut outcome = BatchOutcome::default();
     for path in &event.paths {
+        // `ti` creates and removes the store's journal files on every run. They change
+        // neither Status nor the watched paths, only the tickets.
+        if let Some(data) = ticket_store_file(path, git_dir) {
+            outcome.tickets |= data;
+            continue;
+        }
         let change = classify_path(path, git_dir, common_dir);
-        outcome.rebuild |= change.rebuild;
+        outcome.rebuild |= created_or_removed || change.rebuild;
         outcome.scope.merge(change.scope);
     }
     outcome

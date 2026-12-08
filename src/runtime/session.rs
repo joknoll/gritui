@@ -406,6 +406,7 @@ fn worktree_target(path: PathBuf, relative: String, line: Option<u32>) -> Extern
 fn watch_message(event: WatchEvent) -> RepositoryMessage {
     match event {
         WatchEvent::Changed(scope) => RepositoryMessage::Changed(scope),
+        WatchEvent::TicketsChanged => RepositoryMessage::TicketsChanged,
         WatchEvent::Failed(error) => RepositoryMessage::WatchFailed(error.into_dynamic()),
     }
 }

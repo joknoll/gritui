@@ -116,6 +116,10 @@ pub(in crate::app) struct Board {
     pub(in crate::app) row: usize,
     pub(in crate::app) detail_scroll: Option<usize>,
     pub(in crate::app) pending: Option<PendingWrite>,
+    /// A load is on its way from the repository worker.
+    pub(in crate::app::tickets) loading: bool,
+    /// The store changed after the load on its way was read, or while no load could be sent.
+    pub(in crate::app::tickets) stale: bool,
     tickets: Vec<Ticket>,
     users: Users,
     source: Option<String>,
@@ -126,8 +130,12 @@ pub(in crate::app) struct Board {
 }
 
 impl Board {
-    pub(in crate::app::tickets) fn set_loading(&mut self) {
-        self.load = Load::Loading;
+    /// A load was sent. A board already shown stays on screen until the new one arrives.
+    pub(in crate::app::tickets) fn start_load(&mut self) {
+        self.loading = true;
+        if !matches!(self.load, Load::Ready) {
+            self.load = Load::Loading;
+        }
     }
 
     pub(in crate::app) fn set_error(&mut self, message: String) {

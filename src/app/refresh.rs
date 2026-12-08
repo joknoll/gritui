@@ -160,6 +160,7 @@ impl Reducer<'_> {
         };
         self.retry_history_search();
         self.retry_branch_review();
+        self.retry_stale_tickets();
         self.app.reveal_confirmation() || operation_active || refresh_changed
     }
 

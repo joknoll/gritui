@@ -5,13 +5,16 @@ use crossterm::event::KeyEvent;
 
 use super::{Direction, Load, PendingWrite};
 use crate::app::{
+    View,
     keymap::{self, Nav, TicketsKey},
     operations::{ConfirmAction, Confirmation},
     overlay::MenuPurpose,
     update::{EditTarget, Effect, ExternalResult, Reducer},
 };
+use crate::report::error_summary;
 use crate::repository::{
-    Command, RepositoryResult, TicketChange, TicketState, TicketWrite, TicketWritten, WriteReceipt,
+    Command, RepositoryResult, TicketChange, TicketSnapshot, TicketState, TicketWrite,
+    TicketWritten, WriteReceipt,
 };
 
 const READ_ONLY: &str = "Tickets from a serialized snapshot are read-only; run ti init to edit";
@@ -39,12 +42,55 @@ pub(in crate::app) enum TicketPrompt {
 }
 
 impl Reducer<'_> {
+    /// Loads the board. While a load is on its way, asks for one more after it instead.
     pub(in crate::app) fn request_tickets(&mut self) {
-        if !matches!(self.app.tickets.load, Load::Loading)
-            && self.queue_repository(Command::Tickets).is_ok()
-        {
-            self.app.tickets.set_loading();
+        if self.app.tickets.loading {
+            self.app.tickets.stale = true;
+        } else if self.queue_repository(Command::Tickets).is_ok() {
+            self.app.tickets.stale = false;
+            self.app.tickets.start_load();
         }
+    }
+
+    /// The store changed, for example through `ti` in another terminal. The shown board reloads
+    /// in place; another view loads the board when it switches to Tickets.
+    pub(in crate::app) fn tickets_changed(&mut self) {
+        if self.app.view != View::Tickets {
+            return;
+        }
+        if self.has_repository_capacity() {
+            self.request_tickets();
+        } else {
+            // Without a free slot, the next tick sends it.
+            self.app.tickets.stale = true;
+        }
+    }
+
+    /// Reloads a board that went stale while no load could be sent.
+    pub(in crate::app) fn retry_stale_tickets(&mut self) {
+        let board = &self.app.tickets;
+        if board.stale
+            && !board.loading
+            && self.app.view == View::Tickets
+            && self.has_repository_capacity()
+        {
+            self.request_tickets();
+        }
+    }
+
+    pub(in crate::app) fn complete_tickets(
+        &mut self,
+        result: RepositoryResult<TicketSnapshot>,
+    ) -> bool {
+        self.app.tickets.loading = false;
+        match result {
+            Ok(snapshot) => self.app.tickets.replace(snapshot),
+            Err(error) => self.app.tickets.set_error(error_summary(&error)),
+        }
+        if self.app.tickets.stale && self.app.view == View::Tickets {
+            self.request_tickets();
+        }
+        self.app.view == View::Tickets
     }
 
     pub(in crate::app) fn handle_tickets_key(&mut self, key: KeyEvent) -> bool {

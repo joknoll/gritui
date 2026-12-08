@@ -28,6 +28,8 @@ pub(crate) enum Input {
 pub(crate) enum RepositoryMessage {
     Completed(Completion),
     Changed(RefreshScope),
+    /// The local `TicGit` store changed.
+    TicketsChanged,
     WatchFailed(Report<Dynamic>),
 }
 
@@ -211,6 +213,10 @@ impl<'a> Reducer<'a> {
             Message::Repository(RepositoryMessage::Changed(scope)) => {
                 self.schedule_external_refresh(scope);
                 true
+            }
+            Message::Repository(RepositoryMessage::TicketsChanged) => {
+                self.tickets_changed();
+                false
             }
             Message::Repository(RepositoryMessage::WatchFailed(error)) => {
                 self.app.chrome.notify(Notice::report(&error));

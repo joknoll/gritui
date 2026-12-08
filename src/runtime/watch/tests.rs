@@ -2,6 +2,12 @@ use std::collections::HashSet;
 
 use notify::{Config, ErrorKind, PollWatcher, RecursiveMode, Watcher};
 
+use notify::{
+    Event, EventKind,
+    event::{CreateKind, DataChange, ModifyKind, RemoveKind},
+};
+
+use super::events::classify;
 use super::paths::{WatchSpec, add_worktree_watches, metadata_watches, replace_watches};
 use crate::app::RefreshScope;
 use crate::fixture::{git, init_repo};
@@ -13,6 +19,35 @@ fn refresh_scope_only_upgrades() {
     scope.merge(RefreshScope::History);
     scope.merge(RefreshScope::Status);
     assert_eq!(scope, RefreshScope::History);
+}
+
+#[test]
+fn ticket_store_writes_reload_tickets_without_refreshing_status_or_watches() {
+    let git_dir = std::path::Path::new("/repo/.git");
+    let event = |kind, name: &str| Event::new(kind).add_path(git_dir.join(name));
+    let modify = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    for (kind, name) in [
+        (EventKind::Create(CreateKind::File), "git-meta.sqlite-wal"),
+        (modify, "git-meta.sqlite"),
+        (EventKind::Remove(RemoveKind::File), "git-meta.sqlite-wal"),
+    ] {
+        let outcome = classify(&event(kind, name), git_dir, git_dir);
+        assert!(outcome.tickets, "{name}");
+        assert!(!outcome.rebuild, "{name}");
+        assert_eq!(outcome.scope, RefreshScope::None, "{name}");
+    }
+    // Readers write the shared-memory index, so it must not reload the board.
+    let index = classify(
+        &event(EventKind::Create(CreateKind::File), "git-meta.sqlite-shm"),
+        git_dir,
+        git_dir,
+    );
+    assert!(!index.tickets && !index.rebuild);
+    assert_eq!(index.scope, RefreshScope::None);
+
+    let other = classify(&event(modify, "index"), git_dir, git_dir);
+    assert!(!other.tickets);
+    assert_eq!(other.scope, RefreshScope::Status);
 }
 
 #[test]
