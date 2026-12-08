@@ -8,7 +8,6 @@ use crate::app::{
     keymap::{self, Nav, TicketsKey},
     operations::{ConfirmAction, Confirmation},
     overlay::MenuPurpose,
-    refresh::WriteRefresh,
     update::{EditTarget, Effect, ExternalResult, Reducer},
 };
 use crate::repository::{
@@ -37,8 +36,6 @@ pub(in crate::app) enum TicketPrompt {
         title: String,
         current: Vec<String>,
     },
-    /// The branch to create at HEAD for work on ticket `id`.
-    StartWork { id: String, title: String },
 }
 
 impl Reducer<'_> {
@@ -75,7 +72,6 @@ impl Reducer<'_> {
             TicketsKey::Priority => return self.open_priority_prompt(),
             TicketsKey::Tags => return self.open_tags_prompt(),
             TicketsKey::Milestone => return self.open_milestone_picker(),
-            TicketsKey::StartWork => return self.open_start_work(),
             TicketsKey::Move(_)
             | TicketsKey::MoveCard(_)
             | TicketsKey::Detail
@@ -115,8 +111,7 @@ impl Reducer<'_> {
             | TicketsKey::Assign
             | TicketsKey::Priority
             | TicketsKey::Tags
-            | TicketsKey::Milestone
-            | TicketsKey::StartWork => false,
+            | TicketsKey::Milestone => false,
         }
     }
 
@@ -141,8 +136,7 @@ impl Reducer<'_> {
             | TicketsKey::Assign
             | TicketsKey::Priority
             | TicketsKey::Tags
-            | TicketsKey::Milestone
-            | TicketsKey::StartWork => false,
+            | TicketsKey::Milestone => false,
         }
     }
 
@@ -184,11 +178,6 @@ impl Reducer<'_> {
                 self.submit_ticket_priority(id, *current, text)
             }
             TicketPrompt::Tags { id, current, .. } => self.submit_ticket_tags(id, current, text),
-            TicketPrompt::StartWork { .. } if text.is_empty() => {
-                self.app.chrome.notify("Branch name cannot be empty");
-                false
-            }
-            TicketPrompt::StartWork { id, .. } => self.start_work(id, text),
         }
     }
 
@@ -217,20 +206,10 @@ impl Reducer<'_> {
             .tickets
             .pending
             .take_if(|pending| pending.receipt == receipt);
-        if pending
-            .as_ref()
-            .is_some_and(|pending| pending.reloads_repository)
-        {
-            // The branch can exist even when a later step failed.
-            self.reload_after_write(WriteRefresh::Status);
-        }
         let TicketWritten { id, snapshot } = match result {
             Ok(written) => written,
             Err(error) => {
                 self.app.chrome.notify(Notice::report(&error));
-                if pending.is_some_and(|pending| pending.reloads_repository) {
-                    self.request_tickets();
-                }
                 return true;
             }
         };
@@ -438,14 +417,13 @@ impl Reducer<'_> {
     }
 
     /// Sends `write` through the repository worker's write queue; reports whether it was sent.
-    pub(in crate::app::tickets) fn send_ticket_write(
+    fn send_ticket_write(
         &mut self,
         write: TicketWrite,
         done: Option<&'static str>,
         then_edit: bool,
     ) -> bool {
         let init = write == TicketWrite::Init;
-        let reloads_repository = matches!(write, TicketWrite::Start { .. });
         let ready = if init {
             self.ticket_write_idle()
         } else {
@@ -462,7 +440,6 @@ impl Reducer<'_> {
             receipt,
             done,
             then_edit,
-            reloads_repository,
         });
         self.app.chrome.notify(Notice::progress(if init {
             "Running ti init…"

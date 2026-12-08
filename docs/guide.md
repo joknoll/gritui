@@ -155,11 +155,10 @@ GritUI runs the installed `ti` command in the worktree with the full ticket ID, 
 | `p` | Set the priority, a whole number where lower is more important. Clear the field to remove it |
 | `t` | Edit the tags, separated by spaces or commas. GritUI adds and removes only what changed |
 | `m` | Choose a milestone already on the board, type a new one, or pick No milestone |
-| `w` | Start work: create a branch at HEAD and check it out, then make the ticket current (`ti checkout`), in progress, and assigned to you. The suggested name is `t/<short id>-<title>`; edit it before pressing `Enter`. Uncommitted changes come along to the new branch |
 | `e` | Edit the title and description in the external editor. The first line is the title |
 | `c` | Add a comment |
 
-A card moved into a lane gets that lane's state: `new` in Backlog, `assigned` in Todo, `in-progress` in In Progress, and `resolved` in Done. TicGit sets the matching open or closed status. Assigning a person never moves a card. After a change, the board reloads and keeps the ticket selected in its new lane; a created ticket is selected in Backlog. If `ti` fails, the selection stays and the error appears above the footer. Changing a field to the value it already has sends nothing. The current ticket appears above the lanes as `▸ <title>`, its card is marked with `●`, and its details say `current`; `ti` keeps the current ticket per repository in its own state file. If `ti` fails after `w` created the branch, the branch stays checked out and the error says so. `s`, `w`, `A`, `a`, `p`, `t`, `m`, `e`, and `c` also work in a ticket's details, which also show the milestone, the points, and who opened the ticket.
+A card moved into a lane gets that lane's state: `new` in Backlog, `assigned` in Todo, `in-progress` in In Progress, and `resolved` in Done. TicGit sets the matching open or closed status. Assigning a person never moves a card. After a change, the board reloads and keeps the ticket selected in its new lane; a created ticket is selected in Backlog. If `ti` fails, the selection stays and the error appears above the footer. Changing a field to the value it already has sends nothing. `s`, `A`, `a`, `p`, `t`, `m`, `e`, and `c` also work in a ticket's details, which also show the milestone, the points, and who opened the ticket.
 
 ## Comments
 

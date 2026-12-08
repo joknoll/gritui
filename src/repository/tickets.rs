@@ -5,11 +5,7 @@ mod write;
 
 pub(crate) use write::{TicketChange, TicketWrite, TicketWritten, write};
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    fs,
-    path::{Path, PathBuf},
-};
+use std::collections::BTreeMap;
 
 use grit_lib::{
     objects::{ObjectId, ObjectKind, TreeEntry, parse_tree_for_algo},
@@ -30,8 +26,6 @@ pub(crate) enum TicketSnapshot {
         writable: bool,
         tickets: Vec<Ticket>,
         users: Users,
-        /// The ticket `ti checkout` made current in this repository, if it is on the board.
-        current: Option<String>,
     },
 }
 
@@ -218,47 +212,12 @@ pub(crate) fn load(target: &SessionTarget) -> RepositoryResult<TicketSnapshot> {
     let repo = target
         .open()
         .context(RepositoryError::Operation("opening ticket repository"))?;
-    let mut snapshot = repo.odb().with_pack_read_context(|| {
+    repo.odb().with_pack_read_context(|| {
         if let Some(snapshot) = local::load(&repo)? {
             return Ok(snapshot);
         }
         load_snapshot(&repo)
-    })?;
-    if let TicketSnapshot::Loaded {
-        tickets, current, ..
-    } = &mut snapshot
-    {
-        *current = current_ticket(&repo, state_file().as_deref())
-            .filter(|id| tickets.iter().any(|ticket| ticket.id == *id));
-    }
-    Ok(snapshot)
-}
-
-/// `ti`'s per-user state file: `$TICGIT_STATE_FILE`, or `ticgit/state.json` in the state
-/// directory.
-fn state_file() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TICGIT_STATE_FILE") {
-        return Some(PathBuf::from(path));
-    }
-    let base = dirs::state_dir()
-        .or_else(dirs::cache_dir)
-        .or_else(dirs::home_dir)?;
-    Some(base.join("ticgit").join("state.json"))
-}
-
-/// The ticket `ti checkout` recorded for this repository's git directory. A missing or
-/// unreadable state file means none, as it does for `ti`.
-fn current_ticket(repo: &Repository, state_file: Option<&Path>) -> Option<String> {
-    #[derive(Deserialize)]
-    struct State {
-        current: HashMap<String, String>,
-    }
-    let state: State = serde_json::from_slice(&fs::read(state_file?).ok()?).ok()?;
-    let git_dir = repo.git_dir();
-    let key = git_dir
-        .canonicalize()
-        .unwrap_or_else(|_| git_dir.to_path_buf());
-    state.current.get(key.to_string_lossy().as_ref()).cloned()
+    })
 }
 
 fn load_snapshot(repo: &Repository) -> RepositoryResult<TicketSnapshot> {
@@ -309,7 +268,6 @@ fn load_snapshot(repo: &Repository) -> RepositoryResult<TicketSnapshot> {
                 writable: false,
                 tickets,
                 users: Users::new(repo, nicks)?,
-                current: None,
             });
         }
     }
@@ -646,41 +604,8 @@ mod tests {
                     ],
                 }],
                 users: users.clone(),
-                current: None,
             }
         );
-    }
-
-    #[test]
-    fn the_current_ticket_is_read_from_ti_state_for_this_git_directory() {
-        let dir = tempfile::tempdir().expect("repository directory");
-        let path = dir.path().join("repo");
-        fs::create_dir(&path).expect("create repository");
-        init_repo(&path);
-        let repo = SessionTarget::discover(&path)
-            .expect("discover repository")
-            .open()
-            .expect("open repository");
-        let state = dir.path().join("state.json");
-        assert_eq!(current_ticket(&repo, Some(&state)), None, "no state file");
-
-        fs::write(&state, "{not json").expect("write corrupt state");
-        assert_eq!(current_ticket(&repo, Some(&state)), None, "corrupt state");
-
-        let git_dir = fs::canonicalize(path.join(".git")).expect("canonical git dir");
-        let json = serde_json::json!({
-            "current": {
-                git_dir.to_string_lossy(): TICKET_ID,
-                "/elsewhere/.git": "00000000-0000-0000-0000-000000000000",
-            },
-            "last_filters": {},
-        });
-        fs::write(&state, json.to_string()).expect("write state");
-        assert_eq!(
-            current_ticket(&repo, Some(&state)).as_deref(),
-            Some(TICKET_ID)
-        );
-        assert_eq!(current_ticket(&repo, None), None);
     }
 
     #[test]
@@ -708,7 +633,6 @@ mod tests {
                 writable: false,
                 tickets: Vec::new(),
                 users: Users::new(&repo, []).expect("read the identity"),
-                current: None,
             }
         );
     }

@@ -18,7 +18,7 @@ use crate::{
         App,
         tickets::{Board, Column, Lane, Load, TicketPrompt},
     },
-    repository::{Ticket, TicketState},
+    repository::{Ticket, TicketState, Users},
 };
 
 impl App {
@@ -59,8 +59,15 @@ impl App {
         }
 
         if let Some((ticket, scroll)) = board.selected().zip(board.detail_scroll) {
-            render.measurements.ticket_detail_max_scroll =
-                Some(draw_detail(frame, area, palette, board, ticket, scroll));
+            render.measurements.ticket_detail_max_scroll = Some(draw_detail(
+                frame,
+                area,
+                palette,
+                board.lane(),
+                board.users(),
+                ticket,
+                scroll,
+            ));
             return;
         }
 
@@ -97,9 +104,6 @@ pub(super) fn prompt_title(purpose: &TicketPrompt) -> String {
             format!("Priority for {title} (lower is more important, empty clears)")
         }
         TicketPrompt::Tags { title, .. } => format!("Tags for {title}"),
-        TicketPrompt::StartWork { title, .. } => {
-            format!("Start work on {title}: branch from HEAD")
-        }
     }
 }
 
@@ -159,11 +163,6 @@ fn draw_context(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board)
         .then(|| board.visible(Lane::Backlog).count())
         .filter(|&count| count > 0);
     let mut spans = Vec::new();
-    if let Some(current) = board.current() {
-        let title = widgets::fit(&current.title, width / 3);
-        spans.push(Span::styled("  ▸ ", palette.accent()));
-        spans.push(Span::raw(title));
-    }
     if let Some(count) = backlog {
         spans.push(Span::raw("  "));
         spans.push(Span::styled("b", palette.accent()));
@@ -244,7 +243,13 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
             .skip(first)
             .take(height)
             .map(|(index, ticket)| {
-                compact_row(palette, board, ticket, width, selected == Some(index))
+                compact_row(
+                    palette,
+                    board.users(),
+                    ticket,
+                    width,
+                    selected == Some(index),
+                )
             })
             .collect::<Vec<_>>();
         frame.render_widget(Paragraph::new(lines), body);
@@ -254,7 +259,15 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
     let cards = tickets
         .iter()
         .enumerate()
-        .map(|(index, ticket)| card_lines(palette, board, ticket, width, selected == Some(index)))
+        .map(|(index, ticket)| {
+            card_lines(
+                palette,
+                board.users(),
+                ticket,
+                width,
+                selected == Some(index),
+            )
+        })
         .collect::<Vec<_>>();
     let heights = cards.iter().map(Vec::len).collect::<Vec<_>>();
     let mut y = body.top();
@@ -305,7 +318,7 @@ fn first_card(heights: &[usize], selected: Option<usize>, height: usize) -> usiz
 /// A card: the title on up to two rows, then the state and who owns the ticket.
 fn card_lines(
     palette: &Palette,
-    board: &Board,
+    users: &Users,
     ticket: &Ticket,
     width: usize,
     selected: bool,
@@ -331,7 +344,7 @@ fn card_lines(
         .collect::<Vec<_>>();
     lines.push(widgets::list_row(
         palette,
-        ticket_metadata(palette, board, ticket, text, true),
+        ticket_metadata(palette, users, ticket, text, true),
         width,
         selected,
     ));
@@ -355,13 +368,13 @@ fn clamp_wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
 
 fn compact_row(
     palette: &Palette,
-    board: &Board,
+    users: &Users,
     ticket: &Ticket,
     width: usize,
     selected: bool,
 ) -> Line<'static> {
     let room = width.saturating_sub(3);
-    let metadata = ticket_metadata(palette, board, ticket, room / 2, room >= 60);
+    let metadata = ticket_metadata(palette, users, ticket, room / 2, room >= 60);
     let metadata_width = metadata.iter().map(Span::width).sum::<usize>();
     let title_room = room.saturating_sub(metadata_width.saturating_add(2));
     let title = widgets::fit(&ticket.title, title_room);
@@ -371,21 +384,15 @@ fn compact_row(
     widgets::list_row(palette, spans, width, selected)
 }
 
-/// A `●` on the current ticket, the exact `TicGit` state in its colour, then priority, milestone,
-/// owner and, with `tags`, the points and tags, fitted to `width`.
+/// The exact `TicGit` state in its colour, then priority, milestone, owner and, with `tags`, the
+/// points and tags, fitted to `width`.
 fn ticket_metadata(
     palette: &Palette,
-    board: &Board,
+    users: &Users,
     ticket: &Ticket,
     width: usize,
     tags: bool,
 ) -> Vec<Span<'static>> {
-    let users = board.users();
-    let current = board
-        .current()
-        .is_some_and(|current| current.id == ticket.id);
-    let marker = if current { "● " } else { "" };
-    let width = width.saturating_sub(marker.width());
     let state = widgets::fit(ticket.state.as_str(), width);
     let mut parts = vec![state.clone()];
     parts.extend(ticket.priority.map(|priority| format!("P{priority}")));
@@ -413,7 +420,6 @@ fn ticket_metadata(
         width.saturating_sub(state.width()),
     );
     vec![
-        Span::styled(marker, palette.accent()),
         Span::styled(state, state_style(palette, ticket.state)),
         Span::styled(rest, palette.muted()),
     ]
@@ -430,12 +436,12 @@ fn draw_detail(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
-    board: &Board,
+    lane: Lane,
+    users: &Users,
     ticket: &Ticket,
     scroll: usize,
 ) -> usize {
-    let users = board.users();
-    let body = Pane::new(palette, board.lane().title(), true)
+    let body = Pane::new(palette, lane.title(), true)
         .detail(short_id(&ticket.id))
         .render(frame, area);
     let width = usize::from(body.width);
@@ -459,12 +465,6 @@ fn draw_detail(
     }
     if let Some(points) = ticket.points {
         meta.push(Span::styled(format!(" · {points}pt"), palette.muted()));
-    }
-    if board
-        .current()
-        .is_some_and(|current| current.id == ticket.id)
-    {
-        meta.push(Span::styled(" · current", palette.accent()));
     }
     meta.push(Span::styled(
         format!(
@@ -578,7 +578,7 @@ mod tests {
     use super::*;
     use crate::{
         app::{View, tests::unopened_settings},
-        repository::{TicketComment, TicketSnapshot, Users},
+        repository::{TicketComment, TicketSnapshot},
     };
 
     #[test]
@@ -611,7 +611,6 @@ mod tests {
             writable: false,
             tickets,
             users: Users::default(),
-            current: None,
         });
         let wide = screen(&app, 90);
         assert!(wide.contains("b Backlog 1"));
@@ -633,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn the_board_marks_the_current_ticket_and_details_show_its_fields() {
+    fn details_show_the_milestone_points_and_who_opened_the_ticket() {
         let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
         app.tickets.replace(TicketSnapshot::Loaded {
             source: "git-meta.sqlite".into(),
@@ -648,20 +647,12 @@ mod tests {
                 ..Ticket::default()
             }],
             users: Users::for_test(&[("ann", "ann@example.com")], None),
-            current: Some("000001".into()),
         });
-        let board = screen(&app, 70);
-        assert!(board.contains("◆v1"), "cards show the milestone");
-        assert!(
-            board.contains("▸ Plan it"),
-            "the context names the current ticket"
-        );
-        assert!(board.contains("● assigned"), "{board}");
+        assert!(screen(&app, 70).contains("◆v1"), "cards show the milestone");
         assert!(app.tickets.toggle_detail());
         let detail = screen(&app, 70);
         assert!(detail.contains("◆v1 · 3pt"), "{detail}");
         assert!(detail.contains("opened by ann"), "{detail}");
-        assert!(detail.contains("· current"), "{detail}");
     }
 
     fn screen(app: &App, width: u16) -> String {

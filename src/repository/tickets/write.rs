@@ -15,7 +15,6 @@ use super::{
     RepositoryError, RepositoryResult, SessionTarget, TicketSnapshot, TicketState, fail, load,
     local, ticket_id,
 };
-use crate::repository::branches;
 
 const TI: &str = "ti";
 const READ_ONLY: &str = "tickets are read-only without a local TicGit store; run ti init";
@@ -34,12 +33,6 @@ pub(crate) enum TicketWrite {
     Change {
         id: String,
         change: TicketChange,
-    },
-    /// Create `branch` at HEAD and check it out, then make ticket `id` current, in progress
-    /// and assigned to `user.email`.
-    Start {
-        id: String,
-        branch: String,
     },
 }
 
@@ -93,7 +86,7 @@ fn apply(
 ) -> RepositoryResult<Option<String>> {
     let id = match write {
         TicketWrite::Init | TicketWrite::Create { .. } => None,
-        TicketWrite::Change { id, .. } | TicketWrite::Start { id, .. } => Some(
+        TicketWrite::Change { id, .. } => Some(
             ticket_id(id.as_bytes()).ok_or_else(|| fail("invalid ticket id").attach(id.clone()))?,
         ),
     };
@@ -111,9 +104,6 @@ fn apply(
     if !local::initialized(&repo)? {
         return Err(fail(READ_ONLY));
     }
-    if let (TicketWrite::Start { branch, .. }, Some(id)) = (write, id) {
-        return start_work(target, &repo, ti, id, branch, &email).map(Some);
-    }
 
     // Keep the edit buffer alive until `ti` has read it.
     let mut buffer = None;
@@ -125,8 +115,8 @@ fn apply(
             // `--title=` keeps a title that starts with `-` from reading as an option.
             vec![args(["new", &format!("--title={title}"), "--json"])]
         }
-        // `Init` and `Start` returned above.
-        (TicketWrite::Init | TicketWrite::Start { .. }, _) | (TicketWrite::Change { .. }, None) => {
+        // `Init` returned above.
+        (TicketWrite::Init, _) | (TicketWrite::Change { .. }, None) => {
             return Err(fail("invalid ticket id"));
         }
         (TicketWrite::Change { change, .. }, Some(id)) => match change {
@@ -196,82 +186,24 @@ fn apply(
 
     let mut ticket = None;
     for call in &calls {
-        ticket = Some(run_for(ti, target.worktree(), call, id)?);
+        let output = run(ti, target.worktree(), call)?;
+        let written: Written = serde_json::from_slice(&output)
+            .context(RepositoryError::Operation("reading ti output"))?;
+        match id {
+            Some(id) if written.id != id => {
+                return Err(fail("ti changed a different ticket").attach(written.id));
+            }
+            None if ticket_id(written.id.as_bytes()).is_none() => {
+                return Err(fail("ti returned an invalid ticket id").attach(written.id));
+            }
+            Some(_) | None => {}
+        }
+        ticket = Some(written);
     }
     drop(buffer);
     let ticket = ticket.ok_or_else(|| fail("ti did not run"))?;
     expect.check(&ticket)?;
     Ok(Some(ticket.id))
-}
-
-/// Runs `ti` and reads the ticket it printed: ticket `id`, or a new one when `id` is `None`.
-fn run_for(
-    ti: &OsStr,
-    worktree: &Path,
-    args: &[OsString],
-    id: Option<&str>,
-) -> RepositoryResult<Written> {
-    let output = run(ti, worktree, args)?;
-    let written: Written =
-        serde_json::from_slice(&output).context(RepositoryError::Operation("reading ti output"))?;
-    match id {
-        Some(id) if written.id != id => {
-            Err(fail("ti changed a different ticket").attach(written.id))
-        }
-        None if ticket_id(written.id.as_bytes()).is_none() => {
-            Err(fail("ti returned an invalid ticket id").attach(written.id))
-        }
-        Some(_) | None => Ok(written),
-    }
-}
-
-/// Creates `branch` at HEAD and checks it out, then runs `ti checkout` for ticket `id` and
-/// moves it to in-progress and to `email` where it is not already. The branch stays when a
-/// later step fails, and the error says so.
-fn start_work(
-    target: &SessionTarget,
-    repo: &Repository,
-    ti: &OsStr,
-    id: &str,
-    branch: &str,
-    email: &str,
-) -> RepositoryResult<String> {
-    let head = repo
-        .references()
-        .head()
-        .context(RepositoryError::Operation("reading HEAD"))?;
-    let head = head
-        .oid()
-        .ok_or_else(|| fail("commit something before starting work on a ticket"))?
-        .to_string();
-    branches::create(target, branch, &head, None, true)?;
-
-    let ticket = take_ticket(ti, target.worktree(), id, email)
-        .attach_with(|| format!("branch {branch} was created and checked out"))?;
-    Ok(ticket.id)
-}
-
-/// Makes ticket `id` current with `ti checkout`, then moves it to in-progress and assigns it to
-/// `email` where it is not already.
-fn take_ticket(ti: &OsStr, worktree: &Path, id: &str, email: &str) -> RepositoryResult<Written> {
-    let mut ticket = run_for(ti, worktree, &args(["checkout", id, "--json"]), Some(id))?;
-    if ticket.state != TicketState::InProgress.as_str() {
-        let state = args([
-            "state",
-            TicketState::InProgress.as_str(),
-            "--ticket",
-            id,
-            "--json",
-        ]);
-        ticket = run_for(ti, worktree, &state, Some(id))?;
-        Expect::State(TicketState::InProgress).check(&ticket)?;
-    }
-    if ticket.assigned.as_deref() != Some(email) {
-        let assign = args(["assign", "--ticket", id, "--json", "--", email]);
-        ticket = run_for(ti, worktree, &assign, Some(id))?;
-        Expect::Assigned(Some(email.to_owned())).check(&ticket)?;
-    }
-    Ok(ticket)
 }
 
 /// `ti <command> --ticket ID --json -- VALUE`, or `--clear` without a value. `--` keeps a value
@@ -476,7 +408,7 @@ mod tests {
                  [ \"$1\" = init ] && { [ -f \"$0.db\" ] && cp \"$0.db\" .git/git-meta.sqlite; exit 0; }\n\
                  [ \"$1\" = edit ] && cat \"$4\" > \"$0.buffer\"\n\
                  [ -f \"$0.fail\" ] && { echo 'Error: database is locked' >&2; exit 1; }\n\
-                 if [ -f \"$0.json.$1\" ]; then cat \"$0.json.$1\"; else cat \"$0.json\"; fi\n",
+                 cat \"$0.json\"\n",
             )
             .expect("write stand-in ti");
             fs::set_permissions(&ti, fs::Permissions::from_mode(0o755))
@@ -737,107 +669,6 @@ mod tests {
             "a tag must be one word without commas (two words)"
         );
         assert_eq!(fixture.runs().len(), 3, "only valid changes ran");
-    }
-
-    /// Answers `ti <command>` with ticket `ID` in `state`, assigned to `assigned` (JSON).
-    fn answer_command(fixture: &Fixture, command: &str, state: &str, assigned: &str) {
-        fs::write(
-            fixture.ti.with_extension(format!("json.{command}")),
-            format!(r#"{{"id":"{ID}","state":"{state}","assigned":{assigned}}}"#),
-        )
-        .expect("write ti answer");
-    }
-
-    /// A fixture whose repository has a commit with `file` in it, then `file` changed in the
-    /// worktree.
-    fn committed_fixture() -> Fixture {
-        let fixture = Fixture::new(true);
-        let worktree = fixture.target.worktree();
-        fs::write(worktree.join("file"), "committed\n").expect("write file");
-        crate::fixture::stage_and_commit(worktree, "file", "initial");
-        fs::write(worktree.join("file"), "changed\n").expect("change file");
-        fixture
-    }
-
-    fn start(fixture: &Fixture, branch: &str) -> RepositoryResult<Option<String>> {
-        let write = TicketWrite::Start {
-            id: ID.to_owned(),
-            branch: branch.to_owned(),
-        };
-        apply(&fixture.target, &write, fixture.ti.as_os_str())
-    }
-
-    fn head(fixture: &Fixture) -> String {
-        git(fixture.target.worktree(), &["symbolic-ref", "HEAD"])
-            .trim()
-            .to_owned()
-    }
-
-    #[test]
-    fn start_branches_from_head_keeps_changes_and_moves_the_ticket_to_me() {
-        let fixture = committed_fixture();
-        answer_command(&fixture, "checkout", "new", "null");
-        answer_command(&fixture, "state", "in-progress", "null");
-        answer_command(&fixture, "assign", "in-progress", r#""me@example.com""#);
-        let id = start(&fixture, "t/34c62a-plan").expect("start work");
-        assert_eq!(id.as_deref(), Some(ID));
-        assert_eq!(head(&fixture), "refs/heads/t/34c62a-plan");
-        assert_eq!(
-            fs::read_to_string(fixture.target.worktree().join("file")).expect("read file"),
-            "changed\n",
-            "the worktree change came along"
-        );
-        assert_eq!(
-            fixture.runs(),
-            [
-                format!("checkout {ID} --json"),
-                format!("state in-progress --ticket {ID} --json"),
-                format!("assign --ticket {ID} --json -- me@example.com"),
-            ]
-        );
-    }
-
-    #[test]
-    fn start_skips_what_the_ticket_already_has_and_never_reuses_a_branch() {
-        let fixture = committed_fixture();
-        answer_command(&fixture, "checkout", "in-progress", r#""me@example.com""#);
-        start(&fixture, "t/34c62a").expect("start work");
-        assert_eq!(fixture.runs(), [format!("checkout {ID} --json")]);
-
-        git(fixture.target.worktree(), &["checkout", "-q", "main"]);
-        let error = start(&fixture, "t/34c62a").expect_err("the branch exists");
-        assert!(
-            error_summary(&error).starts_with("creating branch"),
-            "{}",
-            error_summary(&error)
-        );
-        assert_eq!(fixture.runs().len(), 1, "ti did not run again");
-        assert_eq!(head(&fixture), "refs/heads/main");
-    }
-
-    #[test]
-    fn a_failed_ti_after_the_branch_says_the_branch_exists() {
-        let fixture = committed_fixture();
-        fs::write(fixture.ti.with_extension("fail"), "").expect("make ti fail");
-        let error = start(&fixture, "t/34c62a").expect_err("ti failed");
-        let summary = error_summary(&error);
-        assert!(summary.starts_with("ti failed"), "{summary}");
-        assert!(
-            summary.contains("branch t/34c62a was created and checked out"),
-            "{summary}"
-        );
-        assert_eq!(head(&fixture), "refs/heads/t/34c62a");
-    }
-
-    #[test]
-    fn start_needs_a_commit_to_branch_from() {
-        let fixture = Fixture::new(true);
-        let error = start(&fixture, "t/34c62a").expect_err("unborn HEAD");
-        assert_eq!(
-            error_summary(&error),
-            "commit something before starting work on a ticket"
-        );
-        assert!(fixture.runs().is_empty(), "ti never ran");
     }
 
     /// A local store with only `TicGit`'s schema version, as `ti init` leaves it.
