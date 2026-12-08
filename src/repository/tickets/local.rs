@@ -32,6 +32,7 @@ pub(super) fn load(repo: &Repository) -> RepositoryResult<Option<TicketSnapshot>
         writable: true,
         tickets,
         users,
+        current: None,
     }))
 }
 

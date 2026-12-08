@@ -134,6 +134,8 @@ pub(in crate::app) enum TicketsKey {
     Priority,
     Tags,
     Milestone,
+    /// Create a branch for the ticket and make it the current one.
+    StartWork,
 }
 
 /// Selection keys in a focused diff or source pane.
@@ -529,6 +531,7 @@ pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
         [Char('p')] => TicketsKey::Priority,
         [Char('t')] => TicketsKey::Tags,
         [Char('m')] => TicketsKey::Milestone,
+        [Char('w')] => TicketsKey::StartWork,
     )
     .or_else(|| row_nav(key.code).map(TicketsKey::Move))
 }

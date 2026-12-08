@@ -120,6 +120,7 @@ impl App {
                     PromptPurpose::Tickets(TicketPrompt::Comment { .. }) => "add comment",
                     PromptPurpose::Tickets(TicketPrompt::Priority { .. }) => "set priority",
                     PromptPurpose::Tickets(TicketPrompt::Tags { .. }) => "save tags",
+                    PromptPurpose::Tickets(TicketPrompt::StartWork { .. }) => "create branch",
                     PromptPurpose::Tickets(TicketPrompt::New) => {
                         return vec![
                             shortcut("enter", "create"),
@@ -322,6 +323,7 @@ impl App {
         let writable = self.tickets.writable();
         let actions = [
             shortcut("s", "set state"),
+            shortcut("w", "start work"),
             shortcut("c", "comment"),
             shortcut("e", "edit"),
             shortcut("A", "assign to me"),

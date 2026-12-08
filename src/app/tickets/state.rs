@@ -108,6 +108,9 @@ pub(in crate::app) struct PendingWrite {
     pub(in crate::app) done: Option<&'static str>,
     /// Open the written ticket in the editor once the board shows it.
     pub(in crate::app) then_edit: bool,
+    /// The write also changed branches, so Status and the header reload after it, even if it
+    /// failed part way.
+    pub(in crate::app) reloads_repository: bool,
 }
 
 #[derive(Default)]
@@ -118,6 +121,7 @@ pub(in crate::app) struct Board {
     pub(in crate::app) pending: Option<PendingWrite>,
     tickets: Vec<Ticket>,
     users: Users,
+    current: Option<String>,
     source: Option<String>,
     writable: bool,
     column: Column,
@@ -143,12 +147,14 @@ impl Board {
                 self.writable = false;
                 self.tickets.clear();
                 self.users = Users::default();
+                self.current = None;
             }
             TicketSnapshot::Loaded {
                 source,
                 writable,
                 mut tickets,
                 users,
+                current,
             } => {
                 tickets.sort_by_key(|ticket| (ticket.priority.is_none(), ticket.priority));
                 self.load = Load::Ready;
@@ -156,6 +162,7 @@ impl Board {
                 self.writable = writable;
                 self.tickets = tickets;
                 self.users = users;
+                self.current = current;
             }
         }
         if let Some(id) = &selected {
@@ -187,6 +194,12 @@ impl Board {
     /// Every ticket on the board, in any lane.
     pub(in crate::app) fn tickets(&self) -> &[Ticket] {
         &self.tickets
+    }
+
+    /// The ticket `ti checkout` made current, if it is on the board.
+    pub(in crate::app) fn current(&self) -> Option<&Ticket> {
+        let id = self.current.as_deref()?;
+        self.tickets.iter().find(|ticket| ticket.id == id)
     }
 
     /// Names for the emails on these tickets.
@@ -402,6 +415,7 @@ mod tests {
             writable: true,
             tickets,
             users: Users::default(),
+            current: None,
         }
     }
 

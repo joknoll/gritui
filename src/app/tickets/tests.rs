@@ -230,6 +230,62 @@ fn tags_send_what_was_added_and_removed() {
 }
 
 #[test]
+fn w_suggests_a_branch_and_starting_work_reloads_the_repository() {
+    let mut app = board_with(
+        vec![Ticket {
+            title: "Plan the release!".into(),
+            ..todo(PLAN)
+        }],
+        Users::default(),
+    );
+    send(&mut app, key('w'));
+    assert_eq!(prompt_text(&app), Some("t/34c62a-plan-the-release"));
+    send(&mut app, clear_line());
+    assert!(send(&mut app, key('\n')).is_empty(), "a name is required");
+    assert_eq!(app.chrome.message(), Some("Branch name cannot be empty"));
+
+    send(&mut app, paste("t/plan"));
+    let (receipt, write) = sent(send(&mut app, key('\n')));
+    assert_eq!(
+        write,
+        TicketWrite::Start {
+            id: PLAN.to_owned(),
+            branch: "t/plan".to_owned(),
+        }
+    );
+    let mut ticket = todo(PLAN);
+    ticket.state = TicketState::InProgress;
+    let effects = send(
+        &mut app,
+        Message::Repository(RepositoryMessage::Completed(Completion::TicketWritten {
+            receipt,
+            result: Ok(TicketWritten {
+                id: Some(PLAN.to_owned()),
+                snapshot: TicketSnapshot::Loaded {
+                    source: "git-meta.sqlite".to_owned(),
+                    writable: true,
+                    tickets: vec![ticket],
+                    users: Users::default(),
+                    current: Some(PLAN.to_owned()),
+                },
+            }),
+        })),
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Repository(Command::Refresh { .. }))),
+        "the header learns the new branch"
+    );
+    assert_eq!(
+        app.tickets.current().map(|ticket| ticket.id.as_str()),
+        Some(PLAN)
+    );
+    assert_eq!(app.tickets.lane(), Lane::Column(Column::InProgress));
+    assert_eq!(app.chrome.message(), Some("Started work on the ticket"));
+}
+
+#[test]
 fn a_failed_move_keeps_the_selection_and_shows_the_error() {
     let mut app = board(
         true,
@@ -518,6 +574,7 @@ fn snapshot(writable: bool, tickets: &[(&str, TicketState)]) -> TicketSnapshot {
             })
             .collect(),
         users: Users::default(),
+        current: None,
     }
 }
 
@@ -529,6 +586,7 @@ fn board_with(tickets: Vec<Ticket>, users: Users) -> App {
         writable: true,
         tickets,
         users,
+        current: None,
     });
     app
 }
@@ -599,7 +657,7 @@ fn sent(effects: Vec<Effect>) -> (WriteReceipt, TicketWrite) {
 fn sent_write(effects: Vec<Effect>) -> (WriteReceipt, Sent) {
     match sent(effects) {
         (receipt, TicketWrite::Change { id, change }) => (receipt, Sent { id, change }),
-        (_, TicketWrite::Create { .. } | TicketWrite::Init) => {
+        (_, TicketWrite::Create { .. } | TicketWrite::Init | TicketWrite::Start { .. }) => {
             panic!("expected a change to a ticket")
         }
     }
