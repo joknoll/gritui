@@ -6,6 +6,7 @@ use crossterm::event::KeyEvent;
 use super::{Direction, Load, PendingWrite};
 use crate::app::{
     keymap::{self, Nav, TicketsKey},
+    operations::{ConfirmAction, Confirmation},
     overlay::MenuPurpose,
     update::{EditTarget, Effect, ExternalResult, Reducer},
 };
@@ -42,6 +43,9 @@ impl Reducer<'_> {
             self.request_tickets();
             return true;
         }
+        if matches!(action, TicketsKey::Init) {
+            return self.confirm_ticket_init();
+        }
         if !matches!(self.app.tickets.load, Load::Ready) {
             return false;
         }
@@ -58,7 +62,8 @@ impl Reducer<'_> {
             | TicketsKey::Back
             | TicketsKey::Backlog
             | TicketsKey::Filter
-            | TicketsKey::Refresh => {}
+            | TicketsKey::Refresh
+            | TicketsKey::Init => {}
         }
         if self.app.tickets.detail_scroll.is_some() {
             return self.handle_ticket_detail_key(&action);
@@ -81,6 +86,7 @@ impl Reducer<'_> {
             TicketsKey::Move(_)
             | TicketsKey::Back
             | TicketsKey::Refresh
+            | TicketsKey::Init
             | TicketsKey::Lifecycle
             | TicketsKey::AssignToMe
             | TicketsKey::Edit
@@ -101,6 +107,7 @@ impl Reducer<'_> {
             | TicketsKey::Backlog
             | TicketsKey::Filter
             | TicketsKey::Refresh
+            | TicketsKey::Init
             | TicketsKey::Lifecycle
             | TicketsKey::AssignToMe
             | TicketsKey::Edit
@@ -178,7 +185,10 @@ impl Reducer<'_> {
                 return true;
             }
         };
-        self.app.tickets.replace_and_follow(snapshot, &id);
+        match &id {
+            Some(id) => self.app.tickets.replace_and_follow(snapshot, id),
+            None => self.app.tickets.replace(snapshot),
+        }
         self.app.chrome.clear_notice();
         if let Some(done) = pending.as_ref().and_then(|pending| pending.done) {
             self.app.chrome.notify(done);
@@ -188,7 +198,7 @@ impl Reducer<'_> {
                 .app
                 .tickets
                 .selected()
-                .is_some_and(|ticket| ticket.id == id)
+                .is_some_and(|ticket| id.as_ref() == Some(&ticket.id))
         {
             self.edit_ticket();
         }
@@ -311,17 +321,60 @@ impl Reducer<'_> {
         true
     }
 
+    /// Asks before `ti init`, which also changes the repository's git config. Offered while no
+    /// local store exists: on the empty board and on a board read from a snapshot.
+    fn confirm_ticket_init(&mut self) -> bool {
+        let board = &self.app.tickets;
+        let snapshot = match board.load {
+            Load::Uninitialized => None,
+            Load::Ready if !board.writable() => board.source().map(str::to_owned),
+            Load::Idle | Load::Loading | Load::Ready | Load::Error(_) => return false,
+        };
+        if !self.ticket_write_idle() {
+            return true;
+        }
+        let warning = snapshot.map_or_else(String::new, |source| {
+            format!(
+                " The board then shows the new local store, which starts empty, until a sync \
+                 brings in the tickets from {source}."
+            )
+        });
+        let prompt = format!(
+            "Run ti init? It creates the local TicGit store and sets meta.namespace. If the \
+             repository has a remote, ti also makes it the git-meta remote and gives it a \
+             blob:none partial-clone filter.{warning}"
+        );
+        self.app.show_confirmation(Confirmation {
+            title: "Initialize TicGit",
+            prompt,
+            action: ConfirmAction::InitTickets,
+        });
+        true
+    }
+
+    /// Runs `ti init` after the user confirmed it.
+    pub(in crate::app) fn init_tickets(&mut self) {
+        self.send_ticket_write(TicketWrite::Init, Some("TicGit initialized"), false);
+    }
+
     /// Whether `ti` may change this board now; if not, tells the user why.
     fn can_write_tickets(&mut self) -> bool {
-        let message = if !self.app.tickets.writable() {
-            READ_ONLY
-        } else if self.app.tickets.pending.is_some() {
-            "Wait for the ticket change to finish"
-        } else {
-            return true;
-        };
-        self.app.chrome.notify(message);
-        false
+        if !self.app.tickets.writable() {
+            self.app.chrome.notify(READ_ONLY);
+            return false;
+        }
+        self.ticket_write_idle()
+    }
+
+    /// No ticket write is waiting for `ti`; if one is, tells the user to wait.
+    fn ticket_write_idle(&mut self) -> bool {
+        if self.app.tickets.pending.is_some() {
+            self.app
+                .chrome
+                .notify("Wait for the ticket change to finish");
+            return false;
+        }
+        true
     }
 
     /// Sends one `ti` change to ticket `id`.
@@ -342,7 +395,13 @@ impl Reducer<'_> {
         done: Option<&'static str>,
         then_edit: bool,
     ) -> bool {
-        if !self.can_write_tickets() {
+        let init = write == TicketWrite::Init;
+        let ready = if init {
+            self.ticket_write_idle()
+        } else {
+            self.can_write_tickets()
+        };
+        if !ready {
             return false;
         }
         let Some(receipt) = self.request_write(|receipt| Command::TicketWrite { receipt, write })
@@ -354,7 +413,11 @@ impl Reducer<'_> {
             done,
             then_edit,
         });
-        self.app.chrome.notify(Notice::progress("Saving ticket…"));
+        self.app.chrome.notify(Notice::progress(if init {
+            "Running ti init…"
+        } else {
+            "Saving ticket…"
+        }));
         true
     }
 }

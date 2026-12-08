@@ -135,13 +135,15 @@ In the Files tree, `/` finds tracked files by any part of their full path, ignor
 
 ## Tickets
 
-Press `4` to browse the repository's TicGit board. Todo contains assigned tickets, In Progress includes blocked and review tickets, and Done contains resolved, duplicate, and won't-fix tickets. Press `b` for the backlog of new tickets. Invalid tickets are hidden. Each card shows the title, the exact TicGit state, the priority, the owner, and the tags. People appear by their `ti users` nick, or your own `user.name` for your `user.email`; anyone else shows the part of their email before `@` on cards and the whole email in the details. The line above the lanes shows `local · editable` for the local TicGit store, or `read-only` and the ref for a serialized snapshot. Use `h` / `l` to switch lanes, `j` / `k` to select a ticket, and `Enter` to read its description and comments. Use `/` to filter and `Esc` to close the details or clear the filter.
+Press `4` to browse the repository's TicGit board. Todo contains assigned tickets, In Progress includes blocked and review tickets, and Done contains resolved, duplicate, and won't-fix tickets. Press `b` for the backlog of new tickets. Invalid tickets are hidden. Each card shows the title, the exact TicGit state, the priority, the owner, and the tags. People appear by their `ti users` nick, or your own `user.name` for your `user.email`; anyone else shows the part of their email before `@` on cards and the whole email in the details. The line above the lanes shows `local · editable` and the name your changes are recorded under for the local TicGit store, or `read-only` and the ref for a serialized snapshot. Use `h` / `l` to switch lanes, `j` / `k` to select a ticket, and `Enter` to read its description and comments. Use `/` to filter and `Esc` to close the details or clear the filter.
 
 The board reads the same local git-meta database as `ti list`, including changes that you have yet to sync. Press `R` to reload after editing tickets in TicGit. For a repository without a local TicGit database, the board can also read a serialized git-meta snapshot. With the default namespace, fetch a shared snapshot with `git fetch origin refs/meta/main:refs/meta/remotes/main` and press `R`.
 
 ### Changing tickets
 
-When the repository has a local TicGit store (`ti init`), you can change tickets from the board. GritUI runs the installed `ti` command in the worktree with the full ticket ID, so `ti` and tiui see each change at once. Nothing is serialized or synced. A board read from a serialized snapshot is read-only.
+When the repository has a local TicGit store, you can change tickets from the board. Without one, press `I` to run `ti init` after a confirmation. Besides creating the store, `ti init` sets `meta.namespace` and, if the repository has a remote, makes it the git-meta remote with a `blob:none` partial-clone filter. `I` is also offered on a board read from a snapshot; the board then shows the new local store, which starts empty until a sync brings in the shared tickets.
+
+GritUI runs the installed `ti` command in the worktree with the full ticket ID, so `ti` and tiui see each change at once. Nothing is serialized or synced. TicGit records every change under the repository's `user.email`, so GritUI refuses to change tickets until it is set. A board read from a serialized snapshot is read-only.
 
 | Keys | Action |
 | --- | --- |

@@ -2,10 +2,12 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{Column, Lane, TicketPrompt};
+use super::{Column, Lane, Load, TicketPrompt};
 use crate::{
     app::{
         App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View,
+        chrome::Confirm,
+        operations::{ConfirmAction, Confirmation},
         overlay::{Foreground, Menu, MenuPurpose, Prompt, PromptPurpose},
         tests::unopened_settings,
         update::{EditTarget, ExternalReply},
@@ -64,6 +66,50 @@ fn l_promotes_a_backlog_ticket_and_the_board_follows_it_to_todo() {
     assert_eq!(selected(&app), Some(PLAN));
     assert!(app.tickets.pending.is_none());
     assert!(!app.operations.writing());
+}
+
+#[test]
+fn init_asks_first_then_runs_ti_init_and_shows_the_local_board() {
+    let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
+    app.tickets.replace(TicketSnapshot::Uninitialized);
+    assert!(send(&mut app, shifted('I')).is_empty(), "nothing runs yet");
+    let prompt = init_prompt(&app).expect("init asks first");
+    assert!(prompt.contains("blob:none"), "{prompt}");
+    assert!(!prompt.contains("starts empty"), "{prompt}");
+
+    let (receipt, write) = sent(send(&mut app, key('y')));
+    assert_eq!(write, TicketWrite::Init);
+    assert_eq!(app.chrome.message(), Some("Running ti init…"));
+    send(
+        &mut app,
+        Message::Repository(RepositoryMessage::Completed(Completion::TicketWritten {
+            receipt,
+            result: Ok(TicketWritten {
+                id: None,
+                snapshot: snapshot(true, &[]),
+            }),
+        })),
+    );
+    assert!(matches!(app.tickets.load, Load::Ready));
+    assert!(app.tickets.writable());
+    assert_eq!(app.chrome.message(), Some("TicGit initialized"));
+}
+
+#[test]
+fn init_is_offered_over_a_snapshot_with_a_warning_and_not_once_local() {
+    let mut app = board(false, &[(PLAN, TicketState::Assigned)]);
+    send(&mut app, shifted('I'));
+    let prompt = init_prompt(&app).expect("a read-only board offers init");
+    assert!(
+        prompt.contains("starts empty") && prompt.contains("refs/meta/main"),
+        "{prompt}"
+    );
+    send(&mut app, key('n'));
+    assert!(matches!(app.foreground, Foreground::None));
+
+    let mut app = board(true, &[(PLAN, TicketState::Assigned)]);
+    assert!(send(&mut app, shifted('I')).is_empty());
+    assert!(init_prompt(&app).is_none(), "the local store exists");
 }
 
 #[test]
@@ -357,6 +403,18 @@ fn snapshot(writable: bool, tickets: &[(&str, TicketState)]) -> TicketSnapshot {
     }
 }
 
+/// The question `I` asked, if it opened one.
+fn init_prompt(app: &App) -> Option<&str> {
+    match &app.foreground {
+        Foreground::Confirm(Confirm::Repository(Confirmation {
+            action: ConfirmAction::InitTickets,
+            prompt,
+            ..
+        })) => Some(prompt),
+        _ => None,
+    }
+}
+
 fn send(app: &mut App, message: Message) -> Vec<Effect> {
     app.update(message, Instant::now(), 4, RenderMetrics::default())
         .effects
@@ -382,7 +440,9 @@ fn sent(effects: Vec<Effect>) -> (WriteReceipt, TicketWrite) {
 fn sent_write(effects: Vec<Effect>) -> (WriteReceipt, Sent) {
     match sent(effects) {
         (receipt, TicketWrite::Change { id, change }) => (receipt, Sent { id, change }),
-        (_, TicketWrite::Create { .. }) => panic!("expected a change to a ticket"),
+        (_, TicketWrite::Create { .. } | TicketWrite::Init) => {
+            panic!("expected a change to a ticket")
+        }
     }
 }
 
@@ -392,7 +452,7 @@ fn written(
     result: crate::repository::RepositoryResult<TicketSnapshot>,
 ) -> Message {
     let result = result.map(|snapshot| TicketWritten {
-        id: id.to_owned(),
+        id: Some(id.to_owned()),
         snapshot,
     });
     Message::Repository(RepositoryMessage::Completed(Completion::TicketWritten {

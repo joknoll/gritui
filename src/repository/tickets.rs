@@ -35,6 +35,8 @@ pub(crate) enum TicketSnapshot {
 pub(crate) struct Users {
     /// Email to name.
     names: BTreeMap<String, String>,
+    /// The repository's effective `user.email`, which `ti` records on every change.
+    me: Option<String>,
 }
 
 impl Users {
@@ -58,10 +60,16 @@ impl Users {
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()))
         };
-        if let (Some(email), Some(name)) = (read("user.email")?, read("user.name")?) {
-            names.entry(email).or_insert(name);
+        let me = read("user.email")?;
+        if let (Some(email), Some(name)) = (&me, read("user.name")?) {
+            names.entry(email.clone()).or_insert(name);
         }
-        Ok(Self { names })
+        Ok(Self { names, me })
+    }
+
+    /// The repository's effective `user.email`, if set.
+    pub(crate) fn me(&self) -> Option<&str> {
+        self.me.as_deref()
     }
 
     /// The name for `email`, or the part before `@` when it has none, as `ti` lists owners.

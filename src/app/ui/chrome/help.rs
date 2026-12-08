@@ -298,6 +298,9 @@ impl App {
 
     fn ticket_shortcuts(&self) -> Vec<Shortcut> {
         let refresh = shortcut("R", "refresh tickets");
+        if matches!(self.tickets.load, Load::Uninitialized) {
+            return vec![shortcut("I", "init TicGit"), refresh];
+        }
         if !matches!(self.tickets.load, Load::Ready) {
             return vec![refresh];
         }
@@ -318,6 +321,9 @@ impl App {
         }
         let backlog = self.tickets.lane() == Lane::Backlog;
         let mut hints = vec![shortcut("enter", "details")];
+        if !writable {
+            hints.push(shortcut("I", "init local store"));
+        }
         if writable {
             hints.push(if backlog {
                 shortcut("L", "promote to Todo")

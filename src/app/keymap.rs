@@ -126,6 +126,8 @@ pub(in crate::app) enum TicketsKey {
     Backlog,
     Filter,
     Refresh,
+    /// Run `ti init` where no local store exists yet.
+    Init,
 }
 
 /// Selection keys in a focused diff or source pane.
@@ -516,6 +518,7 @@ pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
         [Char('b')] => TicketsKey::Backlog,
         [Char('/')] => TicketsKey::Filter,
         [Char('r'), Char('R')] => TicketsKey::Refresh,
+        [Char('I')] => TicketsKey::Init,
     )
     .or_else(|| row_nav(key.code).map(TicketsKey::Move))
 }

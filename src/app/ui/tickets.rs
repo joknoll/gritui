@@ -41,7 +41,7 @@ impl App {
                     area,
                     palette,
                     "No TicGit metadata",
-                    Some("Run ti init or fetch a shared metadata ref, then press R to refresh."),
+                    Some("Press I to run ti init, or fetch a shared metadata ref and press R."),
                 );
                 return;
             }
@@ -171,7 +171,21 @@ fn draw_context(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board)
     }
     // Whether keys can change these tickets matters more than where they were read from.
     let (source, style) = if board.writable() {
-        ("local · editable".to_owned(), palette.muted())
+        let users = board.users();
+        users.me().map_or_else(
+            || {
+                (
+                    "local · user.email not set".to_owned(),
+                    Style::default().fg(palette.attention),
+                )
+            },
+            |me| {
+                (
+                    format!("local · editable · as {}", users.name(me)),
+                    palette.muted(),
+                )
+            },
+        )
     } else {
         (
             format!("read-only · {}", board.source().unwrap_or("snapshot")),

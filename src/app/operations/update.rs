@@ -118,6 +118,7 @@ impl Reducer<'_> {
                             upstream: None,
                         });
                     }
+                    ConfirmAction::InitTickets => self.init_tickets(),
                 }
             }
             ConfirmKey::Decline | ConfirmKey::Dismiss => {
@@ -140,7 +141,8 @@ impl Reducer<'_> {
                     | ConfirmAction::Mutation(_)
                     | ConfirmAction::ApproveRevert(_)
                     | ConfirmAction::ApprovePush
-                    | ConfirmAction::Reword { .. } => (),
+                    | ConfirmAction::Reword { .. }
+                    | ConfirmAction::InitTickets => (),
                 }
             }
         }

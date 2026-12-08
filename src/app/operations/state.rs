@@ -123,8 +123,15 @@ pub(in crate::app) enum ConfirmAction {
     Mutation(Mutation),
     ApproveRevert(u64),
     ApprovePush,
-    Reword { preview: u64 },
-    CreateBranch { name: String, target: String },
+    Reword {
+        preview: u64,
+    },
+    CreateBranch {
+        name: String,
+        target: String,
+    },
+    /// Run `ti init` for the Tickets board.
+    InitTickets,
 }
 
 impl ConfirmAction {

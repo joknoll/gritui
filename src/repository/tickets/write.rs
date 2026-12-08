@@ -7,6 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+use grit_lib::repo::Repository;
 use rootcause::prelude::ResultExt;
 use serde::Deserialize;
 
@@ -17,10 +18,14 @@ use super::{
 
 const TI: &str = "ti";
 const READ_ONLY: &str = "tickets are read-only without a local TicGit store; run ti init";
+const NO_EMAIL: &str = "user.email is not set; run git config user.email you@example.com";
 
-/// A ticket to create, or one change to an existing ticket named by its full UUID.
+/// A ticket to create, one change to an existing ticket named by its full UUID, or setting up
+/// the local store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TicketWrite {
+    /// `ti init`: the local store, `meta.namespace` and the git-meta remote config.
+    Init,
     /// A new ticket in `TicGit`'s `new` state, unassigned.
     Create {
         title: String,
@@ -44,10 +49,10 @@ pub(crate) enum TicketChange {
     Comment(String),
 }
 
-/// The tickets after a write, and the UUID of the ticket it created or changed.
+/// The tickets after a write, and the UUID of the ticket it created or changed, if any.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TicketWritten {
-    pub(crate) id: String,
+    pub(crate) id: Option<String>,
     pub(crate) snapshot: TicketSnapshot,
 }
 
@@ -64,9 +69,13 @@ pub(crate) fn write(
 }
 
 /// Runs `ti` for `write` and returns the UUID of the ticket it wrote.
-fn apply(target: &SessionTarget, write: &TicketWrite, ti: &OsStr) -> RepositoryResult<String> {
+fn apply(
+    target: &SessionTarget,
+    write: &TicketWrite,
+    ti: &OsStr,
+) -> RepositoryResult<Option<String>> {
     let id = match write {
-        TicketWrite::Create { .. } => None,
+        TicketWrite::Init | TicketWrite::Create { .. } => None,
         TicketWrite::Change { id, .. } => Some(
             ticket_id(id.as_bytes()).ok_or_else(|| fail("invalid ticket id").attach(id.clone()))?,
         ),
@@ -74,6 +83,14 @@ fn apply(target: &SessionTarget, write: &TicketWrite, ti: &OsStr) -> RepositoryR
     let repo = target
         .open()
         .context(RepositoryError::Operation("opening ticket repository"))?;
+    let email = effective_email(&repo)?;
+    if *write == TicketWrite::Init {
+        run(ti, target.worktree(), &args(["init"]))?;
+        if !local::initialized(&repo)? {
+            return Err(fail("ti init did not create the local TicGit store"));
+        }
+        return Ok(None);
+    }
     if !local::initialized(&repo)? {
         return Err(fail(READ_ONLY));
     }
@@ -89,20 +106,16 @@ fn apply(target: &SessionTarget, write: &TicketWrite, ti: &OsStr) -> RepositoryR
             // `--title=` keeps a title that starts with `-` from reading as an option.
             args(["new", &format!("--title={title}"), "--json"])
         }
-        (TicketWrite::Change { .. }, None) => return Err(fail("invalid ticket id")),
+        // `Init` returned above.
+        (TicketWrite::Init, _) | (TicketWrite::Change { .. }, None) => {
+            return Err(fail("invalid ticket id"));
+        }
         (TicketWrite::Change { change, .. }, Some(id)) => match change {
             TicketChange::Lifecycle(state) => {
                 expected_state = Some(*state);
                 args(["state", state.as_str(), "--ticket", id, "--json"])
             }
             TicketChange::AssignToMe => {
-                let email = repo
-                    .config()
-                    .get("user.email")
-                    .context(RepositoryError::Operation("reading user.email"))?
-                    .map(|email| email.trim().to_owned())
-                    .filter(|email| !email.is_empty())
-                    .ok_or_else(|| fail("user.email is not set for this repository"))?;
                 let args = args(["assign", "--ticket", id, "--json", "--", &email]);
                 expected_assignee = Some(email);
                 args
@@ -147,7 +160,18 @@ fn apply(target: &SessionTarget, write: &TicketWrite, ti: &OsStr) -> RepositoryR
     {
         return Err(fail("ti did not apply the assignee").attach(email));
     }
-    Ok(ticket.id)
+    Ok(Some(ticket.id))
+}
+
+/// The repository's effective `user.email`. `ti` records it on every change, and writes
+/// `unknown` when it is missing, so no write runs without one.
+fn effective_email(repo: &Repository) -> RepositoryResult<String> {
+    repo.config()
+        .get("user.email")
+        .context(RepositoryError::Operation("reading user.email"))?
+        .map(|email| email.trim().to_owned())
+        .filter(|email| !email.is_empty())
+        .ok_or_else(|| fail(NO_EMAIL))
 }
 
 fn one_line_title(title: &str) -> RepositoryResult<&str> {
@@ -253,23 +277,14 @@ mod tests {
             init_repo(&repo);
             git(&repo, &["config", "user.email", "me@example.com"]);
             if initialized {
-                Connection::open(repo.join(".git/git-meta.sqlite"))
-                    .expect("create local store")
-                    .execute_batch(
-                        r#"CREATE TABLE metadata (
-                            target_type TEXT, target_value TEXT, key TEXT, value TEXT,
-                            value_type TEXT, is_git_ref INTEGER
-                        );
-                        INSERT INTO metadata VALUES
-                            ('project', '', 'ticgit:schema-version', '"1"', 'string', 0);"#,
-                    )
-                    .expect("initialize local store");
+                create_store(&repo.join(".git/git-meta.sqlite"));
             }
             let ti = dir.path().join("ti");
             fs::write(
                 &ti,
                 "#!/bin/sh\n\
                  { pwd; echo \"$EDITOR\"; printf '%s\\n' \"$@\"; } > \"$0.args\"\n\
+                 [ \"$1\" = init ] && { [ -f \"$0.db\" ] && cp \"$0.db\" .git/git-meta.sqlite; exit 0; }\n\
                  [ \"$1\" = edit ] && cat \"$4\" > \"$0.buffer\"\n\
                  [ -f \"$0.fail\" ] && { echo 'Error: database is locked' >&2; exit 1; }\n\
                  cat \"$0.json\"\n",
@@ -290,7 +305,7 @@ mod tests {
             change: TicketChange,
             state: &str,
             assigned: &str,
-        ) -> RepositoryResult<String> {
+        ) -> RepositoryResult<Option<String>> {
             fs::write(
                 self.ti.with_extension("json"),
                 format!(r#"{{"id":"{ID}","state":"{state}","assigned":{assigned},"title":"x"}}"#),
@@ -329,7 +344,7 @@ mod tests {
                 "null",
             )
             .expect("promote to Todo");
-        assert_eq!(id, ID);
+        assert_eq!(id.as_deref(), Some(ID));
         fixture.expect_args(&["state", "assigned", "--ticket", ID, "--json"]);
 
         fixture
@@ -371,7 +386,7 @@ mod tests {
             title: " --help me ".into(),
         };
         let id = apply(&fixture.target, &create, fixture.ti.as_os_str()).expect("create");
-        assert_eq!(id, ID);
+        assert_eq!(id.as_deref(), Some(ID));
         fixture.expect_args(&["new", "--title=--help me", "--json"]);
 
         let blank = TicketWrite::Create { title: " ".into() };
@@ -414,6 +429,55 @@ mod tests {
             )
             .expect_err("ti failure");
         assert_eq!(error_summary(&error), "ti failed (database is locked)");
+    }
+
+    /// A local store with only `TicGit`'s schema version, as `ti init` leaves it.
+    fn create_store(path: &Path) {
+        Connection::open(path)
+            .expect("create local store")
+            .execute_batch(
+                r#"CREATE TABLE metadata (
+                    target_type TEXT, target_value TEXT, key TEXT, value TEXT,
+                    value_type TEXT, is_git_ref INTEGER
+                );
+                INSERT INTO metadata VALUES
+                    ('project', '', 'ticgit:schema-version', '"1"', 'string', 0);"#,
+            )
+            .expect("initialize local store");
+    }
+
+    #[test]
+    fn init_runs_ti_init_and_checks_the_store_it_left() {
+        let fixture = Fixture::new(false);
+        let error = apply(&fixture.target, &TicketWrite::Init, fixture.ti.as_os_str())
+            .expect_err("ti succeeded without a store");
+        assert_eq!(
+            error_summary(&error),
+            "ti init did not create the local TicGit store"
+        );
+        fixture.expect_args(&["init"]);
+
+        create_store(&fixture.ti.with_extension("db"));
+        let id = apply(&fixture.target, &TicketWrite::Init, fixture.ti.as_os_str()).expect("init");
+        assert_eq!(id, None);
+        let repo = fixture.target.open().expect("open repository");
+        assert!(local::initialized(&repo).expect("check the new store"));
+    }
+
+    #[test]
+    fn no_write_runs_without_a_user_email() {
+        let fixture = Fixture::new(true);
+        // An empty value in the repository also hides any global identity.
+        git(fixture.target.worktree(), &["config", "user.email", ""]);
+        let create = TicketWrite::Create {
+            title: "ticket".into(),
+        };
+        for write in [TicketWrite::Init, create] {
+            let error =
+                apply(&fixture.target, &write, fixture.ti.as_os_str()).expect_err("no user.email");
+            assert_eq!(error_summary(&error), NO_EMAIL);
+        }
+        assert!(fixture.invocation().is_empty(), "ti never ran");
     }
 
     #[test]
