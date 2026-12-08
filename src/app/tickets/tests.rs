@@ -113,6 +113,123 @@ fn init_is_offered_over_a_snapshot_with_a_warning_and_not_once_local() {
 }
 
 #[test]
+fn the_picker_assigns_a_known_person_or_a_typed_email_and_rejects_unknown_users() {
+    let users = Users::for_test(&[("ann", "ann@example.com")], Some("me@example.com"));
+    let mut app = board_with(vec![todo(PLAN)], users);
+    assert!(send(&mut app, key('a')).is_empty());
+    assert!(matches!(app.foreground, Foreground::Picker(_)));
+
+    send(&mut app, paste("zed"));
+    assert!(send(&mut app, key('\n')).is_empty());
+    assert_eq!(
+        app.chrome.message(),
+        Some("Unknown user; type an email or a ti users nick")
+    );
+    assert!(
+        matches!(app.foreground, Foreground::Picker(_)),
+        "stays open"
+    );
+
+    send(&mut app, clear_line());
+    send(&mut app, paste("ann"));
+    let (_, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(
+        write.change,
+        TicketChange::Assign(Some("ann@example.com".into()))
+    );
+
+    let mut app = board_with(vec![todo(PLAN)], Users::default());
+    send(&mut app, key('a'));
+    send(&mut app, paste("zoe@example.com"));
+    let (_, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(
+        write.change,
+        TicketChange::Assign(Some("zoe@example.com".into()))
+    );
+}
+
+#[test]
+fn the_picker_offers_unassigned_first_and_ignores_the_current_value() {
+    let mut ticket = todo(PLAN);
+    ticket.assigned = Some("ann@example.com".into());
+    let users = Users::for_test(&[("ann", "ann@example.com")], None);
+    let mut app = board_with(vec![ticket], users);
+
+    send(&mut app, key('a'));
+    send(&mut app, paste("ann"));
+    assert!(send(&mut app, key('\n')).is_empty(), "already assigned");
+    assert!(matches!(app.foreground, Foreground::None));
+
+    send(&mut app, key('a'));
+    let (_, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(write.change, TicketChange::Assign(None));
+}
+
+#[test]
+fn milestones_come_from_the_board_or_are_typed() {
+    let mut shipped = todo(BUILD);
+    shipped.milestone = Some("v1".into());
+    let mut app = board_with(vec![todo(PLAN), shipped], Users::default());
+    send(&mut app, key('m'));
+    let (_, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(write.change, TicketChange::Milestone(Some("v1".into())));
+
+    let mut app = board_with(vec![todo(PLAN)], Users::default());
+    send(&mut app, key('m'));
+    send(&mut app, paste("v2"));
+    let (_, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(write.change, TicketChange::Milestone(Some("v2".into())));
+}
+
+#[test]
+fn priority_takes_a_whole_number_or_nothing_to_clear_it() {
+    let mut ticket = todo(PLAN);
+    ticket.priority = Some(3);
+    let mut app = board_with(vec![ticket], Users::default());
+    send(&mut app, key('p'));
+    assert_eq!(prompt_text(&app), Some("3"));
+    assert!(send(&mut app, key('\n')).is_empty(), "unchanged");
+    assert_eq!(prompt_text(&app), None);
+
+    send(&mut app, key('p'));
+    send(&mut app, clear_line());
+    send(&mut app, paste("high"));
+    assert!(send(&mut app, key('\n')).is_empty());
+    assert_eq!(
+        app.chrome.message(),
+        Some("Priority must be a whole number")
+    );
+    assert_eq!(prompt_text(&app), Some("high"));
+
+    send(&mut app, clear_line());
+    let (_, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(write.change, TicketChange::Priority(None));
+}
+
+#[test]
+fn tags_send_what_was_added_and_removed() {
+    let mut ticket = todo(PLAN);
+    ticket.tags = vec!["bug".into(), "ui".into()];
+    let mut app = board_with(vec![ticket], Users::default());
+    send(&mut app, key('t'));
+    assert_eq!(prompt_text(&app), Some("bug ui"));
+    assert!(send(&mut app, paste(" ")).is_empty());
+    assert!(send(&mut app, key('\n')).is_empty(), "unchanged");
+
+    send(&mut app, key('t'));
+    send(&mut app, clear_line());
+    send(&mut app, paste("ui, perf ui"));
+    let (_, write) = sent_write(send(&mut app, key('\n')));
+    assert_eq!(
+        write.change,
+        TicketChange::Tags {
+            add: vec!["perf".into()],
+            remove: vec!["bug".into()],
+        }
+    );
+}
+
+#[test]
 fn a_failed_move_keeps_the_selection_and_shows_the_error() {
     let mut app = board(
         true,
@@ -397,9 +514,51 @@ fn snapshot(writable: bool, tickets: &[(&str, TicketState)]) -> TicketSnapshot {
                 priority: None,
                 tags: Vec::new(),
                 comments: Vec::new(),
+                ..Ticket::default()
             })
             .collect(),
         users: Users::default(),
+    }
+}
+
+/// An editable board of `tickets` whose people are `users`.
+fn board_with(tickets: Vec<Ticket>, users: Users) -> App {
+    let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
+    app.tickets.replace(TicketSnapshot::Loaded {
+        source: "git-meta.sqlite".to_owned(),
+        writable: true,
+        tickets,
+        users,
+    });
+    app
+}
+
+fn todo(id: &str) -> Ticket {
+    Ticket {
+        id: id.to_owned(),
+        title: format!("{id} title"),
+        state: TicketState::Assigned,
+        ..Ticket::default()
+    }
+}
+
+fn paste(text: &str) -> Message {
+    Message::Input(Input::Paste(text.to_owned()))
+}
+
+/// Clears a one-line field: `ctrl-u` deletes to the start from the cursor at the end.
+fn clear_line() -> Message {
+    Message::Input(Input::Key(KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    )))
+}
+
+/// The text of the open prompt, if one is open.
+fn prompt_text(app: &App) -> Option<&str> {
+    match &app.foreground {
+        Foreground::Prompt(prompt) => Some(prompt.input.text()),
+        _ => None,
     }
 }
 

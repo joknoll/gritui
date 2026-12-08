@@ -184,6 +184,11 @@ impl Board {
         }
     }
 
+    /// Every ticket on the board, in any lane.
+    pub(in crate::app) fn tickets(&self) -> &[Ticket] {
+        &self.tickets
+    }
+
     /// Names for the emails on these tickets.
     pub(in crate::app) const fn users(&self) -> &Users {
         &self.users
@@ -342,6 +347,7 @@ fn matches_filter(ticket: &Ticket, users: &Users, query: &str) -> bool {
             ticket.description.as_deref(),
             ticket.assigned.as_deref(),
             ticket.assigned.as_deref().map(|email| users.name(email)),
+            ticket.milestone.as_deref(),
             Some(ticket.state.as_str()),
         ]
         .into_iter()
@@ -409,6 +415,7 @@ mod tests {
             priority: None,
             tags: Vec::new(),
             comments: Vec::new(),
+            ..Ticket::default()
         }
     }
 }

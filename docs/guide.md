@@ -135,7 +135,7 @@ In the Files tree, `/` finds tracked files by any part of their full path, ignor
 
 ## Tickets
 
-Press `4` to browse the repository's TicGit board. Todo contains assigned tickets, In Progress includes blocked and review tickets, and Done contains resolved, duplicate, and won't-fix tickets. Press `b` for the backlog of new tickets. Invalid tickets are hidden. Each card shows the title, the exact TicGit state, the priority, the owner, and the tags. People appear by their `ti users` nick, or your own `user.name` for your `user.email`; anyone else shows the part of their email before `@` on cards and the whole email in the details. The line above the lanes shows `local · editable` and the name your changes are recorded under for the local TicGit store, or `read-only` and the ref for a serialized snapshot. Use `h` / `l` to switch lanes, `j` / `k` to select a ticket, and `Enter` to read its description and comments. Use `/` to filter and `Esc` to close the details or clear the filter.
+Press `4` to browse the repository's TicGit board. Todo contains assigned tickets, In Progress includes blocked and review tickets, and Done contains resolved, duplicate, and won't-fix tickets. Press `b` for the backlog of new tickets. Invalid tickets are hidden. Each card shows the title, the exact TicGit state, the priority, the milestone (`◆v1`), the owner, and, when there is room, the points and tags. People appear by their `ti users` nick, or your own `user.name` for your `user.email`; anyone else shows the part of their email before `@` on cards and the whole email in the details. The line above the lanes shows `local · editable` and the name your changes are recorded under for the local TicGit store, or `read-only` and the ref for a serialized snapshot. Use `h` / `l` to switch lanes, `j` / `k` to select a ticket, and `Enter` to read its description and comments. Use `/` to filter and `Esc` to close the details or clear the filter.
 
 The board reads the same local git-meta database as `ti list`, including changes that you have yet to sync. Press `R` to reload after editing tickets in TicGit. For a repository without a local TicGit database, the board can also read a serialized git-meta snapshot. With the default namespace, fetch a shared snapshot with `git fetch origin refs/meta/main:refs/meta/remotes/main` and press `R`.
 
@@ -151,10 +151,14 @@ GritUI runs the installed `ti` command in the worktree with the full ticket ID, 
 | `H` / `L` | Move the card to the previous / next lane. `L` in Backlog promotes the ticket to Todo, and `H` in Todo returns it to Backlog |
 | `s` | Choose the exact state, such as `blocked`, `review`, `wontfix`, or `invalid` |
 | `A` | Assign the ticket to the repository's `user.email` without changing its state |
+| `a` | Choose the assignee: Unassigned, you, the `ti users` people, or anyone the board mentions. Type to filter; text that matches no one is offered as `Use "…"` and must be an email or a `ti users` nick |
+| `p` | Set the priority, a whole number where lower is more important. Clear the field to remove it |
+| `t` | Edit the tags, separated by spaces or commas. GritUI adds and removes only what changed |
+| `m` | Choose a milestone already on the board, type a new one, or pick No milestone |
 | `e` | Edit the title and description in the external editor. The first line is the title |
 | `c` | Add a comment |
 
-A card moved into a lane gets that lane's state: `new` in Backlog, `assigned` in Todo, `in-progress` in In Progress, and `resolved` in Done. TicGit sets the matching open or closed status. Assigning a person never moves a card. After a change, the board reloads and keeps the ticket selected in its new lane; a created ticket is selected in Backlog. If `ti` fails, the selection stays and the error appears above the footer. `s`, `A`, `e`, and `c` also work in a ticket's details.
+A card moved into a lane gets that lane's state: `new` in Backlog, `assigned` in Todo, `in-progress` in In Progress, and `resolved` in Done. TicGit sets the matching open or closed status. Assigning a person never moves a card. After a change, the board reloads and keeps the ticket selected in its new lane; a created ticket is selected in Backlog. If `ti` fails, the selection stays and the error appears above the footer. Changing a field to the value it already has sends nothing. `s`, `A`, `a`, `p`, `t`, `m`, `e`, and `c` also work in a ticket's details, which also show the milestone, the points, and who opened the ticket.
 
 ## Comments
 

@@ -43,8 +43,9 @@ pub(in crate::app) enum PagerKey {
     Move(Nav),
 }
 
-/// File finder arrows move the result, while character keys still edit the query.
-pub(in crate::app) enum FileFinderKey {
+/// Finder arrows move the selected result, while character keys still edit the query: the file
+/// finder and the picker.
+pub(in crate::app) enum FinderKey {
     Up,
     Down,
     Input(LineKey),
@@ -128,6 +129,11 @@ pub(in crate::app) enum TicketsKey {
     Refresh,
     /// Run `ti init` where no local store exists yet.
     Init,
+    /// Choose or type the assignee.
+    Assign,
+    Priority,
+    Tags,
+    Milestone,
 }
 
 /// Selection keys in a focused diff or source pane.
@@ -416,12 +422,12 @@ pub(in crate::app) const fn line_input(key: KeyEvent) -> Option<LineKey> {
     }
 }
 
-pub(in crate::app) fn file_finder(key: KeyEvent) -> Option<FileFinderKey> {
+pub(in crate::app) fn finder(key: KeyEvent) -> Option<FinderKey> {
     bindings!(key.code;
-        [Up] => FileFinderKey::Up,
-        [Down] => FileFinderKey::Down,
+        [Up] => FinderKey::Up,
+        [Down] => FinderKey::Down,
     )
-    .or_else(|| line_input(key).map(FileFinderKey::Input))
+    .or_else(|| line_input(key).map(FinderKey::Input))
 }
 
 /// During its own commit, Escape hides the editor and view keys also pass through.
@@ -519,6 +525,10 @@ pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
         [Char('/')] => TicketsKey::Filter,
         [Char('r'), Char('R')] => TicketsKey::Refresh,
         [Char('I')] => TicketsKey::Init,
+        [Char('a')] => TicketsKey::Assign,
+        [Char('p')] => TicketsKey::Priority,
+        [Char('t')] => TicketsKey::Tags,
+        [Char('m')] => TicketsKey::Milestone,
     )
     .or_else(|| row_nav(key.code).map(TicketsKey::Move))
 }

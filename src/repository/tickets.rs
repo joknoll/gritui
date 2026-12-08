@@ -35,23 +35,18 @@ pub(crate) enum TicketSnapshot {
 pub(crate) struct Users {
     /// Email to name.
     names: BTreeMap<String, String>,
+    /// Nick to the email `ti assign` resolves it to: the first of its emails in sorted order.
+    nicks: BTreeMap<String, String>,
     /// The repository's effective `user.email`, which `ti` records on every change.
     me: Option<String>,
 }
 
 impl Users {
-    /// `nicks` holds `(nick, email)` pairs. Like `ti`, an email listed under several nicks takes
-    /// the first nick in sorted order.
+    /// `nicks` holds `(nick, email)` pairs, completed by the repository's identity.
     fn new(
         repo: &Repository,
         nicks: impl IntoIterator<Item = (String, String)>,
     ) -> RepositoryResult<Self> {
-        let mut nicks = nicks.into_iter().collect::<Vec<_>>();
-        nicks.sort_unstable();
-        let mut names = BTreeMap::new();
-        for (nick, email) in nicks {
-            names.entry(email).or_insert(nick);
-        }
         let config = repo.config();
         let read = |key: &'static str| -> RepositoryResult<Option<String>> {
             Ok(config
@@ -60,11 +55,55 @@ impl Users {
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()))
         };
-        let me = read("user.email")?;
-        if let (Some(email), Some(name)) = (&me, read("user.name")?) {
+        Ok(Self::from_parts(
+            nicks,
+            read("user.email")?,
+            read("user.name")?,
+        ))
+    }
+
+    /// Like `ti`, an email listed under several nicks takes the first nick in sorted order, and
+    /// a nick resolves to the first of its emails. A nick wins over `user.name`.
+    fn from_parts(
+        nicks: impl IntoIterator<Item = (String, String)>,
+        me: Option<String>,
+        my_name: Option<String>,
+    ) -> Self {
+        let mut nicks = nicks.into_iter().collect::<Vec<_>>();
+        nicks.sort_unstable();
+        let mut names = BTreeMap::new();
+        let mut by_nick = BTreeMap::new();
+        for (nick, email) in nicks {
+            by_nick.entry(nick.clone()).or_insert_with(|| email.clone());
+            names.entry(email).or_insert(nick);
+        }
+        if let (Some(email), Some(name)) = (&me, my_name) {
             names.entry(email.clone()).or_insert(name);
         }
-        Ok(Self { names, me })
+        Self {
+            names,
+            nicks: by_nick,
+            me,
+        }
+    }
+
+    /// Users for app tests: `(nick, email)` pairs and the repository's `user.email`.
+    #[cfg(test)]
+    pub(crate) fn for_test(nicks: &[(&str, &str)], me: Option<&str>) -> Self {
+        let nicks = nicks
+            .iter()
+            .map(|&(nick, email)| (nick.to_owned(), email.to_owned()));
+        Self::from_parts(nicks, me.map(str::to_owned), None)
+    }
+
+    /// The email `ti assign` would use for `nick`.
+    pub(crate) fn email_for_nick(&self, nick: &str) -> Option<&str> {
+        self.nicks.get(nick).map(String::as_str)
+    }
+
+    /// Every email with a name: the `ti users` emails and the repository's own.
+    pub(crate) fn emails(&self) -> impl Iterator<Item = &str> {
+        self.names.keys().map(String::as_str)
     }
 
     /// The repository's effective `user.email`, if set.
@@ -86,7 +125,7 @@ impl Users {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ticket {
     pub(crate) id: String,
     pub(crate) title: String,
@@ -94,7 +133,11 @@ pub(crate) struct Ticket {
     pub(crate) state: TicketState,
     pub(crate) assigned: Option<String>,
     pub(crate) priority: Option<i64>,
+    pub(crate) points: Option<i64>,
+    pub(crate) milestone: Option<String>,
     pub(crate) tags: Vec<String>,
+    /// The email `TicGit` recorded when the ticket was created.
+    pub(crate) created_by: Option<String>,
     pub(crate) comments: Vec<TicketComment>,
 }
 
@@ -304,7 +347,12 @@ fn read_ticket(id: String, tree: &Tree<'_>) -> RepositoryResult<Option<Ticket>> 
         priority: tree
             .value(b"priority")?
             .and_then(|priority| priority.parse().ok()),
+        points: tree
+            .value(b"points")?
+            .and_then(|points| points.parse().ok()),
+        milestone: tree.value(b"milestone")?,
         tags: read_tags(tree)?,
+        created_by: tree.value(b"created-by")?,
         comments: read_comments(tree)?,
     }))
 }
@@ -487,6 +535,9 @@ mod tests {
             ("state/__value", "hold"),
             ("assigned/__value", "test@example.com"),
             ("priority/__value", "2"),
+            ("points/__value", "3"),
+            ("milestone/__value", "v1"),
+            ("created-by/__value", "test@example.com"),
             (
                 "tags/__set/863f825ab61f11cc3453bb2e71cf949e732c5c38",
                 "navigation",
@@ -537,7 +588,10 @@ mod tests {
                     state: TicketState::Blocked,
                     assigned: Some("test@example.com".to_owned()),
                     priority: Some(2),
+                    points: Some(3),
+                    milestone: Some("v1".to_owned()),
                     tags: vec!["navigation".to_owned(), "ui".to_owned()],
+                    created_by: Some("test@example.com".to_owned()),
                     comments: vec![
                         TicketComment {
                             author: "unknown".to_owned(),

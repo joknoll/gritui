@@ -142,16 +142,16 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app) fn handle_file_finder_key(&mut self, key: KeyEvent) -> bool {
-        use keymap::{FileFinderKey, LineKey};
+        use keymap::{FinderKey, LineKey};
         let Foreground::FileFinder(finder) = &mut self.app.foreground else {
             return false;
         };
-        let Some(action) = keymap::file_finder(key) else {
+        let Some(action) = keymap::finder(key) else {
             return false;
         };
         match action {
-            FileFinderKey::Input(LineKey::Cancel) => self.app.close_overlay(),
-            FileFinderKey::Input(LineKey::Submit) => {
+            FinderKey::Input(LineKey::Cancel) => self.app.close_overlay(),
+            FinderKey::Input(LineKey::Submit) => {
                 let Some(path) = finder.matches.get(finder.selected) else {
                     return false;
                 };
@@ -160,19 +160,19 @@ impl Reducer<'_> {
                 self.app.close_overlay();
                 self.reload_files();
             }
-            FileFinderKey::Input(LineKey::Edit(edit)) => {
+            FinderKey::Input(LineKey::Edit(edit)) => {
                 if finder.query.edit(edit) {
                     finder.refilter(&self.app.files.tree, false);
                 }
             }
-            FileFinderKey::Up => finder.selected = finder.selected.saturating_sub(1),
-            FileFinderKey::Down => {
+            FinderKey::Up => finder.selected = finder.selected.saturating_sub(1),
+            FinderKey::Down => {
                 finder.selected = finder
                     .selected
                     .saturating_add(1)
                     .min(finder.matches.len().saturating_sub(1));
             }
-            FileFinderKey::Input(LineKey::SubmitAndEdit) => return false,
+            FinderKey::Input(LineKey::SubmitAndEdit) => return false,
         }
         true
     }

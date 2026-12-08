@@ -100,6 +100,10 @@ pub(super) fn prompt_title(purpose: &TicketPrompt) -> String {
         TicketPrompt::Filter => "Filter tickets".to_owned(),
         TicketPrompt::Comment { title, .. } => format!("Comment on {title}"),
         TicketPrompt::New => "New ticket".to_owned(),
+        TicketPrompt::Priority { title, .. } => {
+            format!("Priority for {title} (lower is more important, empty clears)")
+        }
+        TicketPrompt::Tags { title, .. } => format!("Tags for {title}"),
     }
 }
 
@@ -380,8 +384,8 @@ fn compact_row(
     widgets::list_row(palette, spans, width, selected)
 }
 
-/// The exact `TicGit` state in its colour, then priority, owner and, with `tags`, the tags,
-/// fitted to `width`.
+/// The exact `TicGit` state in its colour, then priority, milestone, owner and, with `tags`, the
+/// points and tags, fitted to `width`.
 fn ticket_metadata(
     palette: &Palette,
     users: &Users,
@@ -392,6 +396,15 @@ fn ticket_metadata(
     let state = widgets::fit(ticket.state.as_str(), width);
     let mut parts = vec![state.clone()];
     parts.extend(ticket.priority.map(|priority| format!("P{priority}")));
+    parts.extend(
+        ticket
+            .milestone
+            .as_ref()
+            .map(|milestone| format!("◆{milestone}")),
+    );
+    if tags {
+        parts.extend(ticket.points.map(|points| format!("{points}pt")));
+    }
     parts.extend(
         ticket
             .assigned
@@ -447,6 +460,12 @@ fn draw_detail(
     if let Some(priority) = ticket.priority {
         meta.push(Span::styled(format!(" · P{priority}"), palette.muted()));
     }
+    if let Some(milestone) = &ticket.milestone {
+        meta.push(Span::styled(format!(" · ◆{milestone}"), palette.muted()));
+    }
+    if let Some(points) = ticket.points {
+        meta.push(Span::styled(format!(" · {points}pt"), palette.muted()));
+    }
     meta.push(Span::styled(
         format!(
             " · {}",
@@ -461,7 +480,11 @@ fn draw_detail(
     if !ticket.tags.is_empty() {
         push_wrapped(&mut lines, &tag_list(&ticket.tags), text, palette.accent());
     }
-    push_wrapped(&mut lines, &ticket.id, text, palette.faint());
+    let opened = ticket.created_by.as_deref().map_or_else(
+        || ticket.id.clone(),
+        |author| format!("{} · opened by {}", ticket.id, users.name(author)),
+    );
+    push_wrapped(&mut lines, &opened, text, palette.faint());
 
     lines.push(Line::default());
     match ticket
@@ -580,6 +603,7 @@ mod tests {
                 author: "dev@example.com".into(),
                 body: "Ready for review".into(),
             }],
+            ..Ticket::default()
         })
         .collect();
         app.tickets.replace(TicketSnapshot::Loaded {
@@ -605,6 +629,30 @@ mod tests {
         let backlog = screen(&app, 24);
         assert!(backlog.contains("Plan it"));
         assert!(!backlog.contains("Start it"));
+    }
+
+    #[test]
+    fn details_show_the_milestone_points_and_who_opened_the_ticket() {
+        let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
+        app.tickets.replace(TicketSnapshot::Loaded {
+            source: "git-meta.sqlite".into(),
+            writable: true,
+            tickets: vec![Ticket {
+                id: "000001".into(),
+                title: "Plan it".into(),
+                state: TicketState::Assigned,
+                milestone: Some("v1".into()),
+                points: Some(3),
+                created_by: Some("ann@example.com".into()),
+                ..Ticket::default()
+            }],
+            users: Users::for_test(&[("ann", "ann@example.com")], None),
+        });
+        assert!(screen(&app, 70).contains("◆v1"), "cards show the milestone");
+        assert!(app.tickets.toggle_detail());
+        let detail = screen(&app, 70);
+        assert!(detail.contains("◆v1 · 3pt"), "{detail}");
+        assert!(detail.contains("opened by ann"), "{detail}");
     }
 
     fn screen(app: &App, width: u16) -> String {

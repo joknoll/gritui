@@ -19,6 +19,7 @@ impl Reducer<'_> {
             Foreground::NoteEditor(_) => self.paste_note(&text),
             Foreground::Prompt(_) => self.paste_prompt(&text),
             Foreground::FileFinder(_) => self.paste_file_finder(&text),
+            Foreground::Picker(_) => self.paste_picker(&text),
             Foreground::None => {
                 if self.app.operations.running() {
                     return false;

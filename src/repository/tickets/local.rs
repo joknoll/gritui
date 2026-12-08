@@ -154,6 +154,15 @@ fn read_tickets(repo: &Repository, connection: &Connection) -> RepositoryResult<
             ("priority", "string") => {
                 ticket.priority = read_string(repo, value, is_git_ref)?.parse().ok();
             }
+            ("points", "string") => {
+                ticket.points = read_string(repo, value, is_git_ref)?.parse().ok();
+            }
+            ("milestone", "string") => {
+                ticket.milestone = Some(read_string(repo, value, is_git_ref)?);
+            }
+            ("created-by", "string") => {
+                ticket.created_by = Some(read_string(repo, value, is_git_ref)?);
+            }
             ("tags", "set") => ticket.tags.push(value),
             ("comments", "list") => {
                 let body = resolve_value(repo, value, is_git_ref)?;
@@ -224,7 +233,10 @@ struct TicketFields {
     state: TicketState,
     assigned: Option<String>,
     priority: Option<i64>,
+    points: Option<i64>,
+    milestone: Option<String>,
     tags: Vec<String>,
+    created_by: Option<String>,
     comments: Vec<TicketComment>,
 }
 
@@ -240,7 +252,10 @@ impl TicketFields {
             state: self.state,
             assigned: self.assigned,
             priority: self.priority,
+            points: self.points,
+            milestone: self.milestone,
             tags: self.tags,
+            created_by: self.created_by,
             comments: self.comments,
         })
     }

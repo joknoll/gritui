@@ -3,7 +3,7 @@ use crate::app::{
     history::{HistoryFocus, HistoryPrompt},
     overlay::{Foreground, Menu, MenuPurpose, Prompt, PromptPurpose},
     status::Focus,
-    tickets::{Lane, Load, TicketPrompt},
+    tickets::{Lane, Load, TicketPick, TicketPrompt},
     ui::{RenderState, style::Palette, widgets},
 };
 use ratatui::{
@@ -91,6 +91,19 @@ impl App {
                     MenuPurpose::HistoryActions | MenuPurpose::Notes { .. } => "choose",
                 });
             }
+            Foreground::Picker(picker) => {
+                return vec![
+                    shortcut(
+                        "enter",
+                        match picker.purpose {
+                            TicketPick::Assignee { .. } => "assign",
+                            TicketPick::Milestone { .. } => "set milestone",
+                        },
+                    ),
+                    shortcut("↑/↓", "select"),
+                    shortcut("esc", "cancel"),
+                ];
+            }
             Foreground::FileFinder(_) => {
                 return vec![
                     shortcut("enter", "open file"),
@@ -105,6 +118,8 @@ impl App {
                     PromptPurpose::History(HistoryPrompt::Search | HistoryPrompt::BranchSearch)
                     | PromptPurpose::Tickets(TicketPrompt::Filter) => "apply",
                     PromptPurpose::Tickets(TicketPrompt::Comment { .. }) => "add comment",
+                    PromptPurpose::Tickets(TicketPrompt::Priority { .. }) => "set priority",
+                    PromptPurpose::Tickets(TicketPrompt::Tags { .. }) => "save tags",
                     PromptPurpose::Tickets(TicketPrompt::New) => {
                         return vec![
                             shortcut("enter", "create"),
@@ -310,6 +325,10 @@ impl App {
             shortcut("c", "comment"),
             shortcut("e", "edit"),
             shortcut("A", "assign to me"),
+            shortcut("a", "assign"),
+            shortcut("p", "priority"),
+            shortcut("t", "tags"),
+            shortcut("m", "milestone"),
         ];
         if self.tickets.detail_scroll.is_some() {
             let mut hints = vec![shortcut("esc/enter", "back")];

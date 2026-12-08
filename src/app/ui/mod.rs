@@ -6,6 +6,7 @@ pub(super) mod history;
 mod metrics;
 pub(super) mod notes;
 mod operations;
+mod picker;
 mod status;
 pub(crate) mod style;
 mod tickets;
@@ -147,6 +148,7 @@ impl App {
                     );
                 }
             },
+            Foreground::Picker(picker) => picker::draw_picker(frame, body, picker, palette),
             Foreground::FileFinder(finder) => Self::draw_file_finder(frame, body, finder, palette),
             Foreground::NoteEditor(editor) => {
                 if editor.discard_confirmation {

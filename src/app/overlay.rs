@@ -1,6 +1,7 @@
 //! The overlay above the views. At most one overlay is open; it takes the keys and is the only
-//! sheet drawn. One-line prompts and numbered menus are shared: a feature names the purpose and
-//! says what submitting or choosing does, and this module handles editing, selection and paste.
+//! sheet drawn. One-line prompts, numbered menus and pickers are shared: a feature names the
+//! purpose and says what submitting or choosing does, and this module handles editing, selection
+//! and paste.
 use crossterm::event::KeyEvent;
 
 use crate::app::{
@@ -8,9 +9,10 @@ use crate::app::{
     chrome::{Confirm, Pager},
     files::FileFinder,
     history::{HistoryAction, HistoryPrompt},
-    keymap::{self, LineKey, MenuKey},
+    keymap::{self, FinderKey, LineKey, MenuKey},
     notes::{NoteAction, NoteEditor},
     operations::{CommitEditor, Confirmation},
+    picker::Picker,
     text::TextInput,
     tickets::TicketPrompt,
     update::Reducer,
@@ -27,6 +29,7 @@ pub(in crate::app) enum Foreground {
     Confirm(Confirm),
     Prompt(Prompt),
     Menu(Menu),
+    Picker(Picker),
     FileFinder(FileFinder),
     NoteEditor(NoteEditor),
 }
@@ -238,6 +241,48 @@ impl Reducer<'_> {
         };
         if !done && matches!(self.app.foreground, Foreground::None) {
             self.app.foreground = Foreground::Prompt(prompt);
+        }
+    }
+
+    pub(in crate::app) fn handle_picker_key(&mut self, key: KeyEvent) -> bool {
+        let Foreground::Picker(picker) = &mut self.app.foreground else {
+            return false;
+        };
+        match keymap::finder(key) {
+            Some(FinderKey::Input(LineKey::Cancel)) => self.app.close_overlay(),
+            Some(FinderKey::Input(LineKey::Edit(edit))) => {
+                if picker.query.edit(edit) {
+                    picker.refilter();
+                }
+            }
+            Some(FinderKey::Up) => picker.select_previous(),
+            Some(FinderKey::Down) => picker.select_next(),
+            Some(FinderKey::Input(LineKey::Submit)) => self.submit_picker(),
+            Some(FinderKey::Input(LineKey::SubmitAndEdit)) | None => return false,
+        }
+        true
+    }
+
+    pub(in crate::app) fn paste_picker(&mut self, text: &str) -> bool {
+        let Foreground::Picker(picker) = &mut self.app.foreground else {
+            return false;
+        };
+        picker.query.paste(text);
+        picker.refilter();
+        true
+    }
+
+    /// Hands the pick to the picker's feature. The picker stays open when nothing matches or
+    /// the feature cannot use the pick, such as an unknown user.
+    fn submit_picker(&mut self) {
+        let Foreground::Picker(picker) = std::mem::take(&mut self.app.foreground) else {
+            return;
+        };
+        let done = picker
+            .pick()
+            .is_some_and(|pick| self.submit_ticket_pick(&picker.purpose, pick));
+        if !done && matches!(self.app.foreground, Foreground::None) {
+            self.app.foreground = Foreground::Picker(picker);
         }
     }
 

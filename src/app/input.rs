@@ -21,6 +21,7 @@ impl Reducer<'_> {
             Foreground::Confirm(Confirm::Quit) => return self.handle_quit_key(key),
             Foreground::Prompt(_) => return self.handle_prompt_key(key),
             Foreground::Menu(_) => return self.handle_menu_key(key),
+            Foreground::Picker(_) => return self.handle_picker_key(key),
             Foreground::FileFinder(_) => return self.handle_file_finder_key(key),
             Foreground::NoteEditor(_) => return self.handle_note_editor_key(key),
             Foreground::None if self.app.commit_editor().is_some() => {

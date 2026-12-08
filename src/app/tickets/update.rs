@@ -24,6 +24,18 @@ pub(in crate::app) enum TicketPrompt {
     Comment { id: String, title: String },
     /// The title of a ticket to create in Backlog.
     New,
+    /// The priority of ticket `id`: a whole number, or empty to clear it.
+    Priority {
+        id: String,
+        title: String,
+        current: Option<i64>,
+    },
+    /// The tags ticket `id` keeps, replacing `current`.
+    Tags {
+        id: String,
+        title: String,
+        current: Vec<String>,
+    },
 }
 
 impl Reducer<'_> {
@@ -56,6 +68,10 @@ impl Reducer<'_> {
             TicketsKey::Edit => return self.edit_ticket(),
             TicketsKey::Comment => return self.open_ticket_comment(),
             TicketsKey::New => return self.open_new_ticket(),
+            TicketsKey::Assign => return self.open_assignee_picker(),
+            TicketsKey::Priority => return self.open_priority_prompt(),
+            TicketsKey::Tags => return self.open_tags_prompt(),
+            TicketsKey::Milestone => return self.open_milestone_picker(),
             TicketsKey::Move(_)
             | TicketsKey::MoveCard(_)
             | TicketsKey::Detail
@@ -91,7 +107,11 @@ impl Reducer<'_> {
             | TicketsKey::AssignToMe
             | TicketsKey::Edit
             | TicketsKey::Comment
-            | TicketsKey::New => false,
+            | TicketsKey::New
+            | TicketsKey::Assign
+            | TicketsKey::Priority
+            | TicketsKey::Tags
+            | TicketsKey::Milestone => false,
         }
     }
 
@@ -112,7 +132,11 @@ impl Reducer<'_> {
             | TicketsKey::AssignToMe
             | TicketsKey::Edit
             | TicketsKey::Comment
-            | TicketsKey::New => false,
+            | TicketsKey::New
+            | TicketsKey::Assign
+            | TicketsKey::Priority
+            | TicketsKey::Tags
+            | TicketsKey::Milestone => false,
         }
     }
 
@@ -150,6 +174,10 @@ impl Reducer<'_> {
                 };
                 self.send_ticket_write(write, Some("Ticket created"), then_edit)
             }
+            TicketPrompt::Priority { id, current, .. } => {
+                self.submit_ticket_priority(id, *current, text)
+            }
+            TicketPrompt::Tags { id, current, .. } => self.submit_ticket_tags(id, current, text),
         }
     }
 
@@ -358,7 +386,7 @@ impl Reducer<'_> {
     }
 
     /// Whether `ti` may change this board now; if not, tells the user why.
-    fn can_write_tickets(&mut self) -> bool {
+    pub(in crate::app::tickets) fn can_write_tickets(&mut self) -> bool {
         if !self.app.tickets.writable() {
             self.app.chrome.notify(READ_ONLY);
             return false;
@@ -378,7 +406,7 @@ impl Reducer<'_> {
     }
 
     /// Sends one `ti` change to ticket `id`.
-    fn write_ticket(
+    pub(in crate::app::tickets) fn write_ticket(
         &mut self,
         id: String,
         change: TicketChange,

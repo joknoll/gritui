@@ -42,6 +42,16 @@ pub(crate) enum TicketChange {
     Lifecycle(TicketState),
     /// Assign the repository's effective `user.email`, leaving the lifecycle unchanged.
     AssignToMe,
+    /// Assign this email, or clear the assignee.
+    Assign(Option<String>),
+    /// Set or clear the priority; lower is more important.
+    Priority(Option<i64>),
+    Milestone(Option<String>),
+    /// Add and remove tags, each one word without commas.
+    Tags {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
     Edit {
         title: String,
         description: String,
@@ -97,14 +107,13 @@ fn apply(
 
     // Keep the edit buffer alive until `ti` has read it.
     let mut buffer = None;
-    let mut expected_assignee = None;
-    let mut expected_state = None;
-    let args: Vec<OsString> = match (write, id) {
+    let mut expect = Expect::Nothing;
+    let calls: Vec<Vec<OsString>> = match (write, id) {
         (TicketWrite::Create { title }, _) => {
             let title = one_line_title(title)?;
-            expected_state = Some(TicketState::New);
+            expect = Expect::State(TicketState::New);
             // `--title=` keeps a title that starts with `-` from reading as an option.
-            args(["new", &format!("--title={title}"), "--json"])
+            vec![args(["new", &format!("--title={title}"), "--json"])]
         }
         // `Init` returned above.
         (TicketWrite::Init, _) | (TicketWrite::Change { .. }, None) => {
@@ -112,55 +121,160 @@ fn apply(
         }
         (TicketWrite::Change { change, .. }, Some(id)) => match change {
             TicketChange::Lifecycle(state) => {
-                expected_state = Some(*state);
-                args(["state", state.as_str(), "--ticket", id, "--json"])
+                expect = Expect::State(*state);
+                vec![args(["state", state.as_str(), "--ticket", id, "--json"])]
             }
             TicketChange::AssignToMe => {
-                let args = args(["assign", "--ticket", id, "--json", "--", &email]);
-                expected_assignee = Some(email);
-                args
+                let call = args(["assign", "--ticket", id, "--json", "--", &email]);
+                expect = Expect::Assigned(Some(email));
+                vec![call]
+            }
+            TicketChange::Assign(assignee) => {
+                expect = Expect::Assigned(assignee.clone());
+                vec![set_or_clear("assign", id, assignee.as_deref())]
+            }
+            TicketChange::Priority(priority) => {
+                expect = Expect::Priority(*priority);
+                let value = priority.map(|priority| priority.to_string());
+                vec![set_or_clear("priority", id, value.as_deref())]
+            }
+            TicketChange::Milestone(milestone) => {
+                let milestone = milestone.as_deref().map(one_line_milestone).transpose()?;
+                expect = Expect::Milestone(milestone.map(str::to_owned));
+                vec![set_or_clear("milestone", id, milestone)]
+            }
+            TicketChange::Tags { add, remove } => {
+                if add.is_empty() && remove.is_empty() {
+                    return Err(fail("no tag changes"));
+                }
+                if let Some(tag) = add.iter().chain(remove).find(|tag| !valid_tag(tag)) {
+                    return Err(fail("a tag must be one word without commas").attach(tag.clone()));
+                }
+                expect = Expect::Tags {
+                    add: add.clone(),
+                    remove: remove.clone(),
+                };
+                // `ti tag` adds or removes in one run, not both.
+                let mut calls = Vec::new();
+                if !remove.is_empty() {
+                    let remove = format!("--remove={}", remove.join(","));
+                    calls.push(args(["tag", "--ticket", id, "--json", &remove]));
+                }
+                if !add.is_empty() {
+                    let mut call = args(["tag", "--ticket", id, "--json", "--"]);
+                    call.extend(add.iter().map(OsString::from));
+                    calls.push(call);
+                }
+                calls
             }
             TicketChange::Edit { title, description } => {
                 let file = edit_buffer(one_line_title(title)?, description)?;
-                let mut args = args(["edit", "--json", "--file"]);
-                args.push(file.path().into());
-                args.extend(["--".into(), id.into()]);
+                let mut call = args(["edit", "--json", "--file"]);
+                call.push(file.path().into());
+                call.extend(["--".into(), id.into()]);
                 buffer = Some(file);
-                args
+                vec![call]
             }
             TicketChange::Comment(body) => {
                 if body.trim().is_empty() {
                     return Err(fail("comment cannot be empty"));
                 }
-                args(["comment", "--ticket", id, "--json", "--", body])
+                vec![args(["comment", "--ticket", id, "--json", "--", body])]
             }
         },
     };
-    let output = run(ti, target.worktree(), &args)?;
-    drop(buffer);
 
-    let ticket: Written =
-        serde_json::from_slice(&output).context(RepositoryError::Operation("reading ti output"))?;
-    match id {
-        Some(id) if ticket.id != id => {
-            return Err(fail("ti changed a different ticket").attach(ticket.id));
+    let mut ticket = None;
+    for call in &calls {
+        let output = run(ti, target.worktree(), call)?;
+        let written: Written = serde_json::from_slice(&output)
+            .context(RepositoryError::Operation("reading ti output"))?;
+        match id {
+            Some(id) if written.id != id => {
+                return Err(fail("ti changed a different ticket").attach(written.id));
+            }
+            None if ticket_id(written.id.as_bytes()).is_none() => {
+                return Err(fail("ti returned an invalid ticket id").attach(written.id));
+            }
+            Some(_) | None => {}
         }
-        None if ticket_id(ticket.id.as_bytes()).is_none() => {
-            return Err(fail("ti returned an invalid ticket id").attach(ticket.id));
-        }
-        Some(_) | None => {}
+        ticket = Some(written);
     }
-    if let Some(state) = expected_state
-        && ticket.state != state.as_str()
-    {
-        return Err(fail("ti did not apply the state").attach(ticket.state));
-    }
-    if let Some(email) = expected_assignee
-        && ticket.assigned.as_deref() != Some(email.as_str())
-    {
-        return Err(fail("ti did not apply the assignee").attach(email));
-    }
+    drop(buffer);
+    let ticket = ticket.ok_or_else(|| fail("ti did not run"))?;
+    expect.check(&ticket)?;
     Ok(Some(ticket.id))
+}
+
+/// `ti <command> --ticket ID --json -- VALUE`, or `--clear` without a value. `--` keeps a value
+/// such as a negative priority from reading as an option.
+fn set_or_clear(command: &str, id: &str, value: Option<&str>) -> Vec<OsString> {
+    value.map_or_else(
+        || args([command, "--clear", "--ticket", id, "--json"]),
+        |value| args([command, "--ticket", id, "--json", "--", value]),
+    )
+}
+
+fn one_line_milestone(milestone: &str) -> RepositoryResult<&str> {
+    let milestone = milestone.trim();
+    if milestone.is_empty() || milestone.contains('\n') {
+        return Err(fail("milestone must be one non-empty line"));
+    }
+    Ok(milestone)
+}
+
+/// `ti tag` splits its arguments at commas and whitespace.
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && !tag.contains(|ch: char| ch == ',' || ch.is_whitespace())
+}
+
+/// What the ticket `ti` printed last must show for a write to count as applied.
+enum Expect {
+    Nothing,
+    State(TicketState),
+    Assigned(Option<String>),
+    Priority(Option<i64>),
+    Milestone(Option<String>),
+    /// Tags that must be present, and tags that must be gone.
+    Tags {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+}
+
+impl Expect {
+    fn check(self, ticket: &Written) -> RepositoryResult<()> {
+        let unset = |value: Option<String>| value.unwrap_or_else(|| "none".to_owned());
+        match self {
+            Self::State(state) if ticket.state != state.as_str() => {
+                Err(fail("ti did not apply the state").attach(ticket.state.clone()))
+            }
+            Self::Assigned(assigned) if ticket.assigned != assigned => {
+                Err(fail("ti did not apply the assignee").attach(unset(assigned)))
+            }
+            Self::Priority(priority) if ticket.priority != priority => {
+                let priority = priority.map(|priority| priority.to_string());
+                Err(fail("ti did not apply the priority").attach(unset(priority)))
+            }
+            Self::Milestone(milestone) if ticket.milestone != milestone => {
+                Err(fail("ti did not apply the milestone").attach(unset(milestone)))
+            }
+            Self::Tags { add, remove } => {
+                let wrong = add
+                    .iter()
+                    .find(|tag| !ticket.tags.contains(tag))
+                    .or_else(|| remove.iter().find(|tag| ticket.tags.contains(tag)));
+                wrong.map_or(Ok(()), |tag| {
+                    Err(fail("ti did not apply the tags").attach(tag.clone()))
+                })
+            }
+            Self::Nothing
+            | Self::State(_)
+            | Self::Assigned(_)
+            | Self::Priority(_)
+            | Self::Milestone(_) => Ok(()),
+        }
+    }
 }
 
 /// The repository's effective `user.email`. `ti` records it on every change, and writes
@@ -188,6 +302,12 @@ struct Written {
     id: String,
     state: String,
     assigned: Option<String>,
+    #[serde(default)]
+    priority: Option<i64>,
+    #[serde(default)]
+    milestone: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 fn args<const N: usize>(values: [&str; N]) -> Vec<OsString> {
@@ -284,6 +404,7 @@ mod tests {
                 &ti,
                 "#!/bin/sh\n\
                  { pwd; echo \"$EDITOR\"; printf '%s\\n' \"$@\"; } > \"$0.args\"\n\
+                 echo \"$*\" >> \"$0.log\"\n\
                  [ \"$1\" = init ] && { [ -f \"$0.db\" ] && cp \"$0.db\" .git/git-meta.sqlite; exit 0; }\n\
                  [ \"$1\" = edit ] && cat \"$4\" > \"$0.buffer\"\n\
                  [ -f \"$0.fail\" ] && { echo 'Error: database is locked' >&2; exit 1; }\n\
@@ -316,6 +437,31 @@ mod tests {
                 change,
             };
             apply(&self.target, &write, self.ti.as_os_str())
+        }
+
+        /// Answers every run with this ticket: `fields` follow its id and `new` state.
+        fn answer(&self, fields: &str) {
+            fs::write(
+                self.ti.with_extension("json"),
+                format!(r#"{{"id":"{ID}","state":"new",{fields}}}"#),
+            )
+            .expect("write ti answer");
+        }
+
+        fn change(&self, change: TicketChange) -> RepositoryResult<Option<String>> {
+            let write = TicketWrite::Change {
+                id: ID.to_owned(),
+                change,
+            };
+            apply(&self.target, &write, self.ti.as_os_str())
+        }
+
+        /// Every run so far, its arguments joined by spaces.
+        fn runs(&self) -> Vec<String> {
+            fs::read_to_string(self.ti.with_extension("log")).map_or_else(
+                |_| Vec::new(),
+                |text| text.lines().map(str::to_owned).collect(),
+            )
         }
 
         /// The working directory, `$EDITOR`, then each argument `ti` received.
@@ -429,6 +575,100 @@ mod tests {
             )
             .expect_err("ti failure");
         assert_eq!(error_summary(&error), "ti failed (database is locked)");
+    }
+
+    #[test]
+    fn fields_are_set_or_cleared_with_explicit_arguments() {
+        let fixture = Fixture::new(true);
+        let cases = [
+            (
+                TicketChange::Assign(Some("ann@example.com".into())),
+                r#""assigned":"ann@example.com""#,
+                &["assign", "--ticket", ID, "--json", "--", "ann@example.com"][..],
+            ),
+            (
+                TicketChange::Assign(None),
+                r#""assigned":null"#,
+                &["assign", "--clear", "--ticket", ID, "--json"],
+            ),
+            (
+                TicketChange::Priority(Some(-1)),
+                r#""priority":-1"#,
+                &["priority", "--ticket", ID, "--json", "--", "-1"],
+            ),
+            (
+                TicketChange::Priority(None),
+                r#""priority":null"#,
+                &["priority", "--clear", "--ticket", ID, "--json"],
+            ),
+            (
+                TicketChange::Milestone(Some(" v1 ".into())),
+                r#""milestone":"v1""#,
+                &["milestone", "--ticket", ID, "--json", "--", "v1"],
+            ),
+            (
+                TicketChange::Milestone(None),
+                r#""milestone":null"#,
+                &["milestone", "--clear", "--ticket", ID, "--json"],
+            ),
+        ];
+        for (change, answer, args) in cases {
+            fixture.answer(answer);
+            let id = fixture.change(change).expect("change applies");
+            assert_eq!(id.as_deref(), Some(ID));
+            fixture.expect_args(args);
+        }
+
+        fixture.answer(r#""priority":2"#);
+        let error = fixture
+            .change(TicketChange::Priority(Some(1)))
+            .expect_err("a priority ti did not apply");
+        assert_eq!(error_summary(&error), "ti did not apply the priority (1)");
+        fixture.answer(r#""assigned":"ann@example.com""#);
+        let error = fixture
+            .change(TicketChange::Assign(None))
+            .expect_err("an assignee ti did not clear");
+        assert_eq!(
+            error_summary(&error),
+            "ti did not apply the assignee (none)"
+        );
+    }
+
+    #[test]
+    fn tags_are_removed_then_added_in_two_runs_and_checked() {
+        let fixture = Fixture::new(true);
+        fixture.answer(r#""tags":["perf","ui"]"#);
+        let tags = TicketChange::Tags {
+            add: vec!["perf".into()],
+            remove: vec!["bug".into(), "old".into()],
+        };
+        fixture.change(tags).expect("tags apply");
+        assert_eq!(
+            fixture.runs(),
+            [
+                format!("tag --ticket {ID} --json --remove=bug,old"),
+                format!("tag --ticket {ID} --json -- perf"),
+            ]
+        );
+
+        let error = fixture
+            .change(TicketChange::Tags {
+                add: vec!["ux".into()],
+                remove: Vec::new(),
+            })
+            .expect_err("a tag ti did not add");
+        assert_eq!(error_summary(&error), "ti did not apply the tags (ux)");
+        let error = fixture
+            .change(TicketChange::Tags {
+                add: vec!["two words".into()],
+                remove: Vec::new(),
+            })
+            .expect_err("a tag ti would split");
+        assert_eq!(
+            error_summary(&error),
+            "a tag must be one word without commas (two words)"
+        );
+        assert_eq!(fixture.runs().len(), 3, "only valid changes ran");
     }
 
     /// A local store with only `TicGit`'s schema version, as `ti init` leaves it.
