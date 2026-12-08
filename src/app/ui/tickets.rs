@@ -18,7 +18,7 @@ use crate::{
         App,
         tickets::{Board, Column, Lane, Load, TicketPrompt},
     },
-    repository::{Ticket, TicketState},
+    repository::{Ticket, TicketState, Users},
 };
 
 impl App {
@@ -64,6 +64,7 @@ impl App {
                 area,
                 palette,
                 board.lane(),
+                board.users(),
                 ticket,
                 scroll,
             ));
@@ -223,7 +224,15 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
             .enumerate()
             .skip(first)
             .take(height)
-            .map(|(index, ticket)| compact_row(palette, ticket, width, selected == Some(index)))
+            .map(|(index, ticket)| {
+                compact_row(
+                    palette,
+                    board.users(),
+                    ticket,
+                    width,
+                    selected == Some(index),
+                )
+            })
             .collect::<Vec<_>>();
         frame.render_widget(Paragraph::new(lines), body);
         return;
@@ -232,7 +241,15 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
     let cards = tickets
         .iter()
         .enumerate()
-        .map(|(index, ticket)| card_lines(palette, ticket, width, selected == Some(index)))
+        .map(|(index, ticket)| {
+            card_lines(
+                palette,
+                board.users(),
+                ticket,
+                width,
+                selected == Some(index),
+            )
+        })
         .collect::<Vec<_>>();
     let heights = cards.iter().map(Vec::len).collect::<Vec<_>>();
     let mut y = body.top();
@@ -283,6 +300,7 @@ fn first_card(heights: &[usize], selected: Option<usize>, height: usize) -> usiz
 /// A card: the title on up to two rows, then the state and who owns the ticket.
 fn card_lines(
     palette: &Palette,
+    users: &Users,
     ticket: &Ticket,
     width: usize,
     selected: bool,
@@ -308,7 +326,7 @@ fn card_lines(
         .collect::<Vec<_>>();
     lines.push(widgets::list_row(
         palette,
-        ticket_metadata(palette, ticket, text, true),
+        ticket_metadata(palette, users, ticket, text, true),
         width,
         selected,
     ));
@@ -330,9 +348,15 @@ fn clamp_wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
     lines
 }
 
-fn compact_row(palette: &Palette, ticket: &Ticket, width: usize, selected: bool) -> Line<'static> {
+fn compact_row(
+    palette: &Palette,
+    users: &Users,
+    ticket: &Ticket,
+    width: usize,
+    selected: bool,
+) -> Line<'static> {
     let room = width.saturating_sub(3);
-    let metadata = ticket_metadata(palette, ticket, room / 2, room >= 60);
+    let metadata = ticket_metadata(palette, users, ticket, room / 2, room >= 60);
     let metadata_width = metadata.iter().map(Span::width).sum::<usize>();
     let title_room = room.saturating_sub(metadata_width.saturating_add(2));
     let title = widgets::fit(&ticket.title, title_room);
@@ -346,6 +370,7 @@ fn compact_row(palette: &Palette, ticket: &Ticket, width: usize, selected: bool)
 /// fitted to `width`.
 fn ticket_metadata(
     palette: &Palette,
+    users: &Users,
     ticket: &Ticket,
     width: usize,
     tags: bool,
@@ -353,12 +378,12 @@ fn ticket_metadata(
     let state = widgets::fit(ticket.state.as_str(), width);
     let mut parts = vec![state.clone()];
     parts.extend(ticket.priority.map(|priority| format!("P{priority}")));
-    parts.extend(ticket.assigned.as_deref().map(|owner| {
-        owner
-            .split_once('@')
-            .map_or(owner, |(local, _)| local)
-            .to_owned()
-    }));
+    parts.extend(
+        ticket
+            .assigned
+            .as_deref()
+            .map(|owner| users.short(owner).to_owned()),
+    );
     if tags && !ticket.tags.is_empty() {
         parts.push(tag_list(&ticket.tags));
     }
@@ -385,6 +410,7 @@ fn draw_detail(
     area: Rect,
     palette: &Palette,
     lane: Lane,
+    users: &Users,
     ticket: &Ticket,
     scroll: usize,
 ) -> usize {
@@ -408,7 +434,13 @@ fn draw_detail(
         meta.push(Span::styled(format!(" · P{priority}"), palette.muted()));
     }
     meta.push(Span::styled(
-        format!(" · {}", ticket.assigned.as_deref().unwrap_or("unassigned")),
+        format!(
+            " · {}",
+            ticket
+                .assigned
+                .as_deref()
+                .map_or("unassigned", |owner| users.name(owner))
+        ),
         palette.muted(),
     ));
     lines.push(Line::from(meta));
@@ -446,7 +478,7 @@ fn draw_detail(
     for comment in &ticket.comments {
         lines.push(Line::default());
         lines.extend(comment_card(
-            Line::styled(comment.author.clone(), palette.muted()),
+            Line::styled(users.name(&comment.author).to_owned(), palette.muted()),
             &comment.body,
             width,
             palette,
@@ -540,6 +572,7 @@ mod tests {
             source: "refs/meta/local/main".into(),
             writable: false,
             tickets,
+            users: Users::default(),
         });
         let wide = screen(&app, 90);
         assert!(wide.contains("b Backlog 1"));

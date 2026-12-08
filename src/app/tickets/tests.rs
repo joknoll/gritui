@@ -12,7 +12,7 @@ use crate::{
     },
     repository::{
         Command, Completion, RepositoryError, Ticket, TicketChange, TicketSnapshot, TicketState,
-        TicketWrite, TicketWritten, WriteReceipt,
+        TicketWrite, TicketWritten, Users, WriteReceipt,
     },
 };
 
@@ -353,6 +353,7 @@ fn snapshot(writable: bool, tickets: &[(&str, TicketState)]) -> TicketSnapshot {
                 comments: Vec::new(),
             })
             .collect(),
+        users: Users::default(),
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::repository::{Ticket, TicketSnapshot, TicketState, WriteReceipt};
+use crate::repository::{Ticket, TicketSnapshot, TicketState, Users, WriteReceipt};
 
 #[derive(Default)]
 pub(in crate::app) enum Load {
@@ -117,6 +117,7 @@ pub(in crate::app) struct Board {
     pub(in crate::app) detail_scroll: Option<usize>,
     pub(in crate::app) pending: Option<PendingWrite>,
     tickets: Vec<Ticket>,
+    users: Users,
     source: Option<String>,
     writable: bool,
     column: Column,
@@ -141,17 +142,20 @@ impl Board {
                 self.source = None;
                 self.writable = false;
                 self.tickets.clear();
+                self.users = Users::default();
             }
             TicketSnapshot::Loaded {
                 source,
                 writable,
                 mut tickets,
+                users,
             } => {
                 tickets.sort_by_key(|ticket| (ticket.priority.is_none(), ticket.priority));
                 self.load = Load::Ready;
                 self.source = Some(source);
                 self.writable = writable;
                 self.tickets = tickets;
+                self.users = users;
             }
         }
         if let Some(id) = &selected {
@@ -178,6 +182,11 @@ impl Board {
         if self.selected().is_some_and(|ticket| ticket.id == id) {
             self.detail_scroll = detail;
         }
+    }
+
+    /// Names for the emails on these tickets.
+    pub(in crate::app) const fn users(&self) -> &Users {
+        &self.users
     }
 
     pub(in crate::app) fn source(&self) -> Option<&str> {
@@ -211,7 +220,8 @@ impl Board {
     pub(in crate::app) fn visible(&self, lane: Lane) -> impl Iterator<Item = &Ticket> {
         let query = self.filter.to_lowercase();
         self.tickets.iter().filter(move |ticket| {
-            Lane::for_state(ticket.state) == Some(lane) && matches_filter(ticket, &query)
+            Lane::for_state(ticket.state) == Some(lane)
+                && matches_filter(ticket, &self.users, &query)
         })
     }
 
@@ -324,13 +334,14 @@ impl Board {
     }
 }
 
-fn matches_filter(ticket: &Ticket, query: &str) -> bool {
+fn matches_filter(ticket: &Ticket, users: &Users, query: &str) -> bool {
     query.is_empty()
         || [
             Some(ticket.id.as_str()),
             Some(ticket.title.as_str()),
             ticket.description.as_deref(),
             ticket.assigned.as_deref(),
+            ticket.assigned.as_deref().map(|email| users.name(email)),
             Some(ticket.state.as_str()),
         ]
         .into_iter()
@@ -341,7 +352,7 @@ fn matches_filter(ticket: &Ticket, query: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Board, Column, Direction, Lane, Ticket, TicketSnapshot, TicketState};
+    use super::{Board, Column, Direction, Lane, Ticket, TicketSnapshot, TicketState, Users};
 
     #[test]
     fn refresh_follows_the_selected_ticket_and_filter_clears_unavailable_detail() {
@@ -384,6 +395,7 @@ mod tests {
             source: "git-meta.sqlite".to_owned(),
             writable: true,
             tickets,
+            users: Users::default(),
         }
     }
 

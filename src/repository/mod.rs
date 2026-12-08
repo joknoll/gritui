@@ -40,7 +40,7 @@ pub(crate) use revert::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertSt
 #[cfg(test)]
 pub(crate) use tickets::TicketComment;
 pub(crate) use tickets::{
-    Ticket, TicketChange, TicketSnapshot, TicketState, TicketWrite, TicketWritten,
+    Ticket, TicketChange, TicketSnapshot, TicketState, TicketWrite, TicketWritten, Users,
 };
 pub(crate) use watch::{RefreshScope, classify_path, visit_worktree_paths};
 pub(crate) use worker::RepositoryWorker;

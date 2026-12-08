@@ -5,6 +5,8 @@ mod write;
 
 pub(crate) use write::{TicketChange, TicketWrite, TicketWritten, write};
 
+use std::collections::BTreeMap;
+
 use grit_lib::{
     objects::{ObjectId, ObjectKind, TreeEntry, parse_tree_for_algo},
     repo::Repository,
@@ -23,7 +25,57 @@ pub(crate) enum TicketSnapshot {
         /// snapshots are read-only.
         writable: bool,
         tickets: Vec<Ticket>,
+        users: Users,
     },
+}
+
+/// Names for the emails tickets record, for display only: `TicGit`'s shared nicks (`ti users`),
+/// then the repository's `user.name` for its own `user.email`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Users {
+    /// Email to name.
+    names: BTreeMap<String, String>,
+}
+
+impl Users {
+    /// `nicks` holds `(nick, email)` pairs. Like `ti`, an email listed under several nicks takes
+    /// the first nick in sorted order.
+    fn new(
+        repo: &Repository,
+        nicks: impl IntoIterator<Item = (String, String)>,
+    ) -> RepositoryResult<Self> {
+        let mut nicks = nicks.into_iter().collect::<Vec<_>>();
+        nicks.sort_unstable();
+        let mut names = BTreeMap::new();
+        for (nick, email) in nicks {
+            names.entry(email).or_insert(nick);
+        }
+        let config = repo.config();
+        let read = |key: &'static str| -> RepositoryResult<Option<String>> {
+            Ok(config
+                .get(key)
+                .context(RepositoryError::Operation("reading the user identity"))?
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()))
+        };
+        if let (Some(email), Some(name)) = (read("user.email")?, read("user.name")?) {
+            names.entry(email).or_insert(name);
+        }
+        Ok(Self { names })
+    }
+
+    /// The name for `email`, or the part before `@` when it has none, as `ti` lists owners.
+    pub(crate) fn short<'a>(&'a self, email: &'a str) -> &'a str {
+        self.names.get(email).map_or_else(
+            || email.split_once('@').map_or(email, |(local, _)| local),
+            String::as_str,
+        )
+    }
+
+    /// The name for `email`, or the whole email when it has none.
+    pub(crate) fn name<'a>(&'a self, email: &'a str) -> &'a str {
+        self.names.get(email).map_or(email, String::as_str)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,19 +209,24 @@ fn load_snapshot(repo: &Repository) -> RepositoryResult<TicketSnapshot> {
     for candidate in candidates {
         let source = format!("{prefix}{candidate}");
         if let Some((_, oid)) = refs.iter().find(|(name, _)| name.as_str() == source)
-            && let Some(tickets) = read_snapshot(repo, oid).attach_with(|| source.clone())?
+            && let Some((tickets, nicks)) =
+                read_snapshot(repo, oid).attach_with(|| source.clone())?
         {
             return Ok(TicketSnapshot::Loaded {
                 source,
                 writable: false,
                 tickets,
+                users: Users::new(repo, nicks)?,
             });
         }
     }
     Ok(TicketSnapshot::Uninitialized)
 }
 
-fn read_snapshot(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Option<Vec<Ticket>>> {
+/// The tickets and the `(nick, email)` pairs of a serialized snapshot.
+type Snapshot = (Vec<Ticket>, Vec<(String, String)>);
+
+fn read_snapshot(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Option<Snapshot>> {
     let commit = repo
         .objects()
         .read_commit(oid)
@@ -199,7 +256,18 @@ fn read_snapshot(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Option<V
             }
         }
     }
-    Ok(Some(tickets))
+    let mut nicks = Vec::new();
+    if let Some(directory) = ticgit.child(b"users")? {
+        for entry in &directory.entries {
+            if entry.mode.is_tree()
+                && let Ok(nick) = str::from_utf8(&entry.name)
+            {
+                let emails = read_set(&Tree::read(repo, &entry.oid)?)?;
+                nicks.extend(emails.into_iter().map(|email| (nick.to_owned(), email)));
+            }
+        }
+    }
+    Ok(Some((tickets, nicks)))
 }
 
 fn ticket_id(name: &[u8]) -> Option<&str> {
@@ -234,14 +302,17 @@ fn read_ticket(id: String, tree: &Tree<'_>) -> RepositoryResult<Option<Ticket>> 
 }
 
 fn read_tags(tree: &Tree<'_>) -> RepositoryResult<Vec<String>> {
-    let Some(field) = tree.child(b"tags")? else {
-        return Ok(Vec::new());
-    };
+    tree.child(b"tags")?
+        .map_or_else(|| Ok(Vec::new()), |field| read_set(&field))
+}
+
+/// The members of a set field, without removed ones, sorted.
+fn read_set(field: &Tree<'_>) -> RepositoryResult<Vec<String>> {
     let Some(set) = field.child(b"__set")? else {
         return Ok(Vec::new());
     };
     let tombstones = field.child(b"__tombstones")?;
-    let mut tags = set
+    let mut members = set
         .entries
         .iter()
         .filter(|entry| {
@@ -252,9 +323,9 @@ fn read_tags(tree: &Tree<'_>) -> RepositoryResult<Vec<String>> {
         })
         .map(|entry| set.blob(entry))
         .collect::<RepositoryResult<Vec<_>>>()?;
-    tags.sort_unstable();
-    tags.dedup();
-    Ok(tags)
+    members.sort_unstable();
+    members.dedup();
+    Ok(members)
 }
 
 fn read_comments(tree: &Tree<'_>) -> RepositoryResult<Vec<TicketComment>> {
@@ -398,7 +469,10 @@ mod tests {
 
         git(path, &["config", "meta.namespace", "metadata"]);
         git(path, &["config", "remote.side.metaside", "true"]);
+        git(path, &["config", "user.email", "me@example.com"]);
+        git(path, &["config", "user.name", "Me Example"]);
         write_key(path, "schema-version/__value", "1");
+        write_key(path, "users/tester/__set/0a1b", "test@example.com");
         for (field, value) in [
             ("title/__value", "Keyboard navigation"),
             ("description/__value", "Move between columns."),
@@ -435,8 +509,16 @@ mod tests {
         let source = "refs/metadata/remotes/side/main";
         git(path, &["update-ref", source, &commit]);
         git(path, &["pack-refs", "--all", "--prune"]);
+        let snapshot = load(&target).expect("load packed snapshot");
+        let TicketSnapshot::Loaded { users, .. } = &snapshot else {
+            panic!("the snapshot should load");
+        };
+        assert_eq!(users.short("test@example.com"), "tester");
+        assert_eq!(users.name("me@example.com"), "Me Example");
+        assert_eq!(users.short("someone@example.com"), "someone");
+        assert_eq!(users.name("someone@example.com"), "someone@example.com");
         assert_eq!(
-            load(&target).expect("load packed snapshot"),
+            snapshot,
             TicketSnapshot::Loaded {
                 source: source.to_owned(),
                 writable: false,
@@ -459,6 +541,7 @@ mod tests {
                         }
                     ],
                 }],
+                users: users.clone(),
             }
         );
     }
@@ -480,12 +563,14 @@ mod tests {
         git(path, &["update-ref", "refs/meta/main", &shared]);
 
         let target = SessionTarget::discover(path).expect("discover repository");
+        let repo = target.open().expect("open repository");
         assert_eq!(
             load(&target).expect("load local snapshot"),
             TicketSnapshot::Loaded {
                 source: "refs/meta/local/main".to_owned(),
                 writable: false,
                 tickets: Vec::new(),
+                users: Users::new(&repo, []).expect("read the identity"),
             }
         );
     }

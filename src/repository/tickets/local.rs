@@ -9,7 +9,8 @@ use rootcause::prelude::ResultExt;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use super::{
-    RepositoryError, RepositoryResult, Ticket, TicketComment, TicketSnapshot, TicketState, fail,
+    RepositoryError, RepositoryResult, Ticket, TicketComment, TicketSnapshot, TicketState, Users,
+    fail,
 };
 
 const DATABASE: &str = "git-meta.sqlite";
@@ -25,10 +26,12 @@ pub(super) fn load(repo: &Repository) -> RepositoryResult<Option<TicketSnapshot>
         return Ok(None);
     }
     let tickets = read_tickets(repo, &transaction)?;
+    let users = Users::new(repo, read_nicks(&transaction)?)?;
     Ok(Some(TicketSnapshot::Loaded {
         source: DATABASE.to_owned(),
         writable: true,
         tickets,
+        users,
     }))
 }
 
@@ -172,6 +175,31 @@ fn read_tickets(repo: &Repository, connection: &Connection) -> RepositoryResult<
         .collect())
 }
 
+/// The `(nick, email)` pairs of `ti users`. Removing an email deletes its set row.
+fn read_nicks(connection: &Connection) -> RepositoryResult<Vec<(String, String)>> {
+    let mut query = connection
+        .prepare(
+            "SELECT m.key, s.value FROM metadata AS m
+             JOIN set_values AS s ON s.metadata_id = m.rowid
+             WHERE m.target_type = 'project' AND m.target_value = ''
+             AND m.value_type = 'set' AND m.key GLOB 'ticgit:users:*'",
+        )
+        .context(READ_DATABASE)?;
+    let rows = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .context(READ_DATABASE)?;
+    let mut nicks = Vec::new();
+    for row in rows {
+        let (key, email) = row.context(READ_DATABASE)?;
+        if let Some(nick) = key.strip_prefix("ticgit:users:") {
+            nicks.push((nick.to_owned(), email));
+        }
+    }
+    Ok(nicks)
+}
+
 fn read_string(repo: &Repository, value: String, is_git_ref: bool) -> RepositoryResult<String> {
     let content = resolve_value(repo, value, is_git_ref)?;
     Ok(serde_json::from_str(&content).unwrap_or(content))
@@ -245,8 +273,9 @@ mod tests {
                  ('project', '', 'ticgit:schema-version', '"1"', 'string', 0),
                  ('project', '', 'ticgit:tickets:34c62a60-e199-4033-bc42-af68e8ef6923:title', '"ping"', 'string', 0),
                  ('project', '', 'ticgit:tickets:34c62a60-e199-4033-bc42-af68e8ef6923:tags', '[]', 'set', 0),
-                 ('project', '', 'ticgit:tickets:34c62a60-e199-4033-bc42-af68e8ef6923:comments', '[]', 'list', 0);
-             INSERT INTO set_values VALUES (3, 'bug');"#,
+                 ('project', '', 'ticgit:tickets:34c62a60-e199-4033-bc42-af68e8ef6923:comments', '[]', 'list', 0),
+                 ('project', '', 'ticgit:users:tester', '[]', 'set', 0);
+             INSERT INTO set_values VALUES (3, 'bug'), (5, 'test@example.com');"#,
         ).expect("create test schema and commit visible rows into WAL");
         let comment = repo
             .objects()
@@ -261,12 +290,16 @@ mod tests {
 
         assert!(initialized(&repo).expect("check initialized database"));
         let Some(TicketSnapshot::Loaded {
-            tickets, writable, ..
+            tickets,
+            writable,
+            users,
+            ..
         }) = load(&repo).expect("read database while writer is open")
         else {
             panic!("local tickets should load");
         };
         assert!(writable, "the local store accepts ti writes");
+        assert_eq!(users.short("test@example.com"), "tester");
         let [ticket] = tickets.as_slice() else {
             panic!("only the fixture ticket should load");
         };
