@@ -116,7 +116,7 @@ The comparison shows committed changes on the current branch since it diverged f
 - **Revert:** Confirm a revert of one non-merge commit. A clean revert commits immediately. If it conflicts or would be empty, GritUI leaves Git's revert in progress: resolve and stage the files in Status, then finish with `git revert --continue` or `git revert --abort`. GritUI refuses to commit or start another revert until then.
 - **Soft reset to selection** / **Mixed reset to selection:** Move the current branch to the selected commit. Soft reset leaves the index alone; mixed reset replaces it with the target tree. To undo the last commit, select its parent.
 
-Resets require an attached local branch and an earlier commit on that branch. The confirmation describes the effect. If the branch moves before confirmation is applied, the reset is refused. No reset here writes working-tree files; there is no hard reset.
+Resets require an attached local branch; like `git reset`, the target can be any commit. The confirmation describes the effect. If the branch moves before confirmation is applied, the reset is refused. No reset here writes working-tree files; there is no hard reset.
 
 ## Files
 

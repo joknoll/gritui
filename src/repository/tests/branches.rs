@@ -1,6 +1,6 @@
 use super::worker_fixture::{Fixture, mutate};
-use crate::fixture::{git, git_command};
-use crate::repository::Mutation;
+use crate::fixture::{git, git_command, stage_and_commit};
+use crate::repository::{Mutation, ResetKind};
 
 #[test]
 fn creating_remote_tracking_branch_sets_upstream_and_checks_out() {
@@ -172,4 +172,37 @@ fn missing_tracking_branch_does_not_create_local_branch() {
         .output()
         .expect("check for missing branch");
     assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+}
+
+#[test]
+fn reset_moves_the_branch_to_any_commit_like_git() {
+    let fixture = Fixture::new();
+    let reset = |kind, target: &str, observed_tip: String| {
+        mutate(
+            &fixture.path,
+            Mutation::Reset {
+                kind,
+                target: target.to_owned(),
+                branch: "refs/heads/main".into(),
+                observed_tip,
+            },
+        )
+    };
+    git(&fixture.path, &["switch", "-q", "-c", "side"]);
+    fixture.write("side\n");
+    stage_and_commit(&fixture.path, "file.txt", "side");
+    let side = fixture.head();
+    git(&fixture.path, &["switch", "-q", "main"]);
+    fixture.write("main\n");
+    stage_and_commit(&fixture.path, "file.txt", "main");
+
+    // `git reset --soft side`, though side is not an ancestor of main.
+    reset(ResetKind::Soft, &side, fixture.head()).expect("soft reset to another branch");
+    assert_eq!(fixture.head(), side);
+    assert_eq!(git(&fixture.path, &["show", ":file.txt"]), "main\n");
+
+    // `git reset --mixed HEAD` resets to tip itself.
+    reset(ResetKind::Mixed, &side, side.clone()).expect("mixed reset to the tip");
+    assert_eq!(fixture.head(), side);
+    assert_eq!(git(&fixture.path, &["show", ":file.txt"]), "side\n");
 }

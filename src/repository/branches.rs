@@ -190,16 +190,6 @@ pub(in crate::repository) fn reset(
             fail(OPERATION).attach("current branch or tip changed; select the target again")
         );
     }
-    if target == observed_tip
-        || !repo
-            .revwalk()
-            .is_ancestor(target, observed_tip)
-            .context(RepositoryError::Operation(OPERATION))?
-    {
-        return Err(
-            fail(OPERATION).attach("reset target must be an earlier commit on the current branch")
-        );
-    }
     let options = ResetOptions::new(target, mode, identity, format!("reset: moving to {target}"));
     repo.checkout()
         .reset(&options, &mut NullProgress, &CancelToken::never())
