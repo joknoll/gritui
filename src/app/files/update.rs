@@ -16,9 +16,8 @@ use crossterm::event::KeyEvent;
 use crate::repository::path::{storage_bytes, storage_string, worktree_path_from_index_rel};
 use std::path::Path;
 
-/// Lines moved by PageUp/PageDown in Files panes.
 const PAGE_ROWS: isize = 10;
-/// Columns a Files pane scrolls sideways per `h`/`l`.
+/// Columns per `h`/`l` sideways scroll.
 const HORIZONTAL_COLUMNS: isize = 4;
 
 impl Reducer<'_> {
@@ -44,8 +43,8 @@ impl Reducer<'_> {
                     .mark_untracked_sources(|path| tree.contains_file(&storage_bytes(path)));
                 if let Some((file, ())) = self.app.files.tree.selected_file() {
                     if Some(file) != path.as_deref() {
-                        // The tracked set changed under the requested path. Reload the
-                        // file at the restored visual position, not the worker's fallback.
+                        // The tracked set changed under the requested path; reload the file
+                        // at the restored visual position, not the worker's fallback.
                         self.reload_files();
                         return true;
                     }
