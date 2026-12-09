@@ -3,7 +3,6 @@ use crate::repository::{Ticket, TicketSnapshot, TicketState, Users, WriteReceipt
 #[derive(Default)]
 pub(in crate::app) enum Load {
     #[default]
-    Idle,
     Loading,
     Uninitialized,
     Ready,
@@ -136,10 +135,6 @@ impl Board {
         if !matches!(self.load, Load::Ready) {
             self.load = Load::Loading;
         }
-    }
-
-    pub(in crate::app) fn set_error(&mut self, message: String) {
-        self.load = Load::Error(message);
     }
 
     pub(in crate::app) fn replace(&mut self, snapshot: TicketSnapshot) {

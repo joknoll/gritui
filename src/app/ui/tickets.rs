@@ -31,7 +31,7 @@ impl App {
     ) {
         let board = &self.tickets;
         match &board.load {
-            Load::Idle | Load::Loading => {
+            Load::Loading => {
                 notice(frame, area, palette, "Loading tickets…", None);
                 return;
             }

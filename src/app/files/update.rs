@@ -220,7 +220,6 @@ impl Reducer<'_> {
         } else if !moved && matches!(movement, MoveSelection::Right) {
             self.app.files.source_focus = true;
         }
-        self.app.files.set_selected(self.app.files.selected());
         true
     }
 
