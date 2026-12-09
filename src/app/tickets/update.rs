@@ -84,7 +84,7 @@ impl Reducer<'_> {
         self.app.tickets.loading = false;
         match result {
             Ok(snapshot) => self.app.tickets.replace(snapshot),
-            Err(error) => self.app.tickets.set_error(error_summary(&error)),
+            Err(error) => self.app.tickets.load = Load::Error(error_summary(&error)),
         }
         if self.app.tickets.stale && self.app.view == View::Tickets {
             self.request_tickets();
@@ -113,10 +113,11 @@ impl Reducer<'_> {
             TicketsKey::Edit => return self.edit_ticket(),
             TicketsKey::Comment => return self.open_ticket_comment(),
             TicketsKey::New => return self.open_new_ticket(),
-            TicketsKey::Assign => return self.open_assignee_picker(),
+            TicketsKey::Assign | TicketsKey::Milestone => {
+                return self.open_field_picker(matches!(action, TicketsKey::Milestone));
+            }
             TicketsKey::Priority => return self.open_priority_prompt(),
             TicketsKey::Tags => return self.open_tags_prompt(),
-            TicketsKey::Milestone => return self.open_milestone_picker(),
             TicketsKey::Move(_)
             | TicketsKey::MoveCard(_)
             | TicketsKey::Detail
@@ -402,7 +403,7 @@ impl Reducer<'_> {
         let snapshot = match board.load {
             Load::Uninitialized => None,
             Load::Ready if !board.writable() => board.source().map(str::to_owned),
-            Load::Idle | Load::Loading | Load::Ready | Load::Error(_) => return false,
+            Load::Loading | Load::Ready | Load::Error(_) => return false,
         };
         let warning = snapshot.map_or_else(String::new, |source| {
             format!(

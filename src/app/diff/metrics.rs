@@ -46,17 +46,17 @@ fn changed_word_ranges(old: &str, new: &str) -> Option<(WordRanges, WordRanges)>
         let value = change.value();
         match change.tag() {
             ChangeTag::Equal => {
-                unchanged = unchanged.checked_add(value.trim().len())?;
-                old_at = old_at.checked_add(value.len())?;
-                new_at = new_at.checked_add(value.len())?;
+                unchanged += value.trim().len();
+                old_at += value.len();
+                new_at += value.len();
             }
             ChangeTag::Delete => {
-                let end = old_at.checked_add(value.len())?;
+                let end = old_at + value.len();
                 deleted.push((old_at, end));
                 old_at = end;
             }
             ChangeTag::Insert => {
-                let end = new_at.checked_add(value.len())?;
+                let end = new_at + value.len();
                 added.push((new_at, end));
                 new_at = end;
             }

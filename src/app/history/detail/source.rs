@@ -1,6 +1,6 @@
 use super::{SourceContent, SourcePane};
 use crate::app::{
-    Effect, SyntaxJob, SyntaxTarget, View,
+    Effect, SyntaxJob, SyntaxTarget, View, diff,
     keymap::{self, HistorySourceKey, Nav},
     review::{Side, line_anchor},
     update::Reducer,
@@ -76,21 +76,13 @@ impl Reducer<'_> {
         match action {
             Some(HistorySourceKey::Back) => detail.source = None,
             Some(HistorySourceKey::Move(nav)) => {
-                let Some(lines) = pane.lines() else {
+                let Some(last) = pane.lines().map(|lines| lines.len().saturating_sub(1)) else {
                     return false;
                 };
-                let end = lines.len().saturating_sub(1);
-                match nav {
-                    Nav::Down => pane.row = pane.row.saturating_add(1).min(end),
-                    Nav::Up => pane.row = pane.row.saturating_sub(1),
-                    Nav::PageDown => pane.row = pane.row.saturating_add(10).min(end),
-                    Nav::PageUp => pane.row = pane.row.saturating_sub(10),
-                    Nav::Left => pane.column = pane.column.saturating_sub(4),
-                    Nav::Right => pane.column = pane.column.saturating_add(4),
-                    Nav::Bottom => pane.row = end,
-                    Nav::Top => pane.row = 0,
-                    Nav::GPrefix if self.after_g => pane.row = 0,
-                    Nav::GPrefix => self.app.chrome.await_g(),
+                if matches!(nav, Nav::GPrefix) && !self.after_g {
+                    self.app.chrome.await_g();
+                } else {
+                    diff::move_viewport(nav, &mut pane.row, &mut pane.column, last, usize::MAX);
                 }
             }
             None => return false,

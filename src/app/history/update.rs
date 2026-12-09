@@ -7,7 +7,7 @@ use crate::app::keymap;
 use crate::app::keymap::HistoryKey;
 use crate::app::keymap::Nav;
 use crate::app::{
-    View,
+    View, diff,
     history::{HistoryAction, HistoryFocus, HistoryPrompt},
     operations::{ConfirmAction, Confirmation},
     overlay::MenuPurpose,
@@ -17,8 +17,6 @@ use crate::repository::{
     Command, HistoryCursor, HistoryPage, Mutation, RepositoryResult, ResetKind,
 };
 use crossterm::event::KeyEvent;
-
-const PAGE_ROWS: usize = 10;
 
 impl Reducer<'_> {
     pub(in crate::app) fn handle_history_key(&mut self, key: KeyEvent) -> bool {
@@ -62,39 +60,17 @@ impl Reducer<'_> {
                 self.app.open_menu(MenuPurpose::HistoryActions, 0);
                 return true;
             }
-            Some(HistoryKey::Move(Nav::Down)) => {
-                self.app.history.selected = self.app.history.selected.saturating_add(1).min(last);
-            }
-            Some(HistoryKey::Move(Nav::Up)) => {
-                self.app.history.selected = self.app.history.selected.saturating_sub(1);
-            }
-            Some(HistoryKey::Move(Nav::PageDown)) => {
-                self.app.history.selected = self
-                    .app
-                    .history
-                    .selected
-                    .saturating_add(PAGE_ROWS)
-                    .min(last);
-            }
-            Some(HistoryKey::Move(Nav::PageUp)) => {
-                self.app.history.selected = self.app.history.selected.saturating_sub(PAGE_ROWS);
-            }
-            Some(HistoryKey::Move(Nav::Bottom)) => self.app.history.selected = last,
-            Some(HistoryKey::Move(Nav::GPrefix)) if self.after_g => {
-                self.app.history.selected = 0;
-            }
-            Some(HistoryKey::Move(Nav::GPrefix)) => {
+            Some(HistoryKey::Move(Nav::GPrefix)) if !self.after_g => {
                 self.app.chrome.await_g();
                 return true;
             }
+            Some(HistoryKey::Move(nav)) => {
+                diff::move_viewport(nav, &mut self.app.history.selected, &mut 0, last, 0);
+            }
             Some(HistoryKey::Reword) => return self.edit_history_message(),
-            Some(
-                HistoryKey::Open
-                | HistoryKey::ClearSearch
-                | HistoryKey::Actions
-                | HistoryKey::Move(Nav::Top | Nav::Left | Nav::Right),
-            )
-            | None => return false,
+            Some(HistoryKey::Open | HistoryKey::ClearSearch | HistoryKey::Actions) | None => {
+                return false;
+            }
         }
         let changed = old != self.app.history.selected;
         if changed {

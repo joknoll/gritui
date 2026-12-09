@@ -1,9 +1,15 @@
 use crate::app::update::Reducer;
-use crate::app::{App, Effect, SyntaxJob, SyntaxTarget, View, status::Focus};
+use crate::app::{App, Effect, SyntaxJob, SyntaxTarget, View, keymap::Nav, status::Focus};
+use crate::paths::MoveSelection;
 use crate::repository::FileDiff;
 use crate::repository::path::worktree_abs;
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
+
+/// Rows `PageUp`/`PageDown` move where no pane height is measured.
+pub(in crate::app) const PAGE_ROWS: usize = 10;
+/// Columns per `h`/`l` sideways scroll.
+pub(in crate::app) const SCROLL_COLUMNS: usize = 4;
 
 impl Reducer<'_> {
     /// Opens the shown diff's worktree file in the editor, at the selected line in a diff.
@@ -38,22 +44,48 @@ impl Reducer<'_> {
         });
         true
     }
-
-    pub(in crate::app) fn move_diff_selection(&mut self, amount: isize) -> bool {
-        let old = self.app.diff.selected;
-        self.app.diff.selected = self
-            .app
-            .diff
-            .selected
-            .saturating_add_signed(amount)
-            .min(self.app.diff_len().saturating_sub(1));
-        old != self.app.diff.selected
-    }
 }
 
 impl App {
     pub(in crate::app) fn diff_len(&self) -> usize {
         self.diff.file().map_or(0, |diff| diff.lines)
+    }
+}
+
+/// Moves cursor `row` up to `last` or scrolls `column` up to `max_column`; reports change.
+/// Caller arms lone `g`, so `GPrefix` here is `gg`.
+pub(in crate::app) fn move_viewport(
+    nav: Nav,
+    row: &mut usize,
+    column: &mut usize,
+    last: usize,
+    max_column: usize,
+) -> bool {
+    let old = (*row, *column);
+    match nav {
+        Nav::Up => *row = row.saturating_sub(1),
+        Nav::Down => *row = row.saturating_add(1).min(last),
+        Nav::PageUp => *row = row.saturating_sub(PAGE_ROWS),
+        Nav::PageDown => *row = row.saturating_add(PAGE_ROWS).min(last),
+        Nav::Top | Nav::GPrefix => *row = 0,
+        Nav::Bottom => *row = last,
+        Nav::Left => *column = column.saturating_sub(SCROLL_COLUMNS),
+        Nav::Right => *column = column.saturating_add(SCROLL_COLUMNS).min(max_column),
+    }
+    (*row, *column) != old
+}
+
+/// Tree movement for `nav`; pages are `height` rows. Caller arms lone `g`.
+pub(in crate::app) const fn tree_move(nav: Nav, height: usize) -> MoveSelection {
+    match nav {
+        Nav::Up => MoveSelection::Up,
+        Nav::Down => MoveSelection::Down,
+        Nav::PageUp => MoveSelection::PageUp(height),
+        Nav::PageDown => MoveSelection::PageDown(height),
+        Nav::Top | Nav::GPrefix => MoveSelection::Top,
+        Nav::Bottom => MoveSelection::End,
+        Nav::Left => MoveSelection::Left,
+        Nav::Right => MoveSelection::Right,
     }
 }
 

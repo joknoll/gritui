@@ -137,19 +137,15 @@ fn cancelling_changed_comment_requires_confirmation() {
 fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
     let mut app = app();
     app.review
-        .add("old note".into(), line_target("a", Side::Old, 1))
-        .unwrap();
+        .add("old note".into(), line_target("a", Side::Old, 1));
     app.review
-        .add("new note".into(), line_target("a", Side::New, 1))
-        .unwrap();
-    app.review
-        .add(
-            "file note".into(),
-            Target::File {
-                path: ReviewPath::Status("a".into()),
-            },
-        )
-        .unwrap();
+        .add("new note".into(), line_target("a", Side::New, 1));
+    app.review.add(
+        "file note".into(),
+        Target::File {
+            path: ReviewPath::Status("a".into()),
+        },
+    );
     assert_eq!(app.matching_note_ids(), vec![1, 2]);
     reducer(&mut app, 0).choose_note(NoteAction::Edit);
     assert!(
@@ -165,17 +161,14 @@ fn overlapping_comments_use_a_chooser_and_respect_diff_side() {
 #[test]
 fn dd_deletes_the_active_comment() {
     let mut app = app();
+    app.review.add(
+        "file".into(),
+        Target::File {
+            path: ReviewPath::Status("a".into()),
+        },
+    );
     app.review
-        .add(
-            "file".into(),
-            Target::File {
-                path: ReviewPath::Status("a".into()),
-            },
-        )
-        .unwrap();
-    app.review
-        .add("line".into(), line_target("a", Side::New, 1))
-        .unwrap();
+        .add("line".into(), line_target("a", Side::New, 1));
     app.diff.selected = 0;
     for id in [0, 1] {
         type_keys(&mut app, "]n");
@@ -192,8 +185,7 @@ fn dd_deletes_the_active_comment() {
 fn help_cancels_half_typed_delete() {
     let mut app = app();
     app.review
-        .add("line".into(), line_target("a", Side::New, 1))
-        .unwrap();
+        .add("line".into(), line_target("a", Side::New, 1));
     type_keys(&mut app, "d?");
     press(&mut app, KeyCode::Esc);
     type_keys(&mut app, "d");
@@ -213,7 +205,7 @@ fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
         },
         Target::SourceFile { path: "a".into() },
     ] {
-        app.review.add("note".into(), target).unwrap();
+        app.review.add("note".into(), target);
     }
     assert_eq!(app.note_positions(), [(2, 0), (1, 1), (0, 2)]);
     let key = app.diff.status_key().unwrap().clone();
@@ -253,12 +245,10 @@ fn stale_source_navigation_clamps_the_line_and_keeps_comment_editable() {
     app.view = View::Files;
     load_source(&mut app, &["remaining"]);
     app.files.source_focus = true;
-    app.review
-        .add(
-            "stale comment".into(),
-            Target::source_lines("a".into(), &vec!["line".into(); 100], 89, 99).unwrap(),
-        )
-        .unwrap();
+    app.review.add(
+        "stale comment".into(),
+        Target::source_lines("a".into(), &vec!["line".into(); 100], 89, 99).unwrap(),
+    );
     app.review.mark_untracked_sources(|_| false);
     type_keys(&mut app, "]n");
     assert_eq!(app.files.selected(), 0);
@@ -306,14 +296,12 @@ mod card {
     #[test]
     fn narrow_saved_comment_paints_joined_emoji() {
         let mut review = Review::default();
-        review
-            .add(
-                "❤️ab".into(),
-                Target::File {
-                    path: ReviewPath::Status("f".into()),
-                },
-            )
-            .unwrap();
+        review.add(
+            "❤️ab".into(),
+            Target::File {
+                path: ReviewPath::Status("f".into()),
+            },
+        );
         let note = review.notes().first().unwrap();
         let rows = note_lines(note, 6, 6, &Palette::for_test());
         let mut terminal =
@@ -402,17 +390,15 @@ mod card {
     fn saved_comment_card_marks_stale_targets() {
         let mut review = Review::default();
         let commit = "1".repeat(40);
-        review
-            .add(
-                "Please simplify this expression.".into(),
-                Target::File {
-                    path: ReviewPath::Commit {
-                        id: commit.clone(),
-                        path: "do/not/repeat/me.rs".into(),
-                    },
+        review.add(
+            "Please simplify this expression.".into(),
+            Target::File {
+                path: ReviewPath::Commit {
+                    id: commit.clone(),
+                    path: "do/not/repeat/me.rs".into(),
                 },
-            )
-            .unwrap();
+            },
+        );
         review.mark_commit_stale(&commit);
         let contents = text(&note_lines(
             review.notes().first().unwrap(),
@@ -427,14 +413,12 @@ mod card {
     #[test]
     fn long_saved_comment_is_truncated() {
         let mut review = Review::default();
-        review
-            .add(
-                "long line ".repeat(100_000),
-                Target::File {
-                    path: ReviewPath::Status("a".into()),
-                },
-            )
-            .unwrap();
+        review.add(
+            "long line ".repeat(100_000),
+            Target::File {
+                path: ReviewPath::Status("a".into()),
+            },
+        );
         let rows = note_lines(
             review.notes().first().unwrap(),
             80,

@@ -1,8 +1,8 @@
 use crate::app::chrome::Notice;
 use crate::app::keymap;
 use crate::app::keymap::BranchKey;
-use crate::app::keymap::Nav;
 use crate::app::{
+    diff,
     history::HistoryPrompt,
     operations::{ConfirmAction, Confirmation},
     update::Reducer,
@@ -15,18 +15,9 @@ impl Reducer<'_> {
         let len = self.app.history.branches.entries.len();
         match keymap::branches(key) {
             Some(BranchKey::Close) => self.app.history.branches.open = false,
-            Some(BranchKey::Move(Nav::Down)) => {
-                self.app.history.branches.selected = self
-                    .app
-                    .history
-                    .branches
-                    .selected
-                    .saturating_add(1)
-                    .min(len.saturating_sub(1));
-            }
-            Some(BranchKey::Move(Nav::Up)) => {
-                self.app.history.branches.selected =
-                    self.app.history.branches.selected.saturating_sub(1);
+            Some(BranchKey::Move(nav)) => {
+                let selected = &mut self.app.history.branches.selected;
+                diff::move_viewport(nav, selected, &mut 0, len.saturating_sub(1), 0);
             }
             Some(BranchKey::Search) => {
                 self.app.open_prompt(HistoryPrompt::BranchSearch, "");
@@ -90,7 +81,7 @@ impl Reducer<'_> {
                     }),
                 });
             }
-            Some(BranchKey::Move(_)) | None => return false,
+            None => return false,
         }
         true
     }

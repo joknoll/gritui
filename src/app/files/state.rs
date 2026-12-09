@@ -1,4 +1,4 @@
-use crate::app::text::TextInput;
+use crate::app::{diff, keymap::Nav, text::TextInput};
 use crate::highlight::StyledSpan;
 use crate::report::error_summary;
 use crate::repository::path::storage_string;
@@ -127,10 +127,6 @@ impl HistoryDiffRequest {
 
     fn matches(&self, revision: u64, id: &str, path: &str) -> bool {
         self.revision == revision && self.id == id && self.path == path
-    }
-
-    fn commit(&self) -> (&str, &str) {
-        (&self.id, &self.path)
     }
 }
 
@@ -274,9 +270,6 @@ impl State {
 
     /// Commit and stored path selected in history list, even without loaded diff.
     pub(in crate::app) fn selected_history_commit(&self) -> Option<(&str, &str)> {
-        if self.request.mode != Mode::History {
-            return None;
-        }
         let Preview::History(loaded) = &self.preview else {
             return None;
         };
@@ -301,7 +294,8 @@ impl State {
         match &loaded.diff {
             HistoryDiff::QueueDenied => Some("Repository queue full; press R to retry"),
             HistoryDiff::Failed { request, message }
-                if Some(request.commit()) == self.selected_history_commit() =>
+                if Some((request.id.as_str(), request.path.as_str()))
+                    == self.selected_history_commit() =>
             {
                 Some(message)
             }
@@ -421,8 +415,9 @@ impl State {
         self.cursor.column
     }
 
-    pub(super) const fn scroll_preview(&mut self, amount: isize) {
-        self.cursor.column = self.cursor.column.saturating_add_signed(amount);
+    /// Files keeps no line widths, so sideways scroll has no limit.
+    pub(super) fn scroll_preview(&mut self, nav: Nav) {
+        diff::move_viewport(nav, &mut 0, &mut self.cursor.column, 0, usize::MAX);
     }
 
     pub(super) fn reset_preview_cursor(&mut self) {

@@ -8,8 +8,6 @@ use thiserror::Error;
 pub(crate) enum ReviewError {
     #[error("there are no comments to copy")]
     EmptyReview,
-    #[error("no more comment IDs are available")]
-    NoteIdsExhausted,
 }
 
 type ReviewResult<T> = Result<T, Report<ReviewError>>;
@@ -77,12 +75,11 @@ impl LineRange {
         (self.start..=self.end).contains(&number)
     }
 
-    fn moved_to(self, start: u32) -> Option<Self> {
-        let width = self.end.checked_sub(self.start)?;
-        Some(Self {
+    const fn moved_to(self, start: u32) -> Self {
+        Self {
             start,
-            end: start.saturating_add(width),
-        })
+            end: start.saturating_add(self.end - self.start),
+        }
     }
 
     fn label(self) -> String {
@@ -167,7 +164,7 @@ impl SourceLines {
                     )
             });
         let (start, _) = only_match(matches)?;
-        self.range.moved_to(source_line(start)?)
+        Some(self.range.moved_to(source_line(start)?))
     }
 }
 
@@ -218,7 +215,7 @@ impl Target {
                 side,
                 range,
                 excerpt,
-                excerpt_offset: excerpt_line.checked_sub(range.start)?,
+                excerpt_offset: excerpt_line - range.start,
                 context: LineContext { before, after },
             },
         })
@@ -348,18 +345,14 @@ impl Review {
         self.draft != self.exported
     }
 
-    pub(in crate::app) fn add(&mut self, text: String, target: Target) -> ReviewResult<()> {
-        let id = self.next_id;
-        self.next_id = id
-            .checked_add(1)
-            .ok_or_else(|| Report::new(ReviewError::NoteIdsExhausted))?;
+    pub(in crate::app) fn add(&mut self, text: String, target: Target) {
         self.draft.notes.push(Note {
-            id,
+            id: self.next_id,
             text,
             target,
             freshness: Freshness::Current,
         });
-        Ok(())
+        self.next_id += 1;
     }
 
     pub(in crate::app) fn edit(&mut self, id: u64, text: String) {

@@ -173,9 +173,8 @@ impl App {
         Some((anchor.min(cursor), anchor.max(cursor)))
     }
 
-    fn set_preview_selection(&mut self, cursor: usize, anchor: Option<usize>) {
-        self.set_preview_cursor(cursor);
-        *self.preview_visual_mut() = anchor;
+    fn clear_preview_selection(&mut self) {
+        *self.preview_visual_mut() = None;
         self.notes.active = None;
     }
 
@@ -198,13 +197,10 @@ impl Reducer<'_> {
             return None;
         }
         match keymap::preview(key)? {
-            PreviewKey::Collapse => self
-                .app
-                .set_preview_selection(self.app.preview_cursor(), None),
+            PreviewKey::Collapse => self.app.clear_preview_selection(),
             PreviewKey::ClearSelection => {
                 self.app.preview_selection()?;
-                self.app
-                    .set_preview_selection(self.app.preview_cursor(), None);
+                self.app.clear_preview_selection();
             }
             PreviewKey::Scroll(amount) => {
                 let cursor = self
