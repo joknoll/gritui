@@ -16,6 +16,7 @@ use super::diff;
 use crate::repository::{
     HistoryFile, RepositoryError, RepositoryResult, SessionTarget,
     error::{HISTORY_CURSOR_EXPIRED, fail},
+    path::short_commit,
 };
 
 #[derive(Clone, Debug)]
@@ -46,11 +47,6 @@ pub(crate) struct HistoryPage {
 pub(super) const HISTORY_PAGE_SIZE: usize = 200;
 
 type Decorations = HashMap<ObjectId, Vec<String>>;
-
-/// Eight-digit display abbreviation, or whole ID if it cannot be split there.
-pub(super) fn short_commit_id(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
-}
 
 /// Fold first paragraph for branch and Files display, preserving leading and internal spaces.
 // TODO(grit): Remove once Grit exposes its pretty subject formatter publicly.
@@ -217,7 +213,7 @@ pub(in crate::repository) fn search(
             let haystack = format!(
                 "{}\n{}\n{}\n{}\n{}\n{}",
                 name,
-                short_commit_id(&name),
+                short_commit(&name),
                 subject(commit_message(&commit)).unwrap_or_default(),
                 author.unwrap_or_default(),
                 email.unwrap_or_default(),

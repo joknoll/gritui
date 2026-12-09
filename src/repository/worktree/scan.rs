@@ -21,7 +21,7 @@ use super::{
 };
 use crate::repository::{
     DiffKey, FileDiff, RepositoryError, RepositoryResult, SessionTarget, diff::tree,
-    log::short_commit_id, revert,
+    path::short_commit, revert,
 };
 
 /// One Status file diff with snapshots that partial staging and discarding check.
@@ -150,7 +150,7 @@ pub(in crate::repository) fn scan_status(
     };
     let head = match &model.head {
         HeadState::Branch { short_name, .. } => short_name.clone(),
-        HeadState::Detached { oid } => format!("detached at {}", short_commit_id(&oid.to_hex())),
+        HeadState::Detached { oid } => format!("detached at {}", short_commit(&oid.to_hex())),
         HeadState::Invalid => String::new(),
     };
     Ok((
