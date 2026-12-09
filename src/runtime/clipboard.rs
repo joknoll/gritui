@@ -28,11 +28,11 @@ pub(super) enum ClipboardError {
     TimedOut(Duration),
 }
 
-/// Input waits for the copy, so a clipboard command that hangs must not hold it for long.
+/// Input waits for copy, so clipboard command that hangs must not hold it for long.
 const COPY_TIMEOUT: Duration = Duration::from_secs(5);
 const COPY_POLL: Duration = Duration::from_millis(10);
 
-/// Runs one copy at a time off the event loop, which holds input until the reply arrives.
+/// Runs one copy at a time off event loop, which holds input until reply arrives.
 pub(super) struct ClipboardWorker {
     jobs: Sender<ClipboardJob>,
     pub(super) replies: Receiver<ExternalReply>,
@@ -64,7 +64,7 @@ impl ClipboardWorker {
         Self { jobs, replies }
     }
 
-    /// Returns a busy reply to deliver now if another copy is still running.
+    /// Returns busy reply to deliver now if another copy is still running.
     pub(super) fn copy(
         &self,
         command: String,
@@ -89,8 +89,8 @@ impl ClipboardWorker {
     }
 }
 
-/// Pipes `text` to the command and waits for it to exit, both within `timeout`.
-/// Helpers it leaves behind to serve the selection are never killed.
+/// Pipes `text` to command and waits for it to exit, both within `timeout`.
+/// Helpers it leaves behind to serve selection are never killed.
 pub(super) fn copy_review(
     command: &str,
     text: &str,
@@ -111,7 +111,7 @@ pub(super) fn copy_review(
     };
     let started = Instant::now();
     let written = write_input(&input, text.as_bytes(), started, timeout);
-    // Close before waiting, so the command and helpers that inherited the pipe see end of input.
+    // Close before waiting, so command and helpers that inherited pipe see end of input.
     drop(input);
     let Some(written) = written else {
         stop(&mut child);
@@ -145,14 +145,14 @@ fn time_remaining(started: Instant, timeout: Duration) -> Option<Duration> {
         .filter(|time| !time.is_zero())
 }
 
-/// Returns `None` if the time budget runs out before the write finishes.
+/// Returns `None` if time budget runs out before write finishes.
 fn write_input(
     mut input: &ChildStdin,
     mut text: &[u8],
     started: Instant,
     timeout: Duration,
 ) -> Option<io::Result<()>> {
-    // Only this process holds the write end, so the command's input stays blocking.
+    // Only this process holds write end, so command's input stays blocking.
     if let Err(error) = ioctl_fionbio(input, true) {
         return Some(Err(error.into()));
     }
@@ -180,8 +180,7 @@ fn write_input(
     Some(Ok(()))
 }
 
-/// Returns once the pipe has room, its reader is gone, or `timeout` passes; the next
-/// write tells which.
+/// Returns once pipe has room, its reader is gone, or `timeout` passes; next write tells which.
 fn wait_writable(input: &ChildStdin, timeout: Duration) -> io::Result<()> {
     let timeout = Timespec::try_from(timeout).map_err(io::Error::other)?;
     let mut fds = [PollFd::new(input, PollFlags::OUT)];
@@ -191,7 +190,7 @@ fn wait_writable(input: &ChildStdin, timeout: Duration) -> io::Result<()> {
     }
 }
 
-/// Returns `None` when the command is still running after the time budget runs out.
+/// Returns `None` when command still runs after time budget runs out.
 fn wait_until(
     child: &mut Child,
     started: Instant,
@@ -208,8 +207,8 @@ fn wait_until(
     }
 }
 
-/// Reaps even if killing fails and spares the process group, so selection helpers survive.
-/// Failures here are dropped so they cannot mask the copy error.
+/// Reaps even if killing fails and spares process group, so selection helpers survive.
+/// Failures here are dropped so they cannot mask copy error.
 fn stop(child: &mut Child) {
     drop(child.kill());
     drop(child.wait());

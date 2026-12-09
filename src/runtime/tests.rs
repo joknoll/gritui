@@ -10,10 +10,10 @@ use rootcause::prelude::ResultExt;
 use super::clipboard::{ClipboardError, copy_review};
 use crate::{app::ExternalError, report::error_summary};
 
-/// Larger than a pipe buffer, so a write the reader ignores cannot finish.
+/// Larger than pipe buffer, so a write the reader ignores cannot finish.
 const LARGE: usize = 1 << 20;
 
-/// A clipboard command that neither reads its input nor exits.
+/// Clipboard command that neither reads its input nor exits.
 #[test]
 fn hung_clipboard_command_times_out() {
     let temp = tempfile::tempdir().unwrap();
@@ -34,7 +34,7 @@ fn hung_clipboard_command_times_out() {
         ClipboardError::TimedOut(_)
     ));
     assert!(started.elapsed() < Duration::from_secs(5));
-    // A zombie keeps its /proc entry, so this shows the command was killed and reaped.
+    // Zombie keeps its /proc entry, so this shows command was killed and reaped.
     let pid = std::fs::read_to_string(pid).unwrap();
     assert!(!Path::new("/proc").join(pid.trim()).exists());
 }
@@ -63,9 +63,8 @@ fn clipboard_command_receives_the_review() {
     );
 }
 
-/// Like `wl-copy`, a command that reads the review and leaves a helper behind to
-/// serve it. The whole review arrives across many partial writes, and the helper
-/// outlives the copy.
+/// Like `wl-copy`, command that reads review and leaves helper behind to serve it.
+/// Whole review arrives across many partial writes, and helper outlives copy.
 #[test]
 fn forking_clipboard_command_keeps_its_helper() {
     let temp = tempfile::tempdir().unwrap();
@@ -114,8 +113,8 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
-/// Shell loop that waits up to ten seconds for `path`, so a failed test does not
-/// leave a helper running forever.
+/// Shell loop that waits up to ten seconds for `path`, so failed test does not
+/// leave helper running forever.
 fn wait_for(path: &Path) -> String {
     format!(
         "i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done",

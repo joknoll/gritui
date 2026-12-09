@@ -24,7 +24,7 @@ pub(crate) struct ThemeColors {
     pub(crate) accent: Rgb,
     pub(crate) added: Rgb,
     pub(crate) deleted: Rgb,
-    /// Review comments: the theme's control-keyword colour.
+    /// Review comments: theme's control-keyword colour.
     pub(crate) comment: Rgb,
     pub(crate) attention: Rgb,
     /// History graph lanes.

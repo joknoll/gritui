@@ -31,7 +31,7 @@ use thiserror::Error;
 pub(crate) enum TerminalError {
     #[error("{0}")]
     Operation(&'static str),
-    /// The terminal could not be put back after the editor; drawing cannot continue.
+    /// Terminal could not be put back after editor; drawing cannot continue.
     #[error("restoring {0} after external editor")]
     Restore(&'static str),
     #[error("exited with {0}")]
@@ -40,7 +40,7 @@ pub(crate) enum TerminalError {
 
 pub(crate) type TerminalResult<T> = Result<T, Report<TerminalError>>;
 
-/// Raw mode plus the alternate screen; dropping it restores the terminal the user had.
+/// Raw mode plus alternate screen; dropping it restores user's terminal.
 pub(crate) struct AlternateScreen {
     pub(crate) terminal: Terminal<CrosstermBackend<Stdout>>,
 }
@@ -50,7 +50,7 @@ impl AlternateScreen {
         let owner = std::thread::current().id();
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            // A worker can panic while the session keeps drawing, so only the owner restores.
+            // Worker can panic while session keeps drawing, so only owner restores.
             if std::thread::current().id() == owner {
                 restore();
             }
@@ -84,8 +84,8 @@ impl Drop for AlternateScreen {
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
-/// OSC 10/11 ask for colours and XTVERSION for the renderer; the trailing device
-/// attributes reply ends the wait for all of them.
+/// OSC 10/11 ask for colours and XTVERSION for renderer;
+/// trailing device attributes reply ends wait for all of them.
 const TERMINAL_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[>0q\x1b[c";
 
 pub(super) struct TerminalProbe {
@@ -156,7 +156,7 @@ fn reply_bodies<'a>(reply: &'a [u8], prefix: &'a [u8]) -> impl Iterator<Item = &
         .filter_map(move |(start, _)| reply.get(start..)?.strip_prefix(prefix))
 }
 
-/// A primary device-attributes reply: `ESC [ ? … c`.
+/// Primary device-attributes reply: `ESC [ ? … c`.
 fn answered_device_attributes(reply: &[u8]) -> bool {
     reply_bodies(reply, b"\x1b[?").any(|body| {
         body.iter()
@@ -238,7 +238,7 @@ fn osc_channel(hex: &str) -> Option<u8> {
     u8::try_from(value.checked_mul(255)?.checked_div(max)?).ok()
 }
 
-/// Best effort, also from the panic hook: both steps run even if one fails.
+/// Best effort, also from panic hook: both steps run even if one fails.
 fn restore() {
     drop(disable_raw_mode());
     drop(execute!(
@@ -250,7 +250,7 @@ fn restore() {
     ));
 }
 
-/// Runs `command path` with the normal screen, then takes the terminal back.
+/// Runs `command path` with normal screen, then takes terminal back.
 pub(crate) fn edit_file(command: &str, path: &Path) -> TerminalResult<()> {
     disable_raw_mode().context(TerminalError::Operation("suspending terminal raw mode"))?;
     if let Err(error) = execute!(
@@ -291,7 +291,7 @@ fn resume_after_editor() -> TerminalResult<()> {
     screen.context(TerminalError::Restore("alternate screen"))
 }
 
-/// Edits `text` in a temporary Markdown file and returns what the editor saved.
+/// Edits `text` in temporary Markdown file and returns what editor saved.
 pub(crate) fn edit_text(command: &str, text: &str) -> TerminalResult<String> {
     let mut file = tempfile::Builder::new()
         .prefix("gritui-comment-")

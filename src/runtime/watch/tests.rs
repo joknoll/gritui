@@ -28,7 +28,7 @@ fn ticket_store_writes_reload_tickets_without_refreshing_status_or_watches() {
         assert!(!outcome.rebuild, "{name}");
         assert_eq!(outcome.scope, RefreshScope::None, "{name}");
     }
-    // Readers write the shared-memory index, so it must not reload the board.
+    // Readers write shared-memory index, so it must not reload board.
     let index = classify(
         &event(EventKind::Create(CreateKind::File), "git-meta.sqlite-shm"),
         git_dir,

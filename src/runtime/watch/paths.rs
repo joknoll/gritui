@@ -119,7 +119,7 @@ pub(super) fn replace_watches(
     for watch in additions {
         if let Err(error) = watcher.watch(&watch.path, watch.mode) {
             for watch in added {
-                // Return the install failure; rolling back earlier additions is best-effort.
+                // Return install failure; rolling back earlier additions is best-effort.
                 drop(watcher.unwatch(&watch.path));
             }
             return Err(error)
@@ -130,7 +130,7 @@ pub(super) fn replace_watches(
     }
     let removals = installed.difference(&desired).cloned().collect::<Vec<_>>();
     for watch in removals {
-        // A backend may drop a watch itself when the directory disappears.
+        // Backend may drop watch itself when directory disappears.
         if let Err(error) = watcher.unwatch(&watch.path)
             && !matches!(error.kind, ErrorKind::WatchNotFound)
         {

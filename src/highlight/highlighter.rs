@@ -27,8 +27,8 @@ impl SyntaxHighlighter {
         }
     }
 
-    /// Styled spans per line, or `None` when no grammar fits or highlighting fails; either
-    /// way the file shows as plain text.
+    /// Styled spans per line, or `None` when no grammar fits or highlighting fails;
+    /// either way file shows as plain text.
     pub(crate) fn highlight_file(
         &mut self,
         path: &Path,
@@ -76,7 +76,7 @@ pub(super) fn flatten(source: &str, spans: &[Span], theme: &Theme) -> Vec<Styled
         .iter()
         .filter_map(|span| Capture::from_span(source, span, theme))
         .collect();
-    // Outer spans first at the same start; later query patterns override earlier ones.
+    // Outer spans first at same start; later query patterns override earlier ones.
     captures.sort_by(|a, b| {
         a.start
             .cmp(&b.start)
@@ -165,7 +165,7 @@ pub(super) fn to_lines(source: &str, ranges: Vec<StyledRange>) -> Vec<Vec<Styled
             continue;
         };
         for (spans, fragment) in lines.iter_mut().skip(line).zip(text.split('\n')) {
-            // Diff rows drop a trailing carriage return, even one outside CRLF; spans must too.
+            // Diff rows drop trailing carriage return, even one outside CRLF; spans must too.
             let visible = fragment.strip_suffix('\r').unwrap_or(fragment);
             if !visible.is_empty()
                 && let Some(end) = column.checked_add(visible.len())

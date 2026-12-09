@@ -10,10 +10,10 @@ pub(crate) enum RuntimeError {
     InputDisconnected,
     #[error("terminal input lock is poisoned")]
     InputLock,
-    /// A worker hung up while the session still holds its queue, so it panicked.
+    /// Worker hung up while session still holds its queue, so it panicked.
     #[error("{0} worker stopped unexpectedly")]
     WorkerStopped(&'static str),
-    /// CONTRACT: the app only queues commands into slots `available_repository_slots` reported.
+    /// CONTRACT: app only queues commands into slots `available_repository_slots` reported.
     #[error("repository queue overflowed its reserved slots")]
     RepositoryQueueFull,
 }

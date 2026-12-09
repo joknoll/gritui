@@ -3,7 +3,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use std::{fs, io, ops::RangeInclusive, path::Path};
 use thiserror::Error;
 
-/// The Status file panes take this share of the screen width; the diff takes the rest.
+/// Status file panes take this share of screen width; diff takes the rest.
 pub(crate) const STATUS_PANE_PERCENT: RangeInclusive<u16> = 20..=45;
 const DEFAULT_STATUS_PANE_PERCENT: u16 = 30;
 pub(crate) const DEFAULT_CLIPBOARD: &str = "wl-copy";
@@ -64,7 +64,7 @@ pub(crate) fn clamp_status_pane(percent: u16) -> u16 {
     percent.clamp(*STATUS_PANE_PERCENT.start(), *STATUS_PANE_PERCENT.end())
 }
 
-/// A missing file is `None`, so the caller can fall back to its default.
+/// Missing file is `None`, so caller can fall back to its default.
 pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> SettingsResult<Option<T>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,

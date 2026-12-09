@@ -93,7 +93,7 @@ impl<T> Tree<T> {
         entries: impl IntoIterator<Item = (Vec<u8>, T)>,
         initial: Expansion,
     ) {
-        // The visible index is the fallback if the previous path was removed.
+        // Visible index is fallback if previous path was removed.
         let previous = self
             .selected_node()
             .map(|node| (node.path.clone(), node.is_directory()));
@@ -207,7 +207,7 @@ impl<T> Tree<T> {
             MoveSelection::Down => self.visible.move_down(1),
             MoveSelection::Top => self.visible.move_cursor(|_, _| RowIndex::FIRST),
             MoveSelection::End => self.visible.move_cursor(|_, last| last),
-            // A page overlaps its neighboring page by one row.
+            // Page overlaps its neighboring page by one row.
             MoveSelection::PageUp(height) => height
                 .checked_sub(1)
                 .is_some_and(|step| self.visible.move_up(step)),
@@ -336,7 +336,7 @@ impl VisibleRows {
     fn replace(&mut self, nodes: impl Iterator<Item = NodeId>) {
         self.nodes.clear();
         self.nodes.extend(nodes);
-        // If a path disappeared, keep its old visual position within the new list.
+        // If path disappeared, keep its old visual position within new list.
         let preferred = self.selected.unwrap_or(RowIndex::FIRST);
         self.selected = self.last_index().map(|last| preferred.min(last));
     }
@@ -381,7 +381,7 @@ impl<T> Node<T> {
     }
 
     fn directory_prefixes(&self) -> impl Iterator<Item = &[u8]> {
-        // A collapsed path can become an intermediate component of a folded row.
+        // Collapsed path can become intermediate component of folded row.
         self.path
             .iter()
             .enumerate()
@@ -414,7 +414,7 @@ fn build_nodes<T>(entries: Vec<(Vec<u8>, T)>, mut nodes: Vec<Node<T>>) -> Vec<No
     nodes.clear();
     nodes.reserve(entries.len());
     let mut entries = entries.into_iter();
-    // Open directories close when the iterator reaches the end of their input range.
+    // Open directories close when iterator reaches end of their input range.
     let mut open: Vec<OpenDirectory> = Vec::new();
     while !entries.as_slice().is_empty() {
         let next = NodeId(nodes.len());
@@ -441,7 +441,7 @@ fn build_nodes<T>(entries: Vec<(Vec<u8>, T)>, mut nodes: Vec<Node<T>>) -> Vec<No
                 label_start,
                 depth,
                 parent,
-                // No jump target is needed if this subtree ends the tree.
+                // No jump target is needed if this subtree ends tree.
                 kind: Kind::Directory {
                     after_subtree: None,
                 },
@@ -461,7 +461,7 @@ fn build_nodes<T>(entries: Vec<(Vec<u8>, T)>, mut nodes: Vec<Node<T>>) -> Vec<No
 
 fn directory_span<T>(entries: &[(Vec<u8>, T)], from: usize) -> Option<(&[u8], usize)> {
     let (first, _) = entries.first()?;
-    // A final slash on an input leaf is a Status marker, not a subtree.
+    // Final slash on input leaf is Status marker, not subtree.
     let first = without_final_slash(first);
     let (slash, _) = first
         .iter()
@@ -472,8 +472,8 @@ fn directory_span<T>(entries: &[(Vec<u8>, T)], from: usize) -> Option<(&[u8], us
     let count = entries.partition_point(|(path, _)| path.starts_with(head));
     let (matching, rest) = entries.split_at_checked(count)?;
     let (last, _) = matching.last()?;
-    // Everything between the endpoints shares their prefix. Fold through the last
-    // shared slash, but never include a leaf or its trailing Status marker.
+    // Everything between endpoints shares their prefix. Fold through last shared
+    // slash, but never include leaf or its trailing Status marker.
     let end = first
         .iter()
         .zip(without_final_slash(last))

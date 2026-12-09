@@ -27,7 +27,7 @@ struct Args {
     repository: PathBuf,
 }
 
-/// What `main` reports after the terminal is restored; everything below it is context.
+/// What `main` reports after terminal is restored; everything below it is context.
 #[derive(Debug, Error)]
 enum FatalError {
     #[error("discovering Git repository")]

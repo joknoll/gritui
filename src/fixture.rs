@@ -1,4 +1,4 @@
-//! Throwaway Git repositories for tests, driven by the `git` CLI as the reference.
+//! Throwaway Git repositories for tests, driven by `git` CLI as reference.
 use std::{
     fmt::Write as _,
     io::Write as _,
@@ -97,8 +97,8 @@ pub(crate) fn history_commit(path: &Path, tree: &str, time: i64, parents: &[&str
     git_stdout(&mut command).trim().to_owned()
 }
 
-/// Adds one commit per time to `refs/heads/main` with one `git fast-import`, the first on
-/// `parent`, without file changes. Returns the ids, oldest first.
+/// Adds one commit per time to `refs/heads/main` with one `git fast-import`, first on
+/// `parent`, without file changes. Returns ids, oldest first.
 #[track_caller]
 pub(crate) fn linear_history(path: &Path, parent: Option<&str>, times: Range<i64>) -> Vec<String> {
     let mut stream = String::new();
@@ -113,7 +113,7 @@ pub(crate) fn linear_history(path: &Path, parent: Option<&str>, times: Range<i64
             writeln!(stream, "from {parent}").expect("write parent");
         }
     }
-    // Ids are printed while the requests are still being written, so they must fit the pipe
+    // Ids are printed while requests are still being written, so they must fit pipe
     // buffer: about 1,500 commits.
     for mark in marks {
         writeln!(stream, "get-mark :{mark}").expect("write mark request");
