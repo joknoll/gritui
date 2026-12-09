@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::events::{EventSink, WatchError};
+use super::events::EventSink;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(super) struct WatchSpec {
@@ -41,14 +41,14 @@ fn desired_watches(target: &SessionTarget, sink: &mut EventSink) -> HashSet<Watc
 pub(super) fn add_worktree_watches(
     target: &SessionTarget,
     watches: &mut HashSet<WatchSpec>,
-) -> Result<(), Report<WatchError>> {
+) -> Result<(), Report<&'static str>> {
     visit_worktree_paths(target, |relative| {
         add_parent_watches(target.worktree(), relative, watches);
     })
     .map_err(|failure| {
         failure
             .cause
-            .context(WatchError::Paths)
+            .context("repository watcher path discovery failed")
             .attach(failure.step)
     })
 }
@@ -113,7 +113,7 @@ pub(super) fn replace_watches(
     watcher: &mut impl Watcher,
     installed: &mut HashSet<WatchSpec>,
     desired: HashSet<WatchSpec>,
-) -> Result<(), Report<WatchError>> {
+) -> Result<(), Report<&'static str>> {
     let additions = desired.difference(installed).cloned().collect::<Vec<_>>();
     let mut added: Vec<WatchSpec> = Vec::new();
     for watch in additions {
@@ -123,7 +123,7 @@ pub(super) fn replace_watches(
                 drop(watcher.unwatch(&watch.path));
             }
             return Err(error)
-                .context(WatchError::Rebuild)
+                .context("repository watcher rebuild failed")
                 .attach_with(|| watch.path.display().to_string());
         }
         added.push(watch);
@@ -136,7 +136,7 @@ pub(super) fn replace_watches(
         {
             installed.extend(added);
             return Err(error)
-                .context(WatchError::Rebuild)
+                .context("repository watcher rebuild failed")
                 .attach_with(|| watch.path.display().to_string());
         }
         installed.remove(&watch);

@@ -1,5 +1,5 @@
 use crossbeam_channel::{Receiver, RecvTimeoutError, TryRecvError, TrySendError};
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::{Report, handlers, prelude::ResultExt};
 use std::{
     num::NonZeroUsize,
     path::PathBuf,
@@ -13,7 +13,7 @@ use super::{
     input::{InputGate, InputPump, POLL_INTERVAL, PumpEvent, input_message},
     syntax::SyntaxWorker,
     terminal::{self, AlternateScreen, TerminalError, TerminalResult},
-    watch::{RepositoryWatcher, WatchError, WatchEvent},
+    watch::{RepositoryWatcher, WatchEvent},
 };
 use crate::{
     app::{
@@ -358,7 +358,9 @@ impl Runtime {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if self.watcher.take_thread_panic() {
-                        let event = WatchEvent::Failed(Report::new(WatchError::Stopped));
+                        let event = WatchEvent::Failed(Report::new_custom::<handlers::Display>(
+                            "repository watcher stopped unexpectedly; using polling",
+                        ));
                         changed |= self.dispatch(app, Message::Repository(watch_message(event)))?;
                     }
                     break;

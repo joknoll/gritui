@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf};
 
 use crate::{
     app::View,
-    config::{SettingsError, SettingsResult, clamp_status_pane, read_toml},
+    config::{SettingsResult, clamp_status_pane, read_toml},
 };
 
 /// `~/.local/state/gritui/ui.toml`: what last session left open.
@@ -32,13 +32,12 @@ impl Preferences {
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
-                .context(SettingsError::Operation("creating state directory"))
+                .context("creating state directory")
                 .attach_with(|| parent.display().to_string())?;
         }
-        let text =
-            toml::to_string(self).context(SettingsError::Operation("serializing UI state"))?;
+        let text = toml::to_string(self).context("serializing UI state")?;
         fs::write(&path, text)
-            .context(SettingsError::Operation("writing UI state"))
+            .context("writing UI state")
             .attach_with(|| path.display().to_string())
     }
 }

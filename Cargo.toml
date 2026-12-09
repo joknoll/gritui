@@ -61,7 +61,7 @@ indexing_slicing = "warn"
 let_underscore_must_use = "warn"
 map_err_ignore = "warn"
 string_slice = "warn"
-# Fallible functions return typed reports; error type is documentation.
+# Fallible functions return reports; their contexts say what failed.
 missing_errors_doc = "allow"
 # Keep explicit crate visibility in private modules, as required by unreachable_pub.
 redundant_pub_crate = "allow"

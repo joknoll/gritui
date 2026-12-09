@@ -15,9 +15,8 @@ use config::{Config, DEFAULT_CLIPBOARD};
 use preferences::Preferences;
 use repository::SessionTarget;
 use rootcause::{Report, prelude::ResultExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use thiserror::Error;
 
 #[derive(Parser)]
 #[command(name = "gritui", bin_name = "gritui", version, about)]
@@ -25,21 +24,6 @@ struct Args {
     /// Repository or path within a repository.
     #[arg(default_value = ".")]
     repository: PathBuf,
-}
-
-/// What `main` reports after terminal is restored; everything below it is context.
-#[derive(Debug, Error)]
-enum FatalError {
-    #[error("discovering Git repository")]
-    Discover,
-    #[error("loading configuration")]
-    Config,
-    #[error("loading UI state")]
-    LoadState,
-    #[error("saving UI state")]
-    SaveState,
-    #[error("running gritui")]
-    Run,
 }
 
 fn main() -> ExitCode {
@@ -52,11 +36,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), Report<FatalError>> {
+/// `main` prints this report after terminal is restored.
+fn run() -> Result<(), Report<&'static str>> {
     let args = Args::parse();
-    let target = discover_target(&args.repository)?;
-    let config = Config::load().context(FatalError::Config)?;
-    let state = Preferences::load().context(FatalError::LoadState)?;
+    let target = SessionTarget::discover(&args.repository)
+        .context("discovering Git repository")
+        .attach_with(|| args.repository.display().to_string())?;
+    let config = Config::load().context("loading configuration")?;
+    let state = Preferences::load().context("loading UI state")?;
     let settings = Settings {
         root: target.worktree().to_path_buf(),
         clipboard: config
@@ -70,7 +57,7 @@ fn run() -> Result<(), Report<FatalError>> {
     let mut app = App::new(settings, state.view, std::time::Instant::now());
     let started = app.settings.status_pane_percent;
 
-    let result = runtime::run(&mut app, target).context(FatalError::Run);
+    let result = runtime::run(&mut app, target).context("running gritui");
     let ended = app.settings.status_pane_percent;
     let saved = Preferences {
         // Unresized pane keeps loaded value, so configured width still applies while unset.
@@ -82,7 +69,7 @@ fn run() -> Result<(), Report<FatalError>> {
         view: app.view,
     }
     .save()
-    .context(FatalError::SaveState);
+    .context("saving UI state");
     match (result, saved) {
         (Err(mut run), Err(save)) => {
             run.children_mut().push(save.into());
@@ -90,10 +77,4 @@ fn run() -> Result<(), Report<FatalError>> {
         }
         (result, saved) => result.and(saved),
     }
-}
-
-fn discover_target(path: &Path) -> Result<SessionTarget, Report<FatalError>> {
-    SessionTarget::discover(path)
-        .context(FatalError::Discover)
-        .attach_with(|| path.display().to_string())
 }

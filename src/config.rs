@@ -1,20 +1,13 @@
 use rootcause::{Report, prelude::ResultExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{fs, io, ops::RangeInclusive, path::Path};
-use thiserror::Error;
 
 /// Status file panes take this share of screen width; diff takes the rest.
 pub(crate) const STATUS_PANE_PERCENT: RangeInclusive<u16> = 20..=45;
 const DEFAULT_STATUS_PANE_PERCENT: u16 = 30;
 pub(crate) const DEFAULT_CLIPBOARD: &str = "wl-copy";
 
-#[derive(Debug, Error)]
-pub(crate) enum SettingsError {
-    #[error("{0}")]
-    Operation(&'static str),
-}
-
-pub(crate) type SettingsResult<T> = Result<T, Report<SettingsError>>;
+pub(crate) type SettingsResult<T> = Result<T, Report<&'static str>>;
 
 /// `~/.config/gritui/config.toml`.
 #[derive(Deserialize)]
@@ -71,12 +64,12 @@ pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> SettingsResult<Opti
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error)
-                .context(SettingsError::Operation("reading settings file"))
+                .context("reading settings file")
                 .attach_with(|| path.display().to_string());
         }
     };
     toml::from_str(&text)
         .map(Some)
-        .context(SettingsError::Operation("parsing settings file"))
+        .context("parsing settings file")
         .attach_with(|| path.display().to_string())
 }
