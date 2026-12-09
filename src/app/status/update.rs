@@ -43,14 +43,10 @@ impl Reducer<'_> {
     fn apply_status_key(&mut self, action: StatusKey) -> bool {
         let diff_focus = self.app.status.focus == Focus::Diff;
         match action {
-            StatusKey::SwitchList => {
-                self.app.status.focus = match self.app.status.focus {
-                    Focus::Unstaged => Focus::Staged,
-                    Focus::Staged | Focus::Diff => Focus::Unstaged,
-                };
-                self.request_selected_diff();
-                true
-            }
+            StatusKey::SwitchList => self.focus_list(match self.app.status.focus {
+                Focus::Unstaged => Focus::Staged,
+                Focus::Staged | Focus::Diff => Focus::Unstaged,
+            }),
             StatusKey::Move(Nav::Left) if !diff_focus => self.move_tree(MoveSelection::Left),
             StatusKey::Move(Nav::Right) if !diff_focus => {
                 self.move_tree_right() || self.enter_diff(self.app.status.focus == Focus::Staged)
@@ -78,13 +74,14 @@ impl Reducer<'_> {
                     );
                 old != self.app.diff.horizontal
             }
+            // Without selected file there is no diff to focus, so cycle skips it.
             StatusKey::NextPane => match self.app.status.focus {
-                Focus::Staged => self.enter_diff(true),
+                Focus::Staged => self.enter_diff(true) || self.focus_list(Focus::Unstaged),
                 Focus::Unstaged => self.focus_list(Focus::Staged),
                 Focus::Diff => self.focus_list(Focus::Unstaged),
             },
             StatusKey::PreviousPane => match self.app.status.focus {
-                Focus::Unstaged => self.enter_diff(false),
+                Focus::Unstaged => self.enter_diff(false) || self.focus_list(Focus::Staged),
                 Focus::Staged => self.focus_list(Focus::Unstaged),
                 Focus::Diff => self.focus_list(Focus::Staged),
             },
@@ -115,7 +112,7 @@ impl Reducer<'_> {
             StatusKey::Push => self.start_operation(RemoteOperation::Push),
             StatusKey::OpenFile => self.open_selected_file(),
             StatusKey::Back if diff_focus => {
-                self.app.diff.fullscreen = false;
+                self.app.diff.leave_fullscreen();
                 self.app.status.focus = if self.app.diff.staged {
                     Focus::Staged
                 } else {
@@ -150,6 +147,7 @@ impl Reducer<'_> {
     }
 
     fn focus_list(&mut self, focus: Focus) -> bool {
+        self.app.diff.leave_fullscreen();
         self.app.status.focus = focus;
         self.request_selected_diff();
         true
@@ -181,12 +179,12 @@ impl Reducer<'_> {
             return;
         }
         if self.app.diff.status_key() != Some(&request.key) {
-            self.app.notes.active = None;
+            self.app.notes.deselect();
         }
         self.app.diff.begin_status_request(request);
     }
 
-    /// Applies reply only to accepted request it answers, even after reselecting file.
+    /// Applies reply only to latest accepted request; older reply for same file is ignored.
     pub(in crate::app) fn complete_status_diff(
         &mut self,
         request: StatusDiffRequest,
@@ -249,7 +247,9 @@ impl Reducer<'_> {
             stage_snapshot,
             discard_approval,
         };
-        self.app.diff.open(DiffPreview::loaded(target, diff));
+        self.app
+            .diff
+            .install_status(DiffPreview::loaded(target, diff));
     }
 
     pub(in crate::app) fn selected_key(&self) -> Option<DiffKey> {

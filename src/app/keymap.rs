@@ -320,6 +320,12 @@ const fn lookup<T>(code: KeyCode, mut bindings: &mut [Binding<T>]) -> Option<T> 
     None
 }
 
+/// View keys take Shift but neither Control nor Alt, so chords never trigger plain commands.
+const fn chorded(key: KeyEvent) -> bool {
+    key.modifiers
+        .intersects(KeyModifiers::CONTROL.union(KeyModifiers::ALT))
+}
+
 const fn row_nav(code: KeyCode) -> Option<Nav> {
     bindings!(code;
         [Down, Char('j')] => Nav::Down,
@@ -498,10 +504,7 @@ const fn view_number(code: KeyCode) -> Option<char> {
 }
 
 pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
-    if key
-        .modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-    {
+    if chorded(key) {
         return None;
     }
     bindings!(key.code;
@@ -584,6 +587,9 @@ pub(in crate::app) fn status(key: KeyEvent) -> Option<StatusKey> {
     {
         return Some(StatusKey::Move(nav));
     }
+    if chorded(key) {
+        return None;
+    }
     bindings!(key.code;
         [Char('w')] => StatusKey::SwitchList,
         [Char('h')] => StatusKey::Move(Nav::Left),
@@ -609,6 +615,9 @@ pub(in crate::app) fn status(key: KeyEvent) -> Option<StatusKey> {
 }
 
 pub(in crate::app) const fn history(key: KeyEvent) -> Option<HistoryKey> {
+    if chorded(key) {
+        return None;
+    }
     if let Some(action) = bindings!(key.code;
         [Enter, Char('l')] => HistoryKey::Open,
         [Char('b')] => HistoryKey::Branches,
@@ -630,6 +639,9 @@ pub(in crate::app) const fn history(key: KeyEvent) -> Option<HistoryKey> {
 }
 
 pub(in crate::app) const fn history_detail(key: KeyEvent) -> Option<DetailKey> {
+    if chorded(key) {
+        return None;
+    }
     if let Some(action) = bindings!(key.code;
         [Tab] => DetailKey::NextPane,
         [BackTab] => DetailKey::PreviousPane,
@@ -651,6 +663,9 @@ pub(in crate::app) const fn history_detail(key: KeyEvent) -> Option<DetailKey> {
 }
 
 pub(in crate::app) fn history_diff(key: KeyEvent) -> Option<HistoryDiffKey> {
+    if chorded(key) {
+        return None;
+    }
     bindings!(key.code;
         [Esc] => HistoryDiffKey::Back,
         [Char('l')] => HistoryDiffKey::Fullscreen,
@@ -663,6 +678,9 @@ pub(in crate::app) fn history_diff(key: KeyEvent) -> Option<HistoryDiffKey> {
 }
 
 pub(in crate::app) fn history_source(key: KeyEvent) -> Option<HistorySourceKey> {
+    if chorded(key) {
+        return None;
+    }
     bindings!(key.code;
         [Esc] => HistorySourceKey::Back,
         [Home] => HistorySourceKey::Move(Nav::Top),
@@ -675,6 +693,9 @@ pub(in crate::app) fn history_source(key: KeyEvent) -> Option<HistorySourceKey> 
 }
 
 pub(in crate::app) fn branch_review(key: KeyEvent) -> Option<BranchReviewKey> {
+    if chorded(key) {
+        return None;
+    }
     bindings!(key.code;
         [Esc] => BranchReviewKey::Back,
         [Tab, BackTab] => BranchReviewKey::SwitchPane,
@@ -691,6 +712,9 @@ pub(in crate::app) fn branch_review(key: KeyEvent) -> Option<BranchReviewKey> {
 }
 
 pub(in crate::app) const fn branches(key: KeyEvent) -> Option<BranchKey> {
+    if chorded(key) {
+        return None;
+    }
     if let Some(action) = bindings!(key.code;
         [Esc, Char('b')] => BranchKey::Close,
         [Char('/')] => BranchKey::Search,
@@ -712,6 +736,9 @@ pub(in crate::app) const fn branches(key: KeyEvent) -> Option<BranchKey> {
 
 /// Both Files modes, source and file history, share these keys.
 pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
+    if chorded(key) {
+        return None;
+    }
     bindings!(key.code;
         [Tab, BackTab] => FilesKey::SwitchPane,
         [Esc] => FilesKey::Back,
@@ -732,10 +759,58 @@ pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommitEditorKey, GlobalKey, LineKey, NoteEditorKey, TextEdit, View, commit_editor, global,
-        line_input, note_editor,
+        CommitEditorKey, GlobalKey, LineKey, Nav, NoteEditorKey, StatusKey, TextEdit, View,
+        branch_review, branches, commit_editor, files, global, history, history_detail,
+        history_diff, history_source, line_input, note_editor, status, tickets,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers as Mod};
+
+    #[test]
+    fn view_keys_ignore_control_and_alt_except_status_paging() {
+        let plain = |code| KeyEvent::new(code, Mod::NONE);
+        let shifted = |code| KeyEvent::new(code, Mod::SHIFT);
+        assert!(matches!(
+            status(KeyEvent::new(KeyCode::Char('d'), Mod::CONTROL)),
+            Some(StatusKey::Move(Nav::PageDown))
+        ));
+        assert!(matches!(
+            status(KeyEvent::new(KeyCode::Char('u'), Mod::CONTROL)),
+            Some(StatusKey::Move(Nav::PageUp))
+        ));
+        assert!(matches!(
+            status(shifted(KeyCode::BackTab)),
+            Some(StatusKey::PreviousPane)
+        ));
+        assert!(matches!(
+            status(shifted(KeyCode::Char('G'))),
+            Some(StatusKey::Move(Nav::Bottom))
+        ));
+        for character in [
+            'a', 'c', 'f', 'p', 'r', 'w', 'v', 'j', 'n', 'y', 'o', 'l', 'h',
+        ] {
+            let code = KeyCode::Char(character);
+            for modifiers in [Mod::CONTROL, Mod::ALT, Mod::CONTROL | Mod::ALT] {
+                let key = KeyEvent::new(code, modifiers);
+                assert!(status(key).is_none(), "{modifiers:?}-{character} in Status");
+                assert!(
+                    history(key).is_none(),
+                    "{modifiers:?}-{character} in History"
+                );
+                assert!(history_detail(key).is_none());
+                assert!(history_diff(key).is_none());
+                assert!(history_source(key).is_none());
+                assert!(branch_review(key).is_none());
+                assert!(branches(key).is_none());
+                assert!(files(key).is_none());
+                assert!(tickets(key).is_none());
+            }
+            assert!(status(plain(code)).is_some(), "{character} in Status");
+        }
+        for code in [KeyCode::Enter, KeyCode::Tab, KeyCode::Esc, KeyCode::Down] {
+            assert!(status(KeyEvent::new(code, Mod::CONTROL)).is_none());
+            assert!(status(plain(code)).is_some());
+        }
+    }
 
     #[test]
     fn commit_editor_only_forwards_view_keys_while_committing() {
