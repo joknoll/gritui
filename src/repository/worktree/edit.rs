@@ -27,7 +27,7 @@ use super::{
     index::{
         FileState, HeadSnapshot, head_leaf, load_edit_index, stage_slot, status_untracked_mode,
     },
-    patch::{self, DiscardApproval, DiscardDiffSnapshot, StageSnapshot},
+    patch::{self, DiscardApproval, StageSnapshot},
     path::{self, check_path, is_below},
     selection::{PartialSelection, PathScope},
 };
@@ -87,7 +87,7 @@ impl EditAction {
 pub(in crate::repository) struct FileEditTargets {
     untracked_mode: UntrackedMode,
     head: HeadSnapshot,
-    staged: HashMap<String, Option<FileState>>,
+    staged: HashMap<String, SelectedIndex>,
     bulk_unstage: BulkUnstageTargets,
     worktree: HashMap<String, WorktreeTarget>,
 }
@@ -112,55 +112,6 @@ enum WorktreeChange {
     Deleted,
 }
 
-/// Eligible Status target and index evidence to check after locking.
-enum ResolvedEdit<'a> {
-    Unstage {
-        expected: &'a Option<FileState>,
-        part: Option<UnstagePatch>,
-    },
-    Worktree {
-        expected: &'a SelectedIndex,
-        action: WorktreeEdit<'a>,
-    },
-}
-
-impl ResolvedEdit<'_> {
-    fn matches_index(&self, current: &SelectedIndex) -> bool {
-        match self {
-            // Like `git restore --staged`, whole-file unstage restores HEAD over whatever
-            // index holds now. Hunk or line applies only to entry its diff was shown for.
-            Self::Unstage { expected, part } => {
-                matches!(current, SelectedIndex::Merged(entry) if part.is_none() || entry == *expected)
-            }
-            Self::Worktree { expected, .. } => current == *expected,
-        }
-    }
-}
-
-struct UnstagePatch {
-    selection: PartialSelection,
-    snapshot: u64,
-}
-
-/// Edit selected on worktree side of Status, including staging into index.
-enum WorktreeEdit<'a> {
-    Stage {
-        gitlink: bool,
-    },
-    StageDeletion,
-    StagePart {
-        selection: PartialSelection,
-        snapshot: Option<StageSnapshot>,
-    },
-    Discard {
-        was_present: bool,
-    },
-    DiscardPart {
-        selection: PartialSelection,
-        snapshot: &'a DiscardDiffSnapshot,
-    },
-}
-
 impl FileEditTargets {
     pub(in crate::repository) fn from_status(
         model: &StatusModel,
@@ -173,7 +124,7 @@ impl FileEditTargets {
             let target = (row.status != DiffStatus::Unmerged
                 && !conflicts.contains(path)
                 && (entry.is_some() || row.status == DiffStatus::Deleted))
-                .then(|| entry.map(FileState::from));
+                .then(|| SelectedIndex::Merged(entry.map(FileState::from)));
             (path.to_owned(), target)
         }));
         let unstaged = model.unstaged.iter().filter_map(|row| {
@@ -262,74 +213,34 @@ impl FileEditTargets {
         }
     }
 
-    fn resolve_exact<'a>(
-        &'a self,
-        stored_path: &str,
-        action: &'a EditAction,
-    ) -> Option<ResolvedEdit<'a>> {
-        let unstage = |part| {
-            Some(ResolvedEdit::Unstage {
-                expected: self.staged.get(stored_path)?,
-                part,
-            })
-        };
-        let target = self.worktree.get(stored_path);
-        let action = match *action {
-            EditAction::Unstage => return unstage(None),
-            EditAction::UnstagePart {
-                selection,
-                snapshot,
-            } => {
-                return unstage(Some(UnstagePatch {
-                    selection,
-                    snapshot,
-                }));
-            }
-            EditAction::Stage => match target?.change {
-                WorktreeChange::Contents { gitlink } => WorktreeEdit::Stage { gitlink },
-                WorktreeChange::Deleted => return None,
-            },
-            EditAction::StageDeletion if matches!(target?.change, WorktreeChange::Deleted) => {
-                WorktreeEdit::StageDeletion
-            }
-            EditAction::StagePart {
-                selection,
-                snapshot,
-            } => WorktreeEdit::StagePart {
-                selection,
-                snapshot,
-            },
-            EditAction::Discard { .. } if target?.discard => WorktreeEdit::Discard {
-                was_present: !matches!(target?.change, WorktreeChange::Deleted),
-            },
-            EditAction::DiscardPart {
-                selection,
-                ref approval,
-            } if target?.discard && !matches!(target?.change, WorktreeChange::Deleted) => {
-                WorktreeEdit::DiscardPart {
-                    selection,
-                    snapshot: &approval.snapshot,
-                }
-            }
-            EditAction::StageDeletion
-            | EditAction::Discard { .. }
-            | EditAction::DiscardPart { .. } => return None,
-        };
-        Some(ResolvedEdit::Worktree {
-            expected: &target?.index,
-            action,
-        })
-    }
-
     pub(in crate::repository) fn apply(
         &self,
         session: &SessionTarget,
         stored_path: &str,
         action: &EditAction,
     ) -> RepositoryResult<()> {
-        let edit = self.resolve_exact(stored_path, action).ok_or_else(|| {
-            selection_changed().attach("not a distinct status path for this action")
-        })?;
+        let target = self.worktree.get(stored_path);
+        let change = target.map(|target| &target.change);
+        let deleted = matches!(change, Some(WorktreeChange::Deleted));
+        let discard = target.is_some_and(|target| target.discard);
+        let eligible = |eligible| {
+            target
+                .filter(|_| eligible)
+                .map(|target| Some(&target.index))
+        };
+        // `None` accepts any merged entry: like `git restore --staged`, whole-file unstage
+        // restores HEAD over whatever index holds now. Hunk or line applies only to entry
+        // its diff was shown for.
+        let expected = match action {
+            EditAction::Unstage => self.staged.get(stored_path).map(|_| None),
+            EditAction::UnstagePart { .. } => self.staged.get(stored_path).map(Some),
+            EditAction::Stage => eligible(!deleted),
+            EditAction::StageDeletion => eligible(deleted),
+            EditAction::StagePart { .. } => eligible(true),
+            EditAction::Discard { .. } => eligible(discard),
+            EditAction::DiscardPart { .. } => eligible(discard && !deleted),
+        }
+        .ok_or_else(|| selection_changed().attach("not a distinct status path for this action"))?;
         let path = storage_bytes(stored_path);
         let repo = session
             .open()
@@ -340,7 +251,10 @@ impl FileEditTargets {
             .context(RepositoryError::Operation("locking index for file edit"))?;
         // Read current index only after locking, so unrelated newer edits survive.
         let mut index = load_edit_index(index_file)?;
-        if !edit.matches_index(&exact_index_state(&index, &path)?) {
+        let state = exact_index_state(&index, &path)?;
+        if !expected.map_or(matches!(state, SelectedIndex::Merged(_)), |expected| {
+            state == *expected
+        }) {
             return Err(selection_changed().attach("the selected index entry changed"));
         }
         let config = repo
@@ -352,34 +266,21 @@ impl FileEditTargets {
         let protect = ProtectOptions::from_config(&config);
         check_path(&path, FileMode::REGULAR, protect)?;
 
-        let action = match edit {
-            ResolvedEdit::Unstage { part, .. } => {
-                self.apply_unstage_to_index(
-                    &repo,
-                    &mut index,
-                    &path,
-                    &config,
-                    protect,
-                    part.as_ref(),
-                )?;
-                let result = index_file.commit_update(&mut lock, &mut index, false);
-                let context = if matches!(&result, Err(GritError::Hook(_))) {
-                    // Grit runs this hook only after replacing index.
-                    if part.is_some() {
-                        "selection unstaged, but post-index-change hook failed"
-                    } else {
-                        "file unstaged, but post-index-change hook failed"
-                    }
-                } else {
-                    "writing index after unstage"
-                };
-                return result.context(RepositoryError::Operation(context));
-            }
-            ResolvedEdit::Worktree { action, .. } => action,
-        };
         let current = index.get(&path, 0);
-        match action {
-            WorktreeEdit::Discard { was_present } => {
+        let unstaged = match *action {
+            EditAction::Unstage => {
+                self.apply_unstage_to_index(&repo, &mut index, &path, &config, protect, None)?;
+                Some("file unstaged, but post-index-change hook failed")
+            }
+            EditAction::UnstagePart {
+                selection,
+                snapshot,
+            } => {
+                let part = Some((selection, snapshot));
+                self.apply_unstage_to_index(&repo, &mut index, &path, &config, protect, part)?;
+                Some("selection unstaged, but post-index-change hook failed")
+            }
+            EditAction::Discard { .. } => {
                 if current.is_none() && status_untracked_mode(&config)? != self.untracked_mode {
                     return Err(
                         selection_changed().attach("the untracked file display mode changed")
@@ -388,7 +289,7 @@ impl FileEditTargets {
                 let worktree = repo
                     .work_tree()
                     .ok_or_else(|| fail("discard requires a worktree"))?;
-                if path::present(worktree, &path, &config, false)? != was_present
+                if path::present(worktree, &path, &config, false)? == deleted
                     || index
                         .entries()
                         .iter()
@@ -417,13 +318,19 @@ impl FileEditTargets {
                         "discarding selected file changes",
                     ));
             }
-            WorktreeEdit::DiscardPart {
+            EditAction::DiscardPart {
                 selection,
-                snapshot,
+                ref approval,
             } => {
-                return patch::discard::reverse(&repo, &index, stored_path, selection, snapshot);
+                return patch::discard::reverse(
+                    &repo,
+                    &index,
+                    stored_path,
+                    selection,
+                    &approval.snapshot,
+                );
             }
-            WorktreeEdit::StagePart {
+            EditAction::StagePart {
                 selection,
                 snapshot,
             } => {
@@ -433,20 +340,23 @@ impl FileEditTargets {
                 let replacement =
                     patch::stage::forward(&repo, &index, entry, stored_path, selection, snapshot)?;
                 index.add_or_replace(replacement);
+                None
             }
             // Like `git add`, missing tracked path stages its removal, conflict stages included.
-            WorktreeEdit::Stage { gitlink } => {
+            EditAction::Stage => {
                 let worktree = repo
                     .work_tree()
                     .ok_or_else(|| fail("stage requires a worktree"))?;
-                let gitlink = gitlink || path::is_gitlink(&index, &path);
+                let gitlink = matches!(change, Some(WorktreeChange::Contents { gitlink: true }))
+                    || path::is_gitlink(&index, &path);
                 if path::present(worktree, &path, &config, gitlink)? {
                     path::stage(&repo, &mut index, &[&path])?;
                 } else if !index.remove(&path) {
                     return Err(selection_changed().attach("selected worktree file is missing"));
                 }
+                None
             }
-            WorktreeEdit::StageDeletion => {
+            EditAction::StageDeletion => {
                 let Some(entry) = current else {
                     return Err(selection_changed().attach("the selected deletion is not tracked"));
                 };
@@ -471,11 +381,17 @@ impl FileEditTargets {
                     );
                 }
                 index.remove(&path);
+                None
             }
-        }
-        index_file
-            .commit_update(&mut lock, &mut index, false)
-            .context(RepositoryError::Operation("writing index after file edit"))
+        };
+        let result = index_file.commit_update(&mut lock, &mut index, false);
+        let context = match unstaged {
+            // Grit runs this hook only after replacing index.
+            Some(hook_failed) if matches!(&result, Err(GritError::Hook(_))) => hook_failed,
+            Some(_) => "writing index after unstage",
+            None => "writing index after file edit",
+        };
+        result.context(RepositoryError::Operation(context))
     }
 
     /// Prepares replacement index without publishing it; caller owns lock.
@@ -486,29 +402,23 @@ impl FileEditTargets {
         path: &[u8],
         config: &ConfigSet,
         protect: ProtectOptions,
-        part: Option<&UnstagePatch>,
+        part: Option<(PartialSelection, u64)>,
     ) -> RepositoryResult<()> {
         let current = index.get(path, 0);
         let replacement = match part {
-            Some(UnstagePatch {
-                selection: PartialSelection::Line(position),
-                snapshot,
-            }) => {
+            Some((PartialSelection::Line(position), snapshot)) => {
                 let Some(current) = current else {
                     return Err(fail("unstaging a line requires an existing index entry"));
                 };
                 let tree = self.head.checked_tree(repo)?;
                 let entry =
-                    patch::unstage::reverse(repo, index, current, tree, *position, *snapshot)?;
+                    patch::unstage::reverse(repo, index, current, tree, position, snapshot)?;
                 index.add_or_replace(entry);
                 return Ok(());
             }
-            Some(UnstagePatch {
-                selection: PartialSelection::Hunk(hash),
-                snapshot,
-            }) => {
+            Some((PartialSelection::Hunk(hash), snapshot)) => {
                 let tree = self.head.checked_tree(repo)?;
-                patch::unstage::reverse_hunk(repo, index, path, tree, *hash, *snapshot)?
+                patch::unstage::reverse_hunk(repo, index, path, tree, hash, snapshot)?
             }
             // Like `git restore --staged`, restore from HEAD as it is now.
             None => head_leaf(repo, path)?,
