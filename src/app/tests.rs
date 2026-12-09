@@ -1,4 +1,4 @@
-mod parity;
+mod headless;
 
 use super::diff::{DiffPreview, DiffTarget};
 use super::*;
