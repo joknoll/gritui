@@ -49,7 +49,7 @@ impl Theme {
         let color = |name: &str| parse_color(palette.get(name).copied().unwrap_or(name));
         let scopes = table
             .iter()
-            .filter(|(name, _)| *name != "palette" && *name != "inherits")
+            .filter(|(name, _)| *name != "palette")
             .filter_map(|(name, value)| {
                 parse_style(value, &color).map(|style| (name.clone(), style))
             })
@@ -130,47 +130,15 @@ fn apply_modifier(style: &mut SyntaxStyle, modifier: &str) {
     }
 }
 
-fn hex_digit(byte: u8) -> Option<u8> {
-    u8::try_from(char::from(byte).to_digit(16)?).ok()
-}
-
-fn parse_hex(hex: &str) -> Option<Rgb> {
-    let expand = |digit| {
-        let digit = hex_digit(digit)?;
-        Some((digit << 4) | digit)
-    };
-    match *hex.as_bytes() {
-        [r, g, b] => Some((expand(r)?, expand(g)?, expand(b)?)),
-        [_, _, _, _, _, _] => Some((
-            u8::from_str_radix(hex.get(..2)?, 16).ok()?,
-            u8::from_str_radix(hex.get(2..4)?, 16).ok()?,
-            u8::from_str_radix(hex.get(4..6)?, 16).ok()?,
-        )),
-        _ => None,
-    }
-}
-
+/// Only `#rrggbb`; anything else leaves scope uncoloured.
 fn parse_color(value: &str) -> Option<Rgb> {
-    if let Some(hex) = value.strip_prefix('#') {
-        return parse_hex(hex);
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
     }
-    Some(match value {
-        "black" => (0, 0, 0),
-        "red" => (205, 0, 0),
-        "green" => (0, 205, 0),
-        "yellow" => (205, 205, 0),
-        "blue" => (0, 0, 238),
-        "magenta" => (205, 0, 205),
-        "cyan" => (0, 205, 205),
-        "white" | "gray" | "grey" => (229, 229, 229),
-        "light-gray" | "light-grey" => (127, 127, 127),
-        "light-red" => (255, 0, 0),
-        "light-green" => (0, 255, 0),
-        "light-yellow" => (255, 255, 0),
-        "light-blue" => (92, 92, 255),
-        "light-magenta" => (255, 0, 255),
-        "light-cyan" => (0, 255, 255),
-        "light-white" => (255, 255, 255),
-        _ => return None,
-    })
+    Some((
+        u8::from_str_radix(hex.get(..2)?, 16).ok()?,
+        u8::from_str_radix(hex.get(2..4)?, 16).ok()?,
+        u8::from_str_radix(hex.get(4..6)?, 16).ok()?,
+    ))
 }
