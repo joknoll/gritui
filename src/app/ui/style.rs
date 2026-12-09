@@ -161,19 +161,12 @@ const SHIMMER_PADDING: u128 = 10;
 const SHIMMER_HALF_WIDTH: f32 = 5.0;
 
 pub(super) fn spinner(palette: &Palette, elapsed: Duration) -> Span<'static> {
-    let glyph = match (elapsed.as_millis() / 80) % 10 {
-        0 => "⠋",
-        1 => "⠙",
-        2 => "⠹",
-        3 => "⠸",
-        4 => "⠼",
-        5 => "⠴",
-        6 => "⠦",
-        7 => "⠧",
-        8 => "⠇",
-        _ => "⠏",
-    };
-    Span::styled(glyph, palette.accent())
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let frame = usize::try_from(elapsed.as_millis() / 80 % 10).unwrap_or_default();
+    Span::styled(
+        FRAMES.get(frame).copied().unwrap_or_default(),
+        palette.accent(),
+    )
 }
 
 /// Bold label with band that sweeps across it every two seconds while work runs. Band
