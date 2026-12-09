@@ -275,7 +275,7 @@ impl Expect {
     }
 }
 
-/// The repository's effective `user.email`, if set.
+/// The repository's effective `user.email`; an empty value counts as unset.
 fn effective_email(repo: &Repository) -> RepositoryResult<Option<String>> {
     Ok(repo
         .config()
@@ -336,8 +336,8 @@ fn run(ti: &OsStr, worktree: &Path, args: &[OsString]) -> RepositoryResult<Vec<u
         .current_dir(worktree)
         .stdin(Stdio::null())
         .env("NO_COLOR", "1")
-        // Every change passes its content explicitly. If `ti` still wanted an editor, it would
-        // take over the terminal GritUI is drawing on, so make that attempt fail instead.
+        // Every change passes its content explicitly. An editor `ti` still opened would take
+        // over GritUI's terminal, so make it fail instead.
         .env("EDITOR", "false")
         .env("VISUAL", "false")
         .output();
