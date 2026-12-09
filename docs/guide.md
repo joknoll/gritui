@@ -143,14 +143,14 @@ git fetch origin refs/meta/main:refs/meta/remotes/main
 
 Ticket changes require a local TicGit store and the `ti` command installed. Press `I` to initialize a local store after confirmation. The new store is empty until synced. A board loaded from a serialized snapshot is read-only until a local store exists.
 
-GritUI runs `ti` in the worktree. Ticket changes are local and are not serialized or synced by GritUI. TicGit records changes under Git's `user.email`; set it before editing tickets.
+GritUI runs `ti` in the worktree. Ticket changes are local and are not serialized or synced by GritUI. TicGit records changes under Git's `user.email`, or as `unknown` when it is not set.
 
 | Keys | Action |
 | --- | --- |
 | `n` | Create a ticket. Type the title, then press `Enter`, or `Ctrl-E` to also open it in the external editor for a description. The ticket starts in Backlog, unassigned |
 | `H` / `L` | Move the card to the previous / next lane. `L` in Backlog promotes the ticket to Todo, and `H` in Todo returns it to Backlog |
 | `s` | Choose the exact state, such as `blocked`, `review`, `wontfix`, or `invalid` |
-| `A` | Assign the ticket to the repository's `user.email` without changing its state |
+| `A` | Assign the ticket to the repository's `user.email` without changing its state. This needs `user.email` set |
 | `a` | Choose the assignee: Unassigned, you, the `ti users` people, or anyone the board mentions. Type to filter; text that matches no one is offered as `Use "…"` and must be an email or a `ti users` nick |
 | `p` | Set the priority, a whole number where lower is more important. Clear the field to remove it |
 | `t` | Edit the tags, separated by spaces or commas. GritUI adds and removes only what changed |

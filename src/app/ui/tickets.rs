@@ -179,7 +179,7 @@ fn draw_context(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board)
         users.me().map_or_else(
             || {
                 (
-                    "local · user.email not set".to_owned(),
+                    "local · editable · user.email not set".to_owned(),
                     Style::default().fg(palette.attention),
                 )
             },

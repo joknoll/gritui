@@ -93,7 +93,6 @@ fn apply(
     let repo = target
         .open()
         .context(RepositoryError::Operation("opening ticket repository"))?;
-    let email = effective_email(&repo)?;
     if *write == TicketWrite::Init {
         run(ti, target.worktree(), &args(["init"]))?;
         if !local::initialized(&repo)? {
@@ -125,6 +124,8 @@ fn apply(
                 vec![args(["state", state.as_str(), "--ticket", id, "--json"])]
             }
             TicketChange::AssignToMe => {
+                // `ti assign` needs a user; there is no one to assign without `user.email`.
+                let email = effective_email(&repo)?.ok_or_else(|| fail(NO_EMAIL))?;
                 let call = args(["assign", "--ticket", id, "--json", "--", &email]);
                 expect = Expect::Assigned(Some(email));
                 vec![call]
@@ -277,15 +278,14 @@ impl Expect {
     }
 }
 
-/// The repository's effective `user.email`. `ti` records it on every change, and writes
-/// `unknown` when it is missing, so no write runs without one.
-fn effective_email(repo: &Repository) -> RepositoryResult<String> {
-    repo.config()
+/// The repository's effective `user.email`, if set.
+fn effective_email(repo: &Repository) -> RepositoryResult<Option<String>> {
+    Ok(repo
+        .config()
         .get("user.email")
         .context(RepositoryError::Operation("reading user.email"))?
         .map(|email| email.trim().to_owned())
-        .filter(|email| !email.is_empty())
-        .ok_or_else(|| fail(NO_EMAIL))
+        .filter(|email| !email.is_empty()))
 }
 
 fn one_line_title(title: &str) -> RepositoryResult<&str> {
@@ -705,19 +705,22 @@ mod tests {
     }
 
     #[test]
-    fn no_write_runs_without_a_user_email() {
+    fn writes_run_without_a_user_email_except_assign_to_me() {
         let fixture = Fixture::new(true);
         // An empty value in the repository also hides any global identity.
         git(fixture.target.worktree(), &["config", "user.email", ""]);
+        fixture.answer(r#""assigned":null"#);
         let create = TicketWrite::Create {
             title: "ticket".into(),
         };
-        for write in [TicketWrite::Init, create] {
-            let error =
-                apply(&fixture.target, &write, fixture.ti.as_os_str()).expect_err("no user.email");
-            assert_eq!(error_summary(&error), NO_EMAIL);
-        }
-        assert!(fixture.invocation().is_empty(), "ti never ran");
+        apply(&fixture.target, &create, fixture.ti.as_os_str()).expect("create without email");
+        fixture.expect_args(&["new", "--title=ticket", "--json"]);
+
+        let error = fixture
+            .change(TicketChange::AssignToMe)
+            .expect_err("no one to assign");
+        assert_eq!(error_summary(&error), NO_EMAIL);
+        assert_eq!(fixture.runs().len(), 1, "assign to me never ran");
     }
 
     #[test]
