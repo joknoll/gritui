@@ -1,9 +1,11 @@
 use crate::app::App;
+use crate::app::chrome::Confirm;
 use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::history::{HistoryAction, PageLoad};
+use crate::app::overlay::Foreground;
 use crate::app::style::Palette;
 use crate::app::tests::{
-    TestApp, buffer_text, completed, key, reducer, status_reply, unopened_settings,
+    TestApp, buffer_text, completed, key, press, reducer, status_reply, unopened_settings,
 };
 use crate::app::ui::history::{graph::graph_spans, *};
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
@@ -204,10 +206,7 @@ fn mixed_reset_replaces_the_index_like_git() {
         app.handle_key(key(KeyCode::Char('j')));
     }
     app.handle_key(key(KeyCode::Enter));
-    let crate::app::overlay::Foreground::Confirm(crate::app::chrome::Confirm::Repository(
-        confirmation,
-    )) = &app.foreground
-    else {
+    let Foreground::Confirm(Confirm::Repository(confirmation)) = &app.foreground else {
         panic!("expected reset confirmation");
     };
     let prompt = &confirmation.prompt;
@@ -222,6 +221,24 @@ fn mixed_reset_replaces_the_index_like_git() {
         std::fs::read_to_string(path.join("file.txt")).expect("read worktree file"),
         "worktree\n"
     );
+}
+
+#[test]
+fn modal_drops_the_g_prefix() {
+    let mut app = app();
+    app.history.append_entries([HistoryEntry {
+        id: "second".into(),
+        ..entry()
+    }]);
+    reducer(&mut app, 0).sync_history_tree();
+    app.history.selected = 1;
+    press(&mut app, KeyCode::Char('g'));
+    // Stands in for deferred confirmation opening after `g`.
+    app.open_overlay(Foreground::Confirm(Confirm::Quit));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(matches!(app.foreground, Foreground::None));
+    press(&mut app, KeyCode::Char('g'));
+    assert_eq!(app.history.selected, 1);
 }
 
 #[test]

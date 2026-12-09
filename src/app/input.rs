@@ -13,6 +13,8 @@ use crate::app::{
 
 impl Reducer<'_> {
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) -> bool {
+        // Modal keys take prefix too, so `g` never outlives modal; re-dispatch sees it unarmed.
+        self.after_g = self.app.chrome.take_g();
         match &self.app.foreground {
             Foreground::Pager(_) => return self.handle_pager_key(key),
             Foreground::Confirm(Confirm::Repository(_)) => {
@@ -29,7 +31,6 @@ impl Reducer<'_> {
             }
             Foreground::None => {}
         }
-        self.after_g = self.app.chrome.take_g();
         let global = keymap::global(key);
         if matches!(global, Some(GlobalKey::Help)) {
             self.app.notes.cancel_chords();
