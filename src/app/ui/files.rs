@@ -1,7 +1,7 @@
 use super::notes::{self, DiffProjection};
 use crate::app::ui::widgets::{self, Pane};
 use crate::highlight::StyledSpan;
-use crate::repository::files::Mode;
+use crate::repository::{files::Mode, path::short_commit};
 use crate::{
     app::{
         App,
@@ -66,7 +66,7 @@ impl App {
                 widgets::list_row(
                     palette,
                     vec![
-                        Span::styled(displayed_commit_id(&entry.id).to_owned(), palette.muted()),
+                        Span::styled(short_commit(&entry.id).to_owned(), palette.muted()),
                         Span::raw(format!(" {}  ", entry.subject)),
                         Span::styled(entry.author.clone(), palette.muted()),
                     ],
@@ -83,7 +83,7 @@ impl App {
         frame.render_widget(Paragraph::new(rows), list);
         let id = entries
             .get(selection)
-            .map_or("", |entry| displayed_commit_id(&entry.id));
+            .map_or("", |entry| short_commit(&entry.id));
         let path = self.files.path().map_or_default(stored_path_label);
         let inner = Pane::new(palette, &path, self.files.source_focus)
             .detail(id)
@@ -268,10 +268,6 @@ impl App {
         }
         rows.finish()
     }
-}
-
-fn displayed_commit_id(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
 }
 
 pub(in crate::app) fn source_spans<'a>(

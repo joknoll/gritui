@@ -18,7 +18,7 @@ use crate::{
         App,
         tickets::{Board, Column, Lane, Load, TicketPrompt},
     },
-    repository::{Ticket, TicketState, Users},
+    repository::{Ticket, TicketState, Users, path::short_commit},
 };
 
 impl App {
@@ -432,7 +432,7 @@ fn draw_detail(
     scroll: usize,
 ) -> usize {
     let body = Pane::new(palette, lane.title(), true)
-        .detail(short_id(&ticket.id))
+        .detail(short_commit(&ticket.id))
         .render(frame, area);
     let width = usize::from(body.width);
     let text = width.saturating_sub(3).max(1);
@@ -529,13 +529,6 @@ fn push_wrapped(lines: &mut Vec<Line<'static>>, text: &str, width: usize, style:
             .into_iter()
             .map(|line| Line::from(vec![Span::raw("  "), Span::styled(line, style)])),
     );
-}
-
-fn short_id(id: &str) -> &str {
-    id.char_indices()
-        .nth(8)
-        .and_then(|(index, _)| id.get(..index))
-        .unwrap_or(id)
 }
 
 const fn closed(state: TicketState) -> bool {

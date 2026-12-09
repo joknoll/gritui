@@ -11,7 +11,7 @@ use crate::app::{
     },
 };
 use crate::highlight::{StyledSpan, SyntaxStyle};
-use crate::repository::{DiffLine, DiffLineType, FileDiff};
+use crate::repository::{DiffLine, DiffLineType, FileDiff, path::short_commit};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -192,7 +192,7 @@ impl App {
         if let Some(key) = self.diff.status_key() {
             position.push(if key.staged { "staged" } else { "unstaged" }.to_owned());
         } else if let Some(ReviewPath::Commit { id, .. }) = &path {
-            position.push(id.chars().take(8).collect());
+            position.push(short_commit(id).to_owned());
         }
         let loaded = self.diff.loaded();
         if let Some(loaded) = loaded {

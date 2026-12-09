@@ -16,7 +16,7 @@ use crate::app::{
     App,
     history::{HistoryFocus, graph::GraphRow},
 };
-use crate::repository::HistoryEntry;
+use crate::repository::{HistoryEntry, path::short_commit};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::text::{Line, Span};
@@ -77,7 +77,7 @@ impl App {
                     )
                 }),
         );
-        let title = format!("Commit {}", entry.id.chars().take(8).collect::<String>());
+        let title = format!("Commit {}", short_commit(&entry.id));
         widgets::sheet(
             palette,
             frame,

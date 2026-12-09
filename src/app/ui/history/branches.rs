@@ -3,6 +3,7 @@ use crate::app::ui::{
     style::Palette,
     widgets::{self, Pane},
 };
+use crate::repository::path::short_commit;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::text::{Line, Span};
@@ -57,10 +58,7 @@ impl App {
             .render(frame, detail);
         let text = vec![
             Line::from(vec![
-                Span::styled(
-                    branch.id.chars().take(8).collect::<String>(),
-                    palette.muted(),
-                ),
+                Span::styled(short_commit(&branch.id).to_owned(), palette.muted()),
                 Span::raw(" "),
                 Span::raw(branch.subject.clone()),
             ]),
