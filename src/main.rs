@@ -71,10 +71,18 @@ fn run() -> Result<(), Report<FatalError>> {
     let started = app.settings.status_pane_percent;
 
     let result = runtime::run(&mut app, target).context(FatalError::Run);
-    let saved = state
-        .after_session(started, app.settings.status_pane_percent, app.view)
-        .save()
-        .context(FatalError::SaveState);
+    let ended = app.settings.status_pane_percent;
+    let saved = Preferences {
+        // Unresized pane keeps loaded value, so configured width still applies while unset.
+        status_pane_percent: if ended == started {
+            state.status_pane_percent
+        } else {
+            Some(ended)
+        },
+        view: app.view,
+    }
+    .save()
+    .context(FatalError::SaveState);
     match (result, saved) {
         (Err(mut run), Err(save)) => {
             run.children_mut().push(save.into());
