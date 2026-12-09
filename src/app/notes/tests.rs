@@ -189,6 +189,18 @@ fn dd_deletes_the_active_comment() {
 }
 
 #[test]
+fn help_cancels_half_typed_delete() {
+    let mut app = app();
+    app.review
+        .add("line".into(), line_target("a", Side::New, 1))
+        .unwrap();
+    type_keys(&mut app, "d?");
+    press(&mut app, KeyCode::Esc);
+    type_keys(&mut app, "d");
+    assert_eq!(app.review.notes().len(), 1);
+}
+
+#[test]
 fn note_positions_find_shown_lines_and_put_the_rest_at_the_top() {
     let mut app = app();
     let lines = |side, line| line_target("a", side, line);

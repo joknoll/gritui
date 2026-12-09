@@ -83,9 +83,15 @@ impl NotesState {
         self.pending_delete = false;
     }
 
+    /// Forgets every half-typed note chord but keeps selected comment.
+    pub(in crate::app) const fn cancel_chords(&mut self) {
+        self.pending_delete = false;
+        self.pending_navigation = None;
+    }
+
     /// Forgets selection and every half-typed note chord, as when view changes.
     pub(in crate::app) const fn reset(&mut self) {
         self.deselect();
-        self.pending_navigation = None;
+        self.cancel_chords();
     }
 }

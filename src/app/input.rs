@@ -32,7 +32,8 @@ impl Reducer<'_> {
         self.after_g = self.app.chrome.take_g();
         let global = keymap::global(key);
         if matches!(global, Some(GlobalKey::Help)) {
-            self.app.notes.pending_navigation = None;
+            self.app.notes.cancel_chords();
+            self.app.chrome.clear_notice_if("d again to delete comment");
             self.app.open_overlay(Foreground::Pager(Pager::Help(0)));
             return true;
         }
