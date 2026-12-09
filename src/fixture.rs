@@ -18,8 +18,18 @@ pub(crate) fn git_command(path: &Path) -> GitCommand {
     command
 }
 
+/// Identity and signing settings so fixture commits work without user configuration.
+const COMMIT_CONFIG: [&str; 6] = [
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "commit.gpgsign=false",
+];
+
 #[track_caller]
-pub(crate) fn git_stdout(command: &mut GitCommand) -> String {
+fn stdout_bytes(command: &mut GitCommand) -> Vec<u8> {
     let output = command.output().expect("run Git fixture command");
     assert!(
         output.status.success(),
@@ -27,12 +37,23 @@ pub(crate) fn git_stdout(command: &mut GitCommand) -> String {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).expect("Git fixture output")
+    output.stdout
+}
+
+#[track_caller]
+pub(crate) fn git_stdout(command: &mut GitCommand) -> String {
+    String::from_utf8(stdout_bytes(command)).expect("Git fixture output")
 }
 
 #[track_caller]
 pub(crate) fn git(path: &Path, args: &[&str]) -> String {
     git_stdout(git_command(path).args(args))
+}
+
+/// Run Git in `path` and return its raw output, for paths and blobs that need not be UTF-8.
+#[track_caller]
+pub(crate) fn git_bytes(path: &Path, args: &[&str]) -> Vec<u8> {
+    stdout_bytes(git_command(path).args(args))
 }
 
 #[track_caller]
@@ -51,19 +72,10 @@ pub(crate) fn init_repo(path: &Path) {
 #[track_caller]
 pub(crate) fn stage_and_commit(path: &Path, file: &str, message: &str) {
     git(path, &["add", "--", file]);
-    git(
-        path,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-m",
-            message,
-        ],
+    git_stdout(
+        git_command(path)
+            .args(COMMIT_CONFIG)
+            .args(["commit", "-m", message]),
     );
 }
 
@@ -74,18 +86,8 @@ pub(crate) fn history_commit(path: &Path, tree: &str, time: i64, parents: &[&str
     command
         .env("GIT_AUTHOR_DATE", &date)
         .env("GIT_COMMITTER_DATE", &date)
-        .args([
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit-tree",
-            tree,
-            "-m",
-            &format!("commit {time}"),
-        ]);
+        .args(COMMIT_CONFIG)
+        .args(["commit-tree", tree, "-m", &format!("commit {time}")]);
     for parent in parents {
         command.args(["-p", parent]);
     }

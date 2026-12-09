@@ -1,4 +1,4 @@
-use crate::fixture::{git, history_commit, init_repo};
+use crate::fixture::{git, git_bytes, history_commit, init_repo};
 use crate::repository::{
     HistoryCursor, SessionTarget,
     log::{HISTORY_PAGE_SIZE, HistoryTraversal},
@@ -23,18 +23,13 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
     let mut traversal = HistoryTraversal::new(&target, 1, 1).expect("walk history");
     let page = traversal.page(1, None).expect("read history");
     let files = &page.entries.first().expect("commit").files;
-    let listed = crate::fixture::git_command(root)
-        .args(["ls-tree", "-r", "--name-only", "-z", "HEAD"])
-        .output()
-        .expect("list paths with Git");
-    assert!(listed.status.success());
+    let listed = git_bytes(root, &["ls-tree", "-r", "--name-only", "-z", "HEAD"]);
     assert_eq!(
         files
             .iter()
             .map(|file| file.path.as_slice())
             .collect::<Vec<_>>(),
         listed
-            .stdout
             .split(|&byte| byte == 0)
             .filter(|path| !path.is_empty())
             .collect::<Vec<_>>()

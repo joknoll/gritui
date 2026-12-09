@@ -2,25 +2,13 @@
 
 use super::worker_fixture::{Fixture, changed_line, edit, install_hook, mutate};
 use crate::{
-    fixture::{git, git_command, stage_and_commit},
+    fixture::{git, git_bytes, stage_and_commit},
     repository::{
         DiscardApproval, EditAction, PartialSelection, error::STATUS_SELECTION_CHANGED,
         status_diff_snapshot, worker, worktree::status,
     },
 };
-use std::{fs, path::Path};
-
-#[track_caller]
-fn git_bytes(root: &Path, args: &[&str]) -> Vec<u8> {
-    let output = git_command(root).args(args).output().expect("run Git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
-    );
-    output.stdout
-}
+use std::fs;
 
 #[cfg(unix)]
 #[test]
