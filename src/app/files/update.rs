@@ -125,14 +125,9 @@ impl Reducer<'_> {
             FilesKey::Open if !self.app.files.source_focus => {
                 return self.move_files_tree(Nav::Right, g);
             }
-            FilesKey::Move(nav) => {
-                if !self.move_files_cursor(nav, g, false) {
-                    return false;
-                }
-            }
+            FilesKey::Move(nav) => return self.move_files_cursor(nav, g, false),
             FilesKey::Open => return false,
         }
-        self.app.files.set_selected(self.app.files.selected());
         true
     }
 

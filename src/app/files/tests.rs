@@ -370,6 +370,17 @@ fn source_refresh_clamps_the_saved_row_and_preserves_horizontal_scroll() {
 }
 
 #[test]
+fn reload_keeps_the_source_row() {
+    let mut app = files_app();
+    load(&mut app, &[b"a"], b"a", source(&["source"; 12]));
+    app.files.source_focus = true;
+    assert!(reducer(&mut app, 0).handle_files_key(key(KeyCode::PageDown)));
+    assert!(reducer(&mut app, 0).handle_files_key(key(Char('R'))));
+    load(&mut app, &[b"a"], b"a", source(&["source"; 12]));
+    assert_eq!(app.files.selected(), 10);
+}
+
+#[test]
 fn unavailable_source_keeps_its_file_note_target() {
     let mut app = files_app();
     app.files.reload();
