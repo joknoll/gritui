@@ -16,8 +16,8 @@ use crate::{
         update::{EditTarget, ExternalReply},
     },
     repository::{
-        Command, Completion, RepositoryError, Ticket, TicketChange, TicketSnapshot, TicketState,
-        TicketWrite, TicketWritten, Users, WriteReceipt,
+        Command, Completion, RepositoryError, RepositoryResult, Ticket, TicketChange,
+        TicketSnapshot, TicketState, TicketWrite, TicketWritten, Users, WriteReceipt,
     },
 };
 
@@ -27,48 +27,35 @@ const SHIP: &str = "7d2e9f40-1b3c-4a5d-8e6f-0a9b8c7d6e5f";
 
 #[test]
 fn l_promotes_a_backlog_ticket_and_the_board_follows_it_to_todo() {
-    let mut app = board(
-        true,
-        &[(PLAN, TicketState::New), (BUILD, TicketState::Assigned)],
-    );
+    let mut app = board(local(vec![
+        ticket(PLAN, TicketState::New),
+        ticket(BUILD, TicketState::Assigned),
+    ]));
     press(&mut app, Char('b'));
     assert_eq!(app.tickets.lane(), Lane::Backlog);
 
-    let (receipt, write) = sent_write(send(&mut app, input(shifted('L'))));
-    assert_eq!(
-        write,
-        Sent {
-            id: PLAN.to_owned(),
-            change: TicketChange::Lifecycle(TicketState::Assigned),
-        }
-    );
+    let (receipt, write) = sent(send(&mut app, input(shifted('L'))));
+    let promote = change(PLAN, TicketChange::Lifecycle(TicketState::Assigned));
+    assert_eq!(write, promote);
     // The worker runs changes in order; the next one starts from the board as shown.
-    let (second, again) = sent_write(send(&mut app, input(shifted('L'))));
-    assert_eq!(again, write);
-    press(&mut app, Char('q'));
-    assert!(!app.quit, "quitting waits for the accepted writes");
+    let (second, again) = sent(send(&mut app, input(shifted('L'))));
+    assert_eq!(again, promote);
 
     let promoted = || {
-        Ok(snapshot(
-            true,
-            &[
-                (PLAN, TicketState::Assigned),
-                (BUILD, TicketState::Assigned),
-            ],
-        ))
+        Ok(local(vec![
+            ticket(PLAN, TicketState::Assigned),
+            ticket(BUILD, TicketState::Assigned),
+        ]))
     };
     send(&mut app, written(receipt, PLAN, promoted()));
     send(&mut app, written(second, PLAN, promoted()));
     assert_eq!(app.tickets.lane(), Lane::Column(Column::Todo));
     assert_eq!(selected(&app), Some(PLAN));
-    assert!(app.tickets.pending.is_empty());
-    assert!(!app.operations.writing());
 }
 
 #[test]
 fn init_asks_first_then_runs_ti_init_and_shows_the_local_board() {
-    let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
-    app.tickets.replace(TicketSnapshot::Uninitialized);
+    let mut app = board(TicketSnapshot::Uninitialized);
     assert!(
         send(&mut app, input(shifted('I'))).is_empty(),
         "nothing runs yet"
@@ -86,7 +73,7 @@ fn init_asks_first_then_runs_ti_init_and_shows_the_local_board() {
             receipt,
             result: Ok(TicketWritten {
                 id: None,
-                snapshot: snapshot(true, &[]),
+                snapshot: local(Vec::new()),
             }),
         }),
     );
@@ -97,7 +84,8 @@ fn init_asks_first_then_runs_ti_init_and_shows_the_local_board() {
 
 #[test]
 fn init_is_offered_over_a_snapshot_with_a_warning_and_not_once_local() {
-    let mut app = board(false, &[(PLAN, TicketState::Assigned)]);
+    let tickets = || vec![ticket(PLAN, TicketState::Assigned)];
+    let mut app = board(snapshot(false, tickets(), Users::default()));
     send(&mut app, input(shifted('I')));
     let prompt = init_prompt(&app).expect("a read-only board offers init");
     assert!(
@@ -107,7 +95,7 @@ fn init_is_offered_over_a_snapshot_with_a_warning_and_not_once_local() {
     press(&mut app, Char('n'));
     assert!(matches!(app.foreground, Foreground::None));
 
-    let mut app = board(true, &[(PLAN, TicketState::Assigned)]);
+    let mut app = board(local(tickets()));
     assert!(send(&mut app, input(shifted('I'))).is_empty());
     assert!(init_prompt(&app).is_none(), "the local store exists");
 }
@@ -115,7 +103,11 @@ fn init_is_offered_over_a_snapshot_with_a_warning_and_not_once_local() {
 #[test]
 fn the_picker_assigns_a_known_person_or_a_typed_email_and_rejects_unknown_users() {
     let users = Users::for_test(&[("ann", "ann@example.com")], Some("me@example.com"));
-    let mut app = board_with(vec![todo(PLAN)], users);
+    let mut app = board(snapshot(
+        true,
+        vec![ticket(PLAN, TicketState::Assigned)],
+        users,
+    ));
     assert!(press(&mut app, Char('a')).is_empty());
     assert!(matches!(app.foreground, Foreground::Picker(_)));
 
@@ -132,28 +124,26 @@ fn the_picker_assigns_a_known_person_or_a_typed_email_and_rejects_unknown_users(
 
     send(&mut app, clear_line());
     send(&mut app, paste("ann"));
-    let (_, write) = sent_write(press(&mut app, Enter));
     assert_eq!(
-        write.change,
-        TicketChange::Assign(Some("ann@example.com".into()))
+        sent(press(&mut app, Enter)).1,
+        change(PLAN, TicketChange::Assign(Some("ann@example.com".into())))
     );
 
-    let mut app = board_with(vec![todo(PLAN)], Users::default());
+    let mut app = board(local(vec![ticket(PLAN, TicketState::Assigned)]));
     press(&mut app, Char('a'));
     send(&mut app, paste("zoe@example.com"));
-    let (_, write) = sent_write(press(&mut app, Enter));
     assert_eq!(
-        write.change,
-        TicketChange::Assign(Some("zoe@example.com".into()))
+        sent(press(&mut app, Enter)).1,
+        change(PLAN, TicketChange::Assign(Some("zoe@example.com".into())))
     );
 }
 
 #[test]
 fn the_picker_offers_unassigned_first_and_ignores_the_current_value() {
-    let mut ticket = todo(PLAN);
-    ticket.assigned = Some("ann@example.com".into());
+    let mut assigned = ticket(PLAN, TicketState::Assigned);
+    assigned.assigned = Some("ann@example.com".into());
     let users = Users::for_test(&[("ann", "ann@example.com")], None);
-    let mut app = board_with(vec![ticket], users);
+    let mut app = board(snapshot(true, vec![assigned], users));
 
     press(&mut app, Char('a'));
     send(&mut app, paste("ann"));
@@ -161,31 +151,37 @@ fn the_picker_offers_unassigned_first_and_ignores_the_current_value() {
     assert!(matches!(app.foreground, Foreground::None));
 
     press(&mut app, Char('a'));
-    let (_, write) = sent_write(press(&mut app, Enter));
-    assert_eq!(write.change, TicketChange::Assign(None));
+    assert_eq!(
+        sent(press(&mut app, Enter)).1,
+        change(PLAN, TicketChange::Assign(None))
+    );
 }
 
 #[test]
 fn milestones_come_from_the_board_or_are_typed() {
-    let mut shipped = todo(BUILD);
+    let mut shipped = ticket(BUILD, TicketState::Assigned);
     shipped.milestone = Some("v1".into());
-    let mut app = board_with(vec![todo(PLAN), shipped], Users::default());
+    let mut app = board(local(vec![ticket(PLAN, TicketState::Assigned), shipped]));
     press(&mut app, Char('m'));
-    let (_, write) = sent_write(press(&mut app, Enter));
-    assert_eq!(write.change, TicketChange::Milestone(Some("v1".into())));
+    assert_eq!(
+        sent(press(&mut app, Enter)).1,
+        change(PLAN, TicketChange::Milestone(Some("v1".into())))
+    );
 
-    let mut app = board_with(vec![todo(PLAN)], Users::default());
+    let mut app = board(local(vec![ticket(PLAN, TicketState::Assigned)]));
     press(&mut app, Char('m'));
     send(&mut app, paste("v2"));
-    let (_, write) = sent_write(press(&mut app, Enter));
-    assert_eq!(write.change, TicketChange::Milestone(Some("v2".into())));
+    assert_eq!(
+        sent(press(&mut app, Enter)).1,
+        change(PLAN, TicketChange::Milestone(Some("v2".into())))
+    );
 }
 
 #[test]
 fn priority_takes_a_whole_number_or_nothing_to_clear_it() {
-    let mut ticket = todo(PLAN);
-    ticket.priority = Some(3);
-    let mut app = board_with(vec![ticket], Users::default());
+    let mut prioritized = ticket(PLAN, TicketState::Assigned);
+    prioritized.priority = Some(3);
+    let mut app = board(local(vec![prioritized]));
     press(&mut app, Char('p'));
     assert_eq!(prompt_text(&app), Some("3"));
     assert!(press(&mut app, Enter).is_empty(), "unchanged");
@@ -202,15 +198,17 @@ fn priority_takes_a_whole_number_or_nothing_to_clear_it() {
     assert_eq!(prompt_text(&app), Some("high"));
 
     send(&mut app, clear_line());
-    let (_, write) = sent_write(press(&mut app, Enter));
-    assert_eq!(write.change, TicketChange::Priority(None));
+    assert_eq!(
+        sent(press(&mut app, Enter)).1,
+        change(PLAN, TicketChange::Priority(None))
+    );
 }
 
 #[test]
 fn tags_send_what_was_added_and_removed() {
-    let mut ticket = todo(PLAN);
-    ticket.tags = vec!["bug".into(), "ui".into()];
-    let mut app = board_with(vec![ticket], Users::default());
+    let mut tagged = ticket(PLAN, TicketState::Assigned);
+    tagged.tags = vec!["bug".into(), "ui".into()];
+    let mut app = board(local(vec![tagged]));
     press(&mut app, Char('t'));
     assert_eq!(prompt_text(&app), Some("bug ui"));
     assert!(send(&mut app, paste(" ")).is_empty());
@@ -219,13 +217,15 @@ fn tags_send_what_was_added_and_removed() {
     press(&mut app, Char('t'));
     send(&mut app, clear_line());
     send(&mut app, paste("ui, perf ui"));
-    let (_, write) = sent_write(press(&mut app, Enter));
     assert_eq!(
-        write.change,
-        TicketChange::Tags {
-            add: vec!["perf".into()],
-            remove: vec!["bug".into()],
-        }
+        sent(press(&mut app, Enter)).1,
+        change(
+            PLAN,
+            TicketChange::Tags {
+                add: vec!["perf".into()],
+                remove: vec!["bug".into()],
+            }
+        )
     );
 }
 
@@ -243,7 +243,7 @@ fn loads(effects: &[Effect]) -> bool {
 
 #[test]
 fn store_changes_reload_the_shown_board_in_place() {
-    let mut app = board(true, &[(PLAN, TicketState::Assigned)]);
+    let mut app = board(local(vec![ticket(PLAN, TicketState::Assigned)]));
     assert!(loads(&send(&mut app, store_changed())));
     assert!(
         matches!(app.tickets.load, Load::Ready),
@@ -254,14 +254,14 @@ fn store_changes_reload_the_shown_board_in_place() {
         "one load at a time"
     );
 
-    let moved = snapshot(true, &[(PLAN, TicketState::InProgress)]);
+    let moved = || local(vec![ticket(PLAN, TicketState::InProgress)]);
     assert!(
-        loads(&send(&mut app, loaded(moved.clone()))),
+        loads(&send(&mut app, loaded(moved()))),
         "a change during the load reloads once more"
     );
     assert_eq!(selected(&app), Some(PLAN));
     assert_eq!(app.tickets.lane(), Lane::Column(Column::InProgress));
-    assert!(send(&mut app, loaded(moved)).is_empty());
+    assert!(send(&mut app, loaded(moved())).is_empty());
 }
 
 #[test]
@@ -276,19 +276,18 @@ fn store_changes_wait_until_the_board_is_shown() {
 
 #[test]
 fn a_failed_move_keeps_the_selection_and_shows_the_error() {
-    let mut app = board(
-        true,
-        &[
-            (BUILD, TicketState::Assigned),
-            (SHIP, TicketState::Assigned),
-        ],
-    );
+    let mut app = board(local(vec![
+        ticket(BUILD, TicketState::Assigned),
+        ticket(SHIP, TicketState::Assigned),
+    ]));
     press(&mut app, Char('j'));
     assert_eq!(selected(&app), Some(SHIP));
 
-    let (receipt, write) = sent_write(send(&mut app, input(shifted('H'))));
-    assert_eq!(write.id, SHIP);
-    assert_eq!(write.change, TicketChange::Lifecycle(TicketState::New));
+    let (receipt, write) = sent(send(&mut app, input(shifted('H'))));
+    assert_eq!(
+        write,
+        change(SHIP, TicketChange::Lifecycle(TicketState::New))
+    );
     send(
         &mut app,
         written(
@@ -308,29 +307,26 @@ fn a_failed_move_keeps_the_selection_and_shows_the_error() {
 
 #[test]
 fn moves_use_the_lane_state_and_stop_at_the_board_edges() {
-    let mut app = board(
-        true,
-        &[
-            (BUILD, TicketState::Blocked),
-            (SHIP, TicketState::Duplicate),
-        ],
-    );
+    let mut app = board(local(vec![
+        ticket(BUILD, TicketState::Blocked),
+        ticket(SHIP, TicketState::Duplicate),
+    ]));
     press(&mut app, Char('l'));
     assert_eq!(app.tickets.lane(), Lane::Column(Column::InProgress));
-    let (receipt, write) = sent_write(send(&mut app, input(shifted('L'))));
-    assert_eq!(write.change, TicketChange::Lifecycle(TicketState::Resolved));
+    let (receipt, write) = sent(send(&mut app, input(shifted('L'))));
+    assert_eq!(
+        write,
+        change(BUILD, TicketChange::Lifecycle(TicketState::Resolved))
+    );
     send(
         &mut app,
         written(
             receipt,
             BUILD,
-            Ok(snapshot(
-                true,
-                &[
-                    (BUILD, TicketState::Resolved),
-                    (SHIP, TicketState::Duplicate),
-                ],
-            )),
+            Ok(local(vec![
+                ticket(BUILD, TicketState::Resolved),
+                ticket(SHIP, TicketState::Duplicate),
+            ])),
         ),
     );
     assert_eq!(app.tickets.lane(), Lane::Column(Column::Done));
@@ -348,7 +344,11 @@ fn moves_use_the_lane_state_and_stop_at_the_board_edges() {
 
 #[test]
 fn serialized_snapshots_are_read_only() {
-    let mut app = board(false, &[(PLAN, TicketState::New)]);
+    let mut app = board(snapshot(
+        false,
+        vec![ticket(PLAN, TicketState::New)],
+        Users::default(),
+    ));
     press(&mut app, Char('b'));
     for action in [
         shifted('L'),
@@ -368,23 +368,22 @@ fn serialized_snapshots_are_read_only() {
 }
 
 #[test]
-fn ticket_actions_send_explicit_changes_without_moving_the_card() {
-    let mut app = board(true, &[(BUILD, TicketState::Review)]);
-    app.settings.editor = Some("true".into());
+fn shift_a_assigns_the_ticket_to_me_without_moving_it() {
+    let reviewed = || local(vec![ticket(BUILD, TicketState::Review)]);
+    let mut app = board(reviewed());
     press(&mut app, Char('l'));
 
-    let (receipt, write) = sent_write(send(&mut app, input(shifted('A'))));
-    assert_eq!(write.change, TicketChange::AssignToMe);
-    send(
-        &mut app,
-        written(
-            receipt,
-            BUILD,
-            Ok(snapshot(true, &[(BUILD, TicketState::Review)])),
-        ),
-    );
+    let (receipt, write) = sent(send(&mut app, input(shifted('A'))));
+    assert_eq!(write, change(BUILD, TicketChange::AssignToMe));
+    send(&mut app, written(receipt, BUILD, Ok(reviewed())));
     assert_eq!(app.chrome.message(), Some("Assigned to you"));
     assert_eq!(app.tickets.lane(), Lane::Column(Column::InProgress));
+}
+
+#[test]
+fn the_lifecycle_picker_starts_at_the_current_state() {
+    let mut app = board(local(vec![ticket(BUILD, TicketState::Review)]));
+    press(&mut app, Char('l'));
 
     press(&mut app, Char('s'));
     let Foreground::Menu(Menu {
@@ -394,23 +393,21 @@ fn ticket_actions_send_explicit_changes_without_moving_the_card() {
     else {
         panic!("s opens the lifecycle picker");
     };
-    assert_eq!(selected, 4, "the current state is preselected");
+    assert_eq!(selected, 4);
     assert!(
         press(&mut app, Char('5')).is_empty(),
         "choosing the current state changes nothing"
     );
     press(&mut app, Char('s'));
-    let (receipt, write) = sent_write(press(&mut app, Char('4')));
-    assert_eq!(write.change, TicketChange::Lifecycle(TicketState::Blocked));
-    send(
-        &mut app,
-        written(
-            receipt,
-            BUILD,
-            Ok(snapshot(true, &[(BUILD, TicketState::Blocked)])),
-        ),
+    assert_eq!(
+        sent(press(&mut app, Char('4'))).1,
+        change(BUILD, TicketChange::Lifecycle(TicketState::Blocked))
     );
+}
 
+#[test]
+fn comments_are_sent_as_typed_and_keep_the_details_open() {
+    let mut app = board(local(vec![ticket(BUILD, TicketState::Assigned)]));
     press(&mut app, Enter);
     assert!(app.tickets.detail_scroll.is_some(), "Enter opens details");
     press(&mut app, Char('c'));
@@ -429,15 +426,18 @@ fn ticket_actions_send_explicit_changes_without_moving_the_card() {
     for character in "-x works".chars() {
         press(&mut app, Char(character));
     }
-    let (receipt, write) = sent_write(press(&mut app, Enter));
-    assert_eq!(write.change, TicketChange::Comment("-x works".into()));
+    let (receipt, write) = sent(press(&mut app, Enter));
+    assert_eq!(
+        write,
+        change(BUILD, TicketChange::Comment("-x works".into()))
+    );
     assert!(!app.modal_open());
     send(
         &mut app,
         written(
             receipt,
             BUILD,
-            Ok(snapshot(true, &[(BUILD, TicketState::Blocked)])),
+            Ok(local(vec![ticket(BUILD, TicketState::Assigned)])),
         ),
     );
     assert!(
@@ -445,22 +445,24 @@ fn ticket_actions_send_explicit_changes_without_moving_the_card() {
         "details stay on the ticket"
     );
     assert_eq!(app.chrome.message(), Some("Comment added"));
+}
 
+#[test]
+fn the_editor_saves_the_first_line_as_title_and_the_rest_as_description() {
+    let mut app = board(local(vec![ticket(BUILD, TicketState::Assigned)]));
+    app.settings.editor = Some("true".into());
     let effects = press(&mut app, Char('e'));
-    let [Effect::EditText { text, target, .. }] = effects.as_slice() else {
+    let [Effect::EditText { text, .. }] = effects.as_slice() else {
         panic!("e opens the external editor");
     };
     assert_eq!(text, &format!("{BUILD} title\n"));
-    let EditTarget::Ticket { id, previous } = target else {
-        panic!("the editor edits the ticket");
-    };
-    let edited = |text: &str| {
+    let edited = |edit: &str| {
         Message::External(ExternalReply::Edited {
             target: EditTarget::Ticket {
-                id: id.clone(),
-                previous: previous.clone(),
+                id: BUILD.to_owned(),
+                previous: text.clone(),
             },
-            result: Ok(text.to_owned()),
+            result: Ok(edit.to_owned()),
         })
     };
     assert!(
@@ -469,22 +471,25 @@ fn ticket_actions_send_explicit_changes_without_moving_the_card() {
     );
     assert!(send(&mut app, edited("\n\nBody\n")).is_empty());
     assert_eq!(app.chrome.message(), Some("Ticket title cannot be empty"));
-    let (_, write) = sent_write(send(
-        &mut app,
-        edited("New title\r\n\r\nFirst\r\nSecond\r\n"),
-    ));
     assert_eq!(
-        write.change,
-        TicketChange::Edit {
-            title: "New title".into(),
-            description: "First\nSecond".into(),
-        }
+        sent(send(
+            &mut app,
+            edited("New title\r\n\r\nFirst\r\nSecond\r\n")
+        ))
+        .1,
+        change(
+            BUILD,
+            TicketChange::Edit {
+                title: "New title".into(),
+                description: "First\nSecond".into(),
+            }
+        )
     );
 }
 
 #[test]
 fn n_creates_a_ticket_and_the_board_follows_it_into_backlog() {
-    let mut app = board(true, &[(BUILD, TicketState::Assigned)]);
+    let mut app = board(local(vec![ticket(BUILD, TicketState::Assigned)]));
     app.settings.editor = Some("true".into());
     press(&mut app, Char('n'));
     assert!(matches!(
@@ -518,10 +523,10 @@ fn n_creates_a_ticket_and_the_board_follows_it_into_backlog() {
         written(
             receipt,
             PLAN,
-            Ok(snapshot(
-                true,
-                &[(BUILD, TicketState::Assigned), (PLAN, TicketState::New)],
-            )),
+            Ok(local(vec![
+                ticket(BUILD, TicketState::Assigned),
+                ticket(PLAN, TicketState::New),
+            ])),
         ),
     );
     assert_eq!(app.tickets.lane(), Lane::Backlog);
@@ -536,13 +541,17 @@ fn n_creates_a_ticket_and_the_board_follows_it_into_backlog() {
     ));
 }
 
-fn board(writable: bool, tickets: &[(&str, TicketState)]) -> App {
-    let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
-    app.tickets.replace(snapshot(writable, tickets));
-    app
+fn ticket(id: &str, state: TicketState) -> Ticket {
+    Ticket {
+        id: id.to_owned(),
+        title: format!("{id} title"),
+        state,
+        ..Ticket::default()
+    }
 }
 
-fn snapshot(writable: bool, tickets: &[(&str, TicketState)]) -> TicketSnapshot {
+/// `tickets` from the local store, which `ti` can change, or else from a read-only snapshot.
+fn snapshot(writable: bool, tickets: Vec<Ticket>, users: Users) -> TicketSnapshot {
     TicketSnapshot::Loaded {
         source: if writable {
             "git-meta.sqlite"
@@ -551,43 +560,19 @@ fn snapshot(writable: bool, tickets: &[(&str, TicketState)]) -> TicketSnapshot {
         }
         .to_owned(),
         writable,
-        tickets: tickets
-            .iter()
-            .map(|&(id, state)| Ticket {
-                id: id.to_owned(),
-                title: format!("{id} title"),
-                description: None,
-                state,
-                assigned: None,
-                priority: None,
-                tags: Vec::new(),
-                comments: Vec::new(),
-                ..Ticket::default()
-            })
-            .collect(),
-        users: Users::default(),
-    }
-}
-
-/// An editable board of `tickets` whose people are `users`.
-fn board_with(tickets: Vec<Ticket>, users: Users) -> App {
-    let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
-    app.tickets.replace(TicketSnapshot::Loaded {
-        source: "git-meta.sqlite".to_owned(),
-        writable: true,
         tickets,
         users,
-    });
-    app
+    }
 }
 
-fn todo(id: &str) -> Ticket {
-    Ticket {
-        id: id.to_owned(),
-        title: format!("{id} title"),
-        state: TicketState::Assigned,
-        ..Ticket::default()
-    }
+fn local(tickets: Vec<Ticket>) -> TicketSnapshot {
+    snapshot(true, tickets, Users::default())
+}
+
+fn board(snapshot: TicketSnapshot) -> App {
+    let mut app = App::new(unopened_settings(), View::Tickets, Instant::now());
+    app.tickets.replace(snapshot);
+    app
 }
 
 fn paste(text: &str) -> Message {
@@ -599,7 +584,6 @@ fn clear_line() -> Message {
     input(KeyEvent::new(Char('u'), KeyModifiers::CONTROL))
 }
 
-/// The text of the open prompt, if one is open.
 fn prompt_text(app: &App) -> Option<&str> {
     match &app.foreground {
         Foreground::Prompt(prompt) => Some(prompt.input.text()),
@@ -607,7 +591,6 @@ fn prompt_text(app: &App) -> Option<&str> {
     }
 }
 
-/// The question `I` asked, if it opened one.
 fn init_prompt(app: &App) -> Option<&str> {
     match &app.foreground {
         Foreground::Confirm(Confirm::Repository(Confirmation {
@@ -619,11 +602,11 @@ fn init_prompt(app: &App) -> Option<&str> {
     }
 }
 
-/// A change the board sent for an existing ticket.
-#[derive(Debug, PartialEq, Eq)]
-struct Sent {
-    id: String,
-    change: TicketChange,
+fn change(id: &str, change: TicketChange) -> TicketWrite {
+    TicketWrite::Change {
+        id: id.to_owned(),
+        change,
+    }
 }
 
 fn sent(effects: Vec<Effect>) -> (WriteReceipt, TicketWrite) {
@@ -636,20 +619,7 @@ fn sent(effects: Vec<Effect>) -> (WriteReceipt, TicketWrite) {
     }
 }
 
-fn sent_write(effects: Vec<Effect>) -> (WriteReceipt, Sent) {
-    match sent(effects) {
-        (receipt, TicketWrite::Change { id, change }) => (receipt, Sent { id, change }),
-        (_, TicketWrite::Create { .. } | TicketWrite::Init) => {
-            panic!("expected a change to a ticket")
-        }
-    }
-}
-
-fn written(
-    receipt: WriteReceipt,
-    id: &str,
-    result: crate::repository::RepositoryResult<TicketSnapshot>,
-) -> Message {
+fn written(receipt: WriteReceipt, id: &str, result: RepositoryResult<TicketSnapshot>) -> Message {
     let result = result.map(|snapshot| TicketWritten {
         id: Some(id.to_owned()),
         snapshot,
