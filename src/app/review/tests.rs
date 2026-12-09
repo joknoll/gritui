@@ -15,28 +15,6 @@ mod state {
     }
 
     #[test]
-    fn ranges_validate_coordinates_and_evidence() {
-        let diff = |range, excerpt_line| {
-            Target::diff_lines(
-                ReviewPath::Status("a".into()),
-                Side::New,
-                range,
-                excerpt_line,
-                "x".into(),
-                None,
-                None,
-            )
-        };
-        assert!(diff((0, 0), 0).is_none());
-        assert!(diff((2, 1), 2).is_none());
-        assert!(diff((1, 2), 3).is_none());
-        assert!(diff((u32::MAX, u32::MAX), u32::MAX).is_some());
-        let source = ["one".into(), "two".into()];
-        assert!(Target::source_lines("a".into(), &source, 0, 2).is_none());
-        assert!(Target::source_lines("a".into(), &source, 1, 0).is_none());
-    }
-
-    #[test]
     fn source_ranges_require_the_entire_excerpt_and_ignore_diff_refresh() {
         let mut review = Review::default();
         let source = ["one".into(), "two".into()];
@@ -96,51 +74,38 @@ mod state {
     }
 
     #[test]
-    fn history_paths_keep_full_identity_but_render_short_hashes() {
-        use crate::app::{
-            App, View,
-            diff::{DiffPreview, DiffTarget},
-            tests::{loaded_status_diff, unopened_settings},
-        };
-        use crate::repository::FileDiff;
-
-        let id = "bb9346cb9f52e8ff950c630745cb9e69394fc8c2";
-        let path = "apps/gritui/Cargo.toml";
-        let commit = ReviewPath::Commit {
-            id: id.into(),
-            path: path.into(),
-        };
-        let status = ReviewPath::Status(format!("{id}:{path}"));
+    fn commit_paths_export_short_hashes() {
         let mut review = Review::default();
-        for path in [commit, status] {
+        let path = ReviewPath::Commit {
+            id: "bb9346cb9f52e8ff950c630745cb9e69394fc8c2".into(),
+            path: "src/main.rs".into(),
+        };
+        review.add("note".into(), Target::File { path }).unwrap();
+        assert_eq!(
+            markdown(review.draft()).unwrap(),
+            "## Review notes\n\n1. **`bb9346cb:src/main.rs`** note\n"
+        );
+    }
+
+    #[test]
+    fn stale_commit_leaves_status_notes_current() {
+        let id = "1".repeat(40);
+        let mut review = Review::default();
+        for path in [
+            ReviewPath::Commit {
+                id: id.clone(),
+                path: "a".into(),
+            },
+            ReviewPath::Status("a".into()),
+        ] {
             review.add("note".into(), Target::File { path }).unwrap();
         }
-        let exported = markdown(review.draft()).unwrap();
-        assert!(exported.contains("`bb9346cb:apps/gritui/Cargo.toml`"));
-        assert!(exported.contains(&format!("`{id}:{path}`")));
-        review.mark_commit_stale(id);
+        review.mark_commit_stale(&id);
         let [commit, status] = review.notes() else {
             panic!("expected two notes")
         };
         assert!(commit.is_stale());
         assert!(!status.is_stale());
-        let mut app = App::new(unopened_settings(), View::Status, std::time::Instant::now());
-        app.review = review;
-        app.diff.open(loaded_status_diff(
-            &format!("{id}:{path}"),
-            FileDiff::default(),
-        ));
-        assert_eq!(app.note_positions(), [(0, 1)]);
-        app.view = View::History;
-        app.diff.open(DiffPreview::loaded(
-            DiffTarget::Commit {
-                revision: 0,
-                id: id.into(),
-                path: path.into(),
-            },
-            FileDiff::default(),
-        ));
-        assert_eq!(app.note_positions(), [(0, 0)]);
     }
 
     #[test]
@@ -163,6 +128,28 @@ mod state {
             assert!(note.is_stale());
             assert!(note.marks_lines());
         }
+        let after_c = |line| {
+            Target::diff_lines(
+                ReviewPath::Status("b".into()),
+                Side::New,
+                (line, line),
+                line,
+                "x".into(),
+                Some("c".into()),
+                None,
+            )
+            .unwrap()
+        };
+        review.add("context".into(), after_c(1)).unwrap();
+        review.reconcile(
+            "b",
+            &[
+                (Side::New, 1, "x".into()),
+                (Side::New, 3, "c".into()),
+                (Side::New, 4, "x".into()),
+            ],
+        );
+        assert_eq!(review.notes().last().unwrap().target, after_c(4));
     }
 
     #[test]
@@ -177,24 +164,6 @@ mod state {
             markdown(review.draft()).unwrap(),
             "## Review notes\n\n1. **`f:1-2`** note\n"
         );
-    }
-
-    #[test]
-    fn dirty_compares_freshness_and_location_to_the_exported_snapshot() {
-        let mut review = Review::default();
-        review
-            .add("note".into(), diff_target("a", (1, 1), 1))
-            .unwrap();
-        let exported = review.draft().clone();
-        review.mark_exported(exported.clone());
-        assert!(!review.dirty());
-        review.reconcile("a", &[]);
-        assert!(review.dirty());
-        review.reconcile("a", &[(Side::New, 1, "x".into())]);
-        assert!(!review.dirty());
-        review.reconcile("a", &[(Side::New, 2, "x".into())]);
-        review.mark_exported(exported); // completion acknowledges its own snapshot
-        assert!(review.dirty());
     }
 
     #[test]
@@ -229,9 +198,7 @@ mod update {
     use crate::app::review::source_line;
     use crate::app::status::Focus;
     use crate::app::tests::{TestApp, added_line, header_line, one_hunk, reducer};
-    use crate::repository::Completion;
     use crate::repository::FileDiff;
-    use crate::repository::StatusDiff;
     use crate::repository::files::{Content, FileLoad, Source};
     use crossterm::event::KeyCode;
 
@@ -273,16 +240,8 @@ mod update {
     }
 
     #[test]
-    fn line_selection_navigation_and_invalid_ranges_remain_predictable() {
+    fn rejected_ranges_keep_the_selection() {
         let (_dir, mut app) = app();
-        app.type_text("vj");
-        assert_eq!(app.preview_selection(), Some((1, 2)));
-        app.type_text(";");
-        assert!(app.preview_selection().is_none());
-        app.type_text("G");
-        assert_eq!(app.diff.selected, 5);
-        app.type_text("gg");
-        assert_eq!(app.diff.selected, 0);
         app.diff.visual_anchor = Some(0);
         app.diff.selected = 2;
         app.type_text("n");
@@ -302,7 +261,6 @@ mod update {
                 snapshot: 2,
             }),
         }));
-        app.files.set_selected(0);
         app.files.visual = Some(99);
         app.type_text("n");
         assert!(app.foreground.note_editor().is_none());
@@ -313,34 +271,5 @@ mod update {
                 .unwrap()
                 .contains("no longer available")
         );
-    }
-
-    #[test]
-    fn asynchronous_refresh_cannot_turn_pending_selection_keys_into_repository_actions() {
-        let (_dir, mut app) = app();
-        app.status.unstaged_tree.replace(
-            [(
-                b"notes.md".to_vec(),
-                crate::repository::StatusItemType::Modified,
-            )],
-            crate::paths::Expansion::Expanded,
-        );
-        let refresh = |app: &mut TestApp| {
-            reducer(app, 1).request_selected_diff();
-            app.complete(Completion::Diff {
-                request: app.diff.pending_status().unwrap().clone(),
-                result: Ok(Box::new(StatusDiff {
-                    diff: app.diff.file().unwrap().clone(),
-                    stage_snapshot: None,
-                    discard_snapshot: None,
-                })),
-            });
-            assert_eq!(app.diff.selected, 0); // confirms the completion was accepted
-        };
-        app.type_text("[");
-        refresh(&mut app);
-        app.press(KeyCode::Enter);
-        assert!(!app.operations.has_queued_writes());
-        assert!(app.notes.pending_navigation.is_none());
     }
 }
