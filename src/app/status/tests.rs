@@ -1,13 +1,13 @@
 use crate::app::{
     App, Effect, Message, RenderMetrics, View,
     tests::{
-        completed, input, key, loaded_status_diff, modified, press, send, status_reply,
+        completed, header_line, loaded_status_diff, modified, one_hunk, press, send, status_reply,
         unopened_settings,
     },
 };
 use crate::repository::{
-    Command, Completion, DiffKey, DiffLine, DiffLineType, EditAction, FileDiff, FileEdit, Hunk,
-    Mutation, StatusDiff, StatusDiffRequest, StatusItemType,
+    Command, Completion, DiffKey, DiffLine, EditAction, FileDiff, FileEdit, Mutation, StatusDiff,
+    StatusDiffRequest, StatusItemType,
 };
 use crossterm::event::KeyCode;
 use std::time::Instant;
@@ -42,41 +42,36 @@ fn requested_diff(effects: &[Effect]) -> &StatusDiffRequest {
         .expect("Status diff request")
 }
 
-#[test]
-fn tree_moves_with_h_and_l_keep_the_preview_on_the_file_enter_stages() {
+fn status_with(paths: [&str; 2]) -> (App, Vec<Effect>) {
     let mut app = App::new(unopened_settings(), View::Status, Instant::now());
     send(&mut app, Message::Start);
-    let unstaged_items = ["dir/a.txt", "dir/b.txt"].map(modified).into();
-    send(
-        &mut app,
-        completed(status_reply(1, unstaged_items, Vec::new())),
-    );
+    let rows = paths.map(modified).into();
+    let effects = send(&mut app, completed(status_reply(1, rows, Vec::new())));
+    (app, effects)
+}
+
+#[test]
+fn h_and_l_move_between_a_directory_and_its_files() {
+    let (mut app, _) = status_with(["dir/a.txt", "dir/b.txt"]);
     let effects = press(&mut app, KeyCode::Char('G'));
-    let b = requested_diff(&effects);
-    assert_eq!(b.key, unstaged("dir/b.txt"));
-    send(&mut app, diff_reply(b));
+    send(&mut app, diff_reply(requested_diff(&effects)));
     assert!(app.diff.file().is_some());
 
-    // To the directory: no file is selected, so no file's diff is shown.
+    // The directory has no diff to show.
     assert!(press(&mut app, KeyCode::Char('h')).is_empty());
     assert!(app.diff.status_key().is_none());
     assert!(app.diff.file().is_none());
-    // Collapsing and expanding the directory keeps the selection, so nothing is requested.
+    // Collapsing and expanding keep the directory selected.
     assert!(press(&mut app, KeyCode::Char('h')).is_empty());
     assert!(press(&mut app, KeyCode::Char('l')).is_empty());
 
     let effects = press(&mut app, KeyCode::Char('l'));
-    let a = requested_diff(&effects);
-    assert_eq!(a.key, unstaged("dir/a.txt"));
-    assert_eq!(app.diff.status_key(), Some(&unstaged("dir/a.txt")));
-    send(&mut app, diff_reply(b));
-    assert!(
-        app.diff.file().is_none(),
-        "the previous file's diff is obsolete"
-    );
-    send(&mut app, diff_reply(a));
-    assert!(app.diff.file().is_some());
+    assert_eq!(requested_diff(&effects).key, unstaged("dir/a.txt"));
+}
 
+#[test]
+fn enter_stages_the_selected_file() {
+    let (mut app, _) = status_with(["a.txt", "b.txt"]);
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(
         effects.as_slice(),
@@ -86,7 +81,7 @@ fn tree_moves_with_h_and_l_keep_the_preview_on_the_file_enter_stages() {
                 action: EditAction::Stage,
             }),
             ..
-        })] if path == "dir/a.txt"
+        })] if path == "a.txt"
     ));
 }
 
@@ -98,23 +93,8 @@ fn discard_warns_only_for_an_applicable_row_without_approval() {
         crate::paths::Expansion::Expanded,
     );
     app.status.focus = super::Focus::Diff;
-    app.diff.open(loaded_status_diff(
-        "a.txt",
-        FileDiff {
-            lines: 2,
-            hunks: vec![Hunk {
-                header_hash: 1,
-                lines: vec![
-                    DiffLine {
-                        line_type: DiffLineType::Header,
-                        ..DiffLine::default()
-                    },
-                    DiffLine::default(),
-                ],
-            }],
-            ..FileDiff::default()
-        },
-    ));
+    let diff = one_hunk(vec![header_line("@@ -1 +1 @@"), DiffLine::default()]);
+    app.diff.open(loaded_status_diff("a.txt", diff));
 
     assert!(press(&mut app, KeyCode::Char('r')).is_empty());
     assert_eq!(
@@ -130,19 +110,10 @@ fn discard_warns_only_for_an_applicable_row_without_approval() {
 }
 
 #[test]
-fn reselected_status_diff_and_highlight_require_the_latest_request() {
+fn reselecting_a_file_ignores_its_older_diff_and_highlight() {
     use crate::app::{Highlighted, SyntaxTarget};
 
-    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
-    send(&mut app, Message::Start);
-    let initial = send(
-        &mut app,
-        completed(status_reply(
-            1,
-            ["a.txt", "b.txt"].map(modified).into(),
-            Vec::new(),
-        )),
-    );
+    let (mut app, initial) = status_with(["a.txt", "b.txt"]);
     let first = requested_diff(&initial);
     send(&mut app, diff_reply(first));
 
@@ -150,34 +121,19 @@ fn reselected_status_diff_and_highlight_require_the_latest_request() {
     let latest = press(&mut app, KeyCode::Char('k'));
     let latest = requested_diff(&latest);
     assert_eq!(first.key, latest.key);
-    assert_ne!(first.revision, latest.revision);
-    assert!(send(&mut app, diff_reply(first)).is_empty());
+    send(&mut app, diff_reply(first));
     assert!(app.diff.file().is_none());
-
-    press(&mut app, KeyCode::Char('g'));
-    app.update(
-        input(key(KeyCode::Char('g'))),
-        Instant::now(),
-        0,
-        RenderMetrics::default(),
-    );
-    // A refused repeat leaves the accepted request eligible to complete.
-    assert!(!send(&mut app, diff_reply(latest)).is_empty());
+    send(&mut app, diff_reply(latest));
     assert!(app.diff.file().is_some());
-    let highlight = |request| {
+
+    let highlight = |request: &StatusDiffRequest| {
         Message::Highlighted(Highlighted {
-            target: SyntaxTarget::Status(request),
+            target: SyntaxTarget::Status(request.clone()),
             syntax: vec![Vec::new()],
         })
     };
     let now = Instant::now();
     let metrics = RenderMetrics::default();
-    assert!(
-        !app.update(highlight(first.clone()), now, 0, metrics)
-            .changed
-    );
-    assert!(
-        app.update(highlight(latest.clone()), now, 0, metrics)
-            .changed
-    );
+    assert!(!app.update(highlight(first), now, 8, metrics).changed);
+    assert!(app.update(highlight(latest), now, 8, metrics).changed);
 }

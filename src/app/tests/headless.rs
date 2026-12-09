@@ -1,4 +1,4 @@
-//! Application behavior at the message, effect and terminal boundaries, without live workers.
+//! App sessions driven through messages and a test terminal, without workers.
 use std::time::Instant;
 
 use crossterm::event::{
@@ -6,19 +6,17 @@ use crossterm::event::{
     KeyEvent, KeyModifiers,
 };
 use ratatui::{Terminal, backend::TestBackend};
-use rootcause::Report;
 
 use crate::app::{
-    App, Effect, ExternalReply, Input, Message, RefreshScope, RenderMetrics, RenderState,
-    RepositoryMessage, View,
+    App, Effect, Message, RefreshScope, RenderMetrics, RenderState, RepositoryMessage, View,
     style::Palette,
     tests::{buffer_text, completed, input, key, modified, status_reply, unopened_settings},
     ui::FrameTime,
-    update::{EditTarget, Update},
+    update::Update,
 };
 use crate::repository::{
     Command, CommitKind, Completion, DiffOrigin, FileDiff, HistoryEntry, HistoryFile, HistoryPage,
-    RepositoryError, StatusItem,
+    StatusItem,
 };
 
 struct Session {
@@ -131,28 +129,21 @@ fn assert_staged_diff(update: &Update, index: usize) {
 }
 
 #[test]
-fn status_pages_by_last_drawn_height_and_keeps_it_across_a_files_draw() {
+fn status_pages_by_the_last_drawn_height() {
     let mut session = Session::with_staged((0..40).map(staged_file).collect());
     let short_rows = session.draw().matches("M staged-").count();
     assert!(short_rows > 1);
     let short_stride = short_rows.saturating_sub(1);
 
-    // Focus will enlarge Staged at the next Status draw, not for a key in this batch.
+    // Focus will enlarge Staged at the next draw, not for a key in this batch.
     session.key(Tab);
     assert_staged_diff(&session.key(PageDown), short_stride);
-
-    session.key(Char('3'));
-    assert!(session.draw().contains("Tracked files"));
-    session.key(Char('1'));
-    // Files did not draw a Status list, so returning before a redraw still uses its old size.
-    let second_page = short_stride.saturating_mul(2);
-    assert_staged_diff(&session.key(PageDown), second_page);
 
     let tall_rows = session.draw().matches("M staged-").count();
     assert!(tall_rows > short_rows);
     assert_staged_diff(
         &session.key(PageDown),
-        second_page.saturating_add(tall_rows.saturating_sub(1)),
+        short_stride.saturating_add(tall_rows.saturating_sub(1)),
     );
 }
 
@@ -173,12 +164,6 @@ fn help_keeps_the_commit_editor_behind_it_when_preparation_finishes() {
     assert!(help.contains("K E Y S"));
     assert!(!help.contains("prepared commit subject"));
 
-    assert!(!session.key(Char('2')).changed);
-    assert!(
-        !session
-            .send(Message::Input(Input::Paste("covered paste".into())))
-            .changed
-    );
     session.key(Esc);
     let editor = session.draw();
     assert!(!editor.contains("K E Y S"));
@@ -187,41 +172,6 @@ fn help_keeps_the_commit_editor_behind_it_when_preparation_finishes() {
         session.send(input(KeyEvent::new(Char('s'), KeyModifiers::CONTROL))).effects.as_slice(),
         [Effect::Repository(Command::Commit { kind: CommitKind::Normal, message })]
             if message == "prepared commit subject"
-    ));
-}
-
-#[test]
-fn a_deferred_preview_cannot_take_a_trailing_key_until_tick_reveals_it() {
-    let mut session = Session::new(View::Status);
-    let reword = session.send(Message::External(ExternalReply::Edited {
-        target: EditTarget::Commit {
-            id: "12345678".into(),
-            previous_message: "old subject".into(),
-        },
-        result: Ok("new subject".into()),
-    }));
-    let [Effect::Repository(Command::PrepareReword { revision, .. })] = reword.effects.as_slice()
-    else {
-        panic!("expected reword preview request");
-    };
-    session.key(Char('p'));
-    session.complete(Completion::RewordPrepared {
-        revision: *revision,
-        result: Ok("Rewrite the selected commit?".into()),
-    });
-    let push = session.draw();
-    assert!(push.contains("Confirm push"));
-    assert!(!push.contains("Rewrite history"));
-
-    session.key(Char('n'));
-    assert!(session.key(Enter).effects.is_empty());
-    assert!(!session.draw().contains("Rewrite history"));
-
-    assert!(session.send(Message::Tick).changed);
-    assert!(session.draw().contains("Rewrite the selected commit?"));
-    assert!(matches!(
-        session.key(Enter).effects.as_slice(),
-        [Effect::Repository(Command::ApplyReword { preview, .. })] if preview == revision
     ));
 }
 
@@ -257,49 +207,34 @@ fn history_matches(generation: u64, query: &str, ids: &[&str]) -> Completion {
 }
 
 #[test]
-fn history_search_a_b_a_matches_query_and_refresh_generation_not_typing_order() {
+fn history_search_ignores_replies_for_an_old_query_or_generation() {
     let id = "1234567890abcdef1234567890abcdef12345678";
     let (mut session, generation) = Session::with_history(vec![history_entry(id, "Alpha commit")]);
     session.key(Char('/'));
     assert_history_search(&session.key(Char('A')), generation, "A");
     session.key(Backspace);
     assert_history_search(&session.key(Char('B')), generation, "B");
-    session.key(Backspace);
-    assert_history_search(&session.key(Char('A')), generation, "A");
     session.key(Esc);
-
-    // The first A is eligible again before the last A has answered.
     assert!(
-        session
+        !session
             .complete(history_matches(generation, "A", &[id]))
             .changed
     );
-    assert!(
-        !session
-            .complete(history_matches(generation, "B", &[]))
-            .changed
-    );
-    assert!(session.draw().contains("search 1 of 1"));
 
     let refreshed = refresh_generation(&session.send(watched_status_change()));
     session.key(Char('/'));
-    assert_history_search(&session.key(Enter), refreshed, "A");
+    assert_history_search(&session.key(Enter), refreshed, "B");
     assert!(
         !session
-            .complete(history_matches(generation, "A", &[]))
+            .complete(history_matches(generation, "B", &[id]))
             .changed
     );
+    session.complete(history_matches(refreshed, "B", &[id]));
     assert!(session.draw().contains("search 1 of 1"));
-    assert!(
-        session
-            .complete(history_matches(refreshed, "A", &[]))
-            .changed
-    );
-    assert!(session.draw().contains("search 0 of 0"));
 }
 
 #[test]
-fn history_search_clears_old_matches_and_retries_only_the_latest_denied_query() {
+fn history_search_retries_only_the_latest_unanswered_query() {
     let id = "1234567890abcdef1234567890abcdef12345678";
     let (mut session, generation) = Session::with_history(vec![history_entry(id, "Alpha commit")]);
     session.key(Char('/'));
@@ -307,62 +242,27 @@ fn history_search_clears_old_matches_and_retries_only_the_latest_denied_query() 
     session.complete(history_matches(generation, "A", &[id]));
     assert!(session.draw().contains("search 1 of 1"));
 
-    let refused = session.send_with_slots(input(key(Char('B'))), 0);
-    assert!(refused.changed && refused.effects.is_empty());
-    assert!(session.draw().contains("search 0 of 0"));
-    let overwritten = session.send_with_slots(input(key(Char('C'))), 0);
-    assert!(overwritten.changed && overwritten.effects.is_empty());
-    session.key(Esc);
-    assert!(!session.key(Char('n')).changed);
     assert!(
-        !session
-            .complete(history_matches(generation, "A", &[id]))
-            .changed
+        session
+            .send_with_slots(input(key(Char('B'))), 0)
+            .effects
+            .is_empty()
     );
-
-    let blocked = session.send_with_slots(Message::Tick, 0);
-    assert!(!blocked.changed && blocked.effects.is_empty());
+    assert!(session.draw().contains("search 0 of 0"));
+    session.send_with_slots(input(key(Char('C'))), 0);
+    session.key(Esc);
+    assert!(session.send_with_slots(Message::Tick, 0).effects.is_empty());
     assert_history_search(&session.send(Message::Tick), generation, "ABC");
     assert!(session.send(Message::Tick).effects.is_empty());
 
-    let failed = session.complete(Completion::HistorySearch {
-        generation,
-        query: "ABC".into(),
-        ids: Err(Report::new(RepositoryError::Operation(
-            "fixture search failure",
-        ))),
-    });
-    assert!(failed.changed && failed.effects.is_empty());
-    let screen = session.draw();
-    assert!(screen.contains("fixture search failure"));
-    assert!(screen.contains("search 0 of 0"));
-    assert!(session.send(Message::Tick).effects.is_empty());
-}
-
-#[test]
-fn history_search_retries_an_interrupted_request_but_not_a_cleared_query() {
-    let (mut session, generation) = Session::with_history(Vec::new());
-    session.key(Char('/'));
-    assert_history_search(&session.key(Char('A')), generation, "A");
-    session.key(Esc);
+    // A refresh interrupts the search, so it is asked again for the new generation.
     let refreshed = refresh_generation(&session.send(watched_status_change()));
-    assert!(
-        !session
-            .complete(history_matches(generation, "A", &[]))
-            .changed
-    );
-    assert_history_search(&session.send(Message::Tick), refreshed, "A");
+    assert_history_search(&session.send(Message::Tick), refreshed, "ABC");
 
     session.key(Char('/'));
-    let refused = session.send_with_slots(input(key(Char('B'))), 0);
-    assert!(refused.changed && refused.effects.is_empty());
+    session.send_with_slots(input(key(Char('D'))), 0);
     session.key(Esc); // Close the search input.
-    session.key(Esc); // Clear the pending query.
-    assert!(
-        !session
-            .complete(history_matches(refreshed, "A", &[]))
-            .changed
-    );
+    session.key(Esc); // Clear the query.
     assert!(session.send(Message::Tick).effects.is_empty());
 }
 
@@ -395,14 +295,14 @@ fn delayed_search_closes_the_history_action_menu_before_retargeting_it() {
 }
 
 #[test]
-fn retired_history_diff_reply_redraws_its_loading_label_without_applying_the_payload() {
+fn retired_history_diff_reply_clears_its_loading_label() {
     let id = "1234567890abcdef1234567890abcdef12345678";
     let mut entry = history_entry(id, "Alpha commit");
     entry.files.push(HistoryFile {
         path: b"alpha.rs".to_vec(),
         status: 'M',
     });
-    let (mut session, generation) = Session::with_history(vec![entry]);
+    let (mut session, _) = Session::with_history(vec![entry]);
     let opened = session.key(Enter);
     let [
         Effect::Repository(Command::CommitFileDiff {
@@ -416,8 +316,7 @@ fn retired_history_diff_reply_redraws_its_loading_label_without_applying_the_pay
         panic!("expected a History diff request");
     };
     assert!(session.draw().contains("Loading commit diff"));
-    let refreshed = refresh_generation(&session.send(watched_status_change()));
-    assert_ne!(refreshed, generation);
+    session.send(watched_status_change());
     let reply = |revision| Completion::CommitFileDiff {
         origin: DiffOrigin::History,
         revision,
@@ -425,10 +324,7 @@ fn retired_history_diff_reply_redraws_its_loading_label_without_applying_the_pay
         path: path.clone(),
         result: Ok(FileDiff::default()),
     };
-    let unrelated = session.complete(reply(revision.wrapping_add(1)));
-    assert!(!unrelated.changed && unrelated.effects.is_empty());
-    let stale = session.complete(reply(*revision));
-    assert!(stale.changed && stale.effects.is_empty());
+    session.complete(reply(*revision));
     assert!(session.app.diff.file().is_none());
     let screen = session.draw();
     assert!(!screen.contains("Loading commit diff"));

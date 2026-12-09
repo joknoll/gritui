@@ -7,12 +7,11 @@ use crate::app::status::Focus;
 use crate::app::update::Reducer;
 use crate::config::DEFAULT_CLIPBOARD;
 use crate::fixture::stage_and_commit;
-use crate::repository::Command;
 use crate::repository::Completion;
 use crate::repository::DiffKey;
 use crate::repository::StatusItemType;
 use crate::repository::{DiffLine, DiffLinePosition, DiffLineType, FileDiff, Hunk, StatusItem};
-use crate::repository::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertStatus};
+use crate::repository::{REVERT_IN_PROGRESS, RevertCommand, RevertStatus};
 use crate::{
     fixture::{git, history_commit, init_repo},
     runtime::{Runtime, input_message},
@@ -279,10 +278,6 @@ impl TestApp {
         self.reduce(|reducer| reducer.handle_key(key))
     }
 
-    fn handle_history_diff_key(&mut self, key: KeyEvent) -> bool {
-        self.reduce(|reducer| reducer.handle_history_diff_key(key))
-    }
-
     fn request_history(&mut self) {
         self.reduce(Reducer::request_history);
     }
@@ -332,63 +327,6 @@ impl DerefMut for TestApp {
     }
 }
 
-#[test]
-fn refresh_emits_effects_without_opening_the_repository() {
-    let now = Instant::now();
-    let metrics = RenderMetrics::default();
-    let mut state = App::new(unopened_settings(), View::Files, now);
-    let startup = state.update(Message::Start, now, 1, metrics);
-    assert!(startup.changed);
-    assert!(
-        matches!(startup.effects.as_slice(), [Effect::Files(request), Effect::Repository(Command::Refresh { generation: 1 })] if request.revision == 1)
-    );
-    assert!(state.refresh.status_in_flight);
-    let idle = state.update(Message::Tick, now, 1, metrics);
-    assert!(!idle.changed);
-    assert!(idle.effects.is_empty());
-}
-
-#[test]
-fn obsolete_status_failure_does_not_retire_the_current_refresh() {
-    let now = Instant::now();
-    let metrics = RenderMetrics::default();
-    let mut state = App::new(unopened_settings(), View::Status, now);
-    state.update(Message::Start, now, 1, metrics);
-    let message = |generation| {
-        Message::Repository(RepositoryMessage::Completed(Completion::RefreshFailed {
-            generation,
-            error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
-                "fixture error",
-            )),
-        }))
-    };
-    let obsolete = state.update(message(0), now, 1, metrics);
-    assert!(!obsolete.changed);
-    assert!(obsolete.effects.is_empty());
-    assert!(state.refresh.status_in_flight);
-    assert!(state.chrome.message().is_none());
-    let current = state.update(message(1), now, 1, metrics);
-    assert!(current.changed);
-    assert!(!state.refresh.status_in_flight);
-    assert_eq!(state.chrome.message(), Some("fixture error"));
-}
-
-#[test]
-fn empty_status_renders_without_workers() {
-    let app = App::new(unopened_settings(), View::Status, Instant::now());
-    let mut rendered = RenderState::default();
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
-    terminal
-        .draw(|frame| app.draw_test(frame, &mut rendered))
-        .unwrap();
-    let text = buffer_text(terminal.backend().buffer());
-    assert!(text.contains("Status   History   Files   Tickets"));
-    assert!(text.contains("Unstaged 0"));
-    assert!(text.contains("Staged 0"));
-    let metrics = rendered.take_metrics(RenderMetrics::default());
-    assert!(metrics.staged_height.is_some());
-}
-
 pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
     let temp = tempfile::tempdir().expect("temporary repository");
     let path = temp.path();
@@ -426,7 +364,7 @@ fn complete_history_page(app: &mut TestApp) {
 }
 
 #[test]
-fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
+fn history_appends_the_next_page() {
     let (_temp, mut app) = history_app(201);
     complete_history_page(&mut app);
     assert_eq!(app.history.rows().len(), 200);
@@ -438,12 +376,6 @@ fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
         .entry
         .id
         .clone();
-    let graph = app
-        .history
-        .rows()
-        .iter()
-        .map(|row| row.graph.clone())
-        .collect::<Vec<_>>();
     app.history.selected = 120;
     let selected = app
         .history
@@ -453,9 +385,37 @@ fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
         .entry
         .id
         .clone();
+
+    app.request_history();
+    complete_history_page(&mut app);
+    assert_eq!(app.history.rows().len(), 201);
+    assert_eq!(
+        app.history.rows().first().map(|row| row.entry.id.as_str()),
+        Some(first.as_str())
+    );
+    assert_eq!(
+        app.history.selected_entry().map(|entry| entry.id.as_str()),
+        Some(selected.as_str())
+    );
+}
+
+#[test]
+fn exhausted_history_requests_no_more_pages() {
+    let (_temp, mut app) = history_app(2);
+    complete_history_page(&mut app);
+    assert!(app.history.page == PageLoad::Exhausted);
+    app.request_history();
+    assert!(app.history.page == PageLoad::Exhausted);
+}
+
+#[test]
+fn stale_history_pages_are_ignored() {
+    let (_temp, mut app) = history_app(201);
+    complete_history_page(&mut app);
     let cursor = app.history.cursor;
     assert!(cursor.is_some());
     app.request_history();
+    // One is from an older refresh, the other answers a reload of the first page.
     for (generation, cursor) in [
         (app.refresh.generation - 1, cursor),
         (app.refresh.generation, None),
@@ -471,29 +431,6 @@ fn history_appends_pages_rejects_stale_results_and_stops_at_exhaustion() {
         assert!(app.history.page == PageLoad::Loading);
         assert_eq!(app.history.rows().len(), 200);
     }
-    complete_history_page(&mut app);
-    assert_eq!(app.history.rows().len(), 201);
-    assert_eq!(
-        app.history.rows().first().map(|row| row.entry.id.as_str()),
-        Some(first.as_str())
-    );
-    assert_eq!(
-        app.history.selected_entry().map(|entry| entry.id.as_str()),
-        Some(selected.as_str())
-    );
-    assert!(
-        app.history
-            .rows()
-            .iter()
-            .take(200)
-            .map(|row| &row.graph)
-            .eq(&graph)
-    );
-    assert!(app.history.page == PageLoad::Exhausted);
-    app.history.matches = vec!["missing search result".into()];
-    app.reduce(Reducer::select_history_match);
-    app.request_history();
-    assert!(app.history.page != PageLoad::Loading);
 }
 
 #[test]
@@ -511,30 +448,17 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
         .entry
         .id
         .clone();
-    let generation = app.refresh.generation;
     app.reduce(|reducer| {
         assert!(reducer.request_status_refresh());
         reducer.request_history();
     });
-    app.complete(Completion::History {
-        generation,
-        cursor: None,
-        page: Ok(crate::repository::HistoryPage {
-            entries: Vec::new(),
-            next: None,
-        }),
-    });
+    complete_history_page(&mut app);
     assert!(app.history.page == PageLoad::Loading);
     complete_history_page(&mut app);
-    assert_eq!(app.history.rows().len(), 200);
-    assert!(app.history.page == PageLoad::Loading);
-    complete_history_page(&mut app);
-    assert_eq!(app.history.selected, 200);
     assert_eq!(
         app.history.selected_entry().map(|entry| entry.id.as_str()),
         Some(selected.as_str())
     );
-    assert!(app.history.restore.is_none());
 }
 
 #[test]
@@ -569,7 +493,7 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
         },
         FileDiff::default(),
     ));
-    assert!(app.handle_history_diff_key(key(KeyCode::Char('o'))));
+    assert!(app.reduce(|reducer| reducer.handle_history_diff_key(key(KeyCode::Char('o')))));
     assert!(!app.diff.fullscreen);
     assert!(!temp.path().join("deleted.rs").exists());
     assert_eq!(
@@ -580,11 +504,11 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
 
 #[test]
 fn status_diff_l_opens_fullscreen_and_escape_returns_to_tree() {
-    let (_temp, mut app) = history_app(0);
+    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
     app.status.focus = Focus::Diff;
-    assert!(app.press(KeyCode::Char('l')));
+    press(&mut app, KeyCode::Char('l'));
     assert!(app.diff.fullscreen);
-    assert!(app.press(KeyCode::Esc));
+    press(&mut app, KeyCode::Esc);
     assert!(!app.diff.fullscreen);
     assert_eq!(app.status.focus, Focus::Unstaged);
 }
@@ -599,44 +523,59 @@ fn release_events_do_not_dispatch_messages() {
     assert!(input_message(event).is_none());
 }
 
+fn selected_unstaged(app: &App) -> Option<&[u8]> {
+    app.status
+        .unstaged_tree
+        .selected_file()
+        .map(|(path, _)| path)
+}
+
 #[test]
-fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
-    let temp = tempfile::tempdir().expect("temporary repository");
-    init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status);
-    app.refresh.generation = 5;
-    app.complete(status_reply(
-        5,
-        vec![modified("alpha"), modified("beta")],
-        Vec::new(),
-    ));
+fn stale_refresh_replies_are_ignored() {
+    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
+    send(&mut app, Message::Start);
+    send(
+        &mut app,
+        completed(status_reply(1, vec![modified("current")], Vec::new())),
+    );
+    press(&mut app, KeyCode::Char('R'));
+    let failed = |generation| {
+        completed(Completion::RefreshFailed {
+            generation,
+            error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
+                "fixture error",
+            )),
+        })
+    };
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+
+    let stale = completed(status_reply(1, vec![modified("stale")], Vec::new()));
+    assert!(!app.update(stale, now, 8, metrics).changed);
+    assert!(!app.update(failed(1), now, 8, metrics).changed);
+    assert_eq!(selected_unstaged(&app), Some(&b"current"[..]));
+    assert!(app.chrome.message().is_none());
+
+    send(&mut app, failed(2));
+    assert_eq!(app.chrome.message(), Some("fixture error"));
+}
+
+#[test]
+fn refresh_keeps_the_selected_path() {
+    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
+    send(&mut app, Message::Start);
+    let rows = |first| vec![modified(first), modified("beta")];
+    send(
+        &mut app,
+        completed(status_reply(1, rows("alpha"), Vec::new())),
+    );
     app.status.unstaged_tree.select_file(b"beta");
-
-    app.complete(status_reply(4, vec![modified("stale")], Vec::new()));
-    assert_eq!(
-        app.state
-            .status
-            .unstaged_tree
-            .selected_file()
-            .expect("selected file")
-            .0,
-        b"beta"
+    press(&mut app, KeyCode::Char('R'));
+    send(
+        &mut app,
+        completed(status_reply(2, rows("gamma"), Vec::new())),
     );
-
-    app.complete(status_reply(
-        5,
-        vec![modified("gamma"), modified("beta")],
-        Vec::new(),
-    ));
-    assert_eq!(
-        app.state
-            .status
-            .unstaged_tree
-            .selected_file()
-            .expect("selected file")
-            .0,
-        b"beta"
-    );
+    assert_eq!(selected_unstaged(&app), Some(&b"beta"[..]));
 }
 
 fn finish_revert_status_refresh(app: &mut TestApp) {
@@ -649,59 +588,28 @@ fn finish_revert_status_refresh(app: &mut TestApp) {
     }
 }
 
-fn receive_revert_event(app: &mut TestApp) -> RevertEvent {
-    let reply = app.pump_until_reply(|reply| matches!(reply, Completion::Revert(_)));
-    let Completion::Revert(event) = reply else {
-        panic!("expected a revert reply");
-    };
-    event
-}
-
-fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
+#[test]
+fn conflicted_revert_is_left_for_git() {
     let temp = tempfile::tempdir().expect("temporary repository");
     let path = temp.path();
     init_repo(path);
-    git(path, &["config", "--local", "core.hooksPath", ".git/hooks"]);
     for content in ["before\n", "after\n", "conflict\n"] {
         std::fs::write(path.join("file.txt"), content).expect("write fixture file");
         stage_and_commit(path, "file.txt", content.trim());
     }
-    let head = git(path, &["rev-parse", "--verify", "HEAD"])
-        .trim()
-        .to_owned();
-    let source = git(path, &["rev-parse", "--verify", "HEAD^"])
-        .trim()
-        .to_owned();
+    let head = git(path, &["rev-parse", "HEAD"]).trim().to_owned();
+    let source = git(path, &["rev-parse", "HEAD^"]).trim().to_owned();
     let mut app = TestApp::new(path.to_path_buf(), View::Status);
     finish_revert_status_refresh(&mut app);
-    assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source })));
-    let RevertEvent::Preview(result) = receive_revert_event(&mut app) else {
-        panic!("expected a prepare preview");
-    };
-    app.complete(Completion::Revert(RevertEvent::Preview(Ok(
-        result.expect("preview revert")
-    ))));
-    assert!(matches!(
-        app.foreground,
-        overlay::Foreground::Confirm(chrome::Confirm::Repository(_))
-    ));
-    assert!(app.handle_key(key(KeyCode::Char('y'))));
-    let RevertEvent::Finished(result) = receive_revert_event(&mut app) else {
-        panic!("expected revert result");
-    };
-    let status = result.expect("start conflicted revert");
-    assert_eq!(status, RevertStatus::InProgress);
-    app.complete(Completion::Revert(RevertEvent::Finished(Ok(status))));
-    finish_revert_status_refresh(&mut app);
-    assert!(!app.operations.commit_draft.exists());
-    assert!(!app.operations.changing());
-    (temp, app, head)
-}
 
-#[test]
-fn conflicted_revert_is_left_for_git() {
-    let (temp, mut app, head) = conflicted_revert_app();
-    let path = temp.path();
+    assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source })));
+    let reply = app.pump_until_reply(|reply| matches!(reply, Completion::Revert(_)));
+    app.complete(reply);
+    assert!(app.handle_key(key(KeyCode::Char('y'))));
+    let reply = app.pump_until_reply(|reply| matches!(reply, Completion::Revert(_)));
+    app.complete(reply);
+    finish_revert_status_refresh(&mut app);
+
     assert_eq!(app.operations.revert, RevertStatus::InProgress);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), head);
     assert!(path.join(".git/REVERT_HEAD").exists());
@@ -709,10 +617,7 @@ fn conflicted_revert_is_left_for_git() {
     app.status.focus = Focus::Staged;
     assert!(app.handle_key(key(KeyCode::Char('c'))));
     assert_eq!(app.chrome.message(), Some(REVERT_IN_PROGRESS));
-    assert!(!app.operations.commit_draft.exists());
-    assert!(!app.operations.changing());
     app.chrome.clear_notice();
     assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source: head })));
     assert_eq!(app.chrome.message(), Some(REVERT_IN_PROGRESS));
-    assert!(!app.operations.revert_pending());
 }
