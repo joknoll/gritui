@@ -21,26 +21,13 @@ walkthrough:
 # Install or update gritui in Cargo's bin directory.
 install:
     #!/bin/sh
-    status() {
-        if [ -t 2 ]; then
-            printf '\033]7501;state=%s:app=gritui:id=install\033\\' "$1" >&2 || :
-        fi
-    }
-
-    progress() {
-        if [ -t 2 ]; then
-            printf '\033]9;4;%s;0\033\\' "$1" >&2 || :
-        fi
-    }
-
-    status working
-    progress 3 # Indeterminate progress.
-    if cargo install --locked --path . --force; then
-        progress 0 # Clear the progress indicator.
-        status done
-    else
-        code=$?
-        progress 0
-        status error
-        exit "$code"
-    fi
+    # Agents and CI also run just, without a terminal; keep escapes out of their output.
+    osc() { [ -t 2 ] && printf '\033]%s\033\\' "$1" >&2; }
+    osc '7501;state=working:app=gritui:id=install'
+    osc '9;4;3;0' # Indeterminate progress.
+    cargo install --locked --path . --force
+    code=$?
+    osc '9;4;0;0' # Clear the progress indicator.
+    [ "$code" -eq 0 ] && state=done || state=error
+    osc "7501;state=$state:app=gritui:id=install"
+    exit "$code"
