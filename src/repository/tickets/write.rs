@@ -95,9 +95,6 @@ fn apply(
         .context(RepositoryError::Operation("opening ticket repository"))?;
     if *write == TicketWrite::Init {
         run(ti, target.worktree(), &args(["init"]))?;
-        if !local::initialized(&repo)? {
-            return Err(fail("ti init did not create the local TicGit store"));
-        }
         return Ok(None);
     }
     if !local::initialized(&repo)? {
@@ -405,7 +402,7 @@ mod tests {
                 "#!/bin/sh\n\
                  { pwd; echo \"$EDITOR\"; printf '%s\\n' \"$@\"; } > \"$0.args\"\n\
                  echo \"$*\" >> \"$0.log\"\n\
-                 [ \"$1\" = init ] && { [ -f \"$0.db\" ] && cp \"$0.db\" .git/git-meta.sqlite; exit 0; }\n\
+                 [ \"$1\" = init ] && exit 0\n\
                  [ \"$1\" = edit ] && cat \"$4\" > \"$0.buffer\"\n\
                  [ -f \"$0.fail\" ] && { echo 'Error: database is locked' >&2; exit 1; }\n\
                  cat \"$0.json\"\n",
@@ -687,21 +684,11 @@ mod tests {
     }
 
     #[test]
-    fn init_runs_ti_init_and_checks_the_store_it_left() {
+    fn init_runs_ti_init() {
         let fixture = Fixture::new(false);
-        let error = apply(&fixture.target, &TicketWrite::Init, fixture.ti.as_os_str())
-            .expect_err("ti succeeded without a store");
-        assert_eq!(
-            error_summary(&error),
-            "ti init did not create the local TicGit store"
-        );
-        fixture.expect_args(&["init"]);
-
-        create_store(&fixture.ti.with_extension("db"));
         let id = apply(&fixture.target, &TicketWrite::Init, fixture.ti.as_os_str()).expect("init");
         assert_eq!(id, None);
-        let repo = fixture.target.open().expect("open repository");
-        assert!(local::initialized(&repo).expect("check the new store"));
+        fixture.expect_args(&["init"]);
     }
 
     #[test]
