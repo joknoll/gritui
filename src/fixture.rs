@@ -1,5 +1,8 @@
 //! Throwaway Git repositories for tests, driven by the `git` CLI as the reference.
 use std::{
+    fmt::Write as _,
+    io::Write as _,
+    ops::Range,
     path::Path,
     process::{Command as GitCommand, Stdio},
 };
@@ -92,4 +95,53 @@ pub(crate) fn history_commit(path: &Path, tree: &str, time: i64, parents: &[&str
         command.args(["-p", parent]);
     }
     git_stdout(&mut command).trim().to_owned()
+}
+
+/// Commits an empty tree at each of `times`, each on the one before and the first on `parent`,
+/// with one `git fast-import`. Moves `refs/heads/main` to the newest and returns the ids, oldest
+/// first.
+#[track_caller]
+pub(crate) fn linear_history(path: &Path, parent: Option<&str>, times: Range<i64>) -> Vec<String> {
+    let mut stream = String::new();
+    let marks = 1..=times.end.saturating_sub(times.start);
+    for (mark, time) in marks.clone().zip(times) {
+        let message = format!("commit {time}\n");
+        let length = message.len();
+        writeln!(stream, "commit refs/heads/main\nmark :{mark}").expect("write commit");
+        writeln!(stream, "committer Test <test@example.com> {time} +0000").expect("write date");
+        write!(stream, "data {length}\n{message}").expect("write message");
+        if let Some(parent) = parent.filter(|_| mark == 1) {
+            writeln!(stream, "from {parent}").expect("write parent");
+        }
+    }
+    // Ids are printed while the requests are still being written, so they must fit the pipe
+    // buffer: about 1,500 commits.
+    for mark in marks {
+        writeln!(stream, "get-mark :{mark}").expect("write mark request");
+    }
+    let mut child = git_command(path)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    child
+        .stdin
+        .take()
+        .expect("fast-import input")
+        .write_all(stream.as_bytes())
+        .expect("write fast-import stream");
+    let output = child.wait_with_output().expect("run git fast-import");
+    assert!(
+        output.status.success(),
+        "git fast-import failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("fast-import marks")
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }

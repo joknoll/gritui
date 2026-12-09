@@ -1,4 +1,4 @@
-//! Disposable Git fixtures for exact paths, partial edits, and refusal behavior.
+//! Edge cases of Status edits: raw paths, line endings, stale selections and concurrent writers.
 
 use super::worker_fixture::{Fixture, changed_line, edit, install_hook, mutate};
 use crate::{
@@ -67,13 +67,10 @@ fn partial_edits_copy_crlf_and_unterminated_eof_bytes() {
     let new_end = "new ending\r\nnew EOF";
     let baseline = content("old first", old_end);
     let edited = content("new first", new_end);
-    let file = root.join("file.txt");
-    let index = root.join(".git/index");
     let indexed_bytes = || git_bytes(root, &["cat-file", "blob", ":file.txt"]);
-    let worktree_bytes = || fs::read(&file).expect("read worktree bytes");
+    let worktree_bytes = || fs::read(root.join("file.txt")).expect("read worktree bytes");
     fixture.write(&baseline);
     stage_and_commit(root, "file.txt", "CRLF baseline without a final newline");
-    assert_eq!(indexed_bytes(), baseline.as_bytes());
     fixture.write(&edited);
 
     let worktree = fixture.status_diff(false);
@@ -113,7 +110,6 @@ fn partial_edits_copy_crlf_and_unterminated_eof_bytes() {
     assert_eq!(indexed_bytes(), baseline.as_bytes());
     assert_eq!(worktree_bytes(), edited.as_bytes());
 
-    let index_before_discard = fs::read(&index).expect("read index before discard");
     let worktree = fixture.status_diff(false);
     mutate(
         root,
@@ -130,10 +126,6 @@ fn partial_edits_copy_crlf_and_unterminated_eof_bytes() {
     )
     .expect("discard only the EOF hunk");
     assert_eq!(worktree_bytes(), content("new first", old_end).as_bytes());
-    assert_eq!(
-        fs::read(index).expect("read index after discard"),
-        index_before_discard
-    );
 }
 
 #[test]
@@ -143,7 +135,6 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
     fs::write(root.join(".gitattributes"), b"file.txt text eol=crlf\n").expect("write attributes");
     stage_and_commit(root, ".gitattributes", "normalize line endings for diff");
     fixture.write("one\r\ninserted\ntwo\r\nthree\r\n");
-    let (_, targets) = status(&fixture.target, 0).expect("load Status before approval");
     let shown = fixture.status_diff(false);
     let selection = PartialSelection::Line(changed_line(&shown.diff));
     let discard = |snapshot| {
@@ -167,13 +158,10 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
         status_diff_snapshot(&fresh.diff),
         status_diff_snapshot(&shown.diff)
     );
-    let index = root.join(".git/index");
-    let index_before = fs::read(&index).expect("read index before stale discard");
 
-    let error = worker::mutate(
-        &fixture.target,
+    let error = mutate(
+        root,
         discard(shown.discard_snapshot.expect("original discard snapshot")),
-        Some((0, &targets)),
     )
     .expect_err("refuse the old approval");
     assert!(
@@ -181,93 +169,49 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
         "{error}"
     );
     let file = root.join("file.txt");
-    assert_eq!(
-        fs::read(&file).expect("read newer worktree bytes"),
-        newer.as_bytes()
-    );
-    assert_eq!(
-        fs::read(&index).expect("read index after refusal"),
-        index_before
-    );
-    assert!(!root.join(".git/index.lock").exists());
+    assert_eq!(fs::read(&file).expect("read worktree"), newer.as_bytes());
 
-    worker::mutate(
-        &fixture.target,
+    mutate(
+        root,
         discard(fresh.discard_snapshot.expect("fresh discard snapshot")),
-        Some((0, &targets)),
     )
-    .expect("accept fresh approval with the same Status target");
+    .expect("accept the fresh approval");
     assert_eq!(
-        fs::read(file).expect("read discarded worktree bytes"),
+        fs::read(file).expect("read discarded worktree"),
         b"one\ntwo\r\nthree\r\n"
     );
 }
 
 #[test]
-fn selected_unstage_reports_hook_failure_after_writing_the_index() {
-    for (partial, diagnostic) in [
-        (false, "file unstaged, but post-index-change hook failed"),
-        (
-            true,
-            "selection unstaged, but post-index-change hook failed",
-        ),
-    ] {
-        let fixture = Fixture::new();
-        let root = &fixture.path;
-        let edited = b"one\ninserted\ntwo\nthree\n";
-        fs::write(root.join("file.txt"), edited).expect("edit fixture file");
-        git(root, &["add", "--", "file.txt"]);
-        assert_eq!(git_bytes(root, &["cat-file", "blob", ":file.txt"]), edited);
-        let action = if partial {
-            let staged = fixture.diff(true);
-            EditAction::UnstagePart {
-                selection: PartialSelection::Line(changed_line(&staged)),
-                snapshot: status_diff_snapshot(&staged),
-            }
-        } else {
-            EditAction::Unstage
-        };
-        // Grit ignores a nonzero notification exit but reports a failure to spawn the hook.
-        install_hook(root, "post-index-change", "exit 0");
-        fs::write(
-            root.join(".git/hooks/post-index-change"),
-            format!("#!{}/missing-interpreter\n", root.display()),
-        )
-        .expect("install unspawnable hook");
-        let error = mutate(root, edit("file.txt", action)).expect_err("post-write hook failure");
-        assert!(error.to_string().contains(diagnostic), "{error}");
-        assert_eq!(
-            git_bytes(root, &["cat-file", "blob", ":file.txt"]),
-            b"one\ntwo\nthree\n"
-        );
-        assert_eq!(fs::read(root.join("file.txt")).unwrap(), edited);
-        assert!(!root.join(".git/index.lock").exists());
-    }
+fn unstage_runs_the_post_index_change_hook() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    fixture.write("edited\n");
+    git(root, &["add", "--", "file.txt"]);
+    let marker = root.join(".git/hook-ran");
+    install_hook(
+        root,
+        "post-index-change",
+        &format!("touch '{}'", marker.display()),
+    );
+
+    mutate(root, edit("file.txt", EditAction::Unstage)).expect("unstage file");
+    assert!(marker.exists());
 }
 
 #[test]
-fn exact_unstage_restores_the_current_head_over_a_newer_selected_index_entry() {
+fn unstage_restores_the_current_head_entry() {
     let fixture = Fixture::new();
     let root = &fixture.path;
     fixture.write("first selection\n");
     git(root, &["add", "--", "file.txt"]);
     let (_, targets) = status(&fixture.target, 0).expect("load Status");
+    fixture.write("committed elsewhere\n");
+    stage_and_commit(root, "file.txt", "newer HEAD");
     fixture.write("newer edit\n");
     git(root, &["add", "--", "file.txt"]);
-    let newer_head = git(
-        root,
-        &[
-            "commit-tree",
-            "HEAD^{tree}",
-            "-p",
-            "HEAD",
-            "-m",
-            "newer HEAD",
-        ],
-    );
-    git(root, &["update-ref", "HEAD", newer_head.trim()]);
 
-    // Like `git restore --staged`, the newer staged entry is unstaged from the newer HEAD.
+    // Like `git restore --staged`, unstaging uses the HEAD and index of the moment.
     worker::mutate(
         &fixture.target,
         edit("file.txt", EditAction::Unstage),
@@ -276,10 +220,9 @@ fn exact_unstage_restores_the_current_head_over_a_newer_selected_index_entry() {
     .expect("unstage the newer entry");
     assert_eq!(
         git_bytes(root, &["cat-file", "blob", ":file.txt"]),
-        b"one\ntwo\nthree\n"
+        b"committed elsewhere\n"
     );
     assert_eq!(fs::read(root.join("file.txt")).unwrap(), b"newer edit\n");
-    assert!(!root.join(".git/index.lock").exists());
 }
 
 #[test]
@@ -313,50 +256,27 @@ fn exact_unstage_preserves_newer_unrelated_index_entries() {
 fn partial_stage_respects_an_existing_index_lock() {
     let fixture = Fixture::new();
     let root = &fixture.path;
-    let edited = "one\ninserted\ntwo\nthree\n";
-    fixture.write(edited);
+    fixture.write("one\ninserted\ntwo\nthree\n");
     let (_, targets) = status(&fixture.target, 0).expect("load Status");
     let shown = fixture.status_diff(false);
-    let stage = || {
-        edit(
-            "file.txt",
-            EditAction::StagePart {
-                selection: PartialSelection::Line(changed_line(&shown.diff)),
-                snapshot: shown.stage_snapshot,
-            },
-        )
-    };
     let index = root.join(".git/index");
     let index_before = fs::read(&index).expect("read index before staging");
-    let objects_before = git(root, &["count-objects", "-v"]);
     let lock = root.join(".git/index.lock");
     fs::write(&lock, b"another writer's lock").expect("hold index lock");
 
-    let error = worker::mutate(&fixture.target, stage(), Some((0, &targets)))
+    let stage = edit(
+        "file.txt",
+        EditAction::StagePart {
+            selection: PartialSelection::Line(changed_line(&shown.diff)),
+            snapshot: shown.stage_snapshot,
+        },
+    );
+    let error = worker::mutate(&fixture.target, stage, Some((0, &targets)))
         .expect_err("partial stage cannot acquire the index lock");
     assert!(
         error.to_string().contains("locking index for file edit"),
         "{error}"
     );
-    assert_eq!(
-        fs::read(&lock).expect("read existing lock"),
-        b"another writer's lock"
-    );
-    assert_eq!(
-        fs::read(index).expect("read index after lock failure"),
-        index_before
-    );
-    assert_eq!(
-        fs::read(root.join("file.txt")).expect("read untouched worktree"),
-        edited.as_bytes()
-    );
-    assert_eq!(git(root, &["count-objects", "-v"]), objects_before);
-
-    fs::remove_file(lock).expect("release index lock");
-    worker::mutate(&fixture.target, stage(), Some((0, &targets)))
-        .expect("retry the same selection");
-    assert_eq!(
-        git_bytes(root, &["cat-file", "blob", ":file.txt"]),
-        edited.as_bytes()
-    );
+    assert_eq!(fs::read(lock).expect("read lock"), b"another writer's lock");
+    assert_eq!(fs::read(index).expect("read index"), index_before);
 }

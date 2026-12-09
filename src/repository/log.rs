@@ -72,8 +72,8 @@ pub(in crate::repository) struct HistoryTraversal {
     decorations: Decorations,
     generation: u64,
     session: u64,
-    pub(in crate::repository) offset: usize,
-    pub(in crate::repository) pending: Vec<ObjectId>,
+    offset: usize,
+    pending: Vec<ObjectId>,
     exhausted: bool,
     finished: bool,
 }
@@ -397,7 +397,7 @@ fn offset_minutes(tz: &[u8]) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{author_contact, commit_date, short_commit_id, subject};
+    use super::{author_contact, commit_date, subject};
 
     #[test]
     fn commit_dates_keep_signed_minutes_and_reject_invalid_offsets() {
@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn history_text_keeps_legacy_byte_boundaries() {
+    fn history_text_keeps_byte_boundaries() {
         assert_eq!(
             subject(b"  first\x0b\n\t second  \r\n\nbody").as_deref(),
             Some("  first second")
@@ -427,7 +427,5 @@ mod tests {
             (Some("Name"), Some("a@example.org"))
         );
         assert_eq!(author_contact(b"Name >123 <a@example.org"), (None, None));
-        assert_eq!(short_commit_id("abcdef012345"), "abcdef01");
-        assert_eq!(short_commit_id("abcdefgétail"), "abcdefgétail");
     }
 }

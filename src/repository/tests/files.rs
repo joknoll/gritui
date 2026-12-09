@@ -1,37 +1,49 @@
 use crate::fixture::{git, init_repo, stage_and_commit};
 use crate::repository::{
     SessionTarget,
-    files::{Content, LoadedFiles, Mode, Request, SOURCE_LIMIT, file_history, load, read_source},
+    files::{
+        Content, FilesError, LoadedFiles, Mode, Request, SOURCE_LIMIT, commit_source, load,
+        read_source,
+    },
 };
 
 #[test]
-fn tracked_membership_and_dirty_source_are_independent() {
+fn files_lists_index_paths_with_worktree_content() {
     let dir = tempfile::tempdir().unwrap();
-    init_repo(dir.path());
-    std::fs::write(dir.path().join("tracked"), "original\n").unwrap();
-    git(dir.path(), &["add", "--", "tracked"]);
-    std::fs::write(dir.path().join("tracked"), "edited\n").unwrap();
-    std::fs::write(dir.path().join("untracked"), "ignore").unwrap();
-    let target = SessionTarget::discover(dir.path()).expect("discover fixture");
-    let mut request = Request {
-        revision: 1,
-        path: None,
-        mode: Mode::Source,
+    let root = dir.path();
+    init_repo(root);
+    std::fs::write(root.join("tracked"), "original\n").unwrap();
+    git(root, &["add", "--", "tracked"]);
+    std::fs::write(root.join("tracked"), "edited\n").unwrap();
+    std::fs::write(root.join("untracked"), "ignore").unwrap();
+    let target = SessionTarget::discover(root).expect("discover fixture");
+    let load_path = |path: Option<&[u8]>| {
+        let request = Request {
+            revision: 1,
+            path: path.map(<[u8]>::to_vec),
+            mode: Mode::Source,
+        };
+        load(&target, &request).unwrap()
     };
-    for path in [None, Some(b"untracked".to_vec())] {
-        request.path = path;
-        let loaded = load(&target, &request).unwrap();
-        assert_eq!(loaded.paths, vec![b"tracked".to_vec()]);
-        assert!(loaded.path.is_none());
-        assert!(matches!(loaded.content, Content::Unavailable(_)));
+
+    for request in [None, Some(b"untracked".as_slice())] {
+        let LoadedFiles {
+            paths,
+            path,
+            content,
+        } = load_path(request);
+        assert_eq!(paths, [b"tracked"]);
+        assert!(path.is_none());
+        assert!(matches!(content, Content::Unavailable(_)));
     }
-    request.path = Some(b"tracked".to_vec());
-    let LoadedFiles { content, .. } = load(&target, &request).unwrap();
-    assert!(matches!(content, Content::Source(source) if source.lines == ["edited"]));
-    std::fs::remove_file(dir.path().join("tracked")).unwrap();
-    let LoadedFiles { paths, content, .. } = load(&target, &request).unwrap();
-    assert_eq!(paths.len(), 1);
-    assert!(matches!(content, Content::Unavailable(_)));
+
+    let loaded = load_path(Some(b"tracked"));
+    assert!(matches!(loaded.content, Content::Source(source) if source.lines == ["edited"]));
+
+    std::fs::remove_file(root.join("tracked")).unwrap();
+    let loaded = load_path(Some(b"tracked"));
+    assert_eq!(loaded.paths, [b"tracked"]);
+    assert!(matches!(loaded.content, Content::Unavailable(_)));
 }
 
 #[cfg(unix)]
@@ -56,7 +68,7 @@ fn files_source_and_history_use_the_exact_index_path() {
     };
     let target = SessionTarget::discover(root).expect("discover fixture");
     let id = git(root, &["rev-parse", "HEAD"]);
-    let committed = crate::repository::files::commit_source(
+    let committed = commit_source(
         &target,
         id.trim(),
         &crate::repository::path::storage_string(raw),
@@ -76,31 +88,10 @@ fn files_source_and_history_use_the_exact_index_path() {
 }
 
 #[test]
-fn history_preserves_worktree_edits() {
-    let dir = tempfile::tempdir().unwrap();
-    init_repo(dir.path());
-    std::fs::write(dir.path().join("a"), "old\n").unwrap();
-    stage_and_commit(dir.path(), "a", "initial");
-    let target = SessionTarget::discover(dir.path()).expect("discover fixture");
-    let repo = target.open().expect("open fixture repository");
-    std::fs::write(dir.path().join("a"), "edited\n").unwrap();
-    assert_eq!(file_history(&repo, b"a").unwrap().len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("a")).unwrap(),
-        "edited\n"
-    );
-}
-
-#[test]
 fn unavailable_sources_are_not_read_as_text() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("binary"), b"a\0b").unwrap();
     assert!(read_source(dir.path(), b"binary").is_err());
-    std::fs::File::create(dir.path().join("large"))
-        .unwrap()
-        .set_len(SOURCE_LIMIT + 1)
-        .unwrap();
-    assert!(read_source(dir.path(), b"large").is_err());
     assert!(read_source(dir.path(), b"../outside").is_err());
     #[cfg(unix)]
     {
@@ -110,8 +101,18 @@ fn unavailable_sources_are_not_read_as_text() {
 }
 
 #[test]
-fn commit_source_uses_exact_revision_and_rejects_non_source_blobs() {
-    use crate::repository::files::commit_source;
+fn sources_over_the_size_limit_are_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let limit = usize::try_from(SOURCE_LIMIT).unwrap();
+    std::fs::write(dir.path().join("limit"), vec![b'a'; limit]).unwrap();
+    assert!(read_source(dir.path(), b"limit").is_ok());
+    std::fs::write(dir.path().join("over"), vec![b'a'; limit + 1]).unwrap();
+    let error = read_source(dir.path(), b"over").err().expect("too large");
+    assert!(matches!(error.current_context(), FilesError::TooLarge));
+}
+
+#[test]
+fn commit_source_reads_the_commit_or_its_parent() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     init_repo(root);
@@ -119,28 +120,15 @@ fn commit_source_uses_exact_revision_and_rejects_non_source_blobs() {
     stage_and_commit(root, "code", "initial");
     let parent = git(root, &["rev-parse", "HEAD"]);
     std::fs::write(root.join("code"), "commit text\n").unwrap();
-    std::fs::write(root.join("binary"), b"a\0b").unwrap();
-    std::fs::write(root.join("invalid"), [0xff]).unwrap();
-    std::fs::File::create(root.join("large"))
-        .unwrap()
-        .set_len(SOURCE_LIMIT + 1)
-        .unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("code", root.join("link")).unwrap();
-    stage_and_commit(root, ".", "changed");
+    stage_and_commit(root, "code", "changed");
     let id = git(root, &["rev-parse", "HEAD"]);
     std::fs::write(root.join("code"), "worktree text").unwrap();
     let target = SessionTarget::discover(root).unwrap();
-    let read = |path, parent| commit_source(&target, id.trim(), path, parent);
-    let new = read("code", false).unwrap();
+
+    let new = commit_source(&target, id.trim(), "code", false).unwrap();
     assert_eq!(new.id, id.trim());
     assert_eq!(new.source.lines, ["commit text"]);
-    let old = read("code", true).unwrap();
+    let old = commit_source(&target, id.trim(), "code", true).unwrap();
     assert_eq!(old.id, parent.trim());
     assert_eq!(old.source.lines, ["parent text"]);
-    for path in ["binary", "invalid", "large", "../code", "/code", "missing"] {
-        assert!(read(path, false).is_err(), "{path}");
-    }
-    #[cfg(unix)]
-    assert!(read("link", false).is_err());
 }

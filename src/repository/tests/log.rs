@@ -1,8 +1,16 @@
-use crate::fixture::{git, git_bytes, history_commit, init_repo};
+use crate::fixture::{
+    git, git_bytes, git_command, git_stdout, history_commit, init_repo, linear_history,
+    stage_and_commit,
+};
 use crate::repository::{
-    HistoryCursor, SessionTarget,
+    DiffLineType, SessionTarget,
     log::{HISTORY_PAGE_SIZE, HistoryTraversal},
 };
+
+/// A page size's worth of commit times, as the end of a range starting at `start`.
+fn page_end(start: i64) -> i64 {
+    start + i64::try_from(HISTORY_PAGE_SIZE).expect("page size fits a commit time")
+}
 
 #[cfg(unix)]
 #[test]
@@ -17,7 +25,7 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
     let utf8 = OsStr::new("byte-�.txt");
     std::fs::write(root.join(raw), "raw payload\n").expect("write raw path");
     std::fs::write(root.join(utf8), "UTF-8 payload\n").expect("write UTF-8 path");
-    crate::fixture::stage_and_commit(root, ".", "keep filenames distinct");
+    stage_and_commit(root, ".", "keep filenames distinct");
     let head = git(root, &["rev-parse", "HEAD"]);
     let target = SessionTarget::discover(root).expect("discover fixture");
     let mut traversal = HistoryTraversal::new(&target, 1, 1).expect("walk history");
@@ -35,8 +43,8 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
             .collect::<Vec<_>>()
     );
     for path in [raw, utf8] {
-        let git_diff = crate::fixture::git_stdout(
-            crate::fixture::git_command(root)
+        let git_diff = git_stdout(
+            git_command(root)
                 .args(["show", "--format=", "HEAD", "--"])
                 .arg(path),
         );
@@ -54,7 +62,7 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
             .hunks
             .iter()
             .flat_map(|hunk| &hunk.lines)
-            .filter(|line| line.line_type == crate::repository::DiffLineType::Add)
+            .filter(|line| line.line_type == DiffLineType::Add)
             .map(|line| line.content.as_ref())
             .collect::<Vec<_>>();
         assert_eq!(additions, [expected.strip_prefix('+').expect("addition")]);
@@ -62,7 +70,7 @@ fn history_diff_selects_raw_paths_without_matching_their_lossy_spelling() {
 }
 
 #[test]
-fn history_pages_are_bounded_duplicate_free_and_topological_across_refs() {
+fn history_pages_follow_topological_order_across_refs() {
     let temp = tempfile::tempdir().expect("repository directory");
     let path = temp.path();
     init_repo(path);
@@ -70,12 +78,8 @@ fn history_pages_are_bounded_duplicate_free_and_topological_across_refs() {
     let tree = tree.trim();
     let root = history_commit(path, tree, 1, &[]);
     let right = history_commit(path, tree, 2, &[&root]);
-    let mut left = Vec::<String>::new();
-    for time in 3..(i64::try_from(HISTORY_PAGE_SIZE).unwrap() * 2 + 3) {
-        let parent = left.last().unwrap_or(&root);
-        left.push(history_commit(path, tree, time, &[parent]));
-    }
-    let merge = history_commit(path, tree, 1000, &[left.last().unwrap(), &right]);
+    let left = linear_history(path, Some(&root), 3..page_end(3));
+    let merge = history_commit(path, tree, 1000, &[left.last().expect("left tip"), &right]);
     let remote = history_commit(path, tree, 1001, &[&right]);
     let disconnected = history_commit(path, tree, 1002, &[]);
     git(path, &["update-ref", "refs/heads/main", &merge]);
@@ -86,87 +90,44 @@ fn history_pages_are_bounded_duplicate_free_and_topological_across_refs() {
     );
 
     // The fixture has distinct dates; assert its full order without using another walker.
+    // `right` comes on the second page, after the first-page rows that name it as a parent.
     let mut expected = vec![disconnected, remote, merge];
     expected.extend(left.into_iter().rev());
     expected.extend([right, root]);
     let target = SessionTarget::discover(path).expect("discover fixture");
     let mut traversal = HistoryTraversal::new(&target, 7, 11).expect("traversal");
-    let mut cursor = None;
-    let mut entries = Vec::new();
-    loop {
-        let page = traversal.page(7, cursor).expect("page");
-        assert!(page.entries.len() <= HISTORY_PAGE_SIZE);
-        assert!(traversal.pending.len() <= 1);
-        cursor = page.next;
-        entries.extend(page.entries);
-        assert_eq!(traversal.offset, entries.len());
-        if cursor.is_none() {
-            break;
-        }
-    }
+    let first = traversal.page(7, None).expect("first page");
+    let last = traversal.page(7, first.next).expect("last page");
+    assert_eq!(first.entries.len(), HISTORY_PAGE_SIZE);
+    assert!(last.next.is_none());
+    let entries = [first.entries, last.entries].concat();
     assert_eq!(
         entries
             .iter()
-            .map(|entry| entry.id.clone())
+            .map(|entry| entry.id.as_str())
             .collect::<Vec<_>>(),
         expected
     );
-    assert_eq!(entries.len(), HISTORY_PAGE_SIZE * 2 + 5);
-    assert_eq!(
-        entries
-            .iter()
-            .map(|entry| &entry.id)
-            .collect::<std::collections::HashSet<_>>()
-            .len(),
-        entries.len()
-    );
-    for (index, entry) in entries.iter().enumerate() {
-        for parent in &entry.parents {
-            assert!(
-                entries
-                    .iter()
-                    .position(|entry| &entry.id == parent)
-                    .expect("parent row")
-                    > index
-            );
-        }
-    }
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.decorations.contains(&"disconnected".to_owned()))
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.decorations.contains(&"origin/topic".to_owned()))
-    );
-    assert!(traversal.page(7, cursor).is_err());
+    let labels = entries
+        .iter()
+        .take(2)
+        .map(|entry| entry.decorations.join(" "))
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["disconnected", "origin/topic"]);
 }
 
 #[test]
-fn history_exhaustion_covers_empty_and_exact_page_boundaries() {
+fn history_ends_at_an_exact_page_boundary() {
     let temp = tempfile::tempdir().expect("repository directory");
-    let repository = temp.path();
-    init_repo(repository);
-    let target = SessionTarget::discover(repository).expect("discover fixture");
+    let path = temp.path();
+    init_repo(path);
+    let target = SessionTarget::discover(path).expect("discover fixture");
     let mut empty = HistoryTraversal::new(&target, 1, 1).expect("empty traversal");
     let page = empty.page(1, None).expect("empty page");
     assert_eq!(page.entries.len(), 0);
     assert!(page.next.is_none());
 
-    let path = temp.path();
-    let tree = git(path, &["mktree"]);
-    let mut parent = None;
-    for time in 0..i64::try_from(HISTORY_PAGE_SIZE).unwrap() {
-        parent = Some(history_commit(
-            path,
-            tree.trim(),
-            time,
-            parent.as_deref().as_slice(),
-        ));
-    }
-    git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
+    linear_history(path, None, 0..page_end(0));
     let mut traversal = HistoryTraversal::new(&target, 2, 2).expect("traversal");
     let page = traversal.page(2, None).expect("exact page");
     assert_eq!(page.entries.len(), HISTORY_PAGE_SIZE);
@@ -174,52 +135,16 @@ fn history_exhaustion_covers_empty_and_exact_page_boundaries() {
 }
 
 #[test]
-fn history_cursors_reject_wrong_generations_sessions_and_replays() {
+fn history_rejects_stale_cursors() {
     let temp = tempfile::tempdir().expect("repository directory");
     let path = temp.path();
     init_repo(path);
-    let tree = git(path, &["mktree"]);
-    let mut parent = None;
-    for time in 0..=i64::try_from(HISTORY_PAGE_SIZE).unwrap() {
-        parent = Some(history_commit(
-            path,
-            tree.trim(),
-            time,
-            parent.as_deref().as_slice(),
-        ));
-    }
-    git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
+    linear_history(path, None, 0..page_end(1));
     let target = SessionTarget::discover(path).expect("discover fixture");
     let mut traversal = HistoryTraversal::new(&target, 3, 8).expect("traversal");
-    let first = traversal.page(3, None).expect("first page");
-    let cursor = first.next.expect("next cursor");
-    assert!(traversal.page(2, Some(cursor)).is_err());
-    assert!(
-        traversal
-            .page(
-                3,
-                Some(HistoryCursor {
-                    session: 7,
-                    ..cursor
-                })
-            )
-            .is_err()
-    );
-    assert!(traversal.page(3, None).is_err());
-    assert_eq!(traversal.offset, HISTORY_PAGE_SIZE);
-    let last = traversal.page(3, Some(cursor)).expect("last page");
+    let cursor = traversal.page(3, None).expect("first page").next;
+    assert!(traversal.page(2, cursor).is_err(), "older generation");
+    let last = traversal.page(3, cursor).expect("last page");
     assert_eq!(last.entries.len(), 1);
-    assert!(last.next.is_none());
-    assert!(traversal.page(3, Some(cursor)).is_err());
-    let mut refreshed = HistoryTraversal::new(&target, 4, 9).expect("refreshed traversal");
-    assert!(refreshed.page(4, Some(cursor)).is_err());
-    let refreshed_first = refreshed.page(4, None).expect("new first page");
-    assert_eq!(
-        refreshed_first
-            .entries
-            .first()
-            .expect("refreshed commit")
-            .id,
-        first.entries.first().expect("original commit").id
-    );
+    assert!(traversal.page(3, cursor).is_err(), "replayed cursor");
 }

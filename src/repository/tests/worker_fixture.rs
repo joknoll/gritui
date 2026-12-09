@@ -28,6 +28,8 @@ impl Fixture {
         init_repo(path);
         let hooks = path.join(".git/hooks");
         fs::create_dir(&hooks).expect("create hook directory");
+        // Grit commits in-process and reads the user's global config, which the fixture's Git
+        // environment does not reach.
         for (key, value) in [
             ("user.name", "Test User"),
             ("user.email", "test@example.com"),
