@@ -17,7 +17,7 @@ fn commit(path: &Path, file: &str, content: &str) {
 }
 
 /// Build `topic`, which changes `a.txt` and adds `b.txt` after forking from `main`.
-/// Returns the merge base.
+/// Returns merge base.
 fn topic_repository(path: &Path) -> String {
     init_repo(path);
     commit(path, "a.txt", "base a\n");
@@ -39,7 +39,7 @@ fn preview_loaded(app: &App) -> bool {
         .is_some_and(|preview| matches!(preview.content, PreviewContent::Loaded(_)))
 }
 
-/// Review the checked-out `topic` against `main`.
+/// Review checked-out `topic` against `main`.
 fn review_against_main(path: &Path) -> TestApp {
     let mut app = TestApp::new(path.into(), View::History);
     app.handle_key(key(KeyCode::Char('b')));

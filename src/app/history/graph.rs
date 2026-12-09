@@ -90,7 +90,7 @@ impl Graph {
             incoming,
             merge: second.is_some(),
             opened,
-            // A repeated parent can already continue in the source lane.
+            // Repeated parent can already continue in source lane.
             targets: [first, second.filter(|&target| target != source)],
         };
         let cells = self
@@ -98,7 +98,7 @@ impl Graph {
             .iter()
             .enumerate()
             .flat_map(|(index, slot)| links.cells_at(LaneId(index), slot.is_some()))
-            .skip(1) // There is no gap before the first lane.
+            .skip(1) // There is no gap before first lane.
             .collect();
         while matches!(self.lanes.last(), Some(None)) {
             self.lanes.pop();
@@ -116,7 +116,7 @@ impl Graph {
             .map(LaneId)
     }
 
-    // Reuse the current lane for an unseen first parent; otherwise end it and draw a link.
+    // Reuse current lane for unseen first parent; otherwise end it and draw link.
     fn follow_commit(&mut self, commit: GraphCommit<'_>) -> (LaneId, Option<LaneId>, bool) {
         let parent = commit.parents.first();
         let target = parent

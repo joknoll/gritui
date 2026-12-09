@@ -161,8 +161,8 @@ impl Reducer<'_> {
         if let Some(diff) = self.app.diff.loaded()
             && diff.commit() == Some((&id, &path))
         {
-            // The highlight is dropped when another view's job replaces it or its reply
-            // arrives elsewhere, so a shown diff without one asks again; repeats hit the cache.
+            // Highlight is dropped when another view's job replaces it or its reply arrives
+            // elsewhere, so shown diff without one asks again; repeats hit cache.
             if diff.syntax.is_empty()
                 && let Some(revision) = diff.commit_revision()
             {
@@ -213,7 +213,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Applies the reply to the outstanding `request_history_diff` if its selection is still shown.
+    /// Applies reply to outstanding `request_history_diff` if its selection is still shown.
     pub(in crate::app) fn complete_history_diff(
         &mut self,
         revision: u64,
@@ -221,7 +221,7 @@ impl Reducer<'_> {
         path: String,
         result: RepositoryResult<FileDiff>,
     ) -> bool {
-        // The matching revision has answered even if its payload is no longer applicable.
+        // Matching revision has answered even if its payload is no longer applicable.
         let Some(request) = self
             .app
             .history

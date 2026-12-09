@@ -21,7 +21,7 @@ fn diff_reply(request: &DiffRequest, result: RepositoryResult<FileDiff>) -> Mess
     })
 }
 
-/// Open the details of `app()` with the diff of its first file loaded.
+/// Open details of `app()` with diff of its first file loaded.
 fn loaded_diff() -> (App, DiffRequest) {
     let mut app = app();
     app.history.detail.open = true;
@@ -85,7 +85,7 @@ fn history_detail_reentry_keeps_the_file_and_commit_scroll() {
 #[test]
 fn reshown_history_diff_keeps_its_scroll() {
     let (mut app, request) = loaded_diff();
-    // Shown again without a highlight, for example after visiting Files, the diff asks again.
+    // Shown again without highlight, for example after visiting Files, diff asks again.
     let mut update = reducer(&mut app, 1);
     assert!(update.request_history_diff());
     assert!(matches!(

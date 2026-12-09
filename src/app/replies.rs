@@ -1,5 +1,5 @@
-//! Replies that span features: repository completions are routed to the feature that sent
-//! the request; highlights and external commands are applied here.
+//! Replies that span features: repository completions are routed to feature that sent
+//! request; highlights and external commands are applied here.
 use crate::app::chrome::Notice;
 use crate::app::update::EditTarget;
 use crate::app::{ExternalError, ExternalReply, Highlighted, RefreshScope, SyntaxTarget};
@@ -8,7 +8,7 @@ use crate::report::error_summary;
 use crate::repository::{Completion, DiffOrigin};
 
 impl Reducer<'_> {
-    /// Routes a repository reply to the feature that sent its request; reports whether to redraw.
+    /// Routes repository reply to feature that sent its request; reports whether to redraw.
     pub(super) fn complete(&mut self, completion: Completion) -> bool {
         match completion {
             Completion::Status {

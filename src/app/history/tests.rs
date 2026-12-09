@@ -178,7 +178,7 @@ fn mixed_reset_replaces_the_index_like_git() {
         stage_and_commit(path, "file.txt", content.trim());
     }
     let base = git(path, &["rev-parse", "HEAD^"]).trim().to_owned();
-    // The index alone holds "staged"; `git reset --mixed` drops it and keeps the worktree.
+    // Index alone holds "staged"; `git reset --mixed` drops it and keeps worktree.
     std::fs::write(path.join("file.txt"), "staged\n").expect("write staged content");
     git(path, &["add", "file.txt"]);
     std::fs::write(path.join("file.txt"), "worktree\n").expect("write worktree content");
@@ -249,7 +249,7 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     assert_eq!(state.history.generation, Some(1));
     assert!(state.history.page == PageLoad::Exhausted);
 
-    // The watcher's refresh takes the last slot, so its History page is refused.
+    // Watcher's refresh takes last slot, so its History page is refused.
     let changed = state.update(
         Message::Repository(RepositoryMessage::Changed(RefreshScope::History)),
         now,
@@ -262,7 +262,7 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     ));
     assert_eq!(state.history.generation, Some(1));
 
-    // The Status reply for the same generation finds the list stale and retries.
+    // Status reply for same generation finds list stale and retries.
     let retried = state.update(status(2), now, 3, metrics);
     assert!(matches!(
         retried.effects.as_slice(),

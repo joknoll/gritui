@@ -1,5 +1,5 @@
-//! Editable text with a cursor. [`TextBuffer`] is the multi-line core of the note and commit
-//! editors; [`TextInput`] is the one-line field of every prompt and the file finder.
+//! Editable text with cursor. [`TextBuffer`] is multi-line core of note and commit editors;
+//! [`TextInput`] is one-line field of every prompt and file finder.
 use crate::app::keymap::TextEdit;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -9,12 +9,12 @@ const INDENT: &str = "    ";
 #[derive(Default)]
 pub(in crate::app) struct TextBuffer {
     text: String,
-    // Always a UTF-8 character boundary in `text`.
+    // Always UTF-8 character boundary in `text`.
     cursor: usize,
 }
 
 impl TextBuffer {
-    /// The text with the cursor at its end.
+    /// Text with cursor at its end.
     pub(in crate::app) const fn new(text: String) -> Self {
         let cursor = text.len();
         Self { text, cursor }
@@ -41,7 +41,7 @@ impl TextBuffer {
         self.cursor += text.len();
     }
 
-    /// Moves only to a character boundary; reports whether it moved.
+    /// Moves only to character boundary; reports whether it moved.
     pub(in crate::app) fn move_to(&mut self, cursor: usize) -> bool {
         if !self.text.is_char_boundary(cursor) {
             return false;
@@ -50,7 +50,7 @@ impl TextBuffer {
         true
     }
 
-    /// Applies `edit` and reports whether the text changed; cursor moves leave it unchanged.
+    /// Applies `edit` and reports whether text changed; cursor moves leave it unchanged.
     pub(in crate::app) fn edit(&mut self, edit: TextEdit) -> bool {
         let cursor = match edit {
             TextEdit::Insert(ch) => {
@@ -110,7 +110,7 @@ impl TextBuffer {
         Some(self.cursor + ch.len_utf8())
     }
 
-    /// The start of the word before the cursor, skipping the spaces that end it first.
+    /// Start of word before cursor, skipping spaces that end it first.
     fn word_start(&self) -> usize {
         let before = self.cursor_parts().0;
         let trimmed = before.trim_end();
@@ -157,7 +157,7 @@ impl From<&str> for TextBuffer {
     }
 }
 
-/// A one-line field: newlines and tabs become spaces, and control characters are dropped.
+/// One-line field: newlines and tabs become spaces, and control characters are dropped.
 #[derive(Default)]
 pub(in crate::app) struct TextInput(TextBuffer);
 
@@ -174,8 +174,7 @@ impl TextInput {
         self.0.cursor_parts()
     }
 
-    /// Applies `edit` and reports whether the text changed; line breaks and vertical moves are
-    /// ignored.
+    /// Applies `edit` and reports whether text changed; line breaks and vertical moves are ignored.
     pub(in crate::app) fn edit(&mut self, edit: TextEdit) -> bool {
         match edit {
             TextEdit::Insert(ch) if ch.is_control() => false,
@@ -215,7 +214,7 @@ fn last_line(text: &str) -> &str {
     text.rsplit('\n').next().unwrap_or_default()
 }
 
-/// The byte offset in `line` at display column `columns`.
+/// Byte offset in `line` at display column `columns`.
 fn column_offset(line: &str, mut columns: usize) -> usize {
     for (index, ch) in line.char_indices() {
         let Some(remaining) = columns.checked_sub(ch.width().unwrap_or(0)) else {

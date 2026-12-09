@@ -45,8 +45,8 @@ impl Reducer<'_> {
         if !review.open {
             return;
         }
-        // A ref change obsoletes a queued comparison but not a loaded file preview, which is
-        // immutable and stays until the new list arrives.
+        // Ref change obsoletes queued comparison but not loaded file preview, which is
+        // immutable and stays until new list arrives.
         review.request = None;
         review.reload = true;
         self.retry_branch_review();

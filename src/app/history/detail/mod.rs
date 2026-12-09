@@ -70,8 +70,8 @@ pub(in crate::app) struct DetailState {
     pub(in crate::app) commit_scroll: usize,
 }
 
-/// The commit file diff the worker accepted for the History detail. Only the reply carrying
-/// its revision answers it, so selecting a file again cannot be answered by an older request.
+/// Commit file diff the worker accepted for History detail. Only reply carrying its
+/// revision answers it, so selecting file again cannot be answered by older request.
 #[derive(Clone, Debug)]
 pub(in crate::app) struct DiffRequest {
     pub(in crate::app) revision: u64,

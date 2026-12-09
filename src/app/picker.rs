@@ -1,6 +1,6 @@
-//! A one-line query over known values that also accepts what was typed, for fields such as a
-//! ticket's assignee or milestone. `overlay` routes its keys; the feature named by the purpose
-//! supplies the candidates and uses the pick.
+//! One-line query over known values that also accepts what was typed, for fields such as
+//! ticket's assignee or milestone. `overlay` routes its keys; feature named by purpose
+//! supplies candidates and uses pick.
 use crate::app::{text::TextInput, tickets::TicketPick};
 
 pub(in crate::app) struct Picker {
@@ -12,25 +12,25 @@ pub(in crate::app) struct Picker {
 }
 
 pub(in crate::app) struct Candidate {
-    /// `None` clears the field.
+    /// `None` clears field.
     pub(in crate::app) value: Option<String>,
     pub(in crate::app) label: String,
-    /// Shown muted after the label, such as the email behind a name.
+    /// Shown muted after label, such as email behind name.
     pub(in crate::app) detail: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Row {
     Candidate(usize),
-    /// The typed query, offered when no candidate equals it.
+    /// Typed query, offered when no candidate equals it.
     Typed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Pick<'a> {
-    /// `None` clears the field.
+    /// `None` clears field.
     Value(Option<&'a str>),
-    /// The trimmed query.
+    /// Trimmed query.
     Typed(&'a str),
 }
 
@@ -47,8 +47,8 @@ impl Picker {
         picker
     }
 
-    /// Lists the candidates whose label or detail contains the query, then the query itself
-    /// unless a candidate equals it. Selects that candidate, or else the first row.
+    /// Lists candidates whose label or detail contains query, then query itself unless
+    /// candidate equals it. Selects that candidate, or else first row.
     pub(in crate::app) fn refilter(&mut self) {
         let query = self.query.text().trim();
         let lower = query.to_lowercase();

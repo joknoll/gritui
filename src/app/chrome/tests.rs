@@ -191,7 +191,7 @@ fn pager_clamps_scroll_and_fills_the_rule_by_display_width() {
     );
 }
 
-/// Draws a three-line log pager scrolled past its end.
+/// Draws three-line log pager scrolled past its end.
 fn draw_log(width: u16, height: u16) -> (Option<PagerBounds>, Vec<String>) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let mut bounds = None;
@@ -369,7 +369,7 @@ fn draft(message: &str) -> CommitDraft {
     })
 }
 
-/// The commit draft's message, shown or hidden.
+/// Commit draft's message, shown or hidden.
 fn message(app: &App) -> Option<&str> {
     app.operations
         .commit_draft

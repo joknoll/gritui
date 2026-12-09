@@ -13,8 +13,8 @@ pub(in crate::app) enum OperationPhase {
     PreparingCommit,
     Running(OperationKind),
     Reverting,
-    /// Commit preparation or a revert ended; it reports through the editor, the log or a
-    /// notice, not the activity line.
+    /// Commit preparation or revert ended; it reports through editor, log or notice, not
+    /// activity line.
     LogOnlyCommit,
     Finished {
         kind: OperationKind,
@@ -61,7 +61,7 @@ pub(in crate::app) struct CommitEditor {
     pub(in crate::app) message: TextBuffer,
 }
 
-/// A draft stays open under an overlay and can also be hidden explicitly.
+/// Draft stays open under overlay and can also be hidden explicitly.
 #[derive(Default)]
 pub(in crate::app) enum CommitDraft {
     #[default]
@@ -131,7 +131,7 @@ pub(in crate::app) enum ConfirmAction {
         name: String,
         target: String,
     },
-    /// Run `ti init` for the Tickets board.
+    /// Run `ti init` for Tickets board.
     InitTickets,
 }
 
@@ -140,9 +140,9 @@ impl ConfirmAction {
         matches!(self, Self::ApproveRevert(_))
     }
 }
-/// Repository mutations: the commit editor, remote output and revert progress.
+/// Repository mutations: commit editor, remote output and revert progress.
 ///
-/// Mutations and rewords run in FIFO order; a long-running write has its own operation phase.
+/// Mutations and rewords run in FIFO order; long-running write has its own operation phase.
 #[derive(Default)]
 pub(in crate::app) struct OperationsState {
     queued_writes: VecDeque<WriteReceipt>,
@@ -176,7 +176,7 @@ impl OperationsState {
         !self.queued_writes.is_empty()
     }
 
-    /// An operation is keeping the editor busy.
+    /// Operation is keeping editor busy.
     pub(in crate::app) fn running(&self) -> bool {
         self.current
             .as_ref()
@@ -191,8 +191,8 @@ impl OperationsState {
                 .is_some_and(|operation| matches!(operation.phase, OperationPhase::Reverting))
     }
 
-    /// The worker accepted a command that writes and has not answered it. Quitting stops the
-    /// worker before queued commands run, so only unanswered reads may be abandoned.
+    /// Worker accepted command that writes and has not answered it. Quitting stops worker
+    /// before queued commands run, so only unanswered reads may be abandoned.
     pub(in crate::app) fn writing(&self) -> bool {
         self.has_queued_writes()
             || self
@@ -201,7 +201,7 @@ impl OperationsState {
                 .is_some_and(|operation| operation.phase.writing())
     }
 
-    /// An accepted repository change, or a revert step that can lead to one, is unanswered.
+    /// Accepted repository change, or revert step that can lead to one, is unanswered.
     pub(in crate::app) fn changing(&self) -> bool {
         self.has_queued_writes() || self.revert_preview_pending || self.running()
     }

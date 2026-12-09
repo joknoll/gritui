@@ -53,7 +53,7 @@ pub(in crate::app) struct State {
     last_accepted_history_revision: u64,
 }
 
-/// The exact tree path, and the storage key that diff commands and review targets use.
+/// Exact tree path, and storage key that diff commands and review targets use.
 struct SelectedPath {
     raw: Vec<u8>,
     stored: String,
@@ -144,7 +144,7 @@ impl RowCursor {
     }
 }
 
-/// Source and history diff share a viewport; the history list has its own row cursor.
+/// Source and history diff share viewport; history list has its own row cursor.
 #[derive(Default)]
 struct PreviewCursor {
     row: RowCursor,
@@ -272,7 +272,7 @@ impl State {
         &loaded.entries
     }
 
-    /// The commit and stored path selected in the history list, even without a loaded diff.
+    /// Commit and stored path selected in history list, even without loaded diff.
     pub(in crate::app) fn selected_history_commit(&self) -> Option<(&str, &str)> {
         if self.request.mode != Mode::History {
             return None;
@@ -316,7 +316,7 @@ impl State {
         self.visual = None;
         self.reset_preview_cursor();
         if let Preview::History(loaded) = &mut self.preview {
-            // A new selection retires the old target even if the command cannot be queued.
+            // New selection retires old target even if command cannot be queued.
             loaded.diff = HistoryDiff::Empty;
         }
         let (id, path) = self.selected_history_commit()?;

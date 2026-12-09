@@ -1,6 +1,6 @@
-//! The overlay above the views. At most one is open; it takes the keys and is the only sheet
-//! drawn. Prompts, menus and pickers are shared: a feature names the purpose and handles the
-//! submission, and this module handles editing, selection and paste.
+//! Overlay above views. At most one is open; it takes keys and is the only sheet drawn.
+//! Prompts, menus and pickers are shared: a feature names purpose and handles submission,
+//! and this module handles editing, selection and paste.
 use crossterm::event::KeyEvent;
 
 use crate::app::{
@@ -18,7 +18,7 @@ use crate::app::{
 };
 use crate::repository::TicketState;
 
-/// A commit draft is not an overlay: it belongs to Operations because it stays open under an
+/// Commit draft is not an overlay: it belongs to Operations because it stays open under
 /// overlay such as Help and shows again when that closes.
 #[derive(Default)]
 pub(in crate::app) enum Foreground {
@@ -56,7 +56,7 @@ impl From<TicketPrompt> for PromptPurpose {
 }
 
 impl PromptPurpose {
-    /// Whether `ctrl-e` submits and then opens the result in the external editor.
+    /// Whether `ctrl-e` submits and then opens result in external editor.
     const fn continues_in_editor(&self) -> bool {
         matches!(self, Self::Tickets(TicketPrompt::New))
     }
@@ -68,11 +68,11 @@ pub(in crate::app) struct Menu {
 }
 
 pub(in crate::app) enum MenuPurpose {
-    /// What to do with the selected History commit: [`HistoryAction::ALL`].
+    /// What to do with selected History commit: [`HistoryAction::ALL`].
     HistoryActions,
-    /// Which of the comments at the cursor to act on.
+    /// Which of the comments at cursor to act on.
     Notes { ids: Vec<u64>, action: NoteAction },
-    /// The exact lifecycle state to give a ticket: [`TicketState::ALL`].
+    /// Exact lifecycle state to give ticket: [`TicketState::ALL`].
     TicketState {
         id: String,
         title: String,
@@ -125,12 +125,12 @@ impl Foreground {
 }
 
 impl App {
-    /// Whether an overlay or the open commit editor takes keys instead of the view.
+    /// Whether overlay or open commit editor takes keys instead of view.
     pub(in crate::app) const fn modal_open(&self) -> bool {
         !matches!(self.foreground, Foreground::None) || self.commit_editor().is_some()
     }
 
-    /// The commit editor when it is open and no overlay covers it.
+    /// Commit editor when it is open and no overlay covers it.
     pub(in crate::app) const fn commit_editor(&self) -> Option<&CommitEditor> {
         if !matches!(self.foreground, Foreground::None) {
             return None;
@@ -157,8 +157,8 @@ impl App {
         self.foreground = Foreground::None;
     }
 
-    /// Queues behind an open modal, so a preview arriving during input cannot change the action
-    /// a confirmation names.
+    /// Queues behind open modal, so preview arriving during input cannot change
+    /// action a confirmation names.
     pub(in crate::app) fn offer_confirmation(&mut self, confirmation: Confirmation) {
         if self.modal_open() || !self.chrome.deferred_confirmations.is_empty() {
             self.chrome.deferred_confirmations.push_back(confirmation);
@@ -171,7 +171,7 @@ impl App {
         self.foreground = Foreground::Confirm(Confirm::Repository(confirmation));
     }
 
-    /// Called after the input batch, so trailing keys cannot accept a newly revealed preview.
+    /// Called after input batch, so trailing keys cannot accept newly revealed preview.
     pub(in crate::app) fn reveal_confirmation(&mut self) -> bool {
         if !self.modal_open()
             && let Some(confirmation) = self.chrome.deferred_confirmations.pop_front()
@@ -225,8 +225,8 @@ impl Reducer<'_> {
         }
     }
 
-    /// Hands the trimmed text to the prompt's feature. The prompt stays open with its text
-    /// when the feature cannot use it, such as a blank comment or a full write queue.
+    /// Hands trimmed text to prompt's feature. Prompt stays open with its text when feature
+    /// cannot use it, such as blank comment or full write queue.
     fn submit_prompt(&mut self, then_edit: bool) {
         let Foreground::Prompt(prompt) = std::mem::take(&mut self.app.foreground) else {
             return;
@@ -269,8 +269,8 @@ impl Reducer<'_> {
         true
     }
 
-    /// Hands the pick to the picker's feature. The picker stays open when nothing matches or
-    /// the feature cannot use the pick, such as an unknown user.
+    /// Hands pick to picker's feature. Picker stays open when nothing matches or feature
+    /// cannot use pick, such as unknown user.
     fn submit_picker(&mut self) {
         let Foreground::Picker(picker) = std::mem::take(&mut self.app.foreground) else {
             return;
@@ -308,7 +308,7 @@ impl Reducer<'_> {
         let Foreground::Menu(menu) = std::mem::take(&mut self.app.foreground) else {
             return false;
         };
-        // The menu closed, so the frame changes whatever the choice does.
+        // Menu closed, so frame changes whatever choice does.
         match menu.purpose {
             MenuPurpose::HistoryActions => {
                 if let Some(&action) = HistoryAction::ALL.get(index) {

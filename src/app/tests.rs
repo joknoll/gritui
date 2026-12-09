@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
-/// How long a test waits for worker replies before it fails.
+/// How long test waits for worker replies before it fails.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) struct TestApp {
@@ -35,7 +35,7 @@ pub(super) struct TestApp {
     pub(in crate::app) runtime: Runtime,
 }
 
-/// Start a reducer for focused handler tests that inspect or discard their own effects.
+/// Start reducer for focused handler tests that inspect or discard their own effects.
 pub(super) fn reducer(app: &mut App, repository_slots: usize) -> Reducer<'_> {
     Reducer::new(
         app,
@@ -45,7 +45,7 @@ pub(super) fn reducer(app: &mut App, repository_slots: usize) -> Reducer<'_> {
     )
 }
 
-/// Settings for a repository path that no worker opens.
+/// Settings for repository path that no worker opens.
 pub(in crate::app) fn unopened_settings() -> Settings {
     Settings {
         root: PathBuf::from("not-opened"),
@@ -73,22 +73,22 @@ pub(in crate::app) fn loaded_status_diff(path: &str, file: FileDiff) -> DiffPrev
     )
 }
 
-/// An unmodified key press.
+/// Unmodified key press.
 pub(in crate::app) const fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-/// A character typed with Shift held.
+/// Character typed with Shift held.
 pub(in crate::app) const fn shifted(character: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(character), KeyModifiers::SHIFT)
 }
 
-/// The message a key press delivers.
+/// Message a key press delivers.
 pub(in crate::app) const fn input(key: KeyEvent) -> Message {
     Message::Input(Input::Key(key))
 }
 
-/// The message a repository worker reply delivers.
+/// Message a repository worker reply delivers.
 pub(in crate::app) const fn completed(completion: Completion) -> Message {
     Message::Repository(RepositoryMessage::Completed(completion))
 }
@@ -104,7 +104,7 @@ pub(in crate::app) fn press(app: &mut App, code: KeyCode) -> Vec<Effect> {
     send(app, input(key(code)))
 }
 
-/// A modified path, as Status lists it.
+/// Modified path, as Status lists it.
 pub(in crate::app) fn modified(path: &str) -> StatusItem {
     StatusItem {
         path: path.into(),
@@ -112,7 +112,7 @@ pub(in crate::app) fn modified(path: &str) -> StatusItem {
     }
 }
 
-/// A Status refresh reply on `main` with no revert in progress.
+/// Status refresh reply on `main` with no revert in progress.
 pub(in crate::app) fn status_reply(
     generation: u64,
     unstaged: Vec<StatusItem>,
@@ -128,7 +128,7 @@ pub(in crate::app) fn status_reply(
     }
 }
 
-/// A diff made of one hunk holding `lines`.
+/// Diff made of one hunk holding `lines`.
 pub(in crate::app) fn one_hunk(lines: Vec<DiffLine>) -> FileDiff {
     FileDiff {
         lines: lines.len(),
@@ -140,7 +140,7 @@ pub(in crate::app) fn one_hunk(lines: Vec<DiffLine>) -> FileDiff {
     }
 }
 
-/// A hunk header line.
+/// Hunk header line.
 pub(in crate::app) fn header_line(content: &str) -> DiffLine {
     DiffLine {
         line_type: DiffLineType::Header,
@@ -149,7 +149,7 @@ pub(in crate::app) fn header_line(content: &str) -> DiffLine {
     }
 }
 
-/// A line added as new line `number`.
+/// Line added as new line `number`.
 pub(in crate::app) fn added_line(number: u32, content: &str) -> DiffLine {
     DiffLine {
         line_type: DiffLineType::Add,
@@ -161,7 +161,7 @@ pub(in crate::app) fn added_line(number: u32, content: &str) -> DiffLine {
     }
 }
 
-/// A line deleted from old line `number`.
+/// Line deleted from old line `number`.
 pub(in crate::app) fn deleted_line(number: u32, content: &str) -> DiffLine {
     DiffLine {
         line_type: DiffLineType::Delete,
@@ -173,12 +173,12 @@ pub(in crate::app) fn deleted_line(number: u32, content: &str) -> DiffLine {
     }
 }
 
-/// Every cell symbol of a drawn buffer, row after row.
+/// Every cell symbol of drawn buffer, row after row.
 pub(in crate::app) fn buffer_text(buffer: &Buffer) -> String {
     buffer.content().iter().map(Cell::symbol).collect()
 }
 
-/// Each row of a drawn buffer, without trailing blanks.
+/// Each row of drawn buffer, without trailing blanks.
 pub(in crate::app) fn buffer_rows(buffer: &Buffer) -> Vec<String> {
     let width = usize::from(buffer.area.width);
     assert!(width > 0, "the test screen has at least one column");
@@ -223,7 +223,7 @@ impl TestApp {
         }
     }
 
-    /// Wait for the next worker reply without applying it.
+    /// Wait for next worker reply without applying it.
     fn next_reply(&self) -> Completion {
         self.reply_by(reply_deadline())
     }
@@ -295,7 +295,7 @@ impl TestApp {
         );
     }
 
-    /// Exercise a private handler, then run only the effects from that invocation.
+    /// Exercise private handler, then run only effects from that invocation.
     pub(super) fn reduce<'state, T>(
         &'state mut self,
         handle: impl FnOnce(&mut Reducer<'state>) -> T,
@@ -415,7 +415,7 @@ fn stale_history_pages_are_ignored() {
     let cursor = app.history.cursor;
     assert!(cursor.is_some());
     app.request_history();
-    // One is from an older refresh, the other answers a reload of the first page.
+    // One is from older refresh, the other answers reload of first page.
     for (generation, cursor) in [
         (app.refresh.generation - 1, cursor),
         (app.refresh.generation, None),
