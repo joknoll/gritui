@@ -35,8 +35,8 @@ pub(crate) fn run(app: &mut App, target: SessionTarget) -> RuntimeResult<()> {
     let terminal = terminal::probe();
     let palette = Palette::new(terminal.colors, &crate::highlight::theme_colors());
     runtime.render = RenderState::new(terminal.connected_graph);
-    // Declared after the screen so it drops first: the reader is joined before the
-    // terminal is restored and cannot consume input meant for the shell.
+    // Declared after screen so it drops first: reader is joined before
+    // terminal is restored and cannot consume input meant for shell.
     let pump = InputPump::start(Arc::clone(&runtime.input));
     runtime.draw(&mut screen, app, &palette)?;
 
@@ -111,7 +111,7 @@ impl Runtime {
                     return Ok(false);
                 };
                 changed = self.dispatch(app, Message::External(reply))?;
-                // Replay the bounded queue snapshot before a background reply can retarget a key.
+                // Replay bounded queue snapshot before background reply can retarget key.
                 let count = pump.events.len();
                 self.clipboard_phase = ClipboardPhase::replay(count);
                 count
@@ -226,7 +226,7 @@ impl Runtime {
 
     pub(crate) fn available_repository_slots(&self) -> usize {
         let commands = &self.repository.commands;
-        // Only the runtime sends commands; the worker can only increase this budget during update.
+        // Only runtime sends commands; worker can only increase this budget during update.
         (commands.len()..commands.capacity().unwrap_or_default()).len()
     }
 
@@ -245,8 +245,8 @@ impl Runtime {
         effects: Vec<Effect>,
         outer_reservations: usize,
     ) -> RuntimeResult<bool> {
-        // An immediate editor or clipboard result is dispatched in order, but cannot take
-        // a slot that the outer update already reserved for a later sibling effect.
+        // Immediate editor or clipboard result is dispatched in order, but cannot
+        // take slot that outer update already reserved for later sibling effect.
         let mut reserved = outer_reservations
             .checked_add(
                 effects
@@ -320,7 +320,7 @@ impl Runtime {
         Ok(changed)
     }
 
-    /// Hands the terminal to an editor; only a terminal that cannot be restored is fatal.
+    /// Hands terminal to editor; only terminal that cannot be restored is fatal.
     fn with_editor<T>(
         &mut self,
         edit: impl FnOnce() -> TerminalResult<T>,
@@ -351,7 +351,7 @@ impl Runtime {
                 Message::Repository(RepositoryMessage::Completed(reply)),
             )?;
         }
-        // A watcher that exited after a setup failure reported it; a panicked one could not.
+        // Watcher that exited after setup failure reported it; panicked one could not.
         for _ in 0..COMPLETION_BATCH {
             let event = match self.watcher.events.try_recv() {
                 Ok(event) => event,

@@ -7,11 +7,11 @@ use crate::{
     config::{SettingsError, SettingsResult, clamp_status_pane, read_toml},
 };
 
-/// `~/.local/state/gritui/ui.toml`: what the last session left open.
+/// `~/.local/state/gritui/ui.toml`: what last session left open.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Preferences {
-    /// Unset until a session saves it; the configured width applies until then.
+    /// Unset until session saves it; configured width applies until then.
     pub(crate) status_pane_percent: Option<u16>,
     pub(crate) view: View,
 }

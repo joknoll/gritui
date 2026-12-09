@@ -37,8 +37,8 @@ impl NaturalSiblings {
         nodes: &'a [Node<T>],
         collapsed: &'a HashSet<Vec<u8>>,
     ) -> impl Iterator<Item = NodeId> + 'a {
-        // A stack of sibling iterators gives depth-first order without recursing
-        // into arbitrarily deep repository paths or walking closed subtrees.
+        // Stack of sibling iterators gives depth-first order without recursing into
+        // arbitrarily deep repository paths or walking closed subtrees.
         let mut stack = Vec::new();
         if let Some(roots) = self.children.get(&None) {
             stack.push(roots.iter());
@@ -63,7 +63,7 @@ impl NaturalSiblings {
 }
 
 fn sibling_name<T>(node: &Node<T>) -> &[u8] {
-    // A folded `dir/subdir` row sorts as `dir` among its siblings.
+    // Folded `dir/subdir` row sorts as `dir` among its siblings.
     node.label()
         .split(|&byte| byte == b'/')
         .next()
@@ -94,7 +94,7 @@ fn natural_cmp(mut left: &[u8], mut right: &[u8]) -> Ordering {
 }
 
 fn take_number(name: &[u8]) -> (&[u8], &[u8]) {
-    // Compare significant digits without parsing into a bounded integer.
+    // Compare significant digits without parsing into bounded integer.
     let end = name
         .iter()
         .position(|byte| !byte.is_ascii_digit())

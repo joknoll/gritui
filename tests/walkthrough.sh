@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Drive GritUI through its views in a Rex terminal and save each screen as text.
+# Drive GritUI through its views in Rex terminal and save each screen as text.
 #
 # usage: tests/walkthrough.sh BIN_DIR SCREEN_DIR
 #
-# Runs against new repositories with isolated Git config and XDG state, in a private
-# Rex server, never the surrounding worktree or your own Rex sessions. Fails when an
-# expected screen does not appear or a check fails. To review a terminal change,
-# capture a baseline build and the current one, then compare the screens:
+# Runs against new repositories with isolated Git config and XDG state, in private
+# Rex server, never surrounding worktree or your own Rex sessions. Fails when expected
+# screen does not appear or check fails. To review terminal change, capture baseline
+# build and current one, then compare screens:
 #
 #   tests/walkthrough.sh /path/to/baseline/bin target/screens-before
 #   just walkthrough
@@ -29,13 +29,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The Rex server and every terminal it starts inherit this environment.
+# Rex server and every terminal it starts inherit this environment.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_DATE=2025-01-01T12:00:00Z GIT_COMMITTER_DATE=2025-01-01T12:00:00Z
 export TZ=UTC
 export XDG_CONFIG_HOME="$root/config" XDG_STATE_HOME="$root/state"
 export VISUAL="$root/editor" EDITOR="$root/editor"
-# Rex supports connected graph nodes; the classic graph keeps the screens plain text.
+# Rex supports connected graph nodes; classic graph keeps screens plain text.
 export GRITUI_GRAPH=classic
 mkdir -p "$XDG_CONFIG_HOME/gritui" "$XDG_STATE_HOME"
 cat > "$EDITOR" << 'EOF'
@@ -59,7 +59,7 @@ init_repo() {
     git -C "$1" config core.hooksPath /dev/null
 }
 
-# Run GritUI on a repository in a new 120x36 terminal.
+# Run GritUI on repository in new 120x36 terminal.
 start() {
     local created
     created=$(rex new --cwd "$1" --shell=none --keep-open --json -- "$gritui" "$1")
@@ -80,7 +80,7 @@ keys() {
 # Paste text and press Enter.
 paste_line() { rex send --submit -b "$block" "$1"; }
 
-# Save the screen once it shows MARKER and two captures in a row match.
+# Save screen once it shows MARKER and two captures in a row match.
 capture() {
     local previous='' current=''
     for _ in {1..100}; do
@@ -188,8 +188,8 @@ EOF
     finish
 )
 
-# Screens are plain text, so check syntax colors separately: a changed Rust file
-# must show more foreground colors than the same change as plain text.
+# Screens are plain text, so check syntax colors separately: changed Rust file
+# must show more foreground colors than same change as plain text.
 colors() {
     rex capture -b "$block" --format=vt |
         grep -oE '38[;:](2[;:][0-9]+[;:][0-9]+[;:][0-9]+|5[;:][0-9]+)' | sort -u
@@ -212,7 +212,7 @@ highlighting() {
     finish
     start "$root/main.rs"
     capture highlight-rust 'answer: u32'
-    # Highlighting can arrive after the first frame.
+    # Highlighting can arrive after first frame.
     local syntax=0
     for _ in {1..50}; do
         syntax=$(colors | comm -23 - "$root/plain-colors" | wc -l)

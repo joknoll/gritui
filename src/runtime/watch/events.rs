@@ -32,7 +32,7 @@ pub(crate) enum WatchError {
 
 pub(crate) enum WatchEvent {
     Changed(RefreshScope),
-    /// The local `TicGit` store changed, for example through `ti` in another terminal.
+    /// Local `TicGit` store changed, for example through `ti` in another terminal.
     TicketsChanged,
     Failed(Report<WatchError>),
 }
@@ -55,7 +55,7 @@ impl RepositoryWatcher {
         }
     }
 
-    /// Call once `events` disconnects; a thread that reported a setup failure did not panic.
+    /// Call once `events` disconnects; thread that reported setup failure did not panic.
     pub(crate) fn take_thread_panic(&mut self) -> bool {
         if !self
             .thread
@@ -72,7 +72,7 @@ impl RepositoryWatcher {
 
 impl Drop for RepositoryWatcher {
     fn drop(&mut self) {
-        // Full already means a stop is queued; disconnected means the watcher exited.
+        // Full already means stop is queued; disconnected means watcher exited.
         match self.stop.try_send(()) {
             Ok(()) | Err(TrySendError::Full(()) | TrySendError::Disconnected(())) => {}
         }
@@ -128,7 +128,7 @@ fn open_watcher(
     raw: Sender<notify::Result<Event>>,
 ) -> Result<RecommendedWatcher, Report<WatchError>> {
     let forward = move |event: notify::Result<Event>| {
-        // The channel is unbounded, so failure means the watcher is already gone.
+        // Channel is unbounded, so failure means watcher is already gone.
         drop(raw.send(event));
     };
     RecommendedWatcher::new(forward, Config::default()).context(WatchError::Unavailable)
@@ -244,7 +244,7 @@ pub(super) fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> Batc
     );
     let mut outcome = BatchOutcome::default();
     for path in &event.paths {
-        // `ti` creates and removes journal files on every run; they change only the tickets.
+        // `ti` creates and removes journal files on every run; they change only tickets.
         if let Some(data) = ticket_store_file(path, git_dir) {
             outcome.tickets |= data;
             continue;

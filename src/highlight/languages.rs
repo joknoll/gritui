@@ -5,7 +5,7 @@ use arborium::{
     advanced::{CompiledGrammar, GrammarConfig},
 };
 
-/// Additions to arborium's stock queries, which name fewer scopes than the Dark+ theme uses.
+/// Additions to arborium's stock queries, which name fewer scopes than Dark+ theme uses.
 /// Later patterns win, so `before` holds fallbacks and `after` holds overrides.
 struct QueryAdditions {
     name: &'static str,
@@ -52,7 +52,7 @@ const QUERY_ADDITIONS: &[QueryAdditions] = &[
     },
 ];
 
-/// Arborium's grammars, with the query additions compiled in.
+/// Arborium's grammars, with query additions compiled in.
 pub(super) fn grammar_store() -> Arc<GrammarStore> {
     let store = Arc::new(GrammarStore::new());
     for additions in QUERY_ADDITIONS {
@@ -72,7 +72,7 @@ pub(super) fn grammar_store() -> Arc<GrammarStore> {
     store
 }
 
-/// Arborium's queries mostly use nvim-treesitter capture names; the Dark+ theme uses Helix's.
+/// Arborium's queries mostly use nvim-treesitter capture names; Dark+ theme uses Helix's.
 pub(super) fn theme_scope(capture: &str) -> Cow<'_, str> {
     let capture = capture.strip_prefix('@').unwrap_or(capture);
     let (head, rest) = capture
@@ -111,7 +111,7 @@ pub(super) fn theme_scope(capture: &str) -> Cow<'_, str> {
     renamed.into()
 }
 
-/// Picks a grammar by well-known file name, then extension, then shebang interpreter.
+/// Picks grammar by well-known file name, then extension, then shebang interpreter.
 pub(super) fn language_for(path: &Path, source: &str) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
     let by_name = match name.to_ascii_lowercase().as_str() {

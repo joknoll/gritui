@@ -10,12 +10,12 @@ use crate::{
     highlight::SyntaxHighlighter,
 };
 
-/// Highlights are only useful for the newest selection, so a waiting job is replaced.
+/// Highlights are only useful for newest selection, so waiting job is replaced.
 const QUEUED_JOBS: usize = 1;
 const CACHED_SOURCES: usize = 64;
 
-/// The thread is detached: a parse holds nothing to clean up and Arborium cannot time one out.
-/// Its exit shows on `replies`, because `waiting` keeps the job queue open.
+/// Thread is detached: parse holds nothing to clean up and Arborium cannot time one out.
+/// Its exit shows on `replies`, because `waiting` keeps job queue open.
 pub(super) struct SyntaxWorker {
     jobs: Sender<SyntaxJob>,
     waiting: Receiver<SyntaxJob>,
@@ -37,8 +37,8 @@ impl SyntaxWorker {
 
     pub(super) fn submit(&self, job: SyntaxJob) {
         if let Err(TrySendError::Full(job)) = self.jobs.try_send(job) {
-            // The worker may have taken the pending job already. Only the runtime
-            // submits jobs, so either way the slot is now free.
+            // Worker may have taken pending job already. Only runtime
+            // submits jobs, so either way slot is now free.
             drop(self.waiting.try_recv());
             drop(self.jobs.try_send(job));
         }

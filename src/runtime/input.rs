@@ -61,7 +61,7 @@ impl Drop for InputPump {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
-            // A panicked reader already ran the panic hook; teardown must still finish.
+            // Panicked reader already ran panic hook; teardown must still finish.
             drop(thread.join());
         }
     }
@@ -103,8 +103,8 @@ fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool, input: &InputGate) 
     }
 }
 
-/// Never blocks the exiting pump; with a full queue the session sees a disconnect
-/// after the queued input instead of this report.
+/// Never blocks exiting pump; with full queue, session sees disconnect
+/// after queued input instead of this report.
 fn report_failure(sender: &Sender<PumpEvent>, report: Report<RuntimeError>) {
     drop(sender.try_send(PumpEvent::Failure(report)));
 }

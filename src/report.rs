@@ -1,10 +1,10 @@
 use rootcause::{Report, report_attachments::ReportAttachments};
 use std::fmt::{Display, Write};
 
-/// One UI line: each context down the first chain of causes, with its text attachments
-/// (a command, path, ref, or reason) in parentheses.
+/// One UI line: each context down first chain of causes, with its text attachments
+/// (command, path, ref, or reason) in parentheses.
 ///
-/// `Display` prints the whole tree with source locations, which belongs in the fatal report.
+/// `Display` prints whole tree with source locations, which belongs in fatal report.
 pub(crate) fn error_summary<C: ?Sized>(error: &Report<C>) -> String {
     let mut summary = String::new();
     push_step(
@@ -26,11 +26,11 @@ pub(crate) fn error_summary<C: ?Sized>(error: &Report<C>) -> String {
 }
 
 fn push_step(summary: &mut String, context: impl Display, attachments: &ReportAttachments) {
-    // Only a failing context formatter can fail this; keep its partial text and go on.
+    // Only failing context formatter can fail this; keep its partial text and go on.
     match write!(summary, "{context}") {
         Ok(()) | Err(std::fmt::Error) => {}
     }
-    // Source locations and other typed attachments belong in the fatal report only.
+    // Source locations and other typed attachments belong in fatal report only.
     for attachment in attachments {
         let text = attachment
             .downcast_inner::<String>()
