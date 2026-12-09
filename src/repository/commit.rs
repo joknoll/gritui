@@ -15,7 +15,7 @@ pub(crate) enum CommitKind {
     Amend(ObjectId),
 }
 
-/// The kind of commit and the message the editor starts with.
+/// The editor starts with Git's pending message, or with HEAD's message for an amend.
 pub(in crate::repository) fn prepare(
     session: &SessionTarget,
     amend: bool,
