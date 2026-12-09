@@ -187,19 +187,19 @@ fn connected_graph(reply: &[u8], override_style: Option<&str>) -> bool {
         else {
             return false;
         };
-        if let Some(version) = version
-            .strip_prefix("kitty(")
-            .and_then(|version| version.strip_suffix(')'))
-        {
-            return version_triplet(version).is_some_and(|version| version >= (0, 36, 2));
-        }
-        if let Some(version) = version.strip_prefix("ghostty ") {
-            return version_triplet(version).is_some_and(|version| version >= (1, 0, 0));
-        }
-        if let Some(version) = version.strip_prefix("rex ") {
-            return version_triplet(version).is_some_and(|version| version >= (1, 0, 2));
-        }
-        false
+        [
+            ("kitty(", ")", (0, 36, 2)),
+            ("ghostty ", "", (1, 0, 0)),
+            ("rex ", "", (1, 0, 2)),
+        ]
+        .into_iter()
+        .any(|(prefix, suffix, minimum)| {
+            version
+                .strip_prefix(prefix)
+                .and_then(|version| version.strip_suffix(suffix))
+                .and_then(version_triplet)
+                .is_some_and(|version| version >= minimum)
+        })
     })
 }
 
