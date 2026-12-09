@@ -91,15 +91,6 @@ impl MenuPurpose {
 }
 
 impl Foreground {
-    pub(in crate::app) fn take_confirm(&mut self) -> Option<Confirm> {
-        if let Self::Confirm(_) = self
-            && let Self::Confirm(confirm) = std::mem::take(self)
-        {
-            return Some(confirm);
-        }
-        None
-    }
-
     pub(in crate::app) const fn note_editor(&self) -> Option<&NoteEditor> {
         if let Self::NoteEditor(editor) = self {
             return Some(editor);
@@ -109,15 +100,6 @@ impl Foreground {
 
     pub(in crate::app) const fn note_editor_mut(&mut self) -> Option<&mut NoteEditor> {
         if let Self::NoteEditor(editor) = self {
-            return Some(editor);
-        }
-        None
-    }
-
-    pub(in crate::app) fn take_note_editor(&mut self) -> Option<NoteEditor> {
-        if let Self::NoteEditor(_) = self
-            && let Self::NoteEditor(editor) = std::mem::take(self)
-        {
             return Some(editor);
         }
         None

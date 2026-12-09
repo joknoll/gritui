@@ -88,7 +88,8 @@ impl Reducer<'_> {
                         .notify("Wait for the current operation before changing the repository");
                     return true;
                 }
-                let Some(Confirm::Repository(confirmation)) = self.app.foreground.take_confirm()
+                let Foreground::Confirm(Confirm::Repository(confirmation)) =
+                    std::mem::take(&mut self.app.foreground)
                 else {
                     return false;
                 };
@@ -122,7 +123,8 @@ impl Reducer<'_> {
                 }
             }
             ConfirmKey::Decline | ConfirmKey::Dismiss => {
-                let Some(Confirm::Repository(confirmation)) = self.app.foreground.take_confirm()
+                let Foreground::Confirm(Confirm::Repository(confirmation)) =
+                    std::mem::take(&mut self.app.foreground)
                 else {
                     return matches!(action, ConfirmKey::Dismiss);
                 };

@@ -351,7 +351,7 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app::notes) fn save_note_editor(&mut self) -> bool {
-        let Some(mut editor) = self.app.foreground.take_note_editor() else {
+        let Foreground::NoteEditor(mut editor) = std::mem::take(&mut self.app.foreground) else {
             return false;
         };
         if editor.text().trim().is_empty() {
