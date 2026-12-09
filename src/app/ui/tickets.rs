@@ -208,9 +208,7 @@ fn draw_context(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board)
     body
 }
 
-/// Rows between two cards in a lane.
 const CARD_GAP: usize = 1;
-/// Card titles wrap to at most this many rows.
 const TITLE_ROWS: usize = 2;
 
 fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, lane: Lane) {
@@ -315,7 +313,7 @@ fn first_card(heights: &[usize], selected: Option<usize>, height: usize) -> usiz
         .unwrap_or(selected)
 }
 
-/// A card: the title on up to two rows, then the state and who owns the ticket.
+/// The title on up to two rows, then the state and who owns the ticket.
 fn card_lines(
     palette: &Palette,
     users: &Users,
