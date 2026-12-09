@@ -60,17 +60,6 @@ pub(in crate::app) struct Graph {
 }
 
 impl Graph {
-    #[cfg(test)]
-    pub(in crate::app) fn append<'a>(
-        &mut self,
-        commits: impl IntoIterator<Item = GraphCommit<'a>>,
-    ) -> Vec<GraphRow> {
-        commits
-            .into_iter()
-            .map(|commit| self.push(commit))
-            .collect()
-    }
-
     pub(super) fn push(&mut self, commit: GraphCommit<'_>) -> GraphRow {
         let (source, first, incoming) = self.follow_commit(commit);
         // Octopus merges project only their first two parents.
@@ -233,10 +222,21 @@ pub(in crate::app) mod tests {
             .collect()
     }
 
+    fn append<'a>(
+        graph: &mut Graph,
+        commits: impl IntoIterator<Item = GraphCommit<'a>>,
+    ) -> Vec<GraphRow> {
+        commits
+            .into_iter()
+            .map(|commit| graph.push(commit))
+            .collect()
+    }
+
     /// Lay out `(id, parents)` commits, newest first, in one page.
     pub(in crate::app) fn graph(commits: &[(&str, &[&str])]) -> Vec<GraphRow> {
         let parents = parents(commits);
-        Graph::default().append(
+        append(
+            &mut Graph::default(),
             commits
                 .iter()
                 .zip(&parents)
@@ -279,8 +279,8 @@ pub(in crate::app) mod tests {
             for boundary in 0..=commits.len() {
                 let mut graph = Graph::default();
                 let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
-                let mut rows = graph.append(before.iter().copied());
-                rows.extend(graph.append(after.iter().copied()));
+                let mut rows = append(&mut graph, before.iter().copied());
+                rows.extend(append(&mut graph, after.iter().copied()));
                 assert_eq!(rows, expected);
             }
         }
