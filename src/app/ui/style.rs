@@ -23,7 +23,6 @@ pub(crate) enum ColorLevel {
 }
 
 impl ColorLevel {
-    /// Reads the conventional `COLORTERM` and `TERM` values.
     pub(crate) fn detect(colorterm: Option<&str>, term: Option<&str>) -> Self {
         if matches!(colorterm, Some("truecolor" | "24bit")) {
             Self::TrueColor
@@ -161,7 +160,6 @@ const SHIMMER_PERIOD_MS: u128 = 2000;
 const SHIMMER_PADDING: u128 = 10;
 const SHIMMER_HALF_WIDTH: f32 = 5.0;
 
-/// The spinner frame for work that has run for `elapsed`.
 pub(super) fn spinner(palette: &Palette, elapsed: Duration) -> Span<'static> {
     let glyph = match (elapsed.as_millis() / 80) % 10 {
         0 => "⠋",

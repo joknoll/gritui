@@ -192,7 +192,7 @@ impl App {
             .saturating_sub(2);
         let mut shortcuts = self.context_shortcuts();
         shortcuts.truncate(FOOTER_HINTS);
-        // Keep the historical byte budget for the full Help hint, including the separator.
+        // Reserve the Help hint by byte length; `·` takes two bytes for one column.
         let help = !self.modal_open();
         let reserved = if help { " · ? all keys".len() } else { 0 };
         let mut left = hint_spans(&shortcuts, budget.saturating_sub(reserved), palette);
