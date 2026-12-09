@@ -182,12 +182,12 @@ fn priority_takes_a_whole_number_or_nothing_to_clear_it() {
     let mut prioritized = ticket(PLAN, TicketState::Assigned);
     prioritized.priority = Some(3);
     let mut app = board(local(vec![prioritized]));
-    press(&mut app, Char('p'));
+    send(&mut app, input(shifted('P')));
     assert_eq!(prompt_text(&app), Some("3"));
     assert!(press(&mut app, Enter).is_empty(), "unchanged");
     assert_eq!(prompt_text(&app), None);
 
-    press(&mut app, Char('p'));
+    send(&mut app, input(shifted('P')));
     send(&mut app, clear_line());
     send(&mut app, paste("high"));
     assert!(press(&mut app, Enter).is_empty());

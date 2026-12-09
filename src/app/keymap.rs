@@ -442,7 +442,7 @@ pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
         Char('r' | 'R') => TicketsKey::Refresh,
         Char('I') => TicketsKey::Init,
         Char('a') => TicketsKey::Assign,
-        Char('p') => TicketsKey::Priority,
+        Char('P') => TicketsKey::Priority,
         Char('t') => TicketsKey::Tags,
         Char('m') => TicketsKey::Milestone,
     )

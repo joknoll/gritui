@@ -152,7 +152,7 @@ GritUI runs `ti` in the worktree. Ticket changes are local and are not serialize
 | `s` | Choose the exact state, such as `blocked`, `review`, `wontfix`, or `invalid` |
 | `A` | Assign the ticket to the repository's `user.email` without changing its state. This needs `user.email` set |
 | `a` | Choose the assignee: Unassigned, you, the `ti users` people, or anyone the board mentions. Type to filter; text that matches no one is offered as `Use "…"` and must be an email or a `ti users` nick |
-| `p` | Set the priority, a whole number where lower is more important. Clear the field to remove it |
+| `P` | Set the priority, a whole number where lower is more important. Clear the field to remove it |
 | `t` | Edit the tags, separated by spaces or commas. GritUI adds and removes only what changed |
 | `m` | Choose a milestone already on the board, type a new one, or pick No milestone |
 | `e` | Edit the title and description in the external editor. The first line is the title |

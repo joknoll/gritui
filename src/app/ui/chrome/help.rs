@@ -326,7 +326,7 @@ impl App {
             shortcut("e", "edit"),
             shortcut("A", "assign to me"),
             shortcut("a", "assign"),
-            shortcut("p", "priority"),
+            shortcut("P", "priority"),
             shortcut("t", "tags"),
             shortcut("m", "milestone"),
         ];
