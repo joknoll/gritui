@@ -315,23 +315,9 @@ pub(in crate::app) fn draw_pager(
         Paragraph::new(Span::styled(format!("{line}{position}"), palette.faint())),
         rule,
     );
-    let hints = [
-        Shortcut {
-            keys: "j/k",
-            label: "scroll",
-        },
-        Shortcut {
-            keys: "pgup/pgdn",
-            label: "page",
-        },
-        Shortcut {
-            keys: "esc",
-            label: "close",
-        },
-    ];
     frame.render_widget(
         Paragraph::new(Line::from(hint_spans(
-            &hints,
+            &help::PAGER,
             usize::from(keys.width),
             palette,
         ))),

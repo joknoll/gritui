@@ -22,6 +22,11 @@ const fn shortcut(keys: &'static str, label: &'static str) -> Shortcut {
     Shortcut { keys, label }
 }
 
+pub(super) const PAGER: [Shortcut; 3] = [
+    shortcut("j/k", "scroll"),
+    shortcut("pgup/pgdn", "page"),
+    shortcut("esc", "close"),
+];
 const GLOBAL: &[Shortcut] = &[
     shortcut("1 / 2 / 3 / 4", "status / history / files / tickets"),
     shortcut("tab / shift-tab", "change pane focus"),
@@ -69,13 +74,7 @@ impl App {
             ]
         };
         match &self.foreground {
-            Foreground::Pager(_) => {
-                return vec![
-                    shortcut("j/k", "scroll"),
-                    shortcut("pgup/pgdn", "page"),
-                    shortcut("esc", "close"),
-                ];
-            }
+            Foreground::Pager(_) => return PAGER.into(),
             Foreground::Confirm(_) => return confirm(),
             Foreground::NoteEditor(editor) if editor.discard_confirmation => return confirm(),
             Foreground::NoteEditor(_) => {
