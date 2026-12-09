@@ -225,14 +225,7 @@ impl App {
             .map(|line| Line::raw(line.to_owned()))
             .collect();
         let title = format!("{} log", operation.phase.kind().label());
-        render.measurements.operation_log = Some(draw_pager(
-            frame,
-            frame.area(),
-            &title,
-            lines,
-            scroll,
-            palette,
-        ));
+        render.measurements.operation_log = Some(draw_pager(frame, &title, lines, scroll, palette));
     }
 }
 
@@ -277,12 +270,12 @@ fn hint_spans(shortcuts: &[Shortcut], width: usize, palette: &Palette) -> Vec<Sp
 /// Full-screen reader: muted title band, text, rule with position, and its keys.
 pub(in crate::app) fn draw_pager(
     frame: &mut Frame,
-    area: Rect,
     title: &str,
     lines: Vec<Line<'_>>,
     scroll: u16,
     palette: &Palette,
 ) -> PagerBounds {
+    let area = frame.area();
     let [band, body, rule, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -315,23 +308,9 @@ pub(in crate::app) fn draw_pager(
         Paragraph::new(Span::styled(format!("{line}{position}"), palette.faint())),
         rule,
     );
-    let hints = [
-        Shortcut {
-            keys: "j/k",
-            label: "scroll",
-        },
-        Shortcut {
-            keys: "pgup/pgdn",
-            label: "page",
-        },
-        Shortcut {
-            keys: "esc",
-            label: "close",
-        },
-    ];
     frame.render_widget(
         Paragraph::new(Line::from(hint_spans(
-            &hints,
+            &help::PAGER,
             usize::from(keys.width),
             palette,
         ))),

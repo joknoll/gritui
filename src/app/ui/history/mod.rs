@@ -10,13 +10,13 @@ use crate::app::history::{HistoryAction, HistoryPrompt, PageLoad};
 use crate::app::ui::{
     RenderState,
     style::Palette,
-    widgets::{self, Pane, viewport_start},
+    widgets::{self, Pane},
 };
 use crate::app::{
     App,
     history::{HistoryFocus, graph::GraphRow},
 };
-use crate::repository::HistoryEntry;
+use crate::repository::{HistoryEntry, path::short_commit};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::text::{Line, Span};
@@ -77,7 +77,7 @@ impl App {
                     )
                 }),
         );
-        let title = format!("Commit {}", entry.id.chars().take(8).collect::<String>());
+        let title = format!("Commit {}", short_commit(&entry.id));
         widgets::sheet(
             palette,
             frame,
@@ -126,30 +126,25 @@ impl App {
             }
             return;
         }
-        if area.width >= 100 {
+        let list = if area.width >= 100 {
             let [list, sidebar] = widgets::columns(
                 palette,
                 frame,
                 area,
                 [Constraint::Percentage(60), Constraint::Percentage(40)],
             );
-            self.draw_history_list(
-                frame,
-                list,
-                unix_seconds,
-                render.connected_history_graph,
-                palette,
-            );
             self.draw_history_sidebar(frame, sidebar, render, palette);
+            list
         } else {
-            self.draw_history_list(
-                frame,
-                area,
-                unix_seconds,
-                render.connected_history_graph,
-                palette,
-            );
-        }
+            area
+        };
+        self.draw_history_list(
+            frame,
+            list,
+            unix_seconds,
+            render.connected_history_graph,
+            palette,
+        );
     }
 
     fn draw_history_sidebar(
@@ -201,15 +196,8 @@ impl App {
         let height = usize::from(body.height);
         let width = usize::from(body.width);
         let text_width = width.saturating_sub(2);
-        let start = viewport_start(self.history.selected, count, height);
-        let visible = height.min(count.saturating_sub(start));
-        let graph_width = self
-            .history
-            .rows()
-            .iter()
-            .skip(start)
-            .take(visible)
-            .map(|row| row.graph.cells.len())
+        let graph_width = widgets::window(self.history.rows(), self.history.selected, height)
+            .map(|(_, row)| row.graph.cells.len())
             .max()
             .unwrap_or(1)
             .min(9)
@@ -224,12 +212,7 @@ impl App {
                 },
             )]
         } else {
-            self.history
-                .rows()
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(height)
+            widgets::window(self.history.rows(), self.history.selected, height)
                 .map(|(index, row)| {
                     widgets::list_row(
                         palette,

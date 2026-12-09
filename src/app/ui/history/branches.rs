@@ -1,8 +1,9 @@
 use crate::app::App;
 use crate::app::ui::{
     style::Palette,
-    widgets::{self, Pane, viewport_start},
+    widgets::{self, Pane},
 };
+use crate::repository::path::short_commit;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::text::{Line, Span};
@@ -22,12 +23,7 @@ impl App {
             .render(frame, list);
         let height = usize::from(body.height);
         let width = usize::from(body.width);
-        let start = viewport_start(self.history.branches.selected, branches.len(), height);
-        let lines = branches
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
+        let lines = widgets::window(branches, self.history.branches.selected, height)
             .map(|(index, branch)| {
                 let mut spans = vec![
                     Span::styled(if branch.is_head { "● " } else { "  " }, palette.accent()),
@@ -62,10 +58,7 @@ impl App {
             .render(frame, detail);
         let text = vec![
             Line::from(vec![
-                Span::styled(
-                    branch.id.chars().take(8).collect::<String>(),
-                    palette.muted(),
-                ),
+                Span::styled(short_commit(&branch.id).to_owned(), palette.muted()),
                 Span::raw(" "),
                 Span::raw(branch.subject.clone()),
             ]),

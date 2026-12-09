@@ -22,14 +22,6 @@ const SHEET_MARGIN: u16 = 2;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::app) fn selection_style(palette: &Palette, active: bool) -> Style {
-    if active {
-        palette.selected()
-    } else {
-        Style::default()
-    }
-}
-
 /// Pane's title row: accent `›` and title when focused, bold title otherwise, then
 /// muted details, and muted text at right edge.
 pub(in crate::app) struct Pane<'a> {
@@ -73,9 +65,6 @@ impl<'a> Pane<'a> {
 
     /// Draws title row and returns area below it.
     pub(in crate::app) fn render(self, frame: &mut Frame, area: Rect) -> Rect {
-        if area.height == 0 {
-            return area;
-        }
         let [title_row, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         let width = usize::from(title_row.width);
@@ -135,14 +124,8 @@ pub(in crate::app) fn sheet(
     heading: Line<'_>,
     body: Vec<Line<'_>>,
 ) {
-    if area.is_empty() {
-        return;
-    }
-    let height = body
-        .len()
-        .checked_add(3)
-        .and_then(|wanted| u16::try_from(wanted).ok())
-        .map_or(area.height, |wanted| wanted.min(area.height));
+    let height =
+        u16::try_from(body.len() + 3).map_or(area.height, |wanted| wanted.min(area.height));
     let [_, band] = Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
     frame.render_widget(Clear, band);
     frame.render_widget(Block::default().style(palette.surface()), band);
@@ -269,13 +252,9 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
             let word = clean_text(word);
             let size = UnicodeWidthStr::width(word.as_str());
             if used > 0 {
-                if let Some(after_space) = used.checked_add(1).filter(|&after_space| {
-                    after_space
-                        .checked_add(size)
-                        .is_some_and(|end| end <= width)
-                }) {
+                if used + 1 + size <= width {
                     line.push(' ');
-                    used = after_space;
+                    used += 1;
                 } else {
                     lines.push(std::mem::take(&mut line));
                     used = 0;
@@ -283,13 +262,11 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
             }
             for grapheme in word.graphemes(true) {
                 let columns = grapheme.width();
-                let next = used.checked_add(columns);
-                if used > 0 && next.is_none_or(|end| end > width) {
+                if used > 0 && used + columns > width {
                     lines.push(std::mem::take(&mut line));
-                    used = columns;
-                } else {
-                    used = next.unwrap_or(columns);
+                    used = 0;
                 }
+                used += columns;
                 line.push_str(grapheme);
             }
         }
@@ -557,6 +534,19 @@ pub(in crate::app) fn code_spans(
     }
     flush(text, run, &mut spans);
     spans
+}
+
+/// `items` that fit in `height` rows around `selected`, with their indices.
+pub(in crate::app) fn window<T>(
+    items: &[T],
+    selected: usize,
+    height: usize,
+) -> impl Iterator<Item = (usize, &T)> {
+    items
+        .iter()
+        .enumerate()
+        .skip(viewport_start(selected, items.len(), height))
+        .take(height)
 }
 
 pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize) -> usize {

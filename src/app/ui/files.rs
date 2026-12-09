@@ -1,12 +1,12 @@
 use super::notes::{self, DiffProjection};
 use crate::app::ui::widgets::{self, Pane};
 use crate::highlight::StyledSpan;
-use crate::repository::files::Mode;
+use crate::repository::{files::Mode, path::short_commit};
 use crate::{
     app::{
         App,
         review::source_line,
-        ui::{diff::syntax_style, style::Palette, widgets::viewport_start},
+        ui::{diff::syntax_at, style::Palette},
     },
     paths::stored_path_label,
 };
@@ -26,8 +26,7 @@ impl App {
         let width = widgets::sheet_width(area);
         let mut body = vec![widgets::input_line(palette, &finder.query, width)];
         let height = usize::from(area.height.saturating_sub(4)).min(8);
-        let first = viewport_start(finder.selected, finder.matches.len(), height);
-        for (index, path) in finder.matches.iter().enumerate().skip(first).take(height) {
+        for (index, path) in widgets::window(&finder.matches, finder.selected, height) {
             let label = crate::repository::path::byte_path_label(path);
             body.push(widgets::list_row(
                 palette,
@@ -62,17 +61,12 @@ impl App {
             .render(frame, list_area);
         let height = usize::from(list.height);
         let width = usize::from(list.width);
-        let start = viewport_start(selection, entries.len(), height);
-        let mut rows = entries
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
+        let mut rows = widgets::window(entries, selection, height)
             .map(|(index, entry)| {
                 widgets::list_row(
                     palette,
                     vec![
-                        Span::styled(displayed_commit_id(&entry.id).to_owned(), palette.muted()),
+                        Span::styled(short_commit(&entry.id).to_owned(), palette.muted()),
                         Span::raw(format!(" {}  ", entry.subject)),
                         Span::styled(entry.author.clone(), palette.muted()),
                     ],
@@ -89,7 +83,7 @@ impl App {
         frame.render_widget(Paragraph::new(rows), list);
         let id = entries
             .get(selection)
-            .map_or("", |entry| displayed_commit_id(&entry.id));
+            .map_or("", |entry| short_commit(&entry.id));
         let path = self.files.path().map_or_default(stored_path_label);
         let inner = Pane::new(palette, &path, self.files.source_focus)
             .detail(id)
@@ -172,9 +166,6 @@ impl App {
     }
 
     fn source_rows(&self, width: usize, height: usize, palette: &Palette) -> Vec<Line<'_>> {
-        if height == 0 {
-            return Vec::new();
-        }
         let mut rows = notes::RowProjection::new(height);
         let path = self.files.path();
         let notes = self.review.notes().iter().filter_map(|note| {
@@ -233,9 +224,11 @@ impl App {
             let highlighted = targeted || editor.is_none() && in_visual;
             let focused = targeted
                 || editor.is_none() && self.files.source_focus && (index == selected || in_visual);
-            let background = widgets::selection_style(palette, focused)
-                .bg
-                .unwrap_or(Color::Reset);
+            let background = if focused {
+                palette.selection
+            } else {
+                Color::Reset
+            };
             let annotated = line_notes
                 .clone()
                 .any(|(note, range)| note.marks_lines() && range.contains(number));
@@ -277,10 +270,6 @@ impl App {
     }
 }
 
-fn displayed_commit_id(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
-}
-
 pub(in crate::app) fn source_spans<'a>(
     text: &'a str,
     syntax: &[StyledSpan],
@@ -290,13 +279,7 @@ pub(in crate::app) fn source_spans<'a>(
     palette: &Palette,
 ) -> Vec<Span<'a>> {
     widgets::code_spans(text, horizontal, width, |byte| {
-        syntax
-            .iter()
-            .find(|span| span.start <= byte && byte < span.end)
-            .map_or_else(
-                || Style::default().bg(background),
-                |span| syntax_style(span.style, background, palette),
-            )
+        syntax_at(syntax, byte, background, palette)
     })
 }
 
@@ -346,7 +329,7 @@ mod tests {
         );
         assert_eq!(
             spans.first().unwrap().style,
-            syntax_style(syntax.first().unwrap().style, Color::Reset, &palette)
+            syntax_at(&syntax, 3, Color::Reset, &palette)
         );
         assert_eq!(
             source_spans("a\u{1b}b", &[], 0, 10, Color::Reset, &palette)

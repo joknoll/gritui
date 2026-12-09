@@ -35,29 +35,24 @@ impl App {
         };
         let width = widgets::sheet_width(area);
         let height = usize::from(area.height.saturating_sub(4)).clamp(1, 9);
-        let start = viewport_start(selected, ids.len(), height);
         let mut body = vec![Line::raw("")];
         body.extend(
-            ids.iter()
-                .enumerate()
-                .skip(start)
-                .take(height)
-                .filter_map(|(index, id)| {
-                    let note = self.review.notes().iter().find(|note| note.id == *id)?;
-                    let scope = note_scope(&note.target);
-                    let preview = note.text.lines().next().unwrap_or_default();
-                    let preview = widgets::fit(
-                        preview,
-                        width.saturating_sub(7).saturating_sub(scope.width()),
-                    );
-                    Some(widgets::choice(
-                        palette,
-                        index,
-                        &scope,
-                        &preview,
-                        index == selected,
-                    ))
-                }),
+            widgets::window(ids, selected, height).filter_map(|(index, id)| {
+                let note = self.review.notes().iter().find(|note| note.id == *id)?;
+                let scope = note_scope(&note.target);
+                let preview = note.text.lines().next().unwrap_or_default();
+                let preview = widgets::fit(
+                    preview,
+                    width.saturating_sub(7).saturating_sub(scope.width()),
+                );
+                Some(widgets::choice(
+                    palette,
+                    index,
+                    &scope,
+                    &preview,
+                    index == selected,
+                ))
+            }),
         );
         widgets::sheet(
             palette,
@@ -67,22 +62,6 @@ impl App {
             body,
         );
     }
-}
-
-/// Keeps only viewport rows around selected code row or text cursor. Callers project
-/// at most two screens of code before adding annotations.
-pub(in crate::app) fn projected_rows(
-    mut rows: Vec<Line<'_>>,
-    focus: usize,
-    height: usize,
-) -> Vec<Line<'_>> {
-    if height == 0 {
-        return Vec::new();
-    }
-    let start = viewport_start(focus, rows.len(), height);
-    rows.drain(..start);
-    rows.truncate(height);
-    rows
 }
 
 pub(in crate::app) struct RowProjection<'a> {
@@ -138,8 +117,12 @@ impl<'a> RowProjection<'a> {
         self.focus_here(cursor_row);
         self.extend(lines);
     }
-    pub(in crate::app) fn finish(self) -> Vec<Line<'a>> {
-        projected_rows(self.rows, self.focus.unwrap_or(0), self.height)
+    /// Keeps only viewport rows around focus row.
+    pub(in crate::app) fn finish(mut self) -> Vec<Line<'a>> {
+        let start = viewport_start(self.focus.unwrap_or(0), self.rows.len(), self.height);
+        self.rows.drain(..start);
+        self.rows.truncate(self.height);
+        self.rows
     }
 }
 

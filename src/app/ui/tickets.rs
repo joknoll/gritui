@@ -18,7 +18,7 @@ use crate::{
         App,
         tickets::{Board, Column, Lane, Load, TicketPrompt},
     },
-    repository::{Ticket, TicketState, Users},
+    repository::{Ticket, TicketState, Users, path::short_commit},
 };
 
 impl App {
@@ -217,9 +217,6 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
     let body = Pane::new(palette, lane.title(), active)
         .detail(tickets.len().to_string())
         .render(frame, area);
-    if body.is_empty() {
-        return;
-    }
     if tickets.is_empty() {
         let message = if board.filter().is_empty() {
             "No tickets"
@@ -234,12 +231,7 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
     let width = usize::from(body.width);
     let selected = active.then_some(board.row);
     if lane == Lane::Backlog || body.height < 6 || body.width < 20 {
-        let first = selected.map_or(0, |row| widgets::viewport_start(row, tickets.len(), height));
-        let lines = tickets
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(height)
+        let lines = widgets::window(&tickets, selected.unwrap_or(0), height)
             .map(|(index, ticket)| {
                 compact_row(
                     palette,
@@ -440,7 +432,7 @@ fn draw_detail(
     scroll: usize,
 ) -> usize {
     let body = Pane::new(palette, lane.title(), true)
-        .detail(short_id(&ticket.id))
+        .detail(short_commit(&ticket.id))
         .render(frame, area);
     let width = usize::from(body.width);
     let text = width.saturating_sub(3).max(1);
@@ -537,13 +529,6 @@ fn push_wrapped(lines: &mut Vec<Line<'static>>, text: &str, width: usize, style:
             .into_iter()
             .map(|line| Line::from(vec![Span::raw("  "), Span::styled(line, style)])),
     );
-}
-
-fn short_id(id: &str) -> &str {
-    id.char_indices()
-        .nth(8)
-        .and_then(|(index, _)| id.get(..index))
-        .unwrap_or(id)
 }
 
 const fn closed(state: TicketState) -> bool {

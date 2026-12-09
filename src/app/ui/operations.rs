@@ -86,10 +86,9 @@ impl App {
             }
         }
         // Keep cursor's row in view.
-        let room = [3, output.len()]
-            .into_iter()
-            .try_fold(usize::from(area.height), usize::checked_sub)
-            .map_or(1, |room| room.max(1));
+        let room = usize::from(area.height)
+            .saturating_sub(3 + output.len())
+            .max(1);
         let first = (cursor_row.unwrap_or_default() + 1).saturating_sub(room);
         let mut body = vec![Line::raw("")];
         body.extend(message.into_iter().skip(first).take(room));

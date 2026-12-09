@@ -11,7 +11,7 @@ use crate::app::{
     },
 };
 use crate::highlight::{StyledSpan, SyntaxStyle};
-use crate::repository::{DiffLine, DiffLineType, FileDiff};
+use crate::repository::{DiffLine, DiffLineType, FileDiff, path::short_commit};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -120,13 +120,7 @@ pub(in crate::app) fn diff_line<'a>(
     };
 
     let style = |byte: usize| {
-        let mut style = syntax
-            .iter()
-            .find(|span| span.start <= byte && byte < span.end)
-            .map_or_else(
-                || Style::default().bg(background),
-                |span| syntax_style(span.style, background, palette),
-            );
+        let mut style = syntax_at(syntax, byte, background, palette);
         if emphasis.iter().any(|&(from, to)| from <= byte && byte < to) {
             style = style
                 .bg(match line.line_type {
@@ -152,11 +146,17 @@ pub(in crate::app) fn diff_line<'a>(
     Line::from(spans)
 }
 
-pub(in crate::app) fn syntax_style(
-    style: SyntaxStyle,
+/// Style of syntax span that covers `byte`, on `background`.
+pub(in crate::app) fn syntax_at(
+    syntax: &[StyledSpan],
+    byte: usize,
     background: Color,
     palette: &Palette,
 ) -> Style {
+    let style = syntax
+        .iter()
+        .find(|span| span.start <= byte && byte < span.end)
+        .map_or_else(SyntaxStyle::default, |span| span.style);
     let mut out = Style::default().bg(background);
     if let Some(foreground) = style.foreground {
         out = out.fg(palette.syntax(foreground));
@@ -192,7 +192,7 @@ impl App {
         if let Some(key) = self.diff.status_key() {
             position.push(if key.staged { "staged" } else { "unstaged" }.to_owned());
         } else if let Some(ReviewPath::Commit { id, .. }) = &path {
-            position.push(id.chars().take(8).collect());
+            position.push(short_commit(id).to_owned());
         }
         let loaded = self.diff.loaded();
         if let Some(loaded) = loaded {
@@ -266,17 +266,12 @@ impl App {
 
 /// `+added −deleted` for diff pane title.
 fn change_counts(diff: &FileDiff, palette: &Palette) -> Vec<Span<'static>> {
-    let (mut added, mut deleted) = (0_usize, 0_usize);
-    for line in diff.diff_lines() {
-        let count = match line.line_type {
-            DiffLineType::Add => &mut added,
-            DiffLineType::Delete => &mut deleted,
-            DiffLineType::None | DiffLineType::Header => continue,
-        };
-        *count = count
-            .checked_add(1)
-            .expect("the count fits in the number of lines");
-    }
+    let count = |kind| {
+        diff.diff_lines()
+            .filter(|line| line.line_type == kind)
+            .count()
+    };
+    let (added, deleted) = (count(DiffLineType::Add), count(DiffLineType::Delete));
     let mut spans = Vec::new();
     if added > 0 {
         spans.push(Span::styled(
@@ -391,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn hunk_headers_expand_tabs_and_drop_control_characters() {
+    fn hunk_headers_fill_their_width_around_tabs_controls_and_wide_characters() {
         let palette = Palette::for_test();
         let line = hunk_header_line("@@ -1 +1 @@\tfn\u{7} main\r\n", 30, false, &palette);
         assert_eq!(line.width(), 30, "{line:?}");
@@ -401,18 +396,14 @@ mod tests {
         );
         let narrow = hunk_header_line("@@ -1 +1 @@\tfn main", 16, false, &palette);
         assert_eq!(narrow.width(), 16, "{narrow:?}");
-    }
-
-    #[test]
-    fn hunk_header_fills_its_width_around_wide_characters() {
-        let line = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true, &Palette::for_test());
+        let wide = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true, &palette);
         assert_eq!(
-            line.spans
+            wide.spans
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<Vec<_>>(),
             ["           ", "@@ ", "-1 ", "+1 ", "@@ ", "界", " "]
         );
-        assert_eq!(line.width(), 26);
+        assert_eq!(wide.width(), 26);
     }
 }

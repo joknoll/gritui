@@ -161,19 +161,12 @@ const SHIMMER_PADDING: u128 = 10;
 const SHIMMER_HALF_WIDTH: f32 = 5.0;
 
 pub(super) fn spinner(palette: &Palette, elapsed: Duration) -> Span<'static> {
-    let glyph = match (elapsed.as_millis() / 80) % 10 {
-        0 => "⠋",
-        1 => "⠙",
-        2 => "⠹",
-        3 => "⠸",
-        4 => "⠼",
-        5 => "⠴",
-        6 => "⠦",
-        7 => "⠧",
-        8 => "⠇",
-        _ => "⠏",
-    };
-    Span::styled(glyph, palette.accent())
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let frame = usize::try_from(elapsed.as_millis() / 80 % 10).unwrap_or_default();
+    Span::styled(
+        FRAMES.get(frame).copied().unwrap_or_default(),
+        palette.accent(),
+    )
 }
 
 /// Bold label with band that sweeps across it every two seconds while work runs. Band
@@ -181,16 +174,12 @@ pub(super) fn spinner(palette: &Palette, elapsed: Duration) -> Span<'static> {
 pub(super) fn shimmer(palette: &Palette, text: &str, elapsed: Duration) -> Vec<Span<'static>> {
     let phase = elapsed.as_millis() % SHIMMER_PERIOD_MS;
     // Keep phase product wide before dividing, even for long labels.
-    let position = u128::try_from(text.chars().count())
-        .ok()
-        .and_then(|count| count.checked_add(SHIMMER_PADDING * 2))
-        .and_then(|period| phase.checked_mul(period))
-        .map(|position| position / SHIMMER_PERIOD_MS);
+    let count = u128::try_from(text.chars().count()).unwrap_or_default();
+    let position = phase * (count + SHIMMER_PADDING * 2) / SHIMMER_PERIOD_MS;
     (SHIMMER_PADDING..)
         .zip(text.chars())
         .map(|(index, ch)| {
-            let distance =
-                position.and_then(|position| u16::try_from(index.abs_diff(position)).ok());
+            let distance = u16::try_from(index.abs_diff(position)).ok();
             let band = distance.map_or(0.0, |distance| {
                 let distance = f32::from(distance);
                 if distance <= SHIMMER_HALF_WIDTH {
@@ -230,11 +219,8 @@ pub(super) fn shimmer(palette: &Palette, text: &str, elapsed: Duration) -> Vec<S
 /// Mixes `alpha` permille of `color` into `base`.
 pub(super) fn blend(color: Rgb, base: Rgb, alpha: u32) -> Rgb {
     let alpha = alpha.min(1000);
-    let base_weight = 1000_u32.abs_diff(alpha);
     let mix = |a: u8, b: u8| {
-        // Both weights sum to 1000, so carry is zero and rounded result fits a byte.
-        let (base, _) = u32::from(b).carrying_mul_add(base_weight, 500, 0);
-        let (total, _) = u32::from(a).carrying_mul_add(alpha, base, 0);
+        let total = u32::from(a) * alpha + u32::from(b) * (1000 - alpha) + 500;
         u8::try_from(total / 1000).unwrap_or(u8::MAX)
     };
     (

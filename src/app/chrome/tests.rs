@@ -200,7 +200,6 @@ fn draw_log(width: u16, height: u16) -> (Option<PagerBounds>, Vec<String>) {
         .draw(|frame| {
             bounds = Some(draw_pager(
                 frame,
-                frame.area(),
                 "log",
                 ["first", "second", "last"].map(Line::raw).into(),
                 u16::MAX,

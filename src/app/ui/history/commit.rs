@@ -120,9 +120,10 @@ impl App {
         let max_scroll = layout.rows.len().saturating_sub(height);
         render.measurements.history_commit_viewport = Some((height, max_scroll));
         let scroll = self.history.detail.commit_scroll.min(max_scroll);
-        let position = match (scroll.checked_add(1), max_scroll.checked_add(1)) {
-            (Some(current), Some(total @ 2..)) => format!("{current} of {total}"),
-            _ => String::new(),
+        let position = if max_scroll > 0 {
+            format!("{} of {}", scroll + 1, max_scroll + 1)
+        } else {
+            String::new()
         };
         let body = Pane::new(palette, "Commit", focused)
             .right(position)
@@ -235,14 +236,12 @@ impl CommitLayout {
                 continue;
             }
             let columns = UnicodeWidthChar::width(ch).unwrap_or(0);
-            let next_width = used.checked_add(columns);
-            if used > 0 && next_width.is_none_or(|next| next > width.max(1)) {
+            if used > 0 && used + columns > width.max(1) {
                 self.rows.push(start..index);
                 start = index;
-                used = columns;
-            } else {
-                used = next_width.unwrap_or(columns);
+                used = 0;
             }
+            used += columns;
         }
         self.rows.push(start..self.text.len());
     }
@@ -279,41 +278,25 @@ impl CommitLayout {
 }
 
 pub(in crate::app) fn format_commit_date(seconds: i64, offset_minutes: i32) -> String {
-    let date = i64::from(offset_minutes)
-        .checked_mul(60)
-        .and_then(|offset| {
-            let local_seconds = seconds.saturating_add(offset);
-            civil_date(local_seconds.div_euclid(86_400))
-        });
-    let Some((year, month, day)) = date else {
-        return String::new();
-    };
+    let local_seconds = seconds.saturating_add(i64::from(offset_minutes) * 60);
+    let (year, month, day) = civil_date(local_seconds.div_euclid(86_400));
     format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// Gregorian date from Unix days, using 400-year cycles that start on March 1.
-fn civil_date(days: i64) -> Option<(i64, i64, i64)> {
-    let march_days = days.checked_add(719_468)?;
+const fn civil_date(days: i64) -> (i64, i64, i64) {
+    let march_days = days + 719_468;
     let era = march_days.div_euclid(146_097);
     let day_of_era = march_days.rem_euclid(146_097);
-    let year_of_era = day_of_era
-        .checked_sub(day_of_era / 1_460)?
-        .checked_add(day_of_era / 36_524)?
-        .checked_sub(day_of_era / 146_096)?
-        / 365;
-    let march_year = era.checked_mul(400)?.checked_add(year_of_era)?;
-    let days_before_year = year_of_era
-        .checked_mul(365)?
-        .checked_add(year_of_era / 4)?
-        .checked_sub(year_of_era / 100)?;
-    let day_of_year = day_of_era.checked_sub(days_before_year)?;
-    let month_from_march = day_of_year.checked_mul(5)?.checked_add(2)? / 153;
-    let days_before_month = month_from_march.checked_mul(153)?.checked_add(2)? / 5;
-    let day = day_of_year.checked_sub(days_before_month)?.checked_add(1)?;
-    let (year, month) = if month_from_march < 10 {
-        (march_year, month_from_march.checked_add(3)?)
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let year = era * 400 + year_of_era;
+    if month_from_march < 10 {
+        (year, month_from_march + 3, day)
     } else {
-        (march_year.checked_add(1)?, month_from_march.checked_sub(9)?)
-    };
-    Some((year, month, day))
+        (year + 1, month_from_march - 9, day)
+    }
 }
