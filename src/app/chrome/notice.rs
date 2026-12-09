@@ -75,13 +75,6 @@ impl ChromeState {
         self.notice = None;
     }
 
-    /// Clears notice only while it still shows `text`, so newer one stays.
-    pub(in crate::app) fn clear_notice_if(&mut self, text: &str) {
-        if self.message() == Some(text) {
-            self.notice = None;
-        }
-    }
-
     /// Clears notice user has seen; reports whether there was one.
     pub(in crate::app) fn dismiss_notice(&mut self) -> bool {
         self.notice.take().is_some()
