@@ -468,13 +468,6 @@ impl FileEditTargets {
                 let gitlink = gitlink || path::is_gitlink(&index, &path);
                 if path::present(worktree, &path, &config, gitlink)? {
                     path::stage(&repo, &mut index, &[&path])?;
-                } else if index
-                    .entries()
-                    .iter()
-                    .any(|e| e.path == *path && (e.skip_worktree() || e.assume_unchanged()))
-                {
-                    return Err(selection_changed()
-                        .attach("the index now excludes this path from worktree checks"));
                 } else if !index.remove(&path) {
                     return Err(selection_changed().attach("selected worktree file is missing"));
                 }

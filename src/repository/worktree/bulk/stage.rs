@@ -132,10 +132,10 @@ impl BulkStageTargets {
             for path in &model.untracked {
                 let raw = storage_bytes(path);
                 if let Some(dir) = raw.strip_suffix(b"/") {
-                    if repo
-                        .work_tree()
-                        .is_some_and(|worktree| is_repository(worktree, dir))
-                    {
+                    if repo.work_tree().is_some_and(|worktree| {
+                        let git = worktree_path_from_index_rel(worktree, dir).join(".git");
+                        path::metadata_if_present(&git).is_ok_and(|meta| meta.is_some())
+                    }) {
                         insert_target(&mut paths, dir.to_vec(), repository_target());
                         continue;
                     }
@@ -379,11 +379,6 @@ const fn repository_target() -> Target {
         index: [None, None, None, None],
         change: Change::Contents(Some(FileMode::GITLINK)),
     }
-}
-
-fn is_repository(worktree: &Path, dir: &[u8]) -> bool {
-    path::metadata_if_present(&worktree_path_from_index_rel(worktree, dir).join(".git"))
-        .is_ok_and(|meta| meta.is_some())
 }
 
 fn capture_untracked(
