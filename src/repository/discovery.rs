@@ -11,13 +11,11 @@ pub(crate) enum DiscoveryError {
     NoWorktree,
     #[error("experimental Grit reads do not support the {0} override")]
     Override(&'static str),
-    #[error("repository location changed; reopen gritui")]
-    Changed,
 }
 
 pub(crate) type DiscoveryResult<T> = Result<T, Report<DiscoveryError>>;
 
-/// The discovery start and the three paths that identify its checkout for this session.
+/// The discovery start and the paths of the checkout it found when the session started.
 #[derive(Clone, Debug)]
 pub(crate) struct SessionTarget {
     anchor: PathBuf,
@@ -64,27 +62,9 @@ impl SessionTarget {
         &self,
         options: &RepositoryOptions,
     ) -> DiscoveryResult<Repository> {
-        // Unlike opening a Git dir with an explicit worktree, discovery checks ownership
-        // and resolves worktree configuration anew. The start need not be in that worktree.
-        let repo = discover(&self.anchor, options)?;
-        if repo.git_dir() != self.git_dir
-            || repo.common_git_dir() != self.common_git_dir
-            || repo.work_tree() != Some(self.worktree.as_path())
-        {
-            return Err(Report::<DiscoveryError>::new(DiscoveryError::Changed)
-                .attach(format!("discovery path: {}", self.anchor.display()))
-                .attach(format!(
-                    "expected Git dir {}, common dir {}, worktree {}; found {}, {}, {}",
-                    self.git_dir.display(),
-                    self.common_git_dir.display(),
-                    self.worktree.display(),
-                    repo.git_dir().display(),
-                    repo.common_git_dir().display(),
-                    repo.work_tree()
-                        .map_or_else(|| "(none)".into(), |path| path.display().to_string()),
-                )));
-        }
-        Ok(repo)
+        // Like each git command, discover anew: this checks ownership and resolves worktree
+        // configuration again. The start need not be in that worktree.
+        discover(&self.anchor, options)
     }
 }
 
@@ -150,15 +130,12 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn linked_worktree_open_rejects_a_changed_common_dir() {
+    fn linked_worktree_reopens_its_own_checkout() {
         let temp = tempfile::tempdir().expect("fixture directory");
         let main = temp.path().join("main");
         let linked = temp.path().join("linked");
-        let other = temp.path().join("other");
         fs::create_dir(&main).unwrap();
-        fs::create_dir(&other).unwrap();
         init_repo(&main);
-        init_repo(&other);
         fs::write(main.join("tracked"), "contents\n").unwrap();
         stage_and_commit(&main, "tracked", "initial");
         git_stdout(
@@ -171,16 +148,5 @@ mod tests {
         assert_ne!(target.git_dir(), target.common_git_dir());
         let repo = target.open().expect("reopen linked checkout");
         assert_eq!(repo.work_tree(), Some(target.worktree()));
-
-        fs::write(
-            target.git_dir().join("commondir"),
-            format!("{}\n", other.join(".git").display()),
-        )
-        .unwrap();
-        let error = target.open().expect_err("refuse alternate common dir");
-        assert!(
-            matches!(error.current_context(), DiscoveryError::Changed),
-            "{error}"
-        );
     }
 }

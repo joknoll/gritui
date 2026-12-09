@@ -419,7 +419,7 @@ mod tests {
         fixture::{git, git_command, git_stdout, init_repo, stage_and_commit},
         repository::{
             Command, Completion,
-            files::{Content, FileLoad, Mode, Request},
+            files::{Content, FileLoad},
         },
     };
     use std::fs;
@@ -501,30 +501,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["inner.txt"]
         );
-
-        // A worktree-only change must be rejected even with the same Git and common dirs.
-        config("core.worktree", admin.as_os_str());
-        assert!(matches!(refresh(3), Completion::RefreshFailed { error, .. }
-            if error.to_string().contains("repository location changed")));
-        config("core.worktree", checkout.as_os_str());
-        assert!(matches!(refresh(4), Completion::Status { head, .. } if head == "inner-main"));
-
-        // Losing the anchor's .git would let plain discovery walk up to outer-main.
-        fs::rename(&git_dir, admin.join("metadata-moved")).unwrap();
-        assert!(matches!(refresh(5), Completion::RefreshFailed { error, .. }
-            if error.to_string().contains("repository location changed")));
-        runtime.files.request(Request {
-            revision: 6,
-            path: None,
-            mode: Mode::Source,
-        });
-        let rejected = runtime
-            .files
-            .completions
-            .recv_timeout(timeout)
-            .expect("Files rejection");
-        assert!(matches!(rejected, FileLoad::Failed { error, .. }
-            if error.to_string().contains("repository location changed")));
     }
 
     fn assert_inner_worktree_on_start(runtime: &mut Runtime, app: &mut App, timeout: Duration) {

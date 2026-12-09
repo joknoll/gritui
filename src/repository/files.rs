@@ -306,7 +306,11 @@ pub(super) fn load(target: &SessionTarget, request: &Request) -> FilesResult<Loa
         });
     };
     let content = match request.mode {
-        Mode::Source => read_source(target.worktree(), selected).map(Content::Source),
+        Mode::Source => read_source(
+            repo.work_tree().unwrap_or_else(|| target.worktree()),
+            selected,
+        )
+        .map(Content::Source),
         Mode::History => file_history(&repo, selected).map(Content::History),
     }
     .attach_with(|| stored_path_label(&storage_string(selected)).into_owned())
