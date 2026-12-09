@@ -179,12 +179,12 @@ impl Reducer<'_> {
             return;
         }
         if self.app.diff.status_key() != Some(&request.key) {
-            self.app.notes.active = None;
+            self.app.notes.deselect();
         }
         self.app.diff.begin_status_request(request);
     }
 
-    /// Applies reply only to accepted request it answers, even after reselecting file.
+    /// Applies reply only to latest accepted request; older reply for same file is ignored.
     pub(in crate::app) fn complete_status_diff(
         &mut self,
         request: StatusDiffRequest,

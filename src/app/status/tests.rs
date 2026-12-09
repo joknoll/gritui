@@ -241,6 +241,46 @@ fn tab_skips_the_diff_when_the_list_has_no_file() {
 }
 
 #[test]
+fn discard_hint_shows_only_in_unstaged_list() {
+    use crate::app::{RenderState, style::Palette, tests::buffer_text};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let help = |app: &App| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 120)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw_help(frame, &mut RenderState::default(), 0, &Palette::for_test());
+            })
+            .unwrap();
+        buffer_text(terminal.backend().buffer())
+    };
+    let (mut app, _) = status_with(["a.txt", "b.txt"]);
+    assert!(help(&app).contains("discard"));
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.status.focus, super::Focus::Staged);
+    assert!(!help(&app).contains("discard"));
+}
+
+#[test]
+fn refresh_moving_to_another_file_forgets_half_typed_delete() {
+    let (mut app, initial) = status_with(["a.txt", "b.txt"]);
+    send(&mut app, diff_reply(requested_diff(&initial)));
+    press(&mut app, KeyCode::Char('d'));
+    assert!(app.notes.pending_delete);
+    // Refresh drops selected file, so selection moves to next one.
+    send(
+        &mut app,
+        Message::Repository(RepositoryMessage::Changed(RefreshScope::Status)),
+    );
+    let effects = send(
+        &mut app,
+        completed(status_reply(2, vec![modified("b.txt")], Vec::new())),
+    );
+    assert_eq!(requested_diff(&effects).key, unstaged("b.txt"));
+    assert!(!app.notes.pending_delete);
+}
+
+#[test]
 fn reselecting_a_file_ignores_its_older_diff_and_highlight() {
     use crate::app::{Highlighted, SyntaxTarget};
 

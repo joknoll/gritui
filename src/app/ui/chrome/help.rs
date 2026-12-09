@@ -193,11 +193,12 @@ impl App {
                     shortcut("enter", if staged { "unstage" } else { "stage" }),
                     shortcut("l", "open diff"),
                 ];
-                if staged {
-                    hints.push(shortcut("c", "commit"));
-                }
+                hints.push(if staged {
+                    shortcut("c", "commit")
+                } else {
+                    shortcut("r", "discard")
+                });
                 hints.extend([
-                    shortcut("r", "discard"),
                     shortcut("f/p", "fetch/push"),
                     shortcut("a", if staged { "unstage all" } else { "stage all" }),
                     shortcut("w", "switch list"),
