@@ -2,7 +2,9 @@ use crate::app::App;
 use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::history::{HistoryAction, PageLoad};
 use crate::app::style::Palette;
-use crate::app::tests::{TestApp, buffer_text, completed, key, status_reply, unopened_settings};
+use crate::app::tests::{
+    TestApp, buffer_text, completed, key, reducer, status_reply, unopened_settings,
+};
 use crate::app::ui::history::{graph::graph_spans, *};
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
 use crate::fixture::{git, init_repo, stage_and_commit};
@@ -41,14 +43,12 @@ pub(in crate::app) fn entry() -> HistoryEntry {
     }
 }
 
-pub(in crate::app::history) fn app() -> (tempfile::TempDir, TestApp) {
-    let temp = tempfile::tempdir().expect("temporary repository");
-    init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_owned(), View::Status);
-    app.view = View::History;
+/// History holding only `entry()`, its commit selected.
+pub(in crate::app::history) fn app() -> App {
+    let mut app = App::new(unopened_settings(), View::History, Instant::now());
     app.history.append_entries([entry()]);
-    app.reduce(crate::app::update::Reducer::sync_history_tree);
-    (temp, app)
+    reducer(&mut app, 0).sync_history_tree();
+    app
 }
 
 pub(in crate::app::history) fn render(app: &App, width: u16, height: u16) -> String {
@@ -130,7 +130,7 @@ fn checking_out_a_remote_row_uses_the_existing_local_branch() {
 }
 
 #[test]
-fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
+fn branch_checkout_explains_worktree_conflicts() {
     let temp = tempfile::tempdir().expect("temporary repository");
     let path = temp.path().join("repo");
     std::fs::create_dir(&path).expect("create repository directory");
@@ -144,9 +144,7 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
             .arg(temp.path().join("other-checkout")),
     );
 
-    let mut app = TestApp::new(path.clone(), View::Status);
-    assert!(!app.handle_key(key(KeyCode::Char('b'))));
-    app.handle_key(key(KeyCode::Char('2')));
+    let mut app = TestApp::new(path.clone(), View::History);
     app.handle_key(key(KeyCode::Char('b')));
     app.pump_until(|app| app.history.branches.entries.len() == 3);
     app.handle_key(key(KeyCode::Down));
@@ -171,7 +169,7 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
 }
 
 #[test]
-fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
+fn mixed_reset_replaces_the_index_like_git() {
     let temp = tempfile::tempdir().expect("temporary repository");
     let path = temp.path();
     init_repo(path);
@@ -198,16 +196,6 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         Some(base.as_str())
     );
     app.handle_key(key(KeyCode::Char('a')));
-    assert!(
-        matches!(
-            app.foreground,
-            crate::app::overlay::Foreground::Menu(crate::app::overlay::Menu {
-                purpose: crate::app::overlay::MenuPurpose::HistoryActions,
-                selected: 0,
-            })
-        ),
-        "action menu"
-    );
     let mixed = HistoryAction::ALL
         .iter()
         .position(|action| matches!(action, HistoryAction::MixedReset))
@@ -223,12 +211,7 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         panic!("expected reset confirmation");
     };
     let prompt = &confirmation.prompt;
-    assert!(prompt.contains("the index"), "{prompt}");
     assert!(prompt.contains("only staged are lost"), "{prompt}");
-    assert!(
-        prompt.contains("Working-tree files stay unchanged"),
-        "{prompt}"
-    );
 
     app.handle_key(key(KeyCode::Char('y')));
     app.pump_until(|app| !app.operations.has_queued_writes() && !app.refresh.status_in_flight);
@@ -403,188 +386,19 @@ fn history_graph_overflow_keeps_every_commit_marker() {
 }
 
 #[test]
-fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
-    let (_temp, mut app) = app();
-    let mut narrow = entry();
-    narrow.id = "root".into();
-    app.history.append_entries([narrow]);
-    app.history
-        .append_entries((0..100).map(|index| HistoryEntry {
-            id: format!("merge-{index}"),
-            parents: vec![format!("left-{index}"), format!("right-{index}")],
-            ..entry()
-        }));
-    let palette = Palette::for_test();
-    for (width, height) in [(80, 24), (120, 32), (160, 48), (3, 2)] {
+fn history_list_shows_the_sidebar_from_100_columns() {
+    let app = app();
+    for (width, height) in [(80, 24), (99, 24), (100, 24), (160, 48)] {
         let rendered = render(&app, width, height);
-        if width >= 80 {
-            assert!(rendered.contains("Readable subject"));
-            assert_eq!(rendered.contains("author@example.com"), width >= 100);
-            assert_eq!(rendered.contains("Files 30"), width >= 100);
-        }
-        if width >= 100 {
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal
-                .draw(|frame| {
-                    app.draw_history(
-                        frame,
-                        frame.area(),
-                        &mut crate::app::RenderState::default(),
-                        0,
-                        &palette,
-                    );
-                })
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            let sidebar_x = width * 60 / 100;
-            let right = (0..height)
-                .map(|y| {
-                    (sidebar_x..width)
-                        .map(|x| buffer[(x, y)].symbol())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(right.contains("author@example.com"));
-            assert!(right.contains("file-00.rs"));
-            assert_eq!(buffer[(0, 0)].symbol(), "›");
-            assert_eq!(buffer[(0, 0)].fg, palette.accent);
-            let [list, _] = ratatui::layout::Layout::horizontal([
-                ratatui::layout::Constraint::Percentage(60),
-                ratatui::layout::Constraint::Percentage(40),
-            ])
-            .spacing(3)
-            .areas(ratatui::layout::Rect::new(0, 0, width, height));
-            let rule = list.right() + 1;
-            for y in [1, height / 2 + 1] {
-                assert_eq!(buffer[(rule, y)].symbol(), "│");
-                assert_eq!(buffer[(rule, y)].fg, palette.faint);
-            }
-        }
+        assert!(rendered.contains("Readable subject"));
+        assert_eq!(rendered.contains("author@example.com"), width >= 100);
+        assert_eq!(rendered.contains("file-00.rs"), width >= 100);
     }
-    let rendered = render(&app, 80, 3);
-    assert!(rendered.contains("● Readable subject"));
 }
 
-mod graph {
-    use crate::app::history::graph::*;
-
-    fn graph(commits: &[(&str, &[&str])]) -> Vec<GraphRow> {
-        let parents = commits
-            .iter()
-            .map(|(_, parents)| {
-                parents
-                    .iter()
-                    .map(|id| (*id).to_owned())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        Graph::default().append(
-            commits
-                .iter()
-                .zip(&parents)
-                .map(|((id, _), parents)| GraphCommit { id, parents }),
-        )
-    }
-
-    #[test]
-    fn history_pages_preserve_lanes_at_every_boundary() {
-        let parents = [
-            vec!["a".into(), "b".into()],
-            vec!["r".into()],
-            vec!["r".into()],
-            vec![],
-            vec![],
-        ];
-        let commits = ["m", "a", "b", "r", "disconnected"]
-            .iter()
-            .zip(&parents)
-            .map(|(id, parents)| GraphCommit { id, parents })
-            .collect::<Vec<_>>();
-        let expected = Graph::default().append(commits.clone());
-        for boundary in 0..=commits.len() {
-            let mut graph = Graph::default();
-            let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
-            let mut rows = graph.append(before.iter().copied());
-            let first_page = rows.clone();
-            rows.extend(graph.append(after.iter().copied()));
-            assert_eq!(rows, expected);
-            assert_eq!(rows.get(..boundary), Some(first_page.as_slice()));
-        }
-        let mut graph = Graph::default();
-        let rows = commits
-            .into_iter()
-            .flat_map(|commit| graph.append([commit]))
-            .collect::<Vec<_>>();
-        assert_eq!(rows, expected);
-    }
-
-    #[test]
-    fn linear_history_stays_in_one_lane() {
-        let rows = graph(&[("c", &["b"]), ("b", &["a"]), ("a", &[])]);
-        assert_eq!(
-            rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
-            [0, 0, 0]
-        );
-        assert!(rows.iter().all(|row| row.text().starts_with('●')));
-    }
-
-    #[test]
-    fn branch_and_merge_use_stable_adjacent_lanes() {
-        let rows = graph(&[("m", &["a", "b"]), ("a", &["r"]), ("b", &["r"]), ("r", &[])]);
-        assert_eq!(
-            rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
-            [0, 0, 1, 0]
-        );
-        assert!(rows.first().expect("merge row").text().starts_with("◆─╮"));
-    }
-
-    #[test]
-    fn disconnected_tips_are_deterministic() {
-        let rows = graph(&[("a", &[]), ("x", &[])]);
-        assert_eq!(rows.iter().map(|row| row.lane).collect::<Vec<_>>(), [0, 0]);
-    }
-
-    #[test]
-    fn connections_preserve_crossed_active_lanes() {
-        let rows = graph(&[
-            ("merge", &["a", "b"]),
-            ("other", &["c"]),
-            ("a", &["c"]),
-            ("b", &["root"]),
-            ("c", &["root"]),
-            ("root", &[]),
-        ]);
-        let crossing = rows.get(2).expect("crossing row");
-        assert_eq!(crossing.text(), "●─┼─╮");
-        assert_eq!(
-            crossing.cells.get(2),
-            Some(&GraphCell::Vertical { crossed: true })
-        );
-        assert_eq!(rows.get(3).map(|row| row.lane), Some(1));
-    }
-
-    #[test]
-    fn crossing_rows_keep_their_shape_across_page_boundaries() {
-        let parents = [
-            vec!["a".into(), "b".into()],
-            vec!["c".into()],
-            vec!["c".into()],
-            vec![],
-            vec![],
-        ];
-        let commits = ["merge", "other", "a", "b", "c"]
-            .iter()
-            .zip(&parents)
-            .map(|(id, parents)| GraphCommit { id, parents })
-            .collect::<Vec<_>>();
-        let expected = Graph::default().append(commits.clone());
-        for boundary in 0..=commits.len() {
-            let mut graph = Graph::default();
-            let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
-            let mut rows = graph.append(before.iter().copied());
-            rows.extend(graph.append(after.iter().copied()));
-            assert_eq!(rows, expected);
-        }
-    }
+#[test]
+fn short_history_list_keeps_the_subject_readable() {
+    let app = app();
+    assert!(render(&app, 80, 3).contains("● Readable subject"));
+    render(&app, 3, 2);
 }

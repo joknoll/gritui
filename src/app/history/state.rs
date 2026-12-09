@@ -102,11 +102,6 @@ impl HistoryState {
             HistoryRow { entry, graph }
         }));
     }
-
-    #[cfg(test)]
-    pub(super) fn first_entry_mut(&mut self) -> Option<&mut HistoryEntry> {
-        self.rows.first_mut().map(|row| &mut row.entry)
-    }
 }
 
 /// What a History prompt's text is for.

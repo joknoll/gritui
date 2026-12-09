@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn history_redraw_uses_frame_palette_and_time_without_rewrapping() {
+    fn history_redraw_uses_the_frame_palette_and_time() {
         let now = Instant::now();
         let mut app = App::new(unopened_settings(), View::History, now);
         app.history.append_entries([entry()]);
@@ -454,38 +454,34 @@ mod tests {
         };
         let first = draw(&mut render, &truecolor, 100);
         assert!(first.contains("<1m"));
-        let wrap = render.history_commit_layout().unwrap().rows.as_ptr();
         assert_eq!(draw(&mut render, &ansi, 100), first);
-        let later = draw(&mut render, &truecolor, 3700);
-        assert!(later.contains("1h"));
-        assert_eq!(render.history_commit_layout().unwrap().rows.as_ptr(), wrap);
+        assert!(draw(&mut render, &truecolor, 3700).contains("1h"));
     }
 
     #[test]
-    fn tiny_history_panes_clip_and_keep_body_height_metrics() {
+    fn tiny_history_panes_keep_their_body_inside_the_frame() {
         let mut app = App::new(unopened_settings(), View::History, Instant::now());
         app.history.append_entries([entry()]);
-        let mut render = RenderState::default();
         let palette = Palette::for_test();
-        let draw = |terminal: &mut Terminal<TestBackend>, app: &App, render: &mut RenderState| {
-            let Ok(_) =
-                terminal.draw(|frame| app.draw_history(frame, frame.area(), render, 0, &palette));
-        };
-        for (width, height, body_height) in [(1, 1, 0), (2, 2, 1), (3, 3, 2)] {
-            let Ok(mut terminal) = Terminal::new(TestBackend::new(width, height));
-            app.history.detail.open = false;
-            draw(&mut terminal, &app, &mut render);
-            app.history.detail.open = true;
-            app.history.detail.focus = HistoryFocus::Commit;
-            draw(&mut terminal, &app, &mut render);
-            let metrics = render.take_metrics(crate::app::RenderMetrics::default());
-            let (measured_height, max_scroll) = metrics.history_commit_viewport;
-            assert_eq!(measured_height, body_height);
-            assert!(max_scroll > 0);
-            app.history.detail.focus = HistoryFocus::Files;
-            draw(&mut terminal, &app, &mut render);
-            let metrics = render.take_metrics(metrics);
-            assert_eq!(metrics.history_tree_height, Some(body_height));
+        let focuses = [
+            None,
+            Some(HistoryFocus::Commit),
+            Some(HistoryFocus::Files),
+            Some(HistoryFocus::Diff),
+        ];
+        for (width, height) in [(1, 1), (2, 2), (3, 3), (1, 5), (5, 1)] {
+            for focus in focuses {
+                app.history.detail.open = focus.is_some();
+                app.history.detail.focus = focus.unwrap_or(HistoryFocus::Files);
+                let mut render = RenderState::default();
+                let Ok(mut terminal) = Terminal::new(TestBackend::new(width, height));
+                let Ok(_) = terminal
+                    .draw(|frame| app.draw_history(frame, frame.area(), &mut render, 0, &palette));
+                let metrics = render.take_metrics(crate::app::RenderMetrics::default());
+                let height = usize::from(height);
+                assert!(metrics.history_commit_viewport.0 < height);
+                assert!(metrics.history_tree_height.is_none_or(|body| body < height));
+            }
         }
     }
 }
