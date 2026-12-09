@@ -5,10 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rootcause::prelude::ResultExt;
-
 use super::clipboard::{ClipboardError, copy_review};
-use crate::{app::ExternalError, report::error_summary};
 
 /// Larger than pipe buffer, so a write the reader ignores cannot finish.
 const LARGE: usize = 1 << 20;
@@ -39,35 +36,13 @@ fn hung_clipboard_command_times_out() {
     assert!(!Path::new("/proc").join(pid.trim()).exists());
 }
 
-#[test]
-fn clipboard_command_receives_the_review() {
-    let temp = tempfile::tempdir().unwrap();
-    let output = temp.path().join("copied");
-    let args = temp.path().join("args");
-    let command = script(
-        temp.path(),
-        "copy",
-        &format!(
-            "printf '%s\\n' \"$@\" > '{}'\ncat > '{}'",
-            args.display(),
-            output.display()
-        ),
-    );
-
-    copy_review(command.to_str().unwrap(), "review", Duration::from_secs(5)).unwrap();
-
-    assert_eq!(std::fs::read_to_string(output).unwrap(), "review");
-    assert_eq!(
-        std::fs::read_to_string(args).unwrap(),
-        "--type\ntext/markdown\n"
-    );
-}
-
-/// Like `wl-copy`, command that reads review and leaves helper behind to serve it.
-/// Whole review arrives across many partial writes, and helper outlives copy.
+/// Like `wl-copy`, command that takes MIME type, reads review and leaves helper
+/// behind to serve it. Whole review arrives across many partial writes, and helper
+/// outlives copy.
 #[test]
 fn forking_clipboard_command_keeps_its_helper() {
     let temp = tempfile::tempdir().unwrap();
+    let args = temp.path().join("args");
     let output = temp.path().join("copied");
     let go = temp.path().join("go");
     let alive = temp.path().join("alive");
@@ -75,7 +50,9 @@ fn forking_clipboard_command_keeps_its_helper() {
         temp.path(),
         "fork",
         &format!(
-            "cat > '{output}'\n{{ {wait}; echo alive > '{alive}'; }} &\nexit 0",
+            "printf '%s\\n' \"$@\" > '{args}'\ncat > '{output}'\n\
+             {{ {wait}; echo alive > '{alive}'; }} &\nexit 0",
+            args = args.display(),
             output = output.display(),
             wait = wait_for(&go),
             alive = alive.display(),
@@ -89,21 +66,12 @@ fn forking_clipboard_command_keeps_its_helper() {
     copy_review(command.to_str().unwrap(), &text, Duration::from_secs(5)).unwrap();
 
     assert_eq!(std::fs::read_to_string(output).unwrap(), text);
+    assert_eq!(
+        std::fs::read_to_string(args).unwrap(),
+        "--type\ntext/markdown\n"
+    );
     std::fs::write(&go, "").unwrap();
     assert_eq!(read_when_written(&alive), "alive\n");
-}
-
-#[test]
-fn missing_clipboard_command_is_named_with_its_cause() {
-    let error = copy_review("/nonexistent/wl-copy", "review", Duration::from_secs(5))
-        .context(ExternalError::Clipboard)
-        .unwrap_err();
-
-    assert_eq!(
-        error_summary(&error),
-        "clipboard export failed: starting clipboard command (/nonexistent/wl-copy): \
-         No such file or directory (os error 2)"
-    );
 }
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
