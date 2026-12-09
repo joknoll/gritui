@@ -1,5 +1,5 @@
-//! Read-only branch comparison. The path list and each preview use the same tree entries,
-//! even if either ref moves before a file is opened.
+//! Read-only branch comparison. Path list and each preview use same tree entries,
+//! even if either ref moves before file is opened.
 use grit_lib::{
     diff::{DiffEntry, TreeDiffOptions},
     refs::check_ref_format::RefNameRef,

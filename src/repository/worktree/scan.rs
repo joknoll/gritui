@@ -24,7 +24,7 @@ use crate::repository::{
     log::short_commit_id, revert,
 };
 
-/// One Status file diff with the snapshots that partial staging and discarding check.
+/// One Status file diff with snapshots that partial staging and discarding check.
 pub(crate) struct StatusDiff {
     pub(crate) diff: FileDiff,
     pub(crate) stage_snapshot: Option<StageSnapshot>,
@@ -71,9 +71,9 @@ fn load_worktree(target: &SessionTarget, stored_path: &str) -> RepositoryResult<
     })
 }
 
-/// The rows one Status snapshot shows.
+/// Rows one Status snapshot shows.
 pub(in crate::repository) struct StatusRows {
-    /// The checked-out branch, `detached at` a short id, or empty when HEAD is unreadable.
+    /// Checked-out branch, `detached at` short id, or empty when HEAD is unreadable.
     pub(in crate::repository) head: String,
     pub(in crate::repository) tracking: String,
     pub(in crate::repository) unstaged: Vec<StatusItem>,
@@ -95,7 +95,7 @@ pub(in crate::repository) fn status(
     scan_status(target, generation, &mut None)
 }
 
-/// The last ahead/behind counts, reused while both tips and the shallow boundary are unchanged.
+/// Last ahead/behind counts, reused while both tips and shallow boundary are unchanged.
 pub(in crate::repository) struct Divergence {
     tips: (ObjectId, ObjectId),
     shallow: std::collections::HashSet<ObjectId>,
@@ -132,7 +132,7 @@ pub(in crate::repository) fn scan_status(
     let stage = bulk::BulkStageTargets::capture(generation, &repo, &mut model, &config, untracked);
     let mut staged = status_rows(&model.staged, true);
     let mut unstaged = status_rows(&model.unstaged, false);
-    // Grit lists conflicts on the staged side; GritUI acts on them from the worktree pane.
+    // Grit lists conflicts on staged side; GritUI acts on them from worktree pane.
     unstaged.extend(model.conflicts.into_iter().map(|path| StatusItem {
         path,
         status: StatusItemType::Conflicted,
@@ -237,7 +237,7 @@ fn tracking_label(
     format!("{label} ↑{ahead} ↓{behind}")
 }
 
-// Grafts, replace refs, and promisor object availability can change parents without a tip move.
+// Grafts, replace refs, and promisor object availability can change parents without tip move.
 fn stable_ancestry(repo: &Repository, config: &ConfigSet) -> bool {
     if grit_lib::objects::promisor::repo_treats_promisor_packs(config)
         || !matches!(
@@ -290,7 +290,7 @@ fn status_rows(entries: &[DiffEntry], staged: bool) -> Vec<StatusItem> {
                 ) {
                 StatusItemType::Modified
             } else {
-                // Conflicts come from the separate status list, not diff entries.
+                // Conflicts come from separate status list, not diff entries.
                 [
                     (DiffStatus::Deleted, StatusItemType::Deleted),
                     (DiffStatus::Modified, StatusItemType::Modified),
@@ -321,7 +321,7 @@ pub(crate) enum StatusItemType {
 }
 
 pub(crate) struct StatusItem {
-    /// Repository-relative storage key, not the display label or an OS path.
+    /// Repository-relative storage key, not display label or OS path.
     pub(crate) path: String,
     pub(crate) status: StatusItemType,
 }

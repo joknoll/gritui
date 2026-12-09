@@ -8,14 +8,14 @@ use rootcause::{Report, prelude::ResultExt};
 
 use super::{RepositoryError, RepositoryResult, SessionTarget, signing::signing_repository};
 
-/// A new commit, or an amend of the HEAD the editor was opened on.
+/// New commit, or amend of HEAD the editor was opened on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CommitKind {
     Normal,
     Amend(ObjectId),
 }
 
-/// The editor starts with Git's pending message, or with HEAD's message for an amend.
+/// Editor starts with Git's pending message, or with HEAD's message for amend.
 pub(in crate::repository) fn prepare(
     session: &SessionTarget,
     amend: bool,

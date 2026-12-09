@@ -1,5 +1,5 @@
-//! Read `TicGit` project keys from the local database or a serialized `git-meta` snapshot, and
-//! change tickets through the `ti` CLI.
+//! Read `TicGit` project keys from local database or serialized `git-meta` snapshot, and
+//! change tickets through `ti` CLI.
 mod local;
 mod write;
 
@@ -23,28 +23,28 @@ pub(crate) enum TicketSnapshot {
     Uninitialized,
     Loaded {
         source: String,
-        /// The local `TicGit` store is initialized, so `ti` can change these tickets. Serialized
-        /// snapshots are read-only.
+        /// Local `TicGit` store is initialized, so `ti` can change these tickets.
+        /// Serialized snapshots are read-only.
         writable: bool,
         tickets: Vec<Ticket>,
         users: Users,
     },
 }
 
-/// Names for the emails tickets record, for display only: `TicGit`'s shared nicks (`ti users`),
-/// then the repository's `user.name` for its own `user.email`.
+/// Names for emails tickets record, for display only: `TicGit`'s shared nicks (`ti users`),
+/// then repository's `user.name` for its own `user.email`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Users {
     /// Email to name.
     names: BTreeMap<String, String>,
-    /// Nick to the email `ti assign` resolves it to: the first of its emails in sorted order.
+    /// Nick to email `ti assign` resolves it to: first of its emails in sorted order.
     nicks: BTreeMap<String, String>,
-    /// The repository's effective `user.email`, which `ti` records on every change.
+    /// Repository's effective `user.email`, which `ti` records on every change.
     me: Option<String>,
 }
 
 impl Users {
-    /// `nicks` holds `(nick, email)` pairs, completed by the repository's identity.
+    /// `nicks` holds `(nick, email)` pairs, completed by repository's identity.
     fn new(
         repo: &Repository,
         nicks: impl IntoIterator<Item = (String, String)>,
@@ -64,8 +64,8 @@ impl Users {
         ))
     }
 
-    /// Like `ti`, an email listed under several nicks takes the first nick in sorted order, and
-    /// a nick resolves to the first of its emails. A nick wins over `user.name`.
+    /// Like `ti`, email listed under several nicks takes first nick in sorted order,
+    /// and nick resolves to first of its emails. Nick wins over `user.name`.
     fn from_parts(
         nicks: impl IntoIterator<Item = (String, String)>,
         me: Option<String>,
@@ -89,7 +89,7 @@ impl Users {
         }
     }
 
-    /// Users for app tests: `(nick, email)` pairs and the repository's `user.email`.
+    /// Users for app tests: `(nick, email)` pairs and repository's `user.email`.
     #[cfg(test)]
     pub(crate) fn for_test(nicks: &[(&str, &str)], me: Option<&str>) -> Self {
         let nicks = nicks
@@ -98,22 +98,22 @@ impl Users {
         Self::from_parts(nicks, me.map(str::to_owned), None)
     }
 
-    /// The email `ti assign` would use for `nick`.
+    /// Email `ti assign` would use for `nick`.
     pub(crate) fn email_for_nick(&self, nick: &str) -> Option<&str> {
         self.nicks.get(nick).map(String::as_str)
     }
 
-    /// Every email with a name: the `ti users` emails and the repository's own.
+    /// Every email with name: `ti users` emails and repository's own.
     pub(crate) fn emails(&self) -> impl Iterator<Item = &str> {
         self.names.keys().map(String::as_str)
     }
 
-    /// The repository's effective `user.email`, if set.
+    /// Repository's effective `user.email`, if set.
     pub(crate) fn me(&self) -> Option<&str> {
         self.me.as_deref()
     }
 
-    /// The name for `email`, or the part before `@` when it has none, as `ti` lists owners.
+    /// Name for `email`, or part before `@` when it has none, as `ti` lists owners.
     pub(crate) fn short<'a>(&'a self, email: &'a str) -> &'a str {
         self.names.get(email).map_or_else(
             || email.split_once('@').map_or(email, |(local, _)| local),
@@ -121,7 +121,7 @@ impl Users {
         )
     }
 
-    /// The name for `email`, or the whole email when it has none.
+    /// Name for `email`, or whole email when it has none.
     pub(crate) fn name<'a>(&'a self, email: &'a str) -> &'a str {
         self.names.get(email).map_or(email, String::as_str)
     }
@@ -138,7 +138,7 @@ pub(crate) struct Ticket {
     pub(crate) points: Option<i64>,
     pub(crate) milestone: Option<String>,
     pub(crate) tags: Vec<String>,
-    /// The email `TicGit` recorded when the ticket was created.
+    /// Email `TicGit` recorded when ticket was created.
     pub(crate) created_by: Option<String>,
     pub(crate) comments: Vec<TicketComment>,
 }
@@ -237,7 +237,7 @@ fn load_snapshot(repo: &Repository) -> RepositoryResult<TicketSnapshot> {
         return Ok(TicketSnapshot::Uninitialized);
     }
 
-    // The local snapshot contains the changes last serialized or materialized by git-meta.
+    // Local snapshot contains changes last serialized or materialized by git-meta.
     let mut candidates = vec![
         "local/main".to_owned(),
         "remotes/main".to_owned(),
@@ -276,7 +276,7 @@ fn load_snapshot(repo: &Repository) -> RepositoryResult<TicketSnapshot> {
     Ok(TicketSnapshot::Uninitialized)
 }
 
-/// The tickets and the `(nick, email)` pairs of a serialized snapshot.
+/// Tickets and `(nick, email)` pairs of serialized snapshot.
 type Snapshot = (Vec<Ticket>, Vec<(String, String)>);
 
 fn read_snapshot(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Option<Snapshot>> {
@@ -364,7 +364,7 @@ fn read_tags(tree: &Tree<'_>) -> RepositoryResult<Vec<String>> {
         .map_or_else(|| Ok(Vec::new()), |field| read_set(&field))
 }
 
-/// The members of a set field, without removed ones, sorted.
+/// Members of set field, without removed ones, sorted.
 fn read_set(field: &Tree<'_>) -> RepositoryResult<Vec<String>> {
     let Some(set) = field.child(b"__set")? else {
         return Ok(Vec::new());

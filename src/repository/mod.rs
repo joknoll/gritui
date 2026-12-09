@@ -28,7 +28,7 @@ pub(crate) use command::{
 pub(crate) use commit::CommitKind;
 pub(crate) use comparison::{Comparison, ComparisonBounds, ComparisonFile};
 pub(crate) use completion::{Completion, MutationOutcome};
-// The app reaches hunks through `FileDiff`; tests build them.
+// App reaches hunks through `FileDiff`; tests build them.
 #[cfg(test)]
 pub(crate) use diff::Hunk;
 pub(crate) use diff::{DiffLine, DiffLinePosition, DiffLineType, FileDiff, HistoryFile};

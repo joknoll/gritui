@@ -62,13 +62,13 @@ impl Drop for RepositoryWorker {
                 }
             }
         }
-        // The worker blocks on a full completion queue, so keep draining until it exits.
+        // Worker blocks on full completion queue, so keep draining until it exits.
         if let Some(thread) = self.thread.take() {
             while !thread.is_finished() {
                 while self.completions.try_recv().is_ok() {}
                 thread::sleep(SHUTDOWN_POLL);
             }
-            // The session is already ending; a departed worker cannot answer more work.
+            // Session is already ending; departed worker cannot answer more work.
             drop(thread.join());
         }
     }
@@ -249,7 +249,7 @@ fn load_branches(repo: &SessionTarget, generation: u64) -> Completion {
     }
 }
 
-/// Applies one mutation against the Status snapshot of `generation`.
+/// Applies one mutation against Status snapshot of `generation`.
 pub(super) fn mutate(
     repo: &SessionTarget,
     mutation: Mutation,
@@ -288,8 +288,7 @@ pub(super) fn mutate(
     }
 }
 
-/// A collapsed untracked directory in Status has no exact entry: staging it stages the files
-/// below it.
+/// Collapsed untracked directory in Status has no exact entry: staging it stages files below it.
 fn edit_file(
     repo: &SessionTarget,
     edit: &FileEdit,
@@ -318,7 +317,7 @@ fn operate(
     completions: &Sender<Completion>,
 ) -> Completion {
     let kind = OperationKind::from(operation);
-    // Keep the accepted operation running even if the UI has stopped taking output.
+    // Keep accepted operation running even if UI has stopped taking output.
     drop(completions.send(Completion::OperationOutput(
         format!("{} started\n", kind.label()).into_bytes(),
     )));

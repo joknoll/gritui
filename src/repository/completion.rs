@@ -16,7 +16,7 @@ pub(crate) enum MutationOutcome {
 pub(crate) enum Completion {
     Status {
         generation: u64,
-        /// The checked-out branch for the header.
+        /// Checked-out branch for header.
         head: String,
         tracking: String,
         unstaged: Vec<StatusItem>,
@@ -38,7 +38,7 @@ pub(crate) enum Completion {
         entries: RepositoryResult<Vec<BranchEntry>>,
     },
     Tickets(RepositoryResult<TicketSnapshot>),
-    /// The tickets after a `Command::TicketWrite`, or why the change or reload failed.
+    /// Tickets after `Command::TicketWrite`, or why change or reload failed.
     TicketWritten {
         receipt: WriteReceipt,
         result: RepositoryResult<TicketWritten>,

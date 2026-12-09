@@ -1,4 +1,4 @@
-//! Read pending and materialized ticket data from the local `git-meta` database.
+//! Read pending and materialized ticket data from local `git-meta` database.
 use std::{collections::BTreeMap, fs, io};
 
 use grit_lib::{
@@ -13,7 +13,7 @@ use super::{
     fail,
 };
 
-/// The local store `ti` writes, one per git directory.
+/// Local store `ti` writes, one per git directory.
 pub(in crate::repository) const DATABASE: &str = "git-meta.sqlite";
 const READ_DATABASE: RepositoryError = RepositoryError::Operation("reading local TicGit metadata");
 
@@ -21,7 +21,7 @@ pub(super) fn load(repo: &Repository) -> RepositoryResult<Option<TicketSnapshot>
     let Some(mut connection) = open(repo)? else {
         return Ok(None);
     };
-    // A read transaction gives all fields the same snapshot, including committed WAL data.
+    // Read transaction gives all fields same snapshot, including committed WAL data.
     let transaction = connection.transaction().context(READ_DATABASE)?;
     if !check_schema(repo, &transaction)? {
         return Ok(None);
@@ -36,7 +36,7 @@ pub(super) fn load(repo: &Repository) -> RepositoryResult<Option<TicketSnapshot>
     }))
 }
 
-/// `TicGit` has initialized the local store that `ti` writes to.
+/// `TicGit` has initialized local store that `ti` writes to.
 pub(super) fn initialized(repo: &Repository) -> RepositoryResult<bool> {
     let Some(connection) = open(repo)? else {
         return Ok(false);
@@ -45,7 +45,7 @@ pub(super) fn initialized(repo: &Repository) -> RepositoryResult<bool> {
 }
 
 fn open(repo: &Repository) -> RepositoryResult<Option<Connection>> {
-    // TicGit opens a separate local database for each linked worktree.
+    // TicGit opens separate local database for each linked worktree.
     let path = repo.git_dir().join(DATABASE);
     match fs::metadata(&path) {
         Ok(metadata) if !metadata.is_file() => {
@@ -67,7 +67,7 @@ fn open(repo: &Repository) -> RepositoryResult<Option<Connection>> {
         .attach_with(|| path.display().to_string())
 }
 
-/// Whether the database holds a `TicGit` project; fails for a schema this reader does not know.
+/// Whether database holds `TicGit` project; fails for schema this reader does not know.
 fn check_schema(repo: &Repository, connection: &Connection) -> RepositoryResult<bool> {
     let has_metadata: bool = connection
         .query_row(
@@ -185,7 +185,7 @@ fn read_tickets(repo: &Repository, connection: &Connection) -> RepositoryResult<
         .collect())
 }
 
-/// The `(nick, email)` pairs of `ti users`. Removing an email deletes its set row.
+/// `(nick, email)` pairs of `ti users`. Removing email deletes its set row.
 fn read_nicks(connection: &Connection) -> RepositoryResult<Vec<(String, String)>> {
     let mut query = connection
         .prepare(

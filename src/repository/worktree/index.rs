@@ -1,4 +1,4 @@
-//! Index state that exact edits check under the index lock.
+//! Index state that exact edits check under index lock.
 use grit_lib::{
     config::ConfigSet,
     index::{Index, IndexEntry, IndexFile, IndexLoadOptions, SparseIndexLoad},
@@ -23,7 +23,7 @@ pub(super) fn load_edit_index(index: IndexFile<'_>) -> RepositoryResult<Index> {
         .context(RepositoryError::Operation("loading locked index"))
 }
 
-/// Resolve an index entry's Git merge stage without trusting it as an array index.
+/// Resolve index entry's Git merge stage without trusting it as array index.
 pub(super) fn stage_slot<T>(
     slots: &mut [Option<T>; 4],
     stage: u8,
@@ -65,7 +65,7 @@ impl From<&IndexEntry> for FileState {
     }
 }
 
-/// Every index field a bulk edit checks before replacing an entry.
+/// Every index field a bulk edit checks before replacing entry.
 #[derive(PartialEq)]
 pub(super) struct IndexState {
     oid: ObjectId,
@@ -87,7 +87,7 @@ impl From<&IndexEntry> for IndexState {
     }
 }
 
-/// The directories a sparse index keeps as single placeholder entries.
+/// Directories a sparse index keeps as single placeholder entries.
 pub(super) fn sparse_directories(index: &Index) -> HashSet<&[u8]> {
     index
         .entries()
@@ -108,11 +108,11 @@ pub(super) fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<In
     ) {
         return Err(fail("cannot restore an unsupported HEAD file mode"));
     }
-    // The worktree may hold different content: don't attach its cached stat data.
+    // Worktree may hold different content: don't attach its cached stat data.
     Ok(IndexEntry::new(path, entry.oid, entry.mode))
 }
 
-/// The file at `path` in HEAD as it is now, as an index entry, or `None` if HEAD has none.
+/// File at `path` in HEAD as it is now, as index entry, or `None` if HEAD has none.
 pub(super) fn head_leaf(repo: &Repository, path: &[u8]) -> RepositoryResult<Option<IndexEntry>> {
     let Some(tree) = repo
         .head_tree()
@@ -128,7 +128,7 @@ pub(super) fn head_leaf(repo: &Repository, path: &[u8]) -> RepositoryResult<Opti
         .transpose()
 }
 
-/// HEAD as a Status snapshot saw it, with the tree its partial unstages restore from.
+/// HEAD as Status snapshot saw it, with tree its partial unstages restore from.
 pub(super) struct HeadSnapshot {
     pub(super) head: HeadState,
     pub(super) tree: Option<ObjectId>,
@@ -143,7 +143,7 @@ impl HeadSnapshot {
         if matches!(head, HeadState::Invalid) || head != self.head {
             return Err(selection_changed().attach("HEAD changed or is invalid"));
         }
-        // Use the tree captured with the status snapshot, not another ref resolution.
+        // Use tree captured with status snapshot, not another ref resolution.
         if self.tree.is_none() && !head.is_unborn() {
             return Err(selection_changed().attach("status did not record a HEAD tree"));
         }

@@ -95,7 +95,7 @@ fn fetch_and_push_use_configured_remote() {
         head
     );
 
-    // Push may already have populated the tracking ref. Make fetch prove it can recreate it.
+    // Push may already have populated tracking ref. Make fetch prove it can recreate it.
     let tracking = format!("refs/remotes/origin/{branch}");
     git(&fixture.path, &["update-ref", "-d", &tracking]);
     let worker = RepositoryWorker::start(fixture.target.clone());

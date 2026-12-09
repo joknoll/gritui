@@ -19,8 +19,8 @@ use crate::repository::{
     status_diff_snapshot,
 };
 
-/// Reverse one row of the staged diff as shown, never a re-diff or a fuzzy patch. The caller
-/// holds the index lock and has checked the entry and HEAD against Status.
+/// Reverse one row of staged diff as shown, never re-diff or fuzzy patch.
+/// Caller holds index lock and has checked entry and HEAD against Status.
 pub(in crate::repository::worktree) fn reverse(
     repo: &Repository,
     index: &Index,
@@ -34,8 +34,8 @@ pub(in crate::repository::worktree) fn reverse(
         line.position == position
             && matches!(line.line_type, DiffLineType::Add | DiffLineType::Delete)
     });
-    // The EOF marker can share its coordinate with a content row. The request only
-    // carries the coordinate, so neither of the two ambiguous rows is actionable.
+    // EOF marker can share its coordinate with content row. Request only
+    // carries coordinate, so neither of two ambiguous rows is actionable.
     let (selected, hunk) = matching.next().ok_or_else(selection_changed)?;
     if matching.next().is_some() {
         return Err(selection_changed());
@@ -64,15 +64,15 @@ pub(in crate::repository::worktree) fn reverse(
         }
         (DiffLineType::Delete, Some(old), None) => {
             let start = selected_row(old, hunk.old_start, hunk.old_lines)?;
-            // Locate the insertion boundary using the new-side cursor of the shown hunk.
-            // Replacements have deletions before additions; the new rows stay staged.
+            // Locate insertion boundary using new-side cursor of shown hunk.
+            // Replacements have deletions before additions; new rows stay staged.
             let insertion = deletion_boundary(hunk, start).ok_or_else(selection_changed)?;
             let head = read_blob(repo, &file.entry.old_oid)?;
             let old = row_bytes(&head, start, 1)
                 .and_then(|range| head.get(range))
                 .ok_or_else(selection_changed)?;
             let at = row_bytes(&updated, insertion, 0).ok_or_else(selection_changed)?;
-            // Copy raw blob bytes, not the rendered text, and don't normalize other rows.
+            // Copy raw blob bytes, not rendered text, and don't normalize other rows.
             drop(updated.splice(at, old.iter().copied()));
         }
         _ => return Err(selection_changed()),
@@ -81,8 +81,8 @@ pub(in crate::repository::worktree) fn reverse(
     write_replacement(repo, entry, &updated)
 }
 
-/// `None` means the hunk removed a whole staged addition. The caller holds the index lock and
-/// has checked the path and HEAD against Status.
+/// `None` means hunk removed whole staged addition.
+/// Caller holds index lock and has checked path and HEAD against Status.
 pub(in crate::repository::worktree) fn reverse_hunk(
     repo: &Repository,
     index: &Index,
@@ -145,8 +145,8 @@ pub(in crate::repository::worktree) fn reverse_hunk(
         return Ok(None);
     }
 
-    // The diff compares raw lines (including CR and the final LF). Its context is
-    // identical on both sides; keep all bytes outside the selected ranges untouched.
+    // Diff compares raw lines (including CR and final LF). Its context is
+    // identical on both sides; keep all bytes outside selected ranges untouched.
     let old = old.get(old_range).ok_or_else(selection_changed)?;
     drop(new.splice(new_range, old.iter().copied()));
     write_replacement(repo, entry, &new).map(Some)
@@ -178,7 +178,7 @@ fn write_replacement(
         .context(RepositoryError::Operation(
             "writing partially unstaged blob",
         ))?;
-    // The new blob may not match the worktree, so drop the cached stat data.
+    // New blob may not match worktree, so drop cached stat data.
     let mut replacement = IndexEntry::new(entry.path.clone(), oid, entry.mode);
     replacement.set_skip_worktree(entry.skip_worktree());
     replacement.set_assume_unchanged(entry.assume_unchanged());

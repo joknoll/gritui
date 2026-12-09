@@ -1,4 +1,4 @@
-//! The repository handle that signs commits for commit, revert and reword.
+//! Repository handle that signs commits for commit, revert and reword.
 use grit_lib::{
     config::{
         ConfigSet,
@@ -10,8 +10,8 @@ use rootcause::prelude::ResultExt;
 
 use super::{RepositoryError, RepositoryResult, SessionTarget, error::fail};
 
-// TODO(grit): Drop this when SSH signing expands `~/` using the repository environment.
-// Until then, resolve the key in a signing-only handle without changing Git config.
+// TODO(grit): Drop this when SSH signing expands `~/` using repository environment.
+// Until then, resolve key in signing-only handle without changing Git config.
 pub(super) fn signing_repository(
     session: &SessionTarget,
     repo: &Repository,

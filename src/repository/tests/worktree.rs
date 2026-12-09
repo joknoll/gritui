@@ -92,7 +92,7 @@ fn line_stage_unstage_and_discard() {
     );
 }
 
-// The worker routes the directory to bulk staging.
+// Worker routes directory to bulk staging.
 #[test]
 fn staging_a_collapsed_untracked_directory_stages_its_files() {
     let fixture = Fixture::new();
@@ -127,7 +127,7 @@ fn staging_nested_untracked_paths_and_glob_names_stays_exact() {
     )
     .expect("stage nested untracked file");
     assert_eq!(fixture.staged_paths(), "work/pixel-heart.html\n");
-    // The pathspec is literal, so `a*.txt` does not stage `aX.txt`.
+    // Pathspec is literal, so `a*.txt` does not stage `aX.txt`.
     mutate(&fixture.path, edit("work/a*.txt", EditAction::Stage)).expect("stage glob-like name");
     assert_eq!(
         fixture.staged_paths(),

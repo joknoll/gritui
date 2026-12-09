@@ -19,14 +19,14 @@ use rootcause::{Report, prelude::ResultExt};
 
 use crate::repository::{RepositoryError, RepositoryResult};
 
-/// A pathspec that matches exactly `path` from the repository root.
+/// Pathspec that matches exactly `path` from repository root.
 // TODO(grit): Remove once stock literal staging matches tracked non-UTF-8 paths encoded
 // with storage_string.
 pub(super) fn literal(path: &[u8]) -> String {
     format!(":(top,literal){}", storage_string(path))
 }
 
-/// The stored directories above a path, outermost first.
+/// Stored directories above path, outermost first.
 pub(super) fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
         .enumerate()
@@ -39,8 +39,8 @@ pub(super) fn is_below(path: &[u8], dir: &[u8]) -> bool {
         .is_some_and(|tail| tail.starts_with(b"/"))
 }
 
-/// Whether a file or symlink is at `path`; a directory is an error, so a Status leaf never
-/// becomes a recursive edit.
+/// Whether file or symlink is at `path`; directory is error,
+/// so Status leaf never becomes recursive edit.
 pub(super) fn present(root: &Path, path: &[u8], config: &ConfigSet) -> RepositoryResult<bool> {
     let validate = || RepositoryError::Operation("checking selected worktree leaf");
     #[cfg(not(unix))]
@@ -60,7 +60,7 @@ pub(super) fn present(root: &Path, path: &[u8], config: &ConfigSet) -> Repositor
     }
 }
 
-/// Let Grit stage and apply its filters, then take only the explicitly selected entries.
+/// Let Grit stage and apply its filters, then take only explicitly selected entries.
 pub(super) fn stage(repo: &Repository, index: &mut Index, paths: &[&[u8]]) -> RepositoryResult<()> {
     const OPERATION: &str = "staging selected worktree paths";
     if paths.is_empty() {
@@ -101,7 +101,7 @@ pub(super) fn remove_untracked(root: &Path, path: &[u8]) -> RepositoryResult<()>
 }
 
 pub(super) fn worktree_metadata(worktree: &Path, path: &[u8]) -> std::io::Result<Option<Metadata>> {
-    // Treat paths hidden by a replaced parent as absent, never read through its symlink.
+    // Treat paths hidden by replaced parent as absent, never read through its symlink.
     for parent in parents(path) {
         let parent = worktree_path_from_index_rel(worktree, parent);
         if !metadata_if_present(&parent)?.is_some_and(|metadata| metadata.is_dir()) {

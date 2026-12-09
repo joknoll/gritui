@@ -1,4 +1,4 @@
-//! Stage or unstage every Status path in a scope, as the Status snapshot listed them.
+//! Stage or unstage every Status path in scope, as Status snapshot listed them.
 mod stage;
 mod unstage;
 

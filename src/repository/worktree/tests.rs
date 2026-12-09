@@ -32,7 +32,7 @@ fn status_tracks_local_refs_across_refreshes() {
     std::fs::write(root.join("f"), "3").unwrap();
     stage_and_commit(root, "f", "three");
     assert_eq!(scan(), "upstream origin/topic ↑1 ↓1");
-    // An unreadable tracking commit must not hide Status rows or reuse old counts.
+    // Unreadable tracking commit must not hide Status rows or reuse old counts.
     std::fs::write(
         target.git_dir().join(reference),
         "1234567890123456789012345678901234567890\n",
