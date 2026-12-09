@@ -55,8 +55,6 @@ init_repo() {
     git init --quiet --initial-branch=main "$1"
     git -C "$1" config user.name 'Fixture Author'
     git -C "$1" config user.email fixture@example.invalid
-    git -C "$1" config commit.gpgsign false
-    git -C "$1" config core.hooksPath /dev/null
 }
 
 # Run GritUI on repository in new 120x36 terminal.
