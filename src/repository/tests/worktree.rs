@@ -2,6 +2,7 @@ use super::worker_fixture::{Fixture, changed_line, edit, mutate};
 use crate::fixture::{git, git_command, init_repo, stage_and_commit};
 use crate::repository::{
     DiscardApproval, EditAction, Mutation, PartialSelection, PathScope, status_diff_snapshot,
+    worktree::status,
 };
 use std::fs;
 
@@ -129,6 +130,59 @@ fn stage_adds_an_embedded_repository() {
     mutate(root, edit("dir", EditAction::Stage)).expect("stage collapsed directory");
     assert_eq!(fixture.staged_paths(), "dir/emb\ndir/f\n");
     assert_eq!(staged(), head);
+}
+
+// Git reads `false` as `no` and `true` as `normal`; GritUI defaults to `all`.
+#[test]
+fn untracked_mode_accepts_git_boolean_spellings() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.path.join("dir")).expect("create untracked directory");
+    fs::write(fixture.path.join("dir/new.txt"), "new\n").expect("write untracked file");
+    let untracked = || -> Vec<String> {
+        let (rows, _) = status(&fixture.target, 0).expect("load Status");
+        rows.unstaged.into_iter().map(|row| row.path).collect()
+    };
+    assert_eq!(untracked(), ["dir/new.txt"]);
+    for (value, shown) in [
+        ("false", &[][..]),
+        ("off", &[]),
+        ("0", &[]),
+        ("true", &["dir"]),
+        ("yes", &["dir"]),
+        ("1", &["dir"]),
+    ] {
+        git(
+            &fixture.path,
+            &["config", "--local", "status.showUntrackedFiles", value],
+        );
+        assert_eq!(untracked(), shown, "{value}");
+    }
+}
+
+#[test]
+fn bulk_stage_reads_sparse_index_booleans() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    for dir in ["in", "out"] {
+        fs::create_dir(root.join(dir)).expect("create directory");
+        fs::write(root.join(dir).join("f"), "f\n").expect("write file");
+    }
+    stage_and_commit(root, ".", "two directories");
+    git(
+        root,
+        &["sparse-checkout", "set", "--cone", "--sparse-index", "in"],
+    );
+    // `sparse-checkout` writes both flags to worktree config.
+    git(
+        root,
+        &["config", "--worktree", "core.sparseCheckout", "yes"],
+    );
+    git(root, &["config", "--worktree", "index.sparse", "1"]);
+    fixture.write("edited\n");
+
+    mutate(root, Mutation::StageBulk(PathScope::All)).expect("stage all");
+    assert_eq!(fixture.staged_paths(), "file.txt\n");
+    assert!(git(root, &["ls-files", "--sparse"]).contains("out/\n"));
 }
 
 #[test]
