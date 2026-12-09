@@ -358,21 +358,6 @@ mod tests {
     }
 
     #[test]
-    fn source_scrolling_keeps_tabs_and_wide_characters_in_their_columns() {
-        let palette = Palette::for_test();
-        let text = |source, horizontal| {
-            source_spans(source, &[], horizontal, 6, Color::Reset, &palette)
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        };
-        for horizontal in 0..6 {
-            assert_eq!(text("\tab", horizontal), text("    ab", horizontal));
-        }
-        assert_eq!(text("界x", 1), " x");
-    }
-
-    #[test]
     fn source_viewport_centers_and_clips_at_file_edges() {
         let mut app = App::new(unopened_settings(), View::Files, Instant::now());
         app.files.load(

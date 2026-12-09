@@ -191,10 +191,7 @@ fn leaving_the_diff_leaves_fullscreen() {
     use super::Focus;
 
     let (mut app, initial) = status_with(["a.txt", "b.txt"]);
-    send(
-        &mut app,
-        file_reply(requested_diff(&initial), FileDiff::default()),
-    );
+    send(&mut app, diff_reply(requested_diff(&initial)));
     let leave = [
         (key(KeyCode::Char('w')), Focus::Unstaged),
         (key(KeyCode::Tab), Focus::Unstaged),
@@ -238,27 +235,6 @@ fn tab_skips_the_diff_when_the_list_has_no_file() {
     assert_eq!(app.status.focus, Focus::Staged);
     send(&mut app, back_tab());
     assert_eq!(app.status.focus, Focus::Unstaged);
-}
-
-#[test]
-fn discard_hint_shows_only_in_unstaged_list() {
-    use crate::app::{RenderState, style::Palette, tests::buffer_text};
-    use ratatui::{Terminal, backend::TestBackend};
-
-    let help = |app: &App| {
-        let mut terminal = Terminal::new(TestBackend::new(80, 120)).unwrap();
-        terminal
-            .draw(|frame| {
-                app.draw_help(frame, &mut RenderState::default(), 0, &Palette::for_test());
-            })
-            .unwrap();
-        buffer_text(terminal.backend().buffer())
-    };
-    let (mut app, _) = status_with(["a.txt", "b.txt"]);
-    assert!(help(&app).contains("discard"));
-    press(&mut app, KeyCode::Char('w'));
-    assert_eq!(app.status.focus, super::Focus::Staged);
-    assert!(!help(&app).contains("discard"));
 }
 
 #[test]

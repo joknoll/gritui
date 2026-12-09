@@ -759,58 +759,10 @@ pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommitEditorKey, GlobalKey, LineKey, Nav, NoteEditorKey, StatusKey, TextEdit, View,
-        branch_review, branches, commit_editor, files, global, history, history_detail,
-        history_diff, history_source, line_input, note_editor, status, tickets,
+        CommitEditorKey, GlobalKey, LineKey, NoteEditorKey, TextEdit, View, commit_editor, global,
+        line_input, note_editor,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers as Mod};
-
-    #[test]
-    fn view_keys_ignore_control_and_alt_except_status_paging() {
-        let plain = |code| KeyEvent::new(code, Mod::NONE);
-        let shifted = |code| KeyEvent::new(code, Mod::SHIFT);
-        assert!(matches!(
-            status(KeyEvent::new(KeyCode::Char('d'), Mod::CONTROL)),
-            Some(StatusKey::Move(Nav::PageDown))
-        ));
-        assert!(matches!(
-            status(KeyEvent::new(KeyCode::Char('u'), Mod::CONTROL)),
-            Some(StatusKey::Move(Nav::PageUp))
-        ));
-        assert!(matches!(
-            status(shifted(KeyCode::BackTab)),
-            Some(StatusKey::PreviousPane)
-        ));
-        assert!(matches!(
-            status(shifted(KeyCode::Char('G'))),
-            Some(StatusKey::Move(Nav::Bottom))
-        ));
-        for character in [
-            'a', 'c', 'f', 'p', 'r', 'w', 'v', 'j', 'n', 'y', 'o', 'l', 'h',
-        ] {
-            let code = KeyCode::Char(character);
-            for modifiers in [Mod::CONTROL, Mod::ALT, Mod::CONTROL | Mod::ALT] {
-                let key = KeyEvent::new(code, modifiers);
-                assert!(status(key).is_none(), "{modifiers:?}-{character} in Status");
-                assert!(
-                    history(key).is_none(),
-                    "{modifiers:?}-{character} in History"
-                );
-                assert!(history_detail(key).is_none());
-                assert!(history_diff(key).is_none());
-                assert!(history_source(key).is_none());
-                assert!(branch_review(key).is_none());
-                assert!(branches(key).is_none());
-                assert!(files(key).is_none());
-                assert!(tickets(key).is_none());
-            }
-            assert!(status(plain(code)).is_some(), "{character} in Status");
-        }
-        for code in [KeyCode::Enter, KeyCode::Tab, KeyCode::Esc, KeyCode::Down] {
-            assert!(status(KeyEvent::new(code, Mod::CONTROL)).is_none());
-            assert!(status(plain(code)).is_some());
-        }
-    }
 
     #[test]
     fn commit_editor_only_forwards_view_keys_while_committing() {

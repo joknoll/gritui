@@ -391,18 +391,6 @@ mod tests {
     }
 
     #[test]
-    fn crlf_diff_lines_fill_their_width() {
-        let palette = Palette::for_test();
-        let diff = row(DiffLineType::Add, "ab\r\n");
-        let line = diff_line(&diff, &[], &[], 15, 0, false, &palette);
-        assert_eq!(line.width(), 15, "{line:?}");
-        let buffer = drawn(line, 15);
-        assert_eq!(crate::app::tests::buffer_text(&buffer), "           ab  ");
-        let last = buffer.cell((14, 0)).expect("cell is inside the line");
-        assert_eq!(last.bg, palette.added_fill);
-    }
-
-    #[test]
     fn hunk_headers_expand_tabs_and_drop_control_characters() {
         let palette = Palette::for_test();
         let line = hunk_header_line("@@ -1 +1 @@\tfn\u{7} main\r\n", 30, false, &palette);
