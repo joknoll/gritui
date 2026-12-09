@@ -42,7 +42,7 @@ impl RenderState {
         }
     }
 
-    /// Called only after the terminal successfully presents the measured frame.
+    /// Call only after the terminal presented the measured frame.
     pub(crate) fn take_metrics(&mut self, previous: RenderMetrics) -> RenderMetrics {
         std::mem::take(&mut self.measurements).merge(previous)
     }

@@ -193,8 +193,7 @@ impl App {
 
 impl Reducer<'_> {
     pub(in crate::app) fn handle_preview_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
-        // Let a bracket sequence consume its next key (and never let an incomplete sequence
-        // stage or push).
+        // A bracket sequence takes its next key, so an incomplete one never stages or pushes.
         if !self.app.preview_focused() || self.app.notes.pending_navigation.is_some() {
             return None;
         }

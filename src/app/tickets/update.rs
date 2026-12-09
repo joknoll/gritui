@@ -19,7 +19,6 @@ use crate::repository::{
 
 const READ_ONLY: &str = "Tickets from a serialized snapshot are read-only; run ti init to edit";
 
-/// What a ticket prompt's text is for.
 pub(in crate::app) enum TicketPrompt {
     /// Show only tickets that match.
     Filter,
@@ -227,7 +226,6 @@ impl Reducer<'_> {
         }
     }
 
-    /// Gives ticket `id` the lifecycle `state` chosen in the state menu.
     pub(in crate::app) fn set_ticket_state(
         &mut self,
         id: String,
@@ -425,7 +423,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Runs `ti init` after the user confirmed it.
+    /// Runs `ti init`; call it only once the user confirmed.
     pub(in crate::app) fn init_tickets(&mut self) {
         self.send_ticket_write(TicketWrite::Init, Some("TicGit initialized"), false);
     }
@@ -439,7 +437,6 @@ impl Reducer<'_> {
         true
     }
 
-    /// Sends one `ti` change to ticket `id`.
     pub(in crate::app::tickets) fn write_ticket(
         &mut self,
         id: String,

@@ -258,8 +258,7 @@ pub(in crate::app) fn choice(
     Line::from(spans)
 }
 
-/// Greedy word wrap at display width; words longer than a line are broken. Explicit newlines
-/// are kept.
+/// Greedy word wrap at display width that keeps explicit newlines and breaks overlong words.
 pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
@@ -472,7 +471,6 @@ fn clean_text(text: &str) -> String {
         .collect()
 }
 
-/// The width left after fitting every item, or `None` if an item would not fit.
 fn remaining_width(width: usize, items: impl IntoIterator<Item = usize>) -> Option<usize> {
     items.into_iter().try_fold(width, usize::checked_sub)
 }

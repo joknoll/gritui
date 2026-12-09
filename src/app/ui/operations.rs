@@ -103,7 +103,6 @@ impl App {
         );
     }
 
-    /// A yes/no question in a sheet.
     pub(in crate::app) fn draw_confirmation_prompt(
         frame: &mut Frame,
         area: Rect,

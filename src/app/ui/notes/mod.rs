@@ -69,8 +69,8 @@ impl App {
     }
 }
 
-/// Keep only viewport rows around the selected code row or the text cursor.
-/// Callers project at most two screens of code before adding local annotations.
+/// Keeps only the viewport rows around the selected code row or the text cursor. Callers
+/// project at most two screens of code before adding annotations.
 pub(in crate::app) fn projected_rows(
     mut rows: Vec<Line<'_>>,
     focus: usize,
@@ -119,8 +119,8 @@ impl<'a> RowProjection<'a> {
                 self.rows.drain(..start);
                 self.focus = self.focus.map(|focus| focus.saturating_sub(start));
             }
-            // Before a pending focus row arrives, keep its preceding context. Once
-            // it is present no later rows beyond the viewport need to be retained.
+            // Until the focus row arrives, keep the context before it; once it has, drop rows
+            // past the viewport.
             if self.focus.is_some_and(|focus| focus < self.rows.len()) {
                 self.rows.truncate(self.height);
             }
@@ -280,7 +280,8 @@ impl App {
 }
 
 impl App {
-    /// Adds a note's card, focused when it is the active note; a note being edited shows as the editor instead.
+    /// Adds a note's card, focused when it is the active note; a note being edited shows the
+    /// editor instead.
     pub(in crate::app) fn project_note(
         &self,
         rows: &mut RowProjection<'_>,

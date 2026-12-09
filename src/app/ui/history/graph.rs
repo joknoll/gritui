@@ -1,4 +1,4 @@
-//! Draw one graph cell per column. A classic terminal cannot overlay a rail and a commit dot.
+//! One graph cell per column, since a classic terminal cannot overlay a rail and a commit dot.
 use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::ui::style::Palette;
 use ratatui::{style::Style, text::Span};
@@ -94,9 +94,8 @@ const fn classic_glyph(cell: GraphCell) -> char {
     }
 }
 
-// Kitty's branch-drawing range (U+F5D0–U+F60D), also supported by Ghostty.
-// A through crossing hides the horizontal stroke *in this cell*. The neighbouring
-// horizontal strokes make it read as passing behind the vertical rail, not joining it.
+// Kitty's branch-drawing range (U+F5D0–U+F60D), which Ghostty also supports. A through
+// crossing drops the horizontal stroke in its own cell, so it reads as passing behind the rail.
 fn branch_glyph(cell: GraphCell) -> char {
     match cell {
         GraphCell::Empty => ' ',
