@@ -1,12 +1,22 @@
 # GritUI
 
-GritUI is a terminal Git client.
+GritUI is a terminal Git client built on [Grit](https://github.com/gitbutlerapp/grit), an experimental Rust git library.
 
 ![GritUI showing the Status view with a file diff and an inline review comment](docs/images/status.png)
 
-## Use
+## Features
 
-Install from a source checkout. You’ll need Cargo, a C compiler and linker, and a Rust toolchain matching the [`rust-version`](Cargo.toml).
+- **Status**: Review changes with their diffs. Stage or discard whole files, hunks, or lines, then commit.
+- **History**: Browse commits and branches, inspect changes, and compare branches.
+- **Review comments**: Add comments to diffs and copy them as Markdown.
+- **Files**: Browse tracked files and inspect their history.
+- **Tickets**: Browse and manage repository tickets using [TicGit](https://github.com/schacon/ticgit).
+
+Press `?` in the app to see the keys for the current view. See the [guide](docs/guide.md) for workflows, settings, and details.
+
+## Installation
+
+Install from source via:
 
 ```sh
 cargo install --locked --path .
@@ -20,10 +30,12 @@ gritui
 gritui /path/to/repo
 ```
 
-## Review
+## Project status
 
-Use `1` for Status, `2` for History, `3` for Files, and `4` for Tickets. Press `Enter` to inspect a change or ticket, `?` for shortcuts, and `q` to quit. With TicGit's `ti` installed, `n` creates a ticket and `H` / `L` move it between lanes. Add a diff comment with `C`; copy comments as Markdown with `y` (`wl-copy` by default). Comments last for the session and are not posted. See the [user guide](docs/guide.md) for staging, commits, branches, and more.
+> GritUI is personal software I built for my own Git workflow and use myself. It depends on [Grit](https://github.com/gitbutlerapp/grit), an experimental Rust library developed with AI assistance, so behavior and compatibility may change.
 
-## More
+Parts of GritUI and its dependencies were developed with assistance from LLMs.
 
-The [user guide](docs/guide.md) covers all shortcuts, staging, commits and branches, resets, comments, settings, and syntax highlighting.
+## License
+
+GritUI is licensed under the [MIT License](LICENSE).

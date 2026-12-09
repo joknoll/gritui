@@ -1,6 +1,6 @@
-# GritUI guide
+# Guide
 
-See [installation and first use](../README.md) for a quick start. This guide covers the views, comments, and settings.
+See the [README](../README.md) to install and launch GritUI. This guide covers navigation, each view, comments, and settings.
 
 ## Navigation
 
@@ -17,11 +17,9 @@ See [installation and first use](../README.md) for a quick start. This guide cov
 | `O` | Show the log of the last commit, fetch or push; scroll and close it like help |
 | `q` | Quit |
 
-The header shows the views, the repository's directory name and the checked-out branch. A `›` marks the focused pane's title. A diff's title shows its path, the lines added and removed, whether it is the staged or unstaged change, and which hunk the cursor is in when there are several. The footer shows up to six shortcuts for the current focus and `? all keys`; on the right it counts review comments and says when they have not been copied since the last change. Prompts, menus, inputs and the commit editor open at the bottom of the screen. Confirm with `y`, `1` or `Enter`, decline with `n` or `2`, or dismiss with `Esc`. Quit is blocked while an accepted Git write is pending, and asks for confirmation if comments changed after they were last copied.
+The header shows the current view, repository, and branch. A `›` marks the focused pane. The footer shows shortcuts for the current focus, comment count, and whether comments need copying. Prompts and editors open at the bottom of the screen. Confirm with `y`, `1`, or `Enter`; decline with `n` or `2`; dismiss with `Esc`.
 
-The line above the footer shows the latest status or error message. While a commit, fetch or push runs it shows a spinner, what is running and for how long; afterwards it shows whether it finished or failed, with the error. The log behind `O` keeps the operation's output, with ANSI escapes stripped and capped at 1 MiB.
-
-If a revert or reword preview finishes while another prompt or editor is open, its confirmation waits until you close the current one.
+The line above the footer shows status, errors, and Git operation progress. Press `O` to view the latest commit, fetch, or push log. GritUI waits to show a completed revert or reword confirmation until other prompts and editors are closed.
 
 ### Text fields
 
@@ -40,7 +38,7 @@ Paste inserts at the cursor. One-line fields turn pasted line breaks and tabs in
 
 The **Unstaged** and **Staged** trees show file counts and status letters: `A` added or untracked, `M` modified, `D` deleted, `R` renamed, `T` type change, `U` conflicted. Conflicts appear in Unstaged. The selected file's unified diff shows hunk headers, syntax colors when available, and word-level changes on paired lines.
 
-If a diff is unavailable, reopen it or press `R` to retry.
+If a diff is unavailable, press `R` to retry.
 
 - `w` switches lists. `Tab` cycles Unstaged → Staged → diff.
 - `l` expands a directory or opens the selected file's diff. In the diff, `l` goes fullscreen, then `h` / `l` scroll horizontally. `Esc` returns to the list.
@@ -55,9 +53,7 @@ If a diff is unavailable, reopen it or press `R` to retry.
 | Directory in Unstaged / Staged | Stage / unstage the entries listed under it | |
 | Hunk header or changed line in the diff | Stage / unstage that hunk or line | Confirm discard of that unstaged hunk or line |
 
-`a` stages or unstages the focused list. Whole-file staging reads the selected file's current contents; bulk staging limits the edit to the paths listed in Status. Staging a hunk or line requires a tracked regular-file diff that still matches the preview. If a refresh or earlier write is pending, wait for it to finish and press the key again.
-
-Staging a conflicted file marks it resolved. Discard is refused if the displayed change can no longer be matched safely.
+`a` stages or unstages the focused list. Whole-file staging uses the file's current contents; bulk staging is limited to paths shown in Status. Hunk and line staging requires a tracked regular file whose diff still matches the preview. Wait for pending refreshes or writes to finish before staging again. Staging a conflicted file marks it resolved. GritUI refuses to discard changes if they no longer match the preview.
 
 ### Commit
 
@@ -74,11 +70,11 @@ In the Staged list, `c` opens the message editor at the bottom of the screen whe
 
 Beside the checked-out branch in Status, `↑` counts commits only in the local branch and `↓` counts commits only in its upstream. These counts use the **local tracking ref**; fetch updates remote-tracking refs. They are not a live server comparison or a preview of the push destination. A branch without a configured upstream shows `no upstream`.
 
-Use Git for pull, merge, rebase, stash, and force-push.
+Use Git to pull, merge, rebase, stash, or force-push.
 
 ## History
 
-History shows a commit graph across local and remote-tracking branches, tags, and `HEAD`. It loads pages of 200 as the selection nears the end. The list shows one line per commit, with a shortened subject, a ref hint, and a compact relative age when space allows. At 100 columns or more, the sidebar shows the full commit message and metadata alongside the changed files.
+History shows local and remote-tracking branches, tags, and `HEAD` in a commit graph. It loads more commits as needed. Each row shows the subject, ref hints, and relative age when space allows. At 100 columns or wider, the sidebar also shows the full commit message, metadata, and changed files.
 
 History draws connected commit nodes on Ghostty, kitty 0.36.2 or newer, and Rex 1.0.2 or newer. Other terminals use the classic graph by default. `GRITUI_GRAPH=connected` enables connected nodes on other terminals or fonts that support the same branch-drawing glyphs; `GRITUI_GRAPH=classic` forces the fallback.
 
@@ -124,7 +120,7 @@ Resets require an attached local branch and an earlier commit on that branch. Th
 
 ## Files
 
-Browse tracked paths in the index. Within each directory, subdirectories come first, and names sort with numbers in natural order (`file2` before `file10`). The sort ignores ASCII case. Directories start collapsed. Expand them with `l` or `Enter`; on a file, those keys focus its content. `Tab` switches panes, `h` / `l` scroll horizontally in content, and `Esc` returns to the tree or leaves file history. `R` reloads.
+Browse tracked files in the index. Directories start collapsed, with subdirectories listed first. Names sort without regard to ASCII case and in natural number order (`file2` before `file10`). Press `l` or `Enter` to expand a directory or view a file. `Tab` switches panes; `h` / `l` scroll horizontally in content. Press `Esc` to return to the tree or leave file history, and `R` to reload.
 
 | Key | Mode |
 | --- | --- |
@@ -137,13 +133,17 @@ In the Files tree, `/` finds tracked files by any part of their full path, ignor
 
 Press `4` to browse the repository's TicGit board. Todo contains assigned tickets, In Progress includes blocked and review tickets, and Done contains resolved, duplicate, and won't-fix tickets. Press `b` for the backlog of new tickets. Invalid tickets are hidden. Each card shows the title, the exact TicGit state, the priority, the milestone (`◆v1`), the owner, and, when there is room, the points and tags. People appear by their `ti users` nick, or your own `user.name` for your `user.email`; anyone else shows the part of their email before `@` on cards and the whole email in the details. The line above the lanes shows `local · editable` and the name your changes are recorded under for the local TicGit store, or `read-only` and the ref for a serialized snapshot. Use `h` / `l` to switch lanes, `j` / `k` to select a ticket, and `Enter` to read its description and comments. Use `/` to filter and `Esc` to close the details or clear the filter.
 
-The board reads the same local git-meta database as `ti list`, including changes that you have yet to sync. It reloads in place when that database changes, so tickets changed with `ti`, tiui, or an agent in another terminal appear without a key. Press `R` to reload a board read from a snapshot after fetching. For a repository without a local TicGit database, the board can also read a serialized git-meta snapshot. With the default namespace, fetch a shared snapshot with `git fetch origin refs/meta/main:refs/meta/remotes/main` and press `R`.
+The board reads the local git-meta database used by `ti list`, including unsynced changes, and reloads when the database changes. If no local TicGit database exists, it can read a serialized git-meta snapshot. After fetching a snapshot, press `R` to reload. With the default namespace, fetch one with:
+
+```sh
+git fetch origin refs/meta/main:refs/meta/remotes/main
+```
 
 ### Changing tickets
 
-When the repository has a local TicGit store, you can change tickets from the board. Without one, press `I` to run `ti init` after a confirmation. Besides creating the store, `ti init` sets `meta.namespace` and, if the repository has a remote, makes it the git-meta remote with a `blob:none` partial-clone filter. `I` is also offered on a board read from a snapshot; the board then shows the new local store, which starts empty until a sync brings in the shared tickets.
+Ticket changes require a local TicGit store and the `ti` command installed. Press `I` to initialize a local store after confirmation. The new store is empty until synced. A board loaded from a serialized snapshot is read-only until a local store exists.
 
-GritUI runs the installed `ti` command in the worktree with the full ticket ID, so `ti` and tiui see each change at once. Nothing is serialized or synced. TicGit records every change under the repository's `user.email`, so GritUI refuses to change tickets until it is set. A board read from a serialized snapshot is read-only.
+GritUI runs `ti` in the worktree. Ticket changes are local and are not serialized or synced by GritUI. TicGit records changes under Git's `user.email`; set it before editing tickets.
 
 | Keys | Action |
 | --- | --- |
@@ -158,7 +158,7 @@ GritUI runs the installed `ti` command in the worktree with the full ticket ID, 
 | `e` | Edit the title and description in the external editor. The first line is the title |
 | `c` | Add a comment |
 
-A card moved into a lane gets that lane's state: `new` in Backlog, `assigned` in Todo, `in-progress` in In Progress, and `resolved` in Done. TicGit sets the matching open or closed status. Assigning a person never moves a card. After a change, the board reloads and keeps the ticket selected in its new lane; a created ticket is selected in Backlog. If `ti` fails, the selection stays and the error appears above the footer. Changing a field to the value it already has sends nothing. `s`, `A`, `a`, `p`, `t`, `m`, `e`, and `c` also work in a ticket's details, which also show the milestone, the points, and who opened the ticket.
+Moving a card changes its state to match the lane. Assigning a person does not move it. After an edit, the board reloads and keeps the ticket selected; new tickets are selected in Backlog. If `ti` fails, the error appears above the footer. Unchanged values are not written. The edit keys also work in ticket details, which show the milestone, points, and creator.
 
 ## Comments
 
@@ -184,7 +184,7 @@ Comments on a commit diff appear in both History and Files history for that comm
 
 ## Settings
 
-The optional config file is `$XDG_CONFIG_HOME/gritui/config.toml` (default `~/.config/gritui/config.toml`). Unknown keys prevent startup. The old keys `theme`, `syntax_palette`, and `worktrunk` are accepted but ignored.
+The optional config file is `$XDG_CONFIG_HOME/gritui/config.toml` (default `~/.config/gritui/config.toml`). Unknown keys prevent startup. Legacy keys `theme`, `syntax_palette`, and `worktrunk` are ignored.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -200,10 +200,10 @@ Git settings include `status.showUntrackedFiles`, `status.renames` / `diff.renam
 
 Syntax highlighting is built in and uses the Dark+ colors. At startup GritUI asks the terminal for its foreground and background colors and derives the interface colors from them, so muted text, selections and diff backgrounds suit light and dark terminals alike; accents come from the Dark+ theme, and syntax colors that would be hard to read on the terminal's background are brightened or darkened. Terminals that don't answer are treated as dark. `COLORTERM=truecolor` enables exact colors; otherwise colors are reduced to the 256-color palette, or to the 16 ANSI colors when `TERM` doesn't mention 256. GritUI picks the language from the file extension, from names such as `Makefile`, `justfile`, and `Dockerfile`, or from a shebang line. Other files show plain text.
 
-The default build includes Bash, C, C++, CMake, CSS, diff, Dockerfile, Elixir, Erlang, fish, `.gitattributes`, Go, GraphQL, HCL, HTML, INI, Java, JavaScript, JSON, just, KDL, Lua, Make, Markdown, Meson, Nix, PHP, Protocol Buffers, Python, R, RON, Ruby, Rust, SCSS, SSH config, TOML, TSX, TypeScript, Vim script, XML, YAML, Zig, and Zsh. `cargo install --features extra-languages` adds C#, Haskell, Julia, Kotlin, OCaml, Perl, Scala, SQL, and Swift, which add about 35 MB to the binary. Markdown highlights headings and code blocks, not inline formatting.
+The default build highlights Bash, C, C++, CMake, CSS, diff, Dockerfile, Elixir, Erlang, fish, `.gitattributes`, Go, GraphQL, HCL, HTML, INI, Java, JavaScript, JSON, just, KDL, Lua, Make, Markdown, Meson, Nix, PHP, Protocol Buffers, Python, R, RON, Ruby, Rust, SCSS, SSH config, TOML, TSX, TypeScript, Vim script, XML, YAML, Zig, and Zsh. Install with `--features extra-languages` to add C#, Haskell, Julia, Kotlin, OCaml, Perl, Scala, SQL, and Swift (about 35 MB more). Markdown highlighting covers headings and code blocks, not inline formatting.
 
 ## Repositories
 
-`gritui [PATH]` discovers the repository containing `PATH`, defaulting to `.`. `--help` and `--version` print usage and version information. Bare repositories and repository locations with invalid UTF-8 paths are not supported. Startup also refuses these Git target overrides: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, and `GIT_NAMESPACE`.
+Run `gritui [PATH]` to open the repository containing `PATH` (defaults to `.`). Use `--help` or `--version` for command-line options. Bare repositories and paths with invalid UTF-8 are not supported. GritUI also refuses Git target overrides such as `GIT_DIR` and `GIT_WORK_TREE`.
 
-Worktree and repository changes trigger a debounced Status refresh; ref changes also reload History. There is a 60-second fallback refresh, `R` reloads Status or Files on demand, and completed repository changes trigger refreshes.
+GritUI refreshes Status when the worktree changes and History when refs change. Press `R` to reload Status or Files manually.
