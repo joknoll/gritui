@@ -16,10 +16,6 @@ use crossterm::event::KeyEvent;
 use crate::repository::path::{storage_bytes, storage_string, worktree_path_from_index_rel};
 use std::path::Path;
 
-const PAGE_ROWS: isize = 10;
-/// Columns per `h`/`l` sideways scroll.
-const HORIZONTAL_COLUMNS: isize = 4;
-
 impl Reducer<'_> {
     pub(in crate::app) fn complete_files(&mut self, completion: FilesCompletion) -> bool {
         match completion {
@@ -308,20 +304,16 @@ impl Reducer<'_> {
         let next = match nav {
             Nav::Down => row.saturating_add(1),
             Nav::Up => row.saturating_sub(1),
-            Nav::PageDown => row.saturating_add_signed(PAGE_ROWS),
-            Nav::PageUp => row.saturating_add_signed(-PAGE_ROWS),
+            Nav::PageDown => row.saturating_add(diff::PAGE_ROWS),
+            Nav::PageUp => row.saturating_sub(diff::PAGE_ROWS),
             Nav::Bottom => len.saturating_sub(1),
             Nav::GPrefix if g => 0,
             Nav::GPrefix => {
                 self.app.chrome.await_g();
                 return true;
             }
-            Nav::Left if !history_list => {
-                self.app.files.scroll_preview(-HORIZONTAL_COLUMNS);
-                return true;
-            }
-            Nav::Right if !history_list => {
-                self.app.files.scroll_preview(HORIZONTAL_COLUMNS);
+            Nav::Left | Nav::Right if !history_list => {
+                self.app.files.scroll_preview(nav);
                 return true;
             }
             Nav::Top | Nav::Left | Nav::Right => return false,

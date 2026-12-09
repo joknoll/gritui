@@ -218,7 +218,7 @@ impl App {
                     syntax: &loaded.syntax,
                     emphasis: &loaded.emphasis,
                     selected: self.diff.selected,
-                    horizontal: usize::from(self.diff.horizontal),
+                    horizontal: self.diff.horizontal,
                     visual: self.diff.visual_anchor,
                     focused,
                     width,

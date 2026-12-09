@@ -20,8 +20,6 @@ use crossterm::event::KeyEvent;
 
 use crate::repository::path::{storage_bytes, storage_string};
 
-const PAGE_ROWS: isize = 10;
-
 impl Reducer<'_> {
     pub(in crate::app::history) fn handle_history_detail_key(&mut self, key: KeyEvent) -> bool {
         if self.app.history.detail.source_open() {
@@ -59,20 +57,11 @@ impl Reducer<'_> {
         if self.app.history.detail.focus == HistoryFocus::Commit {
             return self.scroll_commit_message(action);
         }
-        let tree_height = self.metrics.history_tree_height.unwrap_or(0);
         let movement = match action {
-            Some(DetailKey::Move(Nav::Down)) => MoveSelection::Down,
-            Some(DetailKey::Move(Nav::Up)) => MoveSelection::Up,
-            Some(DetailKey::Move(Nav::PageDown)) => MoveSelection::PageDown(tree_height),
-            Some(DetailKey::Move(Nav::PageUp)) => MoveSelection::PageUp(tree_height),
-            Some(DetailKey::Move(Nav::Top)) => MoveSelection::Top,
-            Some(DetailKey::Move(Nav::Bottom)) => MoveSelection::End,
-            Some(DetailKey::Move(Nav::GPrefix)) if self.after_g => MoveSelection::Top,
-            Some(DetailKey::Move(Nav::GPrefix)) => {
+            Some(DetailKey::Move(Nav::GPrefix)) if !self.after_g => {
                 self.app.chrome.await_g();
                 return true;
             }
-            Some(DetailKey::Move(Nav::Left)) => MoveSelection::Left,
             Some(DetailKey::Move(Nav::Right) | DetailKey::Open)
                 if self.app.history.detail.tree.selected_file().is_some() =>
             {
@@ -80,7 +69,10 @@ impl Reducer<'_> {
                 self.app.history.detail.focus = HistoryFocus::Diff;
                 return true;
             }
-            Some(DetailKey::Move(Nav::Right) | DetailKey::Open) => MoveSelection::Right,
+            Some(DetailKey::Open) => MoveSelection::Right,
+            Some(DetailKey::Move(nav)) => {
+                diff::tree_move(nav, self.metrics.history_tree_height.unwrap_or(0))
+            }
             Some(
                 DetailKey::NextPane | DetailKey::PreviousPane | DetailKey::Back | DetailKey::Reword,
             )
@@ -128,12 +120,10 @@ impl Reducer<'_> {
             }
             Some(HistoryDiffKey::OpenFile) => self.open_selected_file(),
             Some(HistoryDiffKey::Reword) => self.edit_history_message(),
-            Some(HistoryDiffKey::Move(Nav::Down)) => self.move_diff_selection(1),
-            Some(HistoryDiffKey::Move(Nav::Up)) => self.move_diff_selection(-1),
-            Some(HistoryDiffKey::Move(Nav::PageDown)) => self.move_diff_selection(PAGE_ROWS),
-            Some(HistoryDiffKey::Move(Nav::PageUp)) => self.move_diff_selection(-PAGE_ROWS),
+            // Keymap gives only row keys here; `l` is fullscreen.
+            Some(HistoryDiffKey::Move(nav)) => self.app.diff.move_cursor(nav),
             Some(HistoryDiffKey::Review(review)) => self.apply_review_key(review),
-            Some(HistoryDiffKey::Move(_)) | None => false,
+            None => false,
         }
     }
 

@@ -18,8 +18,6 @@ use crate::repository::{
 };
 use crossterm::event::KeyEvent;
 
-const PAGE_ROWS: isize = 10;
-const DIFF_SCROLL_COLUMNS: u16 = 4;
 /// Percentage points `<`/`>` move Status pane divider.
 const PANE_STEP: u16 = 2;
 
@@ -47,32 +45,25 @@ impl Reducer<'_> {
                 Focus::Unstaged => Focus::Staged,
                 Focus::Staged | Focus::Diff => Focus::Unstaged,
             }),
-            StatusKey::Move(Nav::Left) if !diff_focus => self.move_tree(MoveSelection::Left),
-            StatusKey::Move(Nav::Right) if !diff_focus => {
-                self.move_tree_right() || self.enter_diff(self.app.status.focus == Focus::Staged)
+            StatusKey::Move(Nav::GPrefix) if !self.after_g => {
+                self.app.chrome.await_g();
+                true
             }
-            StatusKey::Move(Nav::Left) => {
-                let old = self.app.diff.horizontal;
-                self.app.diff.horizontal =
-                    self.app.diff.horizontal.saturating_sub(DIFF_SCROLL_COLUMNS);
-                old != self.app.diff.horizontal
-            }
-            StatusKey::Move(Nav::Right) if !self.app.diff.fullscreen => {
+            StatusKey::Move(Nav::Right) if diff_focus && !self.app.diff.fullscreen => {
                 self.app.diff.fullscreen = true;
                 true
             }
+            StatusKey::Move(nav) if diff_focus => self.app.diff.move_cursor(nav),
             StatusKey::Move(Nav::Right) => {
-                let old = self.app.diff.horizontal;
-                self.app.diff.horizontal = self
-                    .app
-                    .diff
-                    .horizontal
-                    .saturating_add(DIFF_SCROLL_COLUMNS)
-                    .min(
-                        u16::try_from(self.app.diff.loaded().map_or(0, |diff| diff.max_width))
-                            .unwrap_or(u16::MAX),
-                    );
-                old != self.app.diff.horizontal
+                self.move_tree_right() || self.enter_diff(self.app.status.focus == Focus::Staged)
+            }
+            StatusKey::Move(nav) => {
+                let height = if self.app.status.focus == Focus::Staged {
+                    self.metrics.staged_height
+                } else {
+                    self.metrics.unstaged_height
+                };
+                self.move_tree(diff::tree_move(nav, height.unwrap_or_default()))
             }
             // Without selected file there is no diff to focus, so cycle skips it.
             StatusKey::NextPane => match self.app.status.focus {
@@ -85,19 +76,6 @@ impl Reducer<'_> {
                 Focus::Staged => self.focus_list(Focus::Unstaged),
                 Focus::Diff => self.focus_list(Focus::Staged),
             },
-            StatusKey::Move(Nav::Down) => self.move_selection(1),
-            StatusKey::Move(Nav::Up) => self.move_selection(-1),
-            StatusKey::Move(Nav::PageDown) => self.move_selection(PAGE_ROWS),
-            StatusKey::Move(Nav::PageUp) => self.move_selection(-PAGE_ROWS),
-            StatusKey::Move(Nav::Bottom) => self.move_to_edge(true),
-            StatusKey::Move(Nav::GPrefix) => {
-                if self.after_g {
-                    self.move_to_edge(false);
-                } else {
-                    self.app.chrome.await_g();
-                }
-                true
-            }
             StatusKey::Review(review) => self.apply_review_key(review),
             StatusKey::Stage => self.stage_selected(),
             StatusKey::Discard => self.confirm_discard(),
@@ -120,7 +98,7 @@ impl Reducer<'_> {
                 };
                 true
             }
-            StatusKey::Move(Nav::Top) | StatusKey::Commit | StatusKey::Back => false,
+            StatusKey::Commit | StatusKey::Back => false,
             StatusKey::Reload => {
                 self.reload();
                 true
@@ -314,53 +292,6 @@ impl Reducer<'_> {
             &self.app.status.unstaged_tree
         };
         tree.selected_file().map(|(path, &status)| (path, status))
-    }
-
-    pub(in crate::app::status) fn move_selection(&mut self, amount: isize) -> bool {
-        let height = match self.app.status.focus {
-            Focus::Unstaged => self.metrics.unstaged_height,
-            Focus::Staged => self.metrics.staged_height,
-            Focus::Diff => None,
-        }
-        .unwrap_or_default();
-        let direction = match amount {
-            ..=-2 => MoveSelection::PageUp(height),
-            -1 => MoveSelection::Up,
-            0 => return false,
-            1 => MoveSelection::Down,
-            2.. => MoveSelection::PageDown(height),
-        };
-        let changed = match self.app.status.focus {
-            Focus::Unstaged => self.app.status.unstaged_tree.move_selection(direction),
-            Focus::Staged => self.app.status.staged_tree.move_selection(direction),
-            Focus::Diff => self.move_diff_selection(amount),
-        };
-        if changed && self.app.status.focus != Focus::Diff {
-            self.request_selected_diff();
-        }
-        changed
-    }
-
-    fn move_to_edge(&mut self, end: bool) -> bool {
-        let movement = if end {
-            MoveSelection::End
-        } else {
-            MoveSelection::Top
-        };
-        match self.app.status.focus {
-            Focus::Unstaged => self.app.status.unstaged_tree.move_selection(movement),
-            Focus::Staged => self.app.status.staged_tree.move_selection(movement),
-            Focus::Diff => {
-                self.app.diff.selected = if end {
-                    self.app.diff_len().saturating_sub(1)
-                } else {
-                    0
-                };
-                return true;
-            }
-        };
-        self.request_selected_diff();
-        true
     }
 
     pub(in crate::app::status) fn stage_selected(&mut self) -> bool {

@@ -1,5 +1,5 @@
 use crate::{
-    app::{diff, review::ReviewPath},
+    app::{diff, keymap::Nav, review::ReviewPath},
     highlight::StyledSpan,
     repository::{
         DiffKey, DiffLinePosition, DiffLineType, DiscardApproval, FileDiff, StageSnapshot,
@@ -14,7 +14,7 @@ pub(in crate::app) struct DiffState {
     pub(in crate::app) status_revision: u64,
     pub(in crate::app) staged: bool,
     pub(in crate::app) selected: usize,
-    pub(in crate::app) horizontal: u16,
+    pub(in crate::app) horizontal: usize,
     pub(in crate::app) visual_anchor: Option<usize>,
     pub(in crate::app) fullscreen: bool,
 }
@@ -117,14 +117,27 @@ impl DiffState {
             self.reset_position();
             return;
         }
-        let (lines, width) = self
-            .loaded()
-            .map_or((0, 0), |loaded| (loaded.file.lines, loaded.max_width));
+        let (lines, width) = self.bounds();
         self.selected = self.selected.min(lines.saturating_sub(1));
-        self.horizontal = self
-            .horizontal
-            .min(u16::try_from(width).unwrap_or(u16::MAX));
+        self.horizontal = self.horizontal.min(width);
         self.visual_anchor = self.visual_anchor.filter(|&anchor| anchor < lines);
+    }
+
+    pub(in crate::app) fn move_cursor(&mut self, nav: Nav) -> bool {
+        let (lines, width) = self.bounds();
+        diff::move_viewport(
+            nav,
+            &mut self.selected,
+            &mut self.horizontal,
+            lines.saturating_sub(1),
+            width,
+        )
+    }
+
+    /// Line count and widest line of shown diff.
+    fn bounds(&self) -> (usize, usize) {
+        self.loaded()
+            .map_or((0, 0), |loaded| (loaded.file.lines, loaded.max_width))
     }
 
     /// Fullscreen shows only diff, so focus leaving it must end fullscreen.
@@ -140,10 +153,10 @@ impl DiffState {
     }
 
     pub(in crate::app) fn retire_status_request(&mut self) {
-        if self.pending_status().is_some()
-            && let DiffPreview::LoadingStatus { previous, .. } = std::mem::take(&mut self.preview)
-        {
-            self.preview = previous.map_or(DiffPreview::Empty, DiffPreview::Loaded);
+        if let DiffPreview::LoadingStatus { previous, .. } = &mut self.preview {
+            self.preview = previous
+                .take()
+                .map_or(DiffPreview::Empty, DiffPreview::Loaded);
         }
     }
 

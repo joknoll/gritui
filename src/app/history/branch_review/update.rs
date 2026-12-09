@@ -11,10 +11,6 @@ use crate::paths::MoveSelection;
 use crate::report::error_summary;
 use crate::repository::{Command, Comparison, FileDiff, RepositoryResult};
 
-const DIFF_PAGE_ROWS: isize = 10;
-const NO_PAGE_METRICS: usize = 10;
-const HORIZONTAL_STEP: usize = 4;
-
 impl Reducer<'_> {
     pub(in crate::app::history) fn open_branch_review(&mut self) -> bool {
         let branches = &self.app.history.branches;
@@ -235,18 +231,8 @@ impl Reducer<'_> {
                 .as_mut()
                 .is_some_and(|preview| preview.move_cursor(nav)),
             BranchReviewKey::Move(nav) => {
-                let height = self.metrics.history_tree_height.unwrap_or(NO_PAGE_METRICS);
-                let movement = match nav {
-                    Nav::Up => MoveSelection::Up,
-                    Nav::Down => MoveSelection::Down,
-                    Nav::PageUp => MoveSelection::PageUp(height),
-                    Nav::PageDown => MoveSelection::PageDown(height),
-                    Nav::Top | Nav::GPrefix => MoveSelection::Top,
-                    Nav::Bottom => MoveSelection::End,
-                    Nav::Left => MoveSelection::Left,
-                    Nav::Right => MoveSelection::Right,
-                };
-                self.move_branch_review_tree(movement)
+                let height = self.metrics.history_tree_height.unwrap_or(diff::PAGE_ROWS);
+                self.move_branch_review_tree(diff::tree_move(nav, height))
             }
         }
     }
@@ -267,27 +253,12 @@ impl Preview {
             return false;
         };
         let last = loaded.diff.lines.saturating_sub(1);
-        let old = (self.selected, self.horizontal);
-        match nav {
-            Nav::Up => self.selected = self.selected.saturating_sub(1),
-            Nav::Down => self.selected = self.selected.saturating_add(1).min(last),
-            Nav::PageUp => self.selected = self.selected.saturating_add_signed(-DIFF_PAGE_ROWS),
-            Nav::PageDown => {
-                self.selected = self
-                    .selected
-                    .saturating_add_signed(DIFF_PAGE_ROWS)
-                    .min(last);
-            }
-            Nav::Top | Nav::GPrefix => self.selected = 0,
-            Nav::Bottom => self.selected = last,
-            Nav::Left => self.horizontal = self.horizontal.saturating_sub(HORIZONTAL_STEP),
-            Nav::Right => {
-                self.horizontal = self
-                    .horizontal
-                    .saturating_add(HORIZONTAL_STEP)
-                    .min(loaded.max_width);
-            }
-        }
-        (self.selected, self.horizontal) != old
+        diff::move_viewport(
+            nav,
+            &mut self.selected,
+            &mut self.horizontal,
+            last,
+            loaded.max_width,
+        )
     }
 }
