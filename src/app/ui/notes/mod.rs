@@ -64,22 +64,6 @@ impl App {
     }
 }
 
-/// Keeps only viewport rows around selected code row or text cursor. Callers project
-/// at most two screens of code before adding annotations.
-pub(in crate::app) fn projected_rows(
-    mut rows: Vec<Line<'_>>,
-    focus: usize,
-    height: usize,
-) -> Vec<Line<'_>> {
-    if height == 0 {
-        return Vec::new();
-    }
-    let start = viewport_start(focus, rows.len(), height);
-    rows.drain(..start);
-    rows.truncate(height);
-    rows
-}
-
 pub(in crate::app) struct RowProjection<'a> {
     pub(in crate::app) rows: Vec<Line<'a>>,
     focus: Option<usize>,
@@ -133,8 +117,12 @@ impl<'a> RowProjection<'a> {
         self.focus_here(cursor_row);
         self.extend(lines);
     }
-    pub(in crate::app) fn finish(self) -> Vec<Line<'a>> {
-        projected_rows(self.rows, self.focus.unwrap_or(0), self.height)
+    /// Keeps only viewport rows around focus row.
+    pub(in crate::app) fn finish(mut self) -> Vec<Line<'a>> {
+        let start = viewport_start(self.focus.unwrap_or(0), self.rows.len(), self.height);
+        self.rows.drain(..start);
+        self.rows.truncate(self.height);
+        self.rows
     }
 }
 

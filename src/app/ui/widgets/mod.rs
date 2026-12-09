@@ -22,14 +22,6 @@ const SHEET_MARGIN: u16 = 2;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::app) fn selection_style(palette: &Palette, active: bool) -> Style {
-    if active {
-        palette.selected()
-    } else {
-        Style::default()
-    }
-}
-
 /// Pane's title row: accent `›` and title when focused, bold title otherwise, then
 /// muted details, and muted text at right edge.
 pub(in crate::app) struct Pane<'a> {

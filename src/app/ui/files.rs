@@ -224,9 +224,11 @@ impl App {
             let highlighted = targeted || editor.is_none() && in_visual;
             let focused = targeted
                 || editor.is_none() && self.files.source_focus && (index == selected || in_visual);
-            let background = widgets::selection_style(palette, focused)
-                .bg
-                .unwrap_or(Color::Reset);
+            let background = if focused {
+                palette.selection
+            } else {
+                Color::Reset
+            };
             let annotated = line_notes
                 .clone()
                 .any(|(note, range)| note.marks_lines() && range.contains(number));
