@@ -19,7 +19,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn hunk_header_line<'a>(
     content: &'a str,
@@ -34,6 +34,7 @@ fn hunk_header_line<'a>(
     });
     let gutter = "           ";
     let mut spans = vec![Span::styled(gutter, base)];
+    let content = content.trim_end_matches(['\r', '\n']);
     for token in content.split_inclusive(' ') {
         let style = if token.starts_with('-') {
             base.fg(palette.deleted)
@@ -52,8 +53,7 @@ fn hunk_header_line<'a>(
         spans.push(Span::styled(token, style));
     }
     if let Some(room) = width.checked_sub(gutter.len())
-        && let Some(padding) =
-            room.checked_sub(content.trim_end_matches(['\r', '\n']).chars().count())
+        && let Some(padding) = room.checked_sub(content.width())
         && padding > 0
     {
         spans.push(Span::styled(" ".repeat(padding), base));
@@ -390,14 +390,15 @@ mod tests {
     }
 
     #[test]
-    fn hunk_header_preserves_crlf_tokens_and_padding() {
+    fn hunk_header_fills_its_width_around_wide_characters() {
         let line = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true, &Palette::for_test());
         assert_eq!(
             line.spans
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<Vec<_>>(),
-            ["           ", "@@ ", "-1 ", "+1 ", "@@ ", "界\r\n", "  "]
+            ["           ", "@@ ", "-1 ", "+1 ", "@@ ", "界", " "]
         );
+        assert_eq!(line.width(), 26);
     }
 }
