@@ -109,9 +109,10 @@ impl BulkStageTargets {
         }
         for path in &model.conflicts {
             let path = storage_bytes(path).into_owned();
+            let gitlink = path::is_gitlink(&model.index, &path);
             let target = repo
                 .work_tree()
-                .and_then(|root| path::present(root, &path, config).ok())
+                .and_then(|root| path::present(root, &path, config, gitlink).ok())
                 .map_or(
                     Target::Blocked("cannot verify the selected conflict leaf"),
                     |present| Target::Exact {
@@ -131,9 +132,20 @@ impl BulkStageTargets {
             for path in &model.untracked {
                 let raw = storage_bytes(path);
                 if let Some(dir) = raw.strip_suffix(b"/") {
+                    if repo
+                        .work_tree()
+                        .is_some_and(|worktree| is_repository(worktree, dir))
+                    {
+                        insert_target(&mut paths, dir.to_vec(), repository_target());
+                        continue;
+                    }
                     let expanded = expand_directory(repo, &mut model.index, config, dir, path);
                     let result = expanded.map(|children| {
                         for child in children {
+                            if let Some(nested) = child.strip_suffix(b"/") {
+                                insert_target(&mut paths, nested.to_vec(), repository_target());
+                                continue;
+                            }
                             capture_untracked(
                                 repo,
                                 &model.index,
@@ -301,17 +313,13 @@ impl BulkStageTargets {
                     .attach("a selected index entry changed or excludes worktree checks")
                     .attach(shown(path)));
             }
-            if matches!(change, Change::Contents(Some(FileMode::GITLINK)))
+            let gitlink = matches!(change, Change::Contents(Some(FileMode::GITLINK)))
                 || entries
                     .iter()
                     .flatten()
-                    .any(|e| e.mode == FileMode::GITLINK)
-            {
-                return Err(
-                    fail("bulk stage refuses nested repositories and gitlinks").attach(shown(path))
-                );
-            }
-            let present = path::present(worktree, path, &config).attach_with(|| shown(path))?;
+                    .any(|e| e.mode == FileMode::GITLINK);
+            let present =
+                path::present(worktree, path, &config, gitlink).attach_with(|| shown(path))?;
             if present
                 && !tracked
                 && ignores
@@ -365,6 +373,19 @@ fn insert_target(paths: &mut BTreeMap<Vec<u8>, Target>, path: Vec<u8>, target: T
         .or_insert(target);
 }
 
+/// Like `git add`, untracked repository is staged as its checked-out commit.
+const fn repository_target() -> Target {
+    Target::Exact {
+        index: [None, None, None, None],
+        change: Change::Contents(Some(FileMode::GITLINK)),
+    }
+}
+
+fn is_repository(worktree: &Path, dir: &[u8]) -> bool {
+    path::metadata_if_present(&worktree_path_from_index_rel(worktree, dir).join(".git"))
+        .is_ok_and(|meta| meta.is_some())
+}
+
 fn capture_untracked(
     repo: &Repository,
     index: &Index,
@@ -380,7 +401,7 @@ fn capture_untracked(
             let worktree = repo
                 .work_tree()
                 .ok_or_else(|| fail("bulk stage requires a worktree"))?;
-            path::present(worktree, &path, config)?;
+            path::present(worktree, &path, config, false)?;
             let ignores = ignores.ok_or_else(|| fail("could not load ignore rules"))?;
             ignores
                 .is_path_ignored(repo, Some(index), &String::from_utf8_lossy(&path), false)
@@ -427,11 +448,9 @@ fn expand_directory(
     expanded
         .iter()
         .map(|path| {
+            // Nested repository keeps its trailing slash.
             let raw = storage_bytes(path);
-            if raw.ends_with(b"/") {
-                return Err(fail("bulk stage refuses nested repositories").attach(shown(&raw)));
-            }
-            if !is_below(&raw, dir) {
+            if !is_below(raw.strip_suffix(b"/").unwrap_or(&raw), dir) {
                 return Err(
                     fail("untracked expansion escaped its selected directory").attach(shown(&raw))
                 );

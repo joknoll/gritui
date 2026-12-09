@@ -1,6 +1,6 @@
 //! Index state that exact edits check under index lock.
 use grit_lib::{
-    config::ConfigSet,
+    config::{ConfigSet, parse_git_config_maybe_bool},
     index::{Index, IndexEntry, IndexFile, IndexLoadOptions, SparseIndexLoad},
     objects::{FileMode, ObjectId, TreeEntry},
     porcelain::status::UntrackedMode,
@@ -35,17 +35,19 @@ pub(super) fn stage_slot<T>(
 
 pub(super) fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
     // GritUI defaults to individual files, unlike Git's `normal` default.
-    Ok(
-        match config
-            .get("status.showUntrackedFiles")
-            .context(RepositoryError::Operation("reading untracked file mode"))?
-            .as_deref()
-        {
-            Some("no") => UntrackedMode::No,
-            Some("normal") => UntrackedMode::Normal,
-            _ => UntrackedMode::All,
-        },
-    )
+    let Some(value) = config
+        .get("status.showUntrackedFiles")
+        .context(RepositoryError::Operation("reading untracked file mode"))?
+    else {
+        return Ok(UntrackedMode::All);
+    };
+    // Like Git, boolean false means `no` and true means `normal`.
+    Ok(match parse_git_config_maybe_bool(&value) {
+        Some(false) => UntrackedMode::No,
+        Some(true) => UntrackedMode::Normal,
+        None if value == "normal" => UntrackedMode::Normal,
+        None => UntrackedMode::All,
+    })
 }
 
 #[derive(PartialEq)]

@@ -176,13 +176,9 @@ pub(super) fn check_sparse_index_enabled(
 ) -> RepositoryResult<()> {
     // Without both flags, writing index can drop its sparse-directory (sdir) extension.
     for key in ["core.sparseCheckout", "index.sparse"] {
-        if config
-            .get(key)
-            .context(RepositoryError::Operation(
-                "reading sparse-index configuration",
-            ))?
-            .as_deref()
-            != Some("true")
+        if config.get_bool(key).context(RepositoryError::Operation(
+            "reading sparse-index configuration",
+        ))? != Some(true)
         {
             return Err(fail(refusal));
         }

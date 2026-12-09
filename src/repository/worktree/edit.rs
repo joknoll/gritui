@@ -106,7 +106,10 @@ enum SelectedIndex {
 }
 
 enum WorktreeChange {
-    Contents,
+    /// `gitlink` when Status saw repository at path.
+    Contents {
+        gitlink: bool,
+    },
     Deleted,
 }
 
@@ -142,7 +145,9 @@ struct UnstagePatch {
 
 /// Edit selected on worktree side of Status, including staging into index.
 enum WorktreeEdit<'a> {
-    Stage,
+    Stage {
+        gitlink: bool,
+    },
     StageDeletion,
     StagePart {
         selection: PartialSelection,
@@ -176,7 +181,7 @@ impl FileEditTargets {
             (path.to_owned(), target)
         }));
         let capture_discard = |path: &[u8], present| {
-            let observed = path::present(worktree?, path, config).ok()?;
+            let observed = path::present(worktree?, path, config, false).ok()?;
             (observed == present).then_some(observed)
         };
         let unstaged = model.unstaged.iter().filter_map(|row| {
@@ -190,7 +195,9 @@ impl FileEditTargets {
                     | DiffStatus::Renamed
                     | DiffStatus::Copied
             ) {
-                WorktreeChange::Contents
+                WorktreeChange::Contents {
+                    gitlink: row.new_mode == FileMode::GITLINK,
+                }
             } else {
                 // Conflicts are captured separately; unknown statuses are not edit targets.
                 return None;
@@ -231,7 +238,9 @@ impl FileEditTargets {
                 stored_directory_marker_parent(path),
                 Some(WorktreeTarget {
                     index: SelectedIndex::Merged(None),
-                    change: WorktreeChange::Contents,
+                    change: WorktreeChange::Contents {
+                        gitlink: mode.is_some(),
+                    },
                     discard: mode
                         .is_none()
                         .then(|| capture_discard(&storage_bytes(path), true))
@@ -249,7 +258,7 @@ impl FileEditTargets {
                 path.clone(),
                 Some(WorktreeTarget {
                     index: SelectedIndex::Unmerged(conflict_entries),
-                    change: WorktreeChange::Contents,
+                    change: WorktreeChange::Contents { gitlink: false },
                     discard: None,
                 }),
             )
@@ -300,9 +309,10 @@ impl FileEditTargets {
                     snapshot,
                 }));
             }
-            EditAction::Stage if matches!(target?.change, WorktreeChange::Contents) => {
-                WorktreeEdit::Stage
-            }
+            EditAction::Stage => match target?.change {
+                WorktreeChange::Contents { gitlink } => WorktreeEdit::Stage { gitlink },
+                WorktreeChange::Deleted => return None,
+            },
             EditAction::StageDeletion if matches!(target?.change, WorktreeChange::Deleted) => {
                 WorktreeEdit::StageDeletion
             }
@@ -323,9 +333,7 @@ impl FileEditTargets {
                 selection,
                 snapshot: &approval.snapshot,
             },
-            EditAction::Stage | EditAction::StageDeletion | EditAction::DiscardPart { .. } => {
-                return None;
-            }
+            EditAction::StageDeletion | EditAction::DiscardPart { .. } => return None,
         };
         Some(ResolvedEdit::Worktree {
             expected: &target?.index,
@@ -408,7 +416,7 @@ impl FileEditTargets {
                 let worktree = repo
                     .work_tree()
                     .ok_or_else(|| fail("discard requires a worktree"))?;
-                if path::present(worktree, &path, &config)? != was_present
+                if path::present(worktree, &path, &config, false)? != was_present
                     || index
                         .entries()
                         .iter()
@@ -452,14 +460,24 @@ impl FileEditTargets {
                     patch::stage::forward(&repo, &index, entry, stored_path, selection, snapshot)?;
                 index.add_or_replace(replacement);
             }
-            WorktreeEdit::Stage => {
+            // Like `git add`, missing tracked path stages its removal, conflict stages included.
+            WorktreeEdit::Stage { gitlink } => {
                 let worktree = repo
                     .work_tree()
                     .ok_or_else(|| fail("stage requires a worktree"))?;
-                if !path::present(worktree, &path, &config)? {
+                let gitlink = gitlink || path::is_gitlink(&index, &path);
+                if path::present(worktree, &path, &config, gitlink)? {
+                    path::stage(&repo, &mut index, &[&path])?;
+                } else if index
+                    .entries()
+                    .iter()
+                    .any(|e| e.path == *path && (e.skip_worktree() || e.assume_unchanged()))
+                {
+                    return Err(selection_changed()
+                        .attach("the index now excludes this path from worktree checks"));
+                } else if !index.remove(&path) {
                     return Err(selection_changed().attach("selected worktree file is missing"));
                 }
-                path::stage(&repo, &mut index, &[&path])?;
             }
             WorktreeEdit::StageDeletion => {
                 let Some(entry) = current else {
@@ -480,7 +498,7 @@ impl FileEditTargets {
                 let root = repo
                     .work_tree()
                     .ok_or_else(|| fail("stage requires a worktree"))?;
-                if path::present(root, &path, &config)? {
+                if path::present(root, &path, &config, false)? {
                     return Err(
                         selection_changed().attach("the worktree path is no longer deleted")
                     );
