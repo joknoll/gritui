@@ -152,7 +152,7 @@ fn branch_checkout_explains_worktree_conflicts() {
     app.pump_until(|app| !app.operations.has_queued_writes() && !app.refresh.status_in_flight);
     assert_eq!(
         app.chrome.message(),
-        Some("Already checked out in worktree other-checkout")
+        Some("already checked out in worktree (other-checkout)")
     );
     assert_eq!(git(&path, &["branch", "--show-current"]).trim(), "main");
 

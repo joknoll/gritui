@@ -1,4 +1,4 @@
-use std::ops::ControlFlow;
+use std::{ops::ControlFlow, path::Path};
 
 use grit_lib::{
     config::{
@@ -9,7 +9,8 @@ use grit_lib::{
     objects::ObjectId,
     porcelain::{
         branch::{
-            BranchCreateOptions, BranchDeleteOptions, BranchRenameOptions, StartPoint, TrackMode,
+            BranchCreateOptions, BranchDeleteOptions, BranchError, BranchRenameOptions, StartPoint,
+            TrackMode,
         },
         reset::{ResetMode, ResetOptions},
         switch::{SwitchMode, SwitchOptions},
@@ -119,16 +120,22 @@ fn checkout_exact(repo: &Repository, reference: &str) -> RepositoryResult<()> {
                 .attach(reference.to_owned()),
         );
     };
-    repo.checkout()
-        .switch(
-            &SwitchOptions::new(SwitchMode::Existing {
-                branch: branch.to_owned(),
-                oid: tip,
-            }),
-            &mut NullProgress,
-            &CancelToken::never(),
-        )
-        .map_err(RepositoryError::Checkout)?;
+    let switched = repo.checkout().switch(
+        &SwitchOptions::new(SwitchMode::Existing {
+            branch: branch.to_owned(),
+            oid: tip,
+        }),
+        &mut NullProgress,
+        &CancelToken::never(),
+    );
+    if let Err(GritError::Branch(BranchError::CheckedOut { worktree, .. })) = &switched {
+        let name = Path::new(worktree)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(worktree);
+        return Err(fail("already checked out in worktree").attach(name.to_owned()));
+    }
+    switched.context(RepositoryError::Operation(OPERATION))?;
     Ok(())
 }
 

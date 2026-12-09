@@ -1,6 +1,4 @@
-use grit_lib::{error::Error as GritError, porcelain::branch::BranchError};
 use rootcause::Report;
-use std::path::Path;
 use thiserror::Error;
 
 /// App shows every repository failure same way, so operation text is the distinction;
@@ -11,19 +9,6 @@ pub(crate) enum RepositoryError {
     Operation(&'static str),
     #[error("commit hook output: {0}")]
     CommitHook(String),
-    #[error("{}", checkout_message(.0))]
-    Checkout(#[source] GritError),
-}
-
-fn checkout_message(error: &GritError) -> String {
-    if let GritError::Branch(BranchError::CheckedOut { worktree, .. }) = error {
-        let name = Path::new(worktree)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(worktree);
-        return format!("Already checked out in worktree {name}");
-    }
-    error.to_string()
 }
 
 pub(crate) type RepositoryResult<T> = Result<T, Report<RepositoryError>>;
