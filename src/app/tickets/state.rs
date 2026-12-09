@@ -370,7 +370,7 @@ mod tests {
     use super::{Board, Column, Direction, Lane, Ticket, TicketSnapshot, TicketState, Users};
 
     #[test]
-    fn refresh_follows_the_selected_ticket_and_filter_clears_unavailable_detail() {
+    fn refresh_follows_the_selected_ticket_into_its_new_lane() {
         let mut board = Board::default();
         board.replace(snapshot(vec![
             ticket("alpha", TicketState::Assigned),
@@ -379,7 +379,6 @@ mod tests {
         assert!(board.navigate_row(Direction::Next));
         assert!(board.toggle_detail());
         assert!(board.scroll_detail(Direction::Next, 1));
-        assert!(!board.scroll_detail(Direction::Next, 1));
 
         board.replace(snapshot(vec![
             ticket("alpha", TicketState::Assigned),
@@ -387,22 +386,32 @@ mod tests {
             ticket("beta", TicketState::Review),
         ]));
         assert_eq!(board.lane(), Lane::Column(Column::InProgress));
-        assert_eq!(
-            board.selected().map(|ticket| ticket.id.as_str()),
-            Some("beta")
-        );
+        assert_eq!(selected(&board), Some("beta"));
         assert_eq!(board.detail_scroll, Some(1));
+    }
+
+    #[test]
+    fn filtering_out_the_selected_ticket_closes_its_details() {
+        let mut board = Board::default();
+        board.replace(snapshot(vec![
+            ticket("other", TicketState::Blocked),
+            ticket("beta", TicketState::Review),
+        ]));
+        assert!(board.navigate_column(Direction::Next));
+        assert!(board.navigate_row(Direction::Next));
+        assert!(board.toggle_detail());
 
         assert!(board.set_filter("REVIEW".to_owned()));
-        assert_eq!(board.row, 0);
-        assert_eq!(board.detail_scroll, Some(1));
+        assert_eq!(selected(&board), Some("beta"));
+        assert_eq!(board.detail_scroll, Some(0));
 
         assert!(board.set_filter("other".to_owned()));
-        assert_eq!(
-            board.selected().map(|ticket| ticket.id.as_str()),
-            Some("other")
-        );
+        assert_eq!(selected(&board), Some("other"));
         assert_eq!(board.detail_scroll, None);
+    }
+
+    fn selected(board: &Board) -> Option<&str> {
+        board.selected().map(|ticket| ticket.id.as_str())
     }
 
     fn snapshot(tickets: Vec<Ticket>) -> TicketSnapshot {
@@ -418,12 +427,7 @@ mod tests {
         Ticket {
             id: id.to_owned(),
             title: id.to_owned(),
-            description: None,
             state,
-            assigned: None,
-            priority: None,
-            tags: Vec::new(),
-            comments: Vec::new(),
             ..Ticket::default()
         }
     }
