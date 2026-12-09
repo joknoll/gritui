@@ -1,20 +1,11 @@
 use rootcause::{Report, prelude::ResultExt};
 use serde::{Deserialize, de::DeserializeOwned};
-use std::{fs, io, ops::RangeInclusive, path::Path};
-use thiserror::Error;
+use std::{fs, io, path::Path};
 
-/// Status file panes take this share of screen width; diff takes the rest.
-pub(crate) const STATUS_PANE_PERCENT: RangeInclusive<u16> = 20..=45;
 const DEFAULT_STATUS_PANE_PERCENT: u16 = 30;
 pub(crate) const DEFAULT_CLIPBOARD: &str = "wl-copy";
 
-#[derive(Debug, Error)]
-pub(crate) enum SettingsError {
-    #[error("{0}")]
-    Operation(&'static str),
-}
-
-pub(crate) type SettingsResult<T> = Result<T, Report<SettingsError>>;
+pub(crate) type SettingsResult<T> = Result<T, Report<&'static str>>;
 
 /// `~/.config/gritui/config.toml`.
 #[derive(Deserialize)]
@@ -52,16 +43,13 @@ impl Config {
         let Some(path) = dirs::config_dir().map(|path| path.join("gritui/config.toml")) else {
             return Ok(Self::default());
         };
-        let Some(mut config) = read_toml::<Self>(&path)? else {
-            return Ok(Self::default());
-        };
-        config.status_pane_percent = clamp_status_pane(config.status_pane_percent);
-        Ok(config)
+        Ok(read_toml(&path)?.unwrap_or_default())
     }
 }
 
+/// Status file panes take this share of screen width; diff takes rest.
 pub(crate) fn clamp_status_pane(percent: u16) -> u16 {
-    percent.clamp(*STATUS_PANE_PERCENT.start(), *STATUS_PANE_PERCENT.end())
+    percent.clamp(20, 45)
 }
 
 /// Missing file is `None`, so caller can fall back to its default.
@@ -71,12 +59,12 @@ pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> SettingsResult<Opti
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error)
-                .context(SettingsError::Operation("reading settings file"))
+                .context("reading settings file")
                 .attach_with(|| path.display().to_string());
         }
     };
     toml::from_str(&text)
         .map(Some)
-        .context(SettingsError::Operation("parsing settings file"))
+        .context("parsing settings file")
         .attach_with(|| path.display().to_string())
 }

@@ -3,7 +3,7 @@ use crossterm::event::{self, Event, KeyEventKind};
 use rootcause::Report;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -74,15 +74,8 @@ fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool, input: &InputGate) 
             continue;
         }
         let input = {
-            let Ok(_input) = input.reading.lock() else {
-                report_failure(sender, Report::new(RuntimeError::InputLock));
-                break;
-            };
-            match event::poll(POLL_INTERVAL) {
-                Ok(false) => Ok(None),
-                Ok(true) => event::read().map(Some),
-                Err(error) => Err(error),
-            }
+            let _input = input.reading.lock().unwrap_or_else(PoisonError::into_inner);
+            event::poll(POLL_INTERVAL).and_then(|ready| ready.then(event::read).transpose())
         };
         match input {
             Ok(Some(event)) => {

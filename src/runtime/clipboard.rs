@@ -1,4 +1,4 @@
-use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use rootcause::{Report, prelude::ResultExt};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -22,8 +22,6 @@ pub(super) enum ClipboardError {
     Operation(&'static str),
     #[error("clipboard command exited with {0}")]
     Exit(ExitStatus),
-    #[error("clipboard is busy with another export")]
-    Busy,
     #[error("clipboard command did not finish within {} seconds", .0.as_secs())]
     TimedOut(Duration),
 }
@@ -64,28 +62,16 @@ impl ClipboardWorker {
         Self { jobs, replies }
     }
 
-    /// Returns busy reply to deliver now if another copy is still running.
-    pub(super) fn copy(
-        &self,
-        command: String,
-        text: String,
-        draft: Draft,
-    ) -> RuntimeResult<Option<ExternalReply>> {
+    /// Never blocks: input waits for each reply, so queue is always empty here.
+    pub(super) fn copy(&self, command: String, text: String, draft: Draft) -> RuntimeResult<()> {
         let job = ClipboardJob {
             command,
             text,
             draft,
         };
-        match self.jobs.try_send(job) {
-            Ok(()) => Ok(None),
-            Err(TrySendError::Full(job)) => Ok(Some(ExternalReply::ReviewCopied {
-                draft: job.draft,
-                result: Err(Report::new(ClipboardError::Busy)).context(ExternalError::Clipboard),
-            })),
-            Err(TrySendError::Disconnected(_)) => {
-                Err(Report::new(RuntimeError::WorkerStopped("clipboard")))
-            }
-        }
+        self.jobs
+            .send(job)
+            .map_err(|_disconnected| Report::new(RuntimeError::WorkerStopped("clipboard")))
     }
 }
 
@@ -102,13 +88,7 @@ pub(super) fn copy_review(
         .spawn()
         .context(ClipboardError::Operation("starting clipboard command"))
         .attach_with(|| command.to_owned())?;
-    let Some(input) = child.stdin.take() else {
-        stop(&mut child);
-        return Err(Report::new(ClipboardError::Operation(
-            "opening input to clipboard command",
-        )))
-        .attach_with(|| command.to_owned());
-    };
+    let input = child.stdin.take().expect("stdin is piped");
     let started = Instant::now();
     let written = write_input(&input, text.as_bytes(), started, timeout);
     // Close before waiting, so command and helpers that inherited pipe see end of input.
@@ -160,14 +140,7 @@ fn write_input(
         let remaining = time_remaining(started, timeout)?;
         match input.write(text) {
             Ok(0) => return Some(Err(ErrorKind::WriteZero.into())),
-            Ok(written) => {
-                let Some(rest) = text.get(written..) else {
-                    return Some(Err(io::Error::other(
-                        "clipboard write exceeded input length",
-                    )));
-                };
-                text = rest;
-            }
+            Ok(written) => text = text.get(written..).unwrap_or_default(),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 if let Err(error) = wait_writable(input, remaining) {
                     return Some(Err(error));

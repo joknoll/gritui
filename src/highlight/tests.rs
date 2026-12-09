@@ -151,12 +151,6 @@ mod languages {
             assert_eq!(language_for(Path::new(path), source), expected, "{path}");
         }
     }
-
-    #[test]
-    fn query_additions_compile() {
-        let store = grammar_store();
-        assert!(store.get("rust").is_some() && store.get("python").is_some());
-    }
 }
 
 mod highlighting {

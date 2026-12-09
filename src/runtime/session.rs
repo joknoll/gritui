@@ -1,9 +1,9 @@
 use crossbeam_channel::{Receiver, RecvTimeoutError, TryRecvError, TrySendError};
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::{Report, handlers, prelude::ResultExt};
 use std::{
     num::NonZeroUsize,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, PoisonError, atomic::Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -13,7 +13,7 @@ use super::{
     input::{InputGate, InputPump, POLL_INTERVAL, PumpEvent, input_message},
     syntax::SyntaxWorker,
     terminal::{self, AlternateScreen, TerminalError, TerminalResult},
-    watch::{RepositoryWatcher, WatchError, WatchEvent},
+    watch::{RepositoryWatcher, WatchEvent},
 };
 use crate::{
     app::{
@@ -140,10 +140,7 @@ impl Runtime {
                 break;
             };
             if let ClipboardPhase::Replay(remaining) = self.clipboard_phase {
-                self.clipboard_phase = remaining
-                    .get()
-                    .checked_sub(1)
-                    .map_or(ClipboardPhase::Idle, ClipboardPhase::replay);
+                self.clipboard_phase = ClipboardPhase::replay(remaining.get() - 1);
             }
             changed |= self.handle_pump_event(app, next)?;
         }
@@ -248,13 +245,10 @@ impl Runtime {
         // Immediate editor or clipboard result is dispatched in order, but cannot
         // take slot that outer update already reserved for later sibling effect.
         let mut reserved = outer_reservations
-            .checked_add(
-                effects
-                    .iter()
-                    .filter(|effect| matches!(effect, Effect::Repository(_)))
-                    .count(),
-            )
-            .ok_or_else(|| Report::new(RuntimeError::RepositoryQueueFull))?;
+            + effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Repository(_)))
+                .count();
         let mut changed = false;
         for effect in effects {
             let reply = match effect {
@@ -268,9 +262,8 @@ impl Runtime {
                         };
                         return Err(Report::new(context));
                     }
-                    reserved = reserved
-                        .checked_sub(1)
-                        .ok_or_else(|| Report::new(RuntimeError::RepositoryQueueFull))?;
+                    // Count above included this effect.
+                    reserved -= 1;
                     continue;
                 }
                 Effect::Files(request) => {
@@ -308,11 +301,9 @@ impl Runtime {
                     text,
                     draft,
                 } => {
-                    let Some(reply) = self.clipboard.copy(command, text, draft)? else {
-                        self.clipboard_phase = ClipboardPhase::Copying;
-                        continue;
-                    };
-                    reply
+                    self.clipboard.copy(command, text, draft)?;
+                    self.clipboard_phase = ClipboardPhase::Copying;
+                    continue;
                 }
             };
             changed |= self.dispatch_with_reservations(app, Message::External(reply), reserved)?;
@@ -330,7 +321,7 @@ impl Runtime {
             .input
             .reading
             .lock()
-            .map_err(|_poisoned_read_guard| Report::new(RuntimeError::InputLock))?;
+            .unwrap_or_else(PoisonError::into_inner);
         self.editor_returned = true;
         match edit() {
             Err(error) if matches!(error.current_context(), TerminalError::Restore(_)) => {
@@ -358,7 +349,9 @@ impl Runtime {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if self.watcher.take_thread_panic() {
-                        let event = WatchEvent::Failed(Report::new(WatchError::Stopped));
+                        let event = WatchEvent::Failed(Report::new_custom::<handlers::Display>(
+                            "repository watcher stopped unexpectedly; using polling",
+                        ));
                         changed |= self.dispatch(app, Message::Repository(watch_message(event)))?;
                     }
                     break;

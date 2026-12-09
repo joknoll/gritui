@@ -142,37 +142,22 @@ fn merge(styles: impl Iterator<Item = SyntaxStyle>) -> SyntaxStyle {
 
 pub(super) fn to_lines(source: &str, ranges: Vec<StyledRange>) -> Vec<Vec<StyledSpan>> {
     let mut starts = vec![0];
-    starts.extend(
-        source
-            .match_indices('\n')
-            .filter_map(|(offset, newline)| offset.checked_add(newline.len())),
-    );
+    starts.extend(source.match_indices('\n').map(|(offset, _)| offset + 1));
     let mut lines = vec![Vec::new(); starts.len()];
     for (start, end, style) in ranges {
         let Some(text) = source.get(start..end) else {
             continue;
         };
-        let Some(line) = starts
-            .partition_point(|&offset| offset <= start)
-            .checked_sub(1)
-        else {
-            continue;
-        };
-        let Some(mut column) = starts
-            .get(line)
-            .and_then(|&offset| start.checked_sub(offset))
-        else {
-            continue;
-        };
+        // First line starts at 0, so every offset has a line.
+        let line = starts.partition_point(|&offset| offset <= start) - 1;
+        let mut column = starts.get(line).map_or(0, |&offset| start - offset);
         for (spans, fragment) in lines.iter_mut().skip(line).zip(text.split('\n')) {
             // Diff rows drop trailing carriage return, even one outside CRLF; spans must too.
             let visible = fragment.strip_suffix('\r').unwrap_or(fragment);
-            if !visible.is_empty()
-                && let Some(end) = column.checked_add(visible.len())
-            {
+            if !visible.is_empty() {
                 spans.push(StyledSpan {
                     start: column,
-                    end,
+                    end: column + visible.len(),
                     style,
                 });
             }

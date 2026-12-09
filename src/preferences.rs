@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf};
 
 use crate::{
     app::View,
-    config::{SettingsError, SettingsResult, clamp_status_pane, read_toml},
+    config::{SettingsResult, read_toml},
 };
 
 /// `~/.local/state/gritui/ui.toml`: what last session left open.
@@ -21,9 +21,7 @@ impl Preferences {
         let Some(path) = state_path() else {
             return Ok(Self::default());
         };
-        let mut state = read_toml::<Self>(&path)?.unwrap_or_default();
-        state.status_pane_percent = state.status_pane_percent.map(clamp_status_pane);
-        Ok(state)
+        Ok(read_toml(&path)?.unwrap_or_default())
     }
 
     pub(crate) fn save(&self) -> SettingsResult<()> {
@@ -32,13 +30,12 @@ impl Preferences {
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
-                .context(SettingsError::Operation("creating state directory"))
+                .context("creating state directory")
                 .attach_with(|| parent.display().to_string())?;
         }
-        let text =
-            toml::to_string(self).context(SettingsError::Operation("serializing UI state"))?;
+        let text = toml::to_string(self).context("serializing UI state")?;
         fs::write(&path, text)
-            .context(SettingsError::Operation("writing UI state"))
+            .context("writing UI state")
             .attach_with(|| path.display().to_string())
     }
 }

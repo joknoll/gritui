@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::events::{EventSink, WatchError};
+use super::events::EventSink;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(super) struct WatchSpec {
@@ -41,14 +41,14 @@ fn desired_watches(target: &SessionTarget, sink: &mut EventSink) -> HashSet<Watc
 pub(super) fn add_worktree_watches(
     target: &SessionTarget,
     watches: &mut HashSet<WatchSpec>,
-) -> Result<(), Report<WatchError>> {
+) -> Result<(), Report<&'static str>> {
     visit_worktree_paths(target, |relative| {
         add_parent_watches(target.worktree(), relative, watches);
     })
     .map_err(|failure| {
         failure
             .cause
-            .context(WatchError::Paths)
+            .context("repository watcher path discovery failed")
             .attach(failure.step)
     })
 }
@@ -79,41 +79,28 @@ fn add_parent_watches(root: &Path, relative: &Path, watches: &mut HashSet<WatchS
     }
 }
 
-fn metadata_watches(git_dir: &Path, common_dir: &Path) -> HashSet<WatchSpec> {
-    let mut watches = HashSet::new();
-    for path in [git_dir, common_dir] {
-        if path.is_dir() {
-            watches.insert(WatchSpec {
-                path: path.to_path_buf(),
-                mode: RecursiveMode::NonRecursive,
-            });
-        }
-    }
-    {
-        let info = common_dir.join("info");
-        if std::fs::symlink_metadata(&info).is_ok_and(|metadata| metadata.is_dir()) {
-            watches.insert(WatchSpec {
-                path: info,
-                mode: RecursiveMode::NonRecursive,
-            });
-        }
-    }
-    for path in [git_dir.join("refs"), common_dir.join("refs")] {
-        if path.is_dir() {
-            watches.insert(WatchSpec {
-                path,
-                mode: RecursiveMode::Recursive,
-            });
-        }
-    }
-    watches
+fn metadata_watches(git_dir: &Path, common_dir: &Path) -> impl Iterator<Item = WatchSpec> {
+    let info = common_dir.join("info");
+    let info = std::fs::symlink_metadata(&info)
+        .is_ok_and(|metadata| metadata.is_dir())
+        .then_some((info, RecursiveMode::NonRecursive));
+    [
+        (git_dir.to_path_buf(), RecursiveMode::NonRecursive),
+        (common_dir.to_path_buf(), RecursiveMode::NonRecursive),
+        (git_dir.join("refs"), RecursiveMode::Recursive),
+        (common_dir.join("refs"), RecursiveMode::Recursive),
+    ]
+    .into_iter()
+    .filter(|(path, _)| path.is_dir())
+    .chain(info)
+    .map(|(path, mode)| WatchSpec { path, mode })
 }
 
 pub(super) fn replace_watches(
     watcher: &mut impl Watcher,
     installed: &mut HashSet<WatchSpec>,
     desired: HashSet<WatchSpec>,
-) -> Result<(), Report<WatchError>> {
+) -> Result<(), Report<&'static str>> {
     let additions = desired.difference(installed).cloned().collect::<Vec<_>>();
     let mut added: Vec<WatchSpec> = Vec::new();
     for watch in additions {
@@ -123,7 +110,7 @@ pub(super) fn replace_watches(
                 drop(watcher.unwatch(&watch.path));
             }
             return Err(error)
-                .context(WatchError::Rebuild)
+                .context("repository watcher rebuild failed")
                 .attach_with(|| watch.path.display().to_string());
         }
         added.push(watch);
@@ -136,7 +123,7 @@ pub(super) fn replace_watches(
         {
             installed.extend(added);
             return Err(error)
-                .context(WatchError::Rebuild)
+                .context("repository watcher rebuild failed")
                 .attach_with(|| watch.path.display().to_string());
         }
         installed.remove(&watch);

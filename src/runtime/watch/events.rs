@@ -7,7 +7,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use thiserror::Error;
 
 use super::paths::update_watches;
 use crate::repository::{RefreshScope, SessionTarget, classify_path, ticket_store_file};
@@ -16,25 +15,11 @@ const EVENT_CAPACITY: usize = 1;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const RECEIVE_INTERVAL: Duration = Duration::from_millis(50);
 
-#[derive(Debug, Error)]
-pub(crate) enum WatchError {
-    #[error("repository watcher unavailable")]
-    Unavailable,
-    #[error("repository watcher stopped unexpectedly; using polling")]
-    Stopped,
-    #[error("repository watcher error")]
-    Event,
-    #[error("repository watcher rebuild failed")]
-    Rebuild,
-    #[error("repository watcher path discovery failed")]
-    Paths,
-}
-
 pub(crate) enum WatchEvent {
     Changed(RefreshScope),
     /// Local `TicGit` store changed, for example through `ti` in another terminal.
     TicketsChanged,
-    Failed(Report<WatchError>),
+    Failed(Report<&'static str>),
 }
 
 pub(crate) struct RepositoryWatcher {
@@ -55,15 +40,8 @@ impl RepositoryWatcher {
         }
     }
 
-    /// Call once `events` disconnects; thread that reported setup failure did not panic.
+    /// Call once `events` disconnects, so thread is exiting and join returns at once.
     pub(crate) fn take_thread_panic(&mut self) -> bool {
-        if !self
-            .thread
-            .as_ref()
-            .is_some_and(thread::JoinHandle::is_finished)
-        {
-            return false;
-        }
         self.thread
             .take()
             .is_some_and(|thread| thread.join().is_err())
@@ -73,9 +51,7 @@ impl RepositoryWatcher {
 impl Drop for RepositoryWatcher {
     fn drop(&mut self) {
         // Full already means stop is queued; disconnected means watcher exited.
-        match self.stop.try_send(()) {
-            Ok(()) | Err(TrySendError::Full(()) | TrySendError::Disconnected(())) => {}
-        }
+        self.stop.try_send(()).ok();
         if let Some(thread) = self.thread.take() {
             drop(thread.join());
         }
@@ -119,19 +95,19 @@ fn run(target: &SessionTarget, events: Sender<WatchEvent>, stop: &Receiver<()>) 
         if outcome.rebuild {
             update_watches(&mut watcher, target, &mut installed, &mut sink);
         }
-        sink.refresh(outcome.scope);
+        sink.pending_scope.merge(outcome.scope);
         sink.pending_tickets |= outcome.tickets;
     }
 }
 
 fn open_watcher(
     raw: Sender<notify::Result<Event>>,
-) -> Result<RecommendedWatcher, Report<WatchError>> {
+) -> Result<RecommendedWatcher, Report<&'static str>> {
     let forward = move |event: notify::Result<Event>| {
         // Channel is unbounded, so failure means watcher is already gone.
         drop(raw.send(event));
     };
-    RecommendedWatcher::new(forward, Config::default()).context(WatchError::Unavailable)
+    RecommendedWatcher::new(forward, Config::default()).context("repository watcher unavailable")
 }
 
 fn collect_batch(
@@ -165,7 +141,7 @@ fn classify_result(
             scope: RefreshScope::History,
             rebuild: true,
             tickets: true,
-            failure: Some(Report::<notify::Error>::new(error).context(WatchError::Event)),
+            failure: Some(Report::<notify::Error>::new(error).context("repository watcher error")),
         },
     }
 }
@@ -175,7 +151,7 @@ pub(super) struct BatchOutcome {
     pub(super) scope: RefreshScope,
     pub(super) rebuild: bool,
     pub(super) tickets: bool,
-    failure: Option<Report<WatchError>>,
+    failure: Option<Report<&'static str>>,
 }
 
 impl BatchOutcome {
@@ -193,16 +169,12 @@ pub(super) struct EventSink {
     sender: Sender<WatchEvent>,
     pending_scope: RefreshScope,
     pending_tickets: bool,
-    pending_failure: Option<Report<WatchError>>,
+    pending_failure: Option<Report<&'static str>>,
 }
 
 impl EventSink {
-    pub(super) fn report(&mut self, failure: Report<WatchError>) {
+    pub(super) fn report(&mut self, failure: Report<&'static str>) {
         self.pending_failure = Some(failure);
-    }
-
-    fn refresh(&mut self, scope: RefreshScope) {
-        self.pending_scope.merge(scope);
     }
 
     fn flush(&mut self) {
