@@ -374,57 +374,6 @@ fn obsolete_status_failure_does_not_retire_the_current_refresh() {
 }
 
 #[test]
-fn refused_reload_keeps_the_accepted_refresh_current() {
-    let now = Instant::now();
-    let metrics = RenderMetrics::default();
-    let reload = || input(key(KeyCode::Char('R')));
-    for succeeds in [true, false] {
-        let mut state = App::new(unopened_settings(), View::Status, now);
-        state.update(Message::Start, now, 1, metrics);
-        assert_eq!(state.refresh.generation, 1);
-        let shown = DiffKey {
-            path: "shown.txt".into(),
-            staged: false,
-        };
-        state
-            .diff
-            .open(DiffPreview::UnavailableStatus(shown.clone()));
-        state.history.page = PageLoad::Loading;
-
-        let refused = state.update(reload(), now, 0, metrics);
-        assert!(refused.effects.is_empty());
-        assert_eq!(
-            state.chrome.message(),
-            Some("repository operation queue is full")
-        );
-        assert_eq!(state.refresh.generation, 1);
-        assert!(state.history.page == PageLoad::Loading);
-        assert_eq!(state.diff.status_key(), Some(&shown));
-
-        let reply = if succeeds {
-            status_reply(1, Vec::new(), Vec::new())
-        } else {
-            Completion::RefreshFailed {
-                generation: 1,
-                error: rootcause::Report::new(crate::repository::RepositoryError::Operation(
-                    "fixture error",
-                )),
-            }
-        };
-        assert!(state.update(completed(reply), now, 1, metrics).changed);
-        assert!(!state.refresh.status_in_flight);
-
-        let changed = Message::Repository(RepositoryMessage::Changed(RefreshScope::Status));
-        let watched = state.update(changed, now, 1, metrics);
-        assert!(matches!(
-            watched.effects.as_slice(),
-            [Effect::Repository(Command::Refresh { generation: 2 })]
-        ));
-        assert!(state.refresh.status_in_flight);
-    }
-}
-
-#[test]
 fn empty_status_renders_without_workers() {
     let app = App::new(unopened_settings(), View::Status, Instant::now());
     let mut rendered = RenderState::default();

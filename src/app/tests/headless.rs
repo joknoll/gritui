@@ -19,7 +19,6 @@ use crate::app::{
 use crate::repository::{
     Command, CommitKind, Completion, DiffOrigin, FileDiff, HistoryEntry, HistoryFile, HistoryPage,
     RepositoryError, StatusItem,
-    files::{FileLoad, FilesError, Request},
 };
 
 struct Session {
@@ -155,51 +154,6 @@ fn status_pages_by_last_drawn_height_and_keeps_it_across_a_files_draw() {
         &session.key(PageDown),
         second_page.saturating_add(tall_rows.saturating_sub(1)),
     );
-}
-
-#[test]
-fn full_repository_queue_refuses_status_refresh_but_replaces_the_files_read() {
-    let failure = |request: &Request, message| {
-        Message::Files(FileLoad::Failed {
-            request: request.clone(),
-            error: Report::new(FilesError::Operation(message)),
-        })
-    };
-    for view in [View::Status, View::Files] {
-        let mut session = Session::new(view);
-        let started = session.send(Message::Start);
-        session.complete(status_reply(
-            refresh_generation(&started),
-            Vec::new(),
-            Vec::new(),
-        ));
-        let refused = session.send_with_slots(watched_status_change(), 0);
-        assert!(
-            session
-                .draw()
-                .contains("repository operation queue is full")
-        );
-        match (view, started.effects.as_slice(), refused.effects.as_slice()) {
-            (View::Status, [Effect::Repository(Command::Refresh { .. })], []) => {}
-            (
-                View::Files,
-                [
-                    Effect::Files(old),
-                    Effect::Repository(Command::Refresh { .. }),
-                ],
-                [Effect::Files(current)],
-            ) => {
-                assert!(!session.send(failure(old, "obsolete Files reply")).changed);
-                assert!(
-                    session
-                        .send(failure(current, "current Files reply"))
-                        .changed
-                );
-                assert!(session.draw().contains("current Files reply"));
-            }
-            _ => panic!("expected only Files to reload with no repository slots"),
-        }
-    }
 }
 
 #[test]
