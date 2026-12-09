@@ -86,7 +86,6 @@ impl EditAction {
 }
 
 pub(in crate::repository) struct FileEditTargets {
-    pub(super) generation: u64,
     untracked_mode: UntrackedMode,
     head: HeadSnapshot,
     staged: HashMap<String, Option<FileState>>,
@@ -165,7 +164,6 @@ enum WorktreeEdit<'a> {
 
 impl FileEditTargets {
     pub(in crate::repository) fn from_status(
-        generation: u64,
         model: &StatusModel,
         worktree: Option<&Path>,
         config: &ConfigSet,
@@ -265,7 +263,6 @@ impl FileEditTargets {
             )
         });
         Self {
-            generation,
             untracked_mode,
             head: HeadSnapshot {
                 head: model.head.clone(),
@@ -275,16 +272,6 @@ impl FileEditTargets {
             bulk_unstage: BulkUnstageTargets::from_status(model, &conflicts),
             worktree: distinct(unstaged.chain(untracked).chain(unmerged)),
         }
-    }
-
-    pub(in crate::repository) fn apply(
-        &self,
-        session: &SessionTarget,
-        generation: u64,
-        edit: &FileEdit,
-    ) -> RepositoryResult<()> {
-        self.apply_exact(session, generation, &edit.path, &edit.action)
-            .attach_with(|| edit.path.clone())
     }
 
     fn resolve_exact<'a>(
@@ -342,20 +329,12 @@ impl FileEditTargets {
         })
     }
 
-    fn apply_exact(
+    pub(in crate::repository) fn apply(
         &self,
         session: &SessionTarget,
-        generation: u64,
         stored_path: &str,
         action: &EditAction,
     ) -> RepositoryResult<()> {
-        if generation != self.generation
-            || action
-                .opening_generation()
-                .is_some_and(|opening| opening != generation)
-        {
-            return Err(selection_changed().attach("status generation no longer matches"));
-        }
         let edit = self.resolve_exact(stored_path, action).ok_or_else(|| {
             selection_changed().attach("not a distinct status path for this action")
         })?;
@@ -573,15 +552,9 @@ impl FileEditTargets {
     pub(in crate::repository) fn unstage_bulk(
         &self,
         session: &SessionTarget,
-        generation: u64,
         scope: &PathScope,
     ) -> RepositoryResult<()> {
-        let result = if generation == self.generation {
-            self.bulk_unstage.unstage(session, scope)
-        } else {
-            Err(selection_changed().attach("status generation no longer matches"))
-        };
-        result.attach_with(|| scope.label().to_owned())
+        self.bulk_unstage.unstage(session, scope)
     }
 }
 

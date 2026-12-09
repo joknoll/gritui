@@ -83,6 +83,7 @@ pub(in crate::repository) struct StatusRows {
 
 /// What one Status snapshot allows to be edited: exact paths and bulk scopes.
 pub(in crate::repository) struct StatusTargets {
+    pub(crate) generation: u64,
     pub(crate) index: FileEditTargets,
     pub(crate) stage: bulk::BulkStageTargets,
 }
@@ -127,9 +128,8 @@ pub(in crate::repository) fn scan_status(
         .context(RepositoryError::Operation("reading Git status"))?;
 
     bulk::normalize_directory_markers(&mut model.untracked);
-    let index_targets =
-        FileEditTargets::from_status(generation, &model, repo.work_tree(), &config, untracked);
-    let stage = bulk::BulkStageTargets::capture(generation, &repo, &mut model, &config, untracked);
+    let index_targets = FileEditTargets::from_status(&model, repo.work_tree(), &config, untracked);
+    let stage = bulk::BulkStageTargets::capture(&repo, &mut model, &config, untracked);
     let mut staged = status_rows(&model.staged, true);
     let mut unstaged = status_rows(&model.unstaged, false);
     // Grit lists conflicts on staged side; GritUI acts on them from worktree pane.
@@ -145,6 +145,7 @@ pub(in crate::repository) fn scan_status(
         rows.sort_by(|a, b| Path::new(&a.path).cmp(Path::new(&b.path)));
     }
     let targets = StatusTargets {
+        generation,
         index: index_targets,
         stage,
     };

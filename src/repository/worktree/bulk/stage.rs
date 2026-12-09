@@ -31,7 +31,6 @@ use crate::repository::{
 };
 
 pub(in crate::repository) struct BulkStageTargets {
-    generation: u64,
     untracked_mode: UntrackedMode,
     paths: BTreeMap<Vec<u8>, Target>,
     /// Collapsed untracked directories, only ones whose children were listed at capture.
@@ -65,7 +64,6 @@ pub(in crate::repository::worktree) fn normalize_directory_markers(paths: &mut [
 
 impl BulkStageTargets {
     pub(in crate::repository::worktree) fn capture(
-        generation: u64,
         repo: &Repository,
         model: &mut StatusModel,
         config: &ConfigSet,
@@ -170,7 +168,6 @@ impl BulkStageTargets {
             }
         }
         Self {
-            generation,
             untracked_mode,
             paths,
             collapsed,
@@ -184,22 +181,8 @@ impl BulkStageTargets {
     pub(in crate::repository) fn apply(
         &self,
         session: &SessionTarget,
-        generation: u64,
         scope: &PathScope,
     ) -> RepositoryResult<()> {
-        self.apply_scope(session, generation, scope)
-            .attach_with(|| scope.label().to_owned())
-    }
-
-    fn apply_scope(
-        &self,
-        session: &SessionTarget,
-        generation: u64,
-        scope: &PathScope,
-    ) -> RepositoryResult<()> {
-        if generation != self.generation {
-            return Err(selection_changed().attach("status generation no longer matches"));
-        }
         let dir = scope.directory();
         let in_scope = |path: &[u8]| dir.as_deref().is_none_or(|dir| is_below(path, dir));
         let roots: Vec<_> = self
