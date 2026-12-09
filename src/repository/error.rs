@@ -3,8 +3,8 @@ use rootcause::Report;
 use std::path::Path;
 use thiserror::Error;
 
-/// The app shows every repository failure the same way, so the operation text is the
-/// distinction; `CommitHook` carries the hook's own output as that text.
+/// App shows every repository failure same way, so operation text is the distinction;
+/// `CommitHook` carries hook's own output as that text.
 #[derive(Debug, Error)]
 pub(crate) enum RepositoryError {
     #[error("{0}")]

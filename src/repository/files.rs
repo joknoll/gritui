@@ -1,4 +1,4 @@
-//! Reads for the Files view. The index defines membership; content comes from the worktree.
+//! Reads for Files view. Index defines membership; content comes from worktree.
 use crate::report::error_summary;
 use grit_lib::{
     index::worktree_path_from_index_rel, objects::ObjectId, repo::Repository,
@@ -22,7 +22,7 @@ use std::{
 
 const SOURCE_LIMIT_MIB: u64 = 2;
 pub(super) const SOURCE_LIMIT: u64 = SOURCE_LIMIT_MIB * 1024 * 1024;
-// Read one extra byte to detect growth after checking the metadata.
+// Read one extra byte to detect growth after checking metadata.
 const SOURCE_READ_LIMIT: u64 = SOURCE_LIMIT + 1;
 
 #[derive(Debug, Error)]
@@ -86,7 +86,7 @@ pub(crate) enum FileLoad {
     },
 }
 
-/// The runtime detects worker exit through `completions`, not the replaceable read queue.
+/// Runtime detects worker exit through `completions`, not replaceable read queue.
 pub(crate) struct TrackedFileWorker {
     sender: Sender<Request>,
     pending: Receiver<Request>,
@@ -126,8 +126,8 @@ impl TrackedFileWorker {
     }
 
     pub(crate) fn request(&self, request: Request) {
-        // Evict any pending read. Only the runtime submits requests, so the slot
-        // is free even if the worker took the previous request first.
+        // Evict any pending read. Only runtime submits requests, so slot
+        // is free even if worker took previous request first.
         drop(self.pending.try_recv());
         drop(self.sender.try_send(request));
     }
@@ -158,7 +158,7 @@ pub(super) fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
     {
         return Err(Report::new(FilesError::Operation("invalid tracked path")));
     }
-    // Do not follow tracked symlinks, including directory components, outside the worktree.
+    // Do not follow tracked symlinks, including directory components, outside worktree.
     let mut full = root.to_path_buf();
     for component in relative.components() {
         full.push(component);
@@ -190,7 +190,7 @@ pub(super) fn read_source(root: &Path, path: &[u8]) -> FilesResult<Source> {
     read_source_text(file)
 }
 
-/// The same byte limit and text checks apply to worktree files and Git blobs.
+/// Same byte limit and text checks apply to worktree files and Git blobs.
 fn read_source_text(input: impl Read) -> FilesResult<Source> {
     let mut bytes = Vec::new();
     let mut reader = input.take(SOURCE_READ_LIMIT);
@@ -292,8 +292,8 @@ pub(super) fn load(target: &SessionTarget, request: &Request) -> FilesResult<Loa
         .context(FilesError::Operation("opening Files repository"))
         .attach_with(|| target.worktree().display().to_string())?;
     let paths = tracked_paths(&repo)?;
-    // Return membership without choosing a fallback preview. The reducer owns
-    // the visible order and can request the actual selection after replacing it.
+    // Return membership without choosing fallback preview. Reducer owns
+    // visible order and can request actual selection after replacing it.
     let Some(selected) = request
         .path
         .as_ref()
@@ -338,7 +338,7 @@ pub(super) fn file_history(repo: &Repository, path: &[u8]) -> FilesResult<Vec<Fi
             &CancelToken::never(),
         )
         .context(FilesError::Operation("traversing file history"))?;
-    // Git path-limited log simplifies merges differently. Keep the same exact path
+    // Git path-limited log simplifies merges differently. Keep same exact path
     // comparison against each visited commit's first parent, ignoring mode-only changes.
     let path_at = |tree: ObjectId| {
         repo.odb()

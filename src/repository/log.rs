@@ -47,12 +47,12 @@ pub(super) const HISTORY_PAGE_SIZE: usize = 200;
 
 type Decorations = HashMap<ObjectId, Vec<String>>;
 
-/// The eight-digit display abbreviation, or the whole ID if it cannot be split there.
+/// Eight-digit display abbreviation, or whole ID if it cannot be split there.
 pub(super) fn short_commit_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
-/// Fold the first paragraph for branch and Files display, preserving leading and internal spaces.
+/// Fold first paragraph for branch and Files display, preserving leading and internal spaces.
 // TODO(grit): Remove once Grit exposes its pretty subject formatter publicly.
 pub(crate) fn commit_subject_pretty(message: &str) -> String {
     let mut parts = Vec::new();
@@ -96,7 +96,7 @@ impl HistoryTraversal {
         }
         tips.sort_unstable();
         tips.dedup();
-        // Freeze the ordered ids for this cursor. Later ref moves cannot change page boundaries.
+        // Freeze ordered ids for this cursor. Later ref moves cannot change page boundaries.
         let walk = walk(&repo, &tips)
             .context(RepositoryError::Operation("starting history traversal"))?
             .into_iter();
@@ -127,7 +127,7 @@ impl HistoryTraversal {
         if generation != self.generation || cursor != expected || self.finished {
             return Err(fail(HISTORY_CURSOR_EXPIRED));
         }
-        // Retain the page until hydration succeeds, so retrying never skips a row.
+        // Retain page until hydration succeeds, so retrying never skips a row.
         while self.pending.len() <= HISTORY_PAGE_SIZE && !self.exhausted {
             match self.walk.next() {
                 Some(oid) => self.pending.push(oid),
@@ -203,12 +203,12 @@ pub(in crate::repository) fn search(
     let repo = target
         .open()
         .context(RepositoryError::Operation(OPERATION))?;
-    // Search starts from named refs only, so a detached HEAD no ref reaches is shown but not
-    // searched.
+    // Search starts from named refs only, so detached HEAD no ref reaches
+    // is shown but not searched.
     let (tips, decorations) = history_refs(&repo)?;
     let walk = walk(&repo, &tips).context(RepositoryError::Operation(OPERATION))?;
     let needle = query.to_lowercase();
-    // Every row needs its commit object, even when the walk itself used a commit-graph.
+    // Every row needs its commit object, even when walk itself used commit-graph.
     repo.odb().with_pack_read_context(|| {
         let mut ids = Vec::new();
         for id in walk {
@@ -330,7 +330,7 @@ fn trim_end(mut bytes: &[u8], trim: impl Fn(u8) -> bool) -> &[u8] {
     bytes
 }
 
-// The raw UTF-8 first paragraph, not recoded from the commit's encoding. Only whitespace
+// Raw UTF-8 first paragraph, not recoded from commit's encoding. Only whitespace
 // around line breaks collapses.
 fn subject(message: &[u8]) -> Option<String> {
     let space = |b: u8| b.is_ascii_whitespace() || b == b'\x0b';
@@ -366,7 +366,7 @@ fn author_contact(raw: &[u8]) -> (Option<&str>, Option<&str>) {
     (display_value(name), display_value(email))
 }
 
-// Display the object's date, not the graph's packed timestamp (which has only 34 bits).
+// Display object's date, not graph's packed timestamp (which has only 34 bits).
 fn commit_date(raw: &[u8]) -> (i64, i32) {
     let tail = raw.rsplit(|&b| b == b'>').next().unwrap_or_default();
     let mut fields = tail

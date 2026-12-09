@@ -39,9 +39,9 @@ pub(super) struct WorktreePatch {
     pub(super) hunks: Vec<StructuredHunk>,
 }
 
-/// Convert a unified hunk side to a zero-based, end-exclusive row range.
+/// Convert unified hunk side to zero-based, end-exclusive row range.
 pub(super) fn hunk_range(start: usize, count: usize) -> Option<Range<usize>> {
-    // A zero-length unified range starts after the named line, not at it.
+    // Zero-length unified range starts after named line, not at it.
     let start = start.checked_sub(usize::from(count != 0))?;
     Some(start..start.checked_add(count)?)
 }
@@ -93,7 +93,7 @@ pub(super) fn selected_hunk(
         };
         (count != 0).then_some((i, count))
     });
-    // A no-newline marker and its content row can have the same coordinate.
+    // No-newline marker and its content row can have same coordinate.
     if let Some((i, 1)) = matching.next()
         && matching.next().is_none()
     {
@@ -133,13 +133,13 @@ pub(super) fn load_from_index_map<T>(
 
     let mut out = FileDiff::default();
     if (1..=3).any(|stage| index.get(&path, stage).is_some()) {
-        // A conflict has no stage-0 baseline. Do not make its markers stageable hunks.
+        // Conflict has no stage-0 baseline. Do not make its markers stageable hunks.
         append_file(&mut out, 0, metadata.as_ref().map_or(0, Metadata::len), &[])?;
         return Ok((out, None));
     }
     let Some(tracked) = index.get(&path, 0) else {
-        // A rename destination absent from the index is an untracked addition in the
-        // single-path diff. Do not substitute the rename source's blob.
+        // Rename destination absent from index is untracked addition in single-path diff.
+        // Do not substitute rename source's blob.
         let Some(metadata) = metadata else {
             return Ok((out, None));
         };
@@ -183,8 +183,8 @@ pub(super) fn load_from_index_map<T>(
     {
         stageable &= !path.contains(&b'\\') && !path.contains(&b':');
     }
-    // A boundary we cannot check must not get a writable snapshot, but should
-    // not prevent the user from viewing the diff.
+    // Boundary we cannot check must not get writable snapshot,
+    // but should not prevent user from viewing diff.
     stageable = stageable && matches!(inside_superproject(worktree, &index, &path), Ok(true));
     let deletion = metadata.is_none().then(|| {
         DiffEntry::new(
@@ -214,7 +214,7 @@ pub(super) fn load_from_index_map<T>(
     };
     let entries = entries
         .into_iter()
-        // A submodule that is only dirty at the same commit has no patch to show.
+        // Submodule that is only dirty at same commit has no patch to show.
         .filter(|entry| {
             entry.old_mode != FileMode::GITLINK
                 || entry.new_mode != FileMode::GITLINK
@@ -228,7 +228,7 @@ pub(super) fn load_from_index_map<T>(
     stageable &= changes.len() == 1;
     let mut staging = None;
     for change in changes {
-        // Compare repository-form bytes, but report filesystem size for the live side.
+        // Compare repository-form bytes, but report filesystem size for live side.
         let old_size = match change.old_mode {
             FileMode::ABSENT => 0,
             FileMode::GITLINK => index_size,
@@ -240,8 +240,8 @@ pub(super) fn load_from_index_map<T>(
         } else {
             metadata.as_ref().map_or(0, Metadata::len)
         };
-        // Use the same hunks for display and selection. Driver matches affect only
-        // the optional label, not the coordinates or the change's source bytes.
+        // Use same hunks for display and selection. Driver matches affect only
+        // optional label, not coordinates or change's source bytes.
         let mut hunks = repo
             .diff()
             .file_diffs_from_changes(std::slice::from_ref(&change), diff_options())
@@ -298,8 +298,8 @@ fn single_untracked_child(
     abs: PathBuf,
 ) -> RepositoryResult<Option<(PathBuf, Metadata)>> {
     const OPERATION: &str = "listing collapsed untracked directory";
-    // A collapsed untracked row has no index paths below it. Do not preview paths
-    // inside a tracked directory or registered/embedded repository on a stale selection.
+    // Collapsed untracked row has no index paths below it. Do not preview paths
+    // inside tracked directory or registered/embedded repository on stale selection.
     let has_tracked_child = index.entries().iter().any(|entry| {
         entry
             .path
@@ -313,7 +313,7 @@ fn single_untracked_child(
     if has_tracked_child {
         return Ok(None);
     }
-    // IgnoreMatcher takes a UTF-8 lookup path, including for loading nested ignore
+    // IgnoreMatcher takes UTF-8 lookup path, including for loading nested ignore
     // files. Do not guess which child is unique if we cannot resolve its ignore rules.
     let Ok(rel) = std::str::from_utf8(path) else {
         return Ok(None);
@@ -406,7 +406,7 @@ fn is_ignored(
 }
 
 fn load_untracked(abs: &Path, metadata: &Metadata) -> RepositoryResult<FileDiff> {
-    // Untracked previews compare against the actual on-disk bytes, not a clean-filtered blob.
+    // Untracked previews compare against actual on-disk bytes, not clean-filtered blob.
     let (mode, data) = if metadata.file_type().is_symlink() {
         let target =
             fs::read_link(abs).context(RepositoryError::Operation("reading untracked symlink"))?;
@@ -441,8 +441,8 @@ fn load_untracked(abs: &Path, metadata: &Metadata) -> RepositoryResult<FileDiff>
 }
 
 fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) -> RepositoryResult<()> {
-    // Like Git's default hunk header: the nearest earlier line starting with a letter, `_`
-    // or `$`, cut to 80 bytes. The hunk's context is not expanded.
+    // Like Git's default hunk header: nearest earlier line starting with letter, `_` or `$`,
+    // cut to 80 bytes. Hunk's context is not expanded.
     let mut lines = old.split_inclusive(|&byte| byte == b'\n');
     let mut consumed = 0;
     let mut label = None;
@@ -450,7 +450,7 @@ fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) -> Reposi
         let before = hunk_range(hunk.old_start, hunk.old_lines)
             .ok_or_else(selection_changed)?
             .start;
-        // A missing preceding line only limits the optional label, not the diff itself.
+        // Missing preceding line only limits optional label, not diff itself.
         for line in lines.by_ref().take(before.saturating_sub(consumed)) {
             if line
                 .first()

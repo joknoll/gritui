@@ -87,8 +87,8 @@ fn renaming_branch_to_its_own_name_keeps_refs_and_config() {
     );
     let before = branch_refs(&fixture);
 
-    // `git branch -m <name> <name>` succeeds, for the checked-out branch too. Git also
-    // records a rename reflog entry; whether one is written is Grit's behavior, not the app's.
+    // `git branch -m <name> <name>` succeeds, for checked-out branch too. Git also records
+    // rename reflog entry; whether one is written is Grit's behavior, not app's.
     for (reference, name) in [("refs/heads/topic", "topic"), ("refs/heads/main", "main")] {
         mutate(
             &fixture.path,
@@ -134,7 +134,7 @@ fn branch_refs(fixture: &Fixture) -> String {
     .join("\n")
 }
 
-/// `branch_refs` plus the branch reflogs, for an operation that must not write at all.
+/// `branch_refs` plus branch reflogs, for operation that must not write at all.
 fn branch_state(fixture: &Fixture) -> String {
     let path = &fixture.path;
     [

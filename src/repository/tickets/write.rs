@@ -1,5 +1,5 @@
-//! Change tickets by running the installed `ti` CLI in the worktree. `ti` stays the only writer
-//! of git-meta's SQLite database, so changes are visible to `ti` and tiui at once.
+//! Change tickets by running installed `ti` CLI in worktree. `ti` stays only writer of
+//! git-meta's SQLite database, so changes are visible to `ti` and tiui at once.
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write as _},
@@ -20,13 +20,13 @@ const TI: &str = "ti";
 const READ_ONLY: &str = "tickets are read-only without a local TicGit store; run ti init";
 const NO_EMAIL: &str = "user.email is not set; run git config user.email you@example.com";
 
-/// A ticket to create, one change to an existing ticket named by its full UUID, or setting up
-/// the local store.
+/// Ticket to create, one change to existing ticket named by its full UUID,
+/// or setting up local store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TicketWrite {
-    /// `ti init`: the local store, `meta.namespace` and the git-meta remote config.
+    /// `ti init`: local store, `meta.namespace` and git-meta remote config.
     Init,
-    /// A new ticket in `TicGit`'s `new` state, unassigned.
+    /// New ticket in `TicGit`'s `new` state, unassigned.
     Create {
         title: String,
     },
@@ -38,13 +38,13 @@ pub(crate) enum TicketWrite {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TicketChange {
-    /// The exact lifecycle state; `TicGit` sets the matching open or closed status.
+    /// Exact lifecycle state; `TicGit` sets matching open or closed status.
     Lifecycle(TicketState),
-    /// Assign the repository's effective `user.email`, leaving the lifecycle unchanged.
+    /// Assign repository's effective `user.email`, leaving lifecycle unchanged.
     AssignToMe,
-    /// Assign this email, or clear the assignee.
+    /// Assign this email, or clear assignee.
     Assign(Option<String>),
-    /// Set or clear the priority; lower is more important.
+    /// Set or clear priority; lower is more important.
     Priority(Option<i64>),
     Milestone(Option<String>),
     /// Add and remove tags, each one word without commas.
@@ -59,14 +59,14 @@ pub(crate) enum TicketChange {
     Comment(String),
 }
 
-/// The tickets after a write, and the UUID of the ticket it created or changed, if any.
+/// Tickets after write, and UUID of ticket it created or changed, if any.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TicketWritten {
     pub(crate) id: Option<String>,
     pub(crate) snapshot: TicketSnapshot,
 }
 
-/// Applies `write` with `ti`, then reloads the tickets through the usual read path.
+/// Applies `write` with `ti`, then reloads tickets through usual read path.
 pub(crate) fn write(
     target: &SessionTarget,
     write: &TicketWrite,
@@ -78,7 +78,7 @@ pub(crate) fn write(
     Ok(TicketWritten { id, snapshot })
 }
 
-/// Runs `ti` for `write` and returns the UUID of the ticket it wrote.
+/// Runs `ti` for `write` and returns UUID of ticket it wrote.
 fn apply(
     target: &SessionTarget,
     write: &TicketWrite,
@@ -101,14 +101,14 @@ fn apply(
         return Err(fail(READ_ONLY));
     }
 
-    // Keep the edit buffer alive until `ti` has read it.
+    // Keep edit buffer alive until `ti` has read it.
     let mut buffer = None;
     let mut expect = Expect::Nothing;
     let calls: Vec<Vec<OsString>> = match (write, id) {
         (TicketWrite::Create { title }, _) => {
             let title = one_line_title(title)?;
             expect = Expect::State(TicketState::New);
-            // `--title=` keeps a title that starts with `-` from reading as an option.
+            // `--title=` keeps title that starts with `-` from reading as option.
             vec![args(["new", &format!("--title={title}"), "--json"])]
         }
         // `Init` returned above.
@@ -121,7 +121,7 @@ fn apply(
                 vec![args(["state", state.as_str(), "--ticket", id, "--json"])]
             }
             TicketChange::AssignToMe => {
-                // `ti assign` needs a user; there is no one to assign without `user.email`.
+                // `ti assign` needs user; there is no one to assign without `user.email`.
                 let email = effective_email(&repo)?.ok_or_else(|| fail(NO_EMAIL))?;
                 let call = args(["assign", "--ticket", id, "--json", "--", &email]);
                 expect = Expect::Assigned(Some(email));
@@ -204,8 +204,8 @@ fn apply(
     Ok(Some(ticket.id))
 }
 
-/// `ti <command> --ticket ID --json -- VALUE`, or `--clear` without a value. `--` keeps a value
-/// such as a negative priority from reading as an option.
+/// `ti <command> --ticket ID --json -- VALUE`, or `--clear` without value. `--` keeps value
+/// such as negative priority from reading as option.
 fn set_or_clear(command: &str, id: &str, value: Option<&str>) -> Vec<OsString> {
     value.map_or_else(
         || args([command, "--clear", "--ticket", id, "--json"]),
@@ -226,7 +226,7 @@ fn valid_tag(tag: &str) -> bool {
     !tag.is_empty() && !tag.contains(|ch: char| ch == ',' || ch.is_whitespace())
 }
 
-/// What the ticket `ti` printed last must show for a write to count as applied.
+/// What ticket `ti` printed last must show for write to count as applied.
 enum Expect {
     Nothing,
     State(TicketState),
@@ -275,7 +275,7 @@ impl Expect {
     }
 }
 
-/// The repository's effective `user.email`; an empty value counts as unset.
+/// Repository's effective `user.email`; empty value counts as unset.
 fn effective_email(repo: &Repository) -> RepositoryResult<Option<String>> {
     Ok(repo
         .config()
@@ -293,7 +293,7 @@ fn one_line_title(title: &str) -> RepositoryResult<&str> {
     Ok(title)
 }
 
-/// The fields of `ti … --json` output that confirm a change.
+/// Fields of `ti … --json` output that confirm change.
 #[derive(Deserialize)]
 struct Written {
     id: String,
@@ -311,7 +311,7 @@ fn args<const N: usize>(values: [&str; N]) -> Vec<OsString> {
     values.into_iter().map(OsString::from).collect()
 }
 
-/// `ti edit --file` reads the title from the first line and the description from the rest.
+/// `ti edit --file` reads title from first line and description from rest.
 fn edit_buffer(title: &str, description: &str) -> RepositoryResult<tempfile::NamedTempFile> {
     let mut file = tempfile::Builder::new()
         .prefix("gritui-ticket-")
@@ -336,8 +336,8 @@ fn run(ti: &OsStr, worktree: &Path, args: &[OsString]) -> RepositoryResult<Vec<u
         .current_dir(worktree)
         .stdin(Stdio::null())
         .env("NO_COLOR", "1")
-        // Every change passes its content explicitly. An editor `ti` still opened would take
-        // over GritUI's terminal, so make it fail instead.
+        // Every change passes its content explicitly.
+        // Editor `ti` still opened would take over GritUI's terminal, so make it fail instead.
         .env("EDITOR", "false")
         .env("VISUAL", "false")
         .output();
@@ -379,8 +379,8 @@ mod tests {
 
     const ID: &str = "34c62a60-e199-4033-bc42-af68e8ef6923";
 
-    /// A repository with `user.email`, optionally a local store, and a stand-in `ti` that records
-    /// each run and answers with the ticket the test gives it.
+    /// Repository with `user.email`, optionally local store, and stand-in `ti` that records
+    /// each run and answers with ticket the test gives it.
     struct Fixture {
         _dir: tempfile::TempDir,
         target: SessionTarget,
@@ -433,7 +433,7 @@ mod tests {
             self.apply(&TicketWrite::Change { id, change }, fields)
         }
 
-        /// Each run so far: the working directory, `$EDITOR`, then each argument.
+        /// Each run so far: working directory, `$EDITOR`, then each argument.
         fn runs(&self) -> Vec<Vec<String>> {
             let log = fs::read_to_string(self.ti.with_extension("log")).unwrap_or_default();
             log.split_terminator("\n\n")
@@ -441,7 +441,7 @@ mod tests {
                 .collect()
         }
 
-        /// A run with `args` in the worktree, with an editor that fails.
+        /// Run with `args` in worktree, with editor that fails.
         fn run(&self, args: &[&str]) -> Vec<String> {
             let worktree = fs::canonicalize(self.target.worktree()).expect("worktree path");
             [worktree.display().to_string(), "false".to_owned()]
@@ -594,7 +594,7 @@ mod tests {
         );
     }
 
-    /// A local store with only `TicGit`'s schema version, as `ti init` leaves it.
+    /// Local store with only `TicGit`'s schema version, as `ti init` leaves it.
     fn create_store(path: &Path) {
         Connection::open(path)
             .expect("create local store")
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn writes_run_without_a_user_email_except_assign_to_me() {
         let fixture = Fixture::new(true);
-        // An empty value in the repository also hides any global identity.
+        // Empty value in repository also hides any global identity.
         git(fixture.target.worktree(), &["config", "user.email", ""]);
         let create = TicketWrite::Create {
             title: "ticket".into(),

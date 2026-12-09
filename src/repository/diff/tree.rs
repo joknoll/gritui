@@ -1,5 +1,5 @@
-//! Diffs read against trees: a commit's file against its parent, the index against HEAD,
-//! and the files a commit changed.
+//! Diffs read against trees: commit's file against its parent, index against HEAD,
+//! and files a commit changed.
 
 use grit_lib::{
     diff::{DiffEntry, DiffStatus, DiffTarget, TreeDiffOptions, TreeDiffStructured},
@@ -47,7 +47,7 @@ pub(in crate::repository) fn staged_structured(
     path: &[u8],
 ) -> RepositoryResult<Vec<TreeDiffStructured>> {
     let diff = repo.diff();
-    // Like `git diff --cached -- <path>`, a rename destination shows as an addition.
+    // Like `git diff --cached -- <path>`, rename destination shows as addition.
     let Some(entry) = staged_entry(repo, index, tree, path)? else {
         return Ok(Vec::new());
     };
@@ -55,7 +55,7 @@ pub(in crate::repository) fn staged_structured(
         .context(RepositoryError::Operation("loading staged diff"))
 }
 
-// Compare the exact byte path in HEAD and the index instead of matching a pathspec.
+// Compare exact byte path in HEAD and index instead of matching pathspec.
 fn staged_entry(
     repo: &Repository,
     index: &Index,
@@ -137,7 +137,7 @@ pub(in crate::repository) fn changed_files(
     for entry in diff.entries {
         let path = storage_bytes(entry.path()).into_owned();
         let status = if entry.status == DiffStatus::TypeChanged {
-            // Like the diff, list a type change as a deletion and an addition.
+            // Like diff, list type change as deletion and addition.
             files.push(HistoryFile {
                 path: path.clone(),
                 status: 'D',

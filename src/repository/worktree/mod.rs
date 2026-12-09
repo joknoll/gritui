@@ -1,4 +1,4 @@
-//! Status and the edits it selects: the scan, worktree diffs, exact file edits, bulk scopes,
+//! Status and edits it selects: scan, worktree diffs, exact file edits, bulk scopes,
 //! and partial hunk or line patches.
 mod bulk;
 mod diff;

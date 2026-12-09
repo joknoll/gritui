@@ -55,7 +55,7 @@ struct QuietHelperRunner;
 
 impl CommandRunner for QuietHelperRunner {
     fn spawn(&self, spec: &CommandSpec) -> io::Result<RunningCommand> {
-        // TODO(grit): Drop this when helper lookup can opt out of probing the Git CLI.
+        // TODO(grit): Drop this when helper lookup can opt out of probing Git CLI.
         // Explicit and standard credential helper paths remain available.
         if spec.program == Path::new("git") && spec.args == ["--exec-path"] {
             return Err(io::Error::new(

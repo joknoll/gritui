@@ -98,8 +98,8 @@ impl PendingReword {
             .unwrap_or(false);
         let history = repo.history();
         if sign {
-            // Grit signs while planning, not while applying. The preview stays unsigned, so
-            // accept the signed plan only if it rewrites the same commits.
+            // Grit signs while planning, not while applying. Preview stays unsigned,
+            // so accept signed plan only if it rewrites same commits.
             self.options.sign = true;
             let signing_repo = signing_repository(session, &repo, &config)?;
             let signed = signing_repo

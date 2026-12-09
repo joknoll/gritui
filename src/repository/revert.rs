@@ -19,7 +19,7 @@ use super::{
     signing::signing_repository,
 };
 
-/// Starting a revert; finishing a conflicted or empty one is left to Git.
+/// Starting revert; finishing conflicted or empty one is left to Git.
 pub(crate) enum RevertCommand {
     PreviewPrepare { source: String },
     Approve(u64),
@@ -52,7 +52,7 @@ pub(in crate::repository) struct RevertWorker {
     approval: Option<(u64, Approval)>,
 }
 
-/// The HEAD and commit a revert preview was confirmed against.
+/// HEAD and commit a revert preview was confirmed against.
 struct Approval {
     head: HeadState,
     source: ObjectId,

@@ -15,7 +15,7 @@ use crate::repository::{
     status_diff_snapshot,
 };
 
-/// The displayed diff and both repository-form byte sides used to build it.
+/// Displayed diff and both repository-form byte sides used to build it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct StageSnapshot {
     display: u64,
@@ -48,7 +48,7 @@ impl WorktreePatch {
     }
 }
 
-/// The caller has locked and checked the selected index entry against Status.
+/// Caller has locked and checked selected index entry against Status.
 pub(in crate::repository::worktree) fn forward(
     repo: &Repository,
     index: &Index,
@@ -57,8 +57,8 @@ pub(in crate::repository::worktree) fn forward(
     selection: PartialSelection,
     snapshot: StageSnapshot,
 ) -> RepositoryResult<IndexEntry> {
-    // The diff scan may update stat data in memory. Publish only the selected entry,
-    // never that scan's copy of the index.
+    // Diff scan may update stat data in memory. Publish only selected entry,
+    // never that scan's copy of index.
     let (shown, patch) = diff::load_from_index(repo, stored_path, index.clone())?;
     let patch = patch.ok_or_else(selection_changed)?;
     if patch.snapshot(repo, &shown)? != snapshot {
@@ -75,7 +75,7 @@ pub(in crate::repository::worktree) fn forward(
         .odb()
         .write(ObjectKind::Blob, &bytes)
         .context(RepositoryError::Operation("writing partially staged blob"))?;
-    // Only the blob changes. Don't claim that its contents match any cached stat data.
+    // Only blob changes. Don't claim that its contents match any cached stat data.
     Ok(IndexEntry::new(entry.path.clone(), oid, entry.mode))
 }
 
@@ -85,7 +85,7 @@ fn selected_bytes(
     hunk: &StructuredHunk,
     selection: PartialSelection,
 ) -> RepositoryResult<Vec<u8>> {
-    // Use exact byte slices, including CRLF/invalid UTF-8/EOF, not the rendered text.
+    // Use exact byte slices, including CRLF/invalid UTF-8/EOF, not rendered text.
     let old: Vec<_> = old.split_inclusive(|&byte| byte == b'\n').collect();
     let new: Vec<_> = new.split_inclusive(|&byte| byte == b'\n').collect();
     let (old_range, new_range) = checked_hunk_ranges(hunk, (old.len(), new.len()))?;

@@ -1,4 +1,4 @@
-//! The single-file diff the app displays, and how Grit's structured hunks become it.
+//! Single-file diff the app displays, and how Grit's structured hunks become it.
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -19,7 +19,7 @@ pub(super) mod tree;
 
 pub(crate) use tree::HistoryFile;
 
-/// The order and discriminants are part of the diff snapshot hash.
+/// Order and discriminants are part of diff snapshot hash.
 #[derive(Copy, Clone, Default, PartialEq, Hash, Debug)]
 pub(crate) enum DiffLineType {
     #[default]
@@ -44,12 +44,12 @@ pub(crate) struct DiffLinePosition {
 
 #[derive(Clone, Hash, Debug)]
 pub(crate) struct Hunk {
-    /// Header identity that ties a partial edit to the hunk that was shown.
+    /// Header identity that ties partial edit to hunk that was shown.
     pub(crate) header_hash: u64,
     pub(crate) lines: Vec<DiffLine>,
 }
 
-/// Field order and types are part of the diff snapshot hash.
+/// Field order and types are part of diff snapshot hash.
 #[derive(Default, Clone, Hash)]
 pub(crate) struct FileDiff {
     pub(crate) hunks: Vec<Hunk>,
@@ -73,11 +73,11 @@ impl FileDiff {
     }
 }
 
-/// Git shows a type change as a deletion followed by an addition.
+/// Git shows type change as deletion followed by addition.
 pub(in crate::repository) fn split_type_change(
     mut entry: DiffEntry,
 ) -> impl Iterator<Item = DiffEntry> {
-    // The displayed sizes come from the last delta, here the addition.
+    // Displayed sizes come from last delta, here the addition.
     if entry.status != DiffStatus::TypeChanged {
         return [Some(entry), None].into_iter().flatten();
     }
@@ -125,7 +125,7 @@ fn display_hunk(hunk: &StructuredHunk) -> RepositoryResult<Hunk> {
     let number = |value: usize| {
         u32::try_from(value).context(RepositoryError::Operation("reading diff coordinates"))
     };
-    // Partial edits identify a hunk by the hash of its four unified coordinates.
+    // Partial edits identify hunk by hash of its four unified coordinates.
     let mut hasher = DefaultHasher::new();
     (
         number(hunk.old_start)?,
@@ -169,8 +169,8 @@ fn display_hunk(hunk: &StructuredHunk) -> RepositoryResult<Hunk> {
             position,
         });
         if line.no_newline_at_eof {
-            // Type the marker by the newline change, not the content change before it. It
-            // shares that row's position, so review anchors don't move.
+            // Type marker by newline change, not content change before it.
+            // It shares that row's position, so review anchors don't move.
             let line_type = match line.kind {
                 StructuredLineKind::Context => DiffLineType::None,
                 StructuredLineKind::Add => DiffLineType::Delete,

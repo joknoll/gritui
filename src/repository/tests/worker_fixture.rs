@@ -1,4 +1,4 @@
-//! A repository with one committed file and a worker-side mutation entry point.
+//! Repository with one committed file and worker-side mutation entry point.
 use crate::{
     fixture::{git, init_repo, stage_and_commit},
     repository::{
@@ -28,8 +28,8 @@ impl Fixture {
         init_repo(path);
         let hooks = path.join(".git/hooks");
         fs::create_dir(&hooks).expect("create hook directory");
-        // Grit commits in-process and reads the user's global config, which the fixture's Git
-        // environment does not reach.
+        // Grit commits in-process and reads user's global config,
+        // which fixture's Git environment does not reach.
         for (key, value) in [
             ("user.name", "Test User"),
             ("user.email", "test@example.com"),
@@ -87,7 +87,7 @@ pub(super) fn mutate(repo: &Path, mutation: Mutation) -> RepositoryResult<()> {
     worker::mutate(&target, mutation, Some((0, &targets)))
 }
 
-/// An exact edit of `path` as Status sends it.
+/// Exact edit of `path` as Status sends it.
 pub(super) fn edit(path: &str, action: EditAction) -> Mutation {
     Mutation::Edit(FileEdit {
         path: path.into(),

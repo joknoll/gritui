@@ -7,7 +7,7 @@ use crate::repository::{
     log::{HISTORY_PAGE_SIZE, HistoryTraversal},
 };
 
-/// A page size's worth of commit times, as the end of a range starting at `start`.
+/// Page size's worth of commit times, as end of range starting at `start`.
 fn page_end(start: i64) -> i64 {
     start + i64::try_from(HISTORY_PAGE_SIZE).expect("page size fits a commit time")
 }
@@ -89,8 +89,8 @@ fn history_pages_follow_topological_order_across_refs() {
         &["update-ref", "refs/tags/disconnected", &disconnected],
     );
 
-    // The fixture has distinct dates; assert its full order without using another walker.
-    // `right` comes on the second page, after the first-page rows that name it as a parent.
+    // Fixture has distinct dates; assert its full order without using another walker.
+    // `right` comes on second page, after first-page rows that name it as parent.
     let mut expected = vec![disconnected, remote, merge];
     expected.extend(left.into_iter().rev());
     expected.extend([right, root]);

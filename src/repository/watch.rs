@@ -1,4 +1,4 @@
-//! Git topology and the relative paths an OS watcher needs to observe.
+//! Git topology and relative paths an OS watcher needs to observe.
 use std::path::Path;
 
 use grit_lib::{
@@ -27,7 +27,7 @@ impl RefreshScope {
     }
 }
 
-/// Keep the failing step available for the runtime's outer watcher context.
+/// Keep failing step available for runtime's outer watcher context.
 pub(crate) struct WatchPathError {
     pub(crate) step: &'static str,
     pub(crate) cause: Report,
@@ -42,7 +42,7 @@ impl WatchPathError {
     }
 }
 
-/// Visit tracked paths first, so their coverage survives a later untracked scan error.
+/// Visit tracked paths first, so their coverage survives later untracked scan error.
 pub(crate) fn visit_worktree_paths(
     target: &SessionTarget,
     mut visit: impl FnMut(&Path),
@@ -71,7 +71,7 @@ pub(crate) fn visit_worktree_paths(
         )
         .map_err(|error| WatchPathError::new("discovering untracked watch paths", error))?;
     for stored in &untracked {
-        // An embedded repository is a single entry, not another tree to watch.
+        // Embedded repository is single entry, not another tree to watch.
         let bytes = storage_bytes(stored.trim_end_matches('/'));
         visit(&worktree_path_from_index_rel(Path::new(""), &bytes));
     }
@@ -83,10 +83,9 @@ pub(crate) struct PathChange {
     pub(crate) rebuild: bool,
 }
 
-/// For a file of the local `TicGit` store, whether it holds ticket data: the database and its
-/// write-ahead log do; SQLite's shared-memory index and rollback journal do not. `None` for
-/// any other path. Readers such as the Tickets board touch only the index, so they cannot
-/// trigger themselves.
+/// For file of local `TicGit` store, whether it holds ticket data: database and its write-ahead
+/// log do; SQLite's shared-memory index and rollback journal do not. `None` for any other path.
+/// Readers such as Tickets board touch only index, so they cannot trigger themselves.
 pub(crate) fn ticket_store_file(path: &Path, git_dir: &Path) -> Option<bool> {
     let name = path
         .strip_prefix(git_dir)

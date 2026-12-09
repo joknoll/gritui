@@ -36,18 +36,17 @@ use crate::repository::{
     error::{fail, selection_changed},
 };
 
-/// One exact edit of a selected Status path. Bulk scopes and repository-wide changes are
-/// separate `Mutation`s.
+/// One exact edit of selected Status path.
+/// Bulk scopes and repository-wide changes are separate `Mutation`s.
 pub(crate) struct FileEdit {
-    /// The stored repo-relative path from the Status snapshot, not a pathspec.
+    /// Stored repo-relative path from Status snapshot, not pathspec.
     pub(crate) path: String,
     pub(crate) action: EditAction,
 }
 
-/// What an exact edit does to its path; each partial edit carries the check its diff was
-/// shown with.
+/// What exact edit does to its path; each partial edit carries check its diff was shown with.
 pub(crate) enum EditAction {
-    /// Stage the worktree file; a collapsed untracked directory stages its files instead.
+    /// Stage worktree file; collapsed untracked directory stages its files instead.
     Stage,
     StageDeletion,
     StagePart {
@@ -57,10 +56,10 @@ pub(crate) enum EditAction {
     Unstage,
     UnstagePart {
         selection: PartialSelection,
-        /// `status_diff_snapshot` of the staged diff the selection was made in.
+        /// `status_diff_snapshot` of staged diff the selection was made in.
         snapshot: u64,
     },
-    /// Discard the path's working-tree change; reverting a commit is `Command::Revert`.
+    /// Discard path's working-tree change; reverting commit is `Command::Revert`.
     Discard {
         opening_generation: u64,
     },
@@ -71,7 +70,7 @@ pub(crate) enum EditAction {
 }
 
 impl EditAction {
-    /// The Status generation a discard was confirmed in; other edits carry none.
+    /// Status generation a discard was confirmed in; other edits carry none.
     pub(crate) const fn opening_generation(&self) -> Option<u64> {
         match self {
             Self::Discard { opening_generation } => Some(*opening_generation),
@@ -111,7 +110,7 @@ enum WorktreeChange {
     Deleted,
 }
 
-/// An eligible Status target and the index evidence to check after locking.
+/// Eligible Status target and index evidence to check after locking.
 enum ResolvedEdit<'a> {
     Unstage {
         expected: &'a Option<FileState>,
@@ -126,8 +125,8 @@ enum ResolvedEdit<'a> {
 impl ResolvedEdit<'_> {
     fn matches_index(&self, current: &SelectedIndex) -> bool {
         match self {
-            // Like `git restore --staged`, a whole-file unstage restores HEAD over whatever the
-            // index holds now. A hunk or line applies only to the entry its diff was shown for.
+            // Like `git restore --staged`, whole-file unstage restores HEAD over whatever
+            // index holds now. Hunk or line applies only to entry its diff was shown for.
             Self::Unstage { expected, part } => {
                 matches!(current, SelectedIndex::Merged(entry) if part.is_none() || entry == *expected)
             }
@@ -141,7 +140,7 @@ struct UnstagePatch {
     snapshot: u64,
 }
 
-/// An edit selected on the worktree side of Status, including staging into the index.
+/// Edit selected on worktree side of Status, including staging into index.
 enum WorktreeEdit<'a> {
     Stage,
     StageDeletion,
@@ -244,8 +243,8 @@ impl FileEditTargets {
             let raw = storage_bytes(path);
             let conflict_entries =
                 [1, 2, 3].map(|stage| model.index.get(&raw, stage).map(FileState::from));
-            // Status gives no mode for the resolution, and a file/directory conflict never
-            // stages a directory recursively.
+            // Status gives no mode for resolution, and file/directory conflict never
+            // stages directory recursively.
             (
                 path.clone(),
                 Some(WorktreeTarget {
@@ -359,7 +358,7 @@ impl FileEditTargets {
         let mut lock = index_file
             .begin_update()
             .context(RepositoryError::Operation("locking index for file edit"))?;
-        // Read the current index only after locking, so unrelated newer edits survive.
+        // Read current index only after locking, so unrelated newer edits survive.
         let mut index = load_edit_index(index_file)?;
         if !edit.matches_index(&exact_index_state(&index, &path)?) {
             return Err(selection_changed().attach("the selected index entry changed"));
@@ -385,7 +384,7 @@ impl FileEditTargets {
                 )?;
                 let result = index_file.commit_update(&mut lock, &mut index, false);
                 let context = if matches!(&result, Err(GritError::Hook(_))) {
-                    // Grit runs this hook only after replacing the index.
+                    // Grit runs this hook only after replacing index.
                     if part.is_some() {
                         "selection unstaged, but post-index-change hook failed"
                     } else {
@@ -422,7 +421,7 @@ impl FileEditTargets {
                     return path::remove_untracked(worktree, &path);
                 }
                 // Checkout restore acquires its own index lock. Untracked removal above
-                // and partial discard below keep this lock until the edit finishes.
+                // and partial discard below keep this lock until edit finishes.
                 drop(lock);
                 return repo
                     .checkout()
@@ -494,7 +493,7 @@ impl FileEditTargets {
             .context(RepositoryError::Operation("writing index after file edit"))
     }
 
-    /// Prepares the replacement index without publishing it; the caller owns the lock.
+    /// Prepares replacement index without publishing it; caller owns lock.
     fn apply_unstage_to_index(
         &self,
         repo: &Repository,
@@ -576,7 +575,7 @@ impl FileEditTargets {
 fn distinct<T>(rows: impl IntoIterator<Item = (String, Option<T>)>) -> HashMap<String, T> {
     let mut distinct = HashMap::new();
     for (path, target) in rows {
-        // A path listed twice is ambiguous, so neither of its targets is editable.
+        // Path listed twice is ambiguous, so neither of its targets is editable.
         distinct
             .entry(path)
             .and_modify(|entry| *entry = None)

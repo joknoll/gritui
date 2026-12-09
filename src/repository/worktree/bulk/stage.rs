@@ -34,8 +34,8 @@ pub(in crate::repository) struct BulkStageTargets {
     generation: u64,
     untracked_mode: UntrackedMode,
     paths: BTreeMap<Vec<u8>, Target>,
-    /// Collapsed untracked directories, the only ones whose children were listed at capture. A
-    /// failed expansion is reported when the directory is staged.
+    /// Collapsed untracked directories, only ones whose children were listed at capture.
+    /// Failed expansion is reported when directory is staged.
     collapsed: BTreeMap<Vec<u8>, Result<(), Report<RepositoryError, Cloneable>>>,
 }
 
@@ -53,8 +53,8 @@ enum Change {
     Deletion,
 }
 
-// TODO(grit): Remove once the untracked walker encodes the trailing slash for raw directories.
-// Move the text slash inside the encoding before interpreting the marker or its prefix.
+// TODO(grit): Remove once untracked walker encodes trailing slash for raw directories.
+// Move text slash inside encoding before interpreting marker or its prefix.
 pub(in crate::repository::worktree) fn normalize_directory_markers(paths: &mut [String]) {
     for path in paths {
         if let Some(parent) = path.strip_suffix('/') {
@@ -91,7 +91,7 @@ impl BulkStageTargets {
             let path = storage_bytes(row.path()).into_owned();
             let index = snapshot(&model.index, &path);
             insert_target(&mut paths, path, Target::Exact { index, change });
-            // Pairing hides the deletion side of a rename, but not of a copy.
+            // Pairing hides deletion side of rename, but not of copy.
             if row.status == DiffStatus::Renamed
                 && let Some(old) = row.old_path.as_deref()
             {
@@ -248,7 +248,7 @@ impl BulkStageTargets {
             )?;
         }
 
-        // Recheck each expanded root, but stage only the children listed at capture.
+        // Recheck each expanded root, but stage only children listed at capture.
         for (path, _) in roots {
             check_directory(worktree, path, &config).attach_with(|| shown(path))?;
         }
@@ -373,8 +373,8 @@ fn capture_untracked(
     targets: &mut BTreeMap<Vec<u8>, Target>,
     path: Vec<u8>,
 ) {
-    // TODO(grit): Use the raw path when IgnoreMatcher can distinguish non-UTF-8 names and rules.
-    // The index and file edits retain the original bytes.
+    // TODO(grit): Use raw path when IgnoreMatcher can distinguish non-UTF-8 names and rules.
+    // Index and file edits retain original bytes.
     let target = if std::str::from_utf8(&path).is_err() {
         let check = || -> RepositoryResult<bool> {
             let worktree = repo

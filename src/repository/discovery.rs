@@ -15,7 +15,7 @@ pub(crate) enum DiscoveryError {
 
 pub(crate) type DiscoveryResult<T> = Result<T, Report<DiscoveryError>>;
 
-/// The discovery start and the paths of the checkout it found when the session started.
+/// Discovery start and paths of checkout it found when session started.
 #[derive(Clone, Debug)]
 pub(crate) struct SessionTarget {
     anchor: PathBuf,
@@ -63,7 +63,7 @@ impl SessionTarget {
         options: &RepositoryOptions,
     ) -> DiscoveryResult<Repository> {
         // Like each git command, discover anew: this checks ownership and resolves worktree
-        // configuration again. The start need not be in that worktree.
+        // configuration again. Start need not be in that worktree.
         discover(&self.anchor, options)
     }
 }
@@ -90,7 +90,7 @@ fn discover(anchor: &Path, options: &RepositoryOptions) -> DiscoveryResult<Repos
     #[cfg(unix)]
     require_utf8_repository_path(anchor)?;
 
-    // Keep the original spelling so Grit can apply the configured ceiling rules.
+    // Keep original spelling so Grit can apply configured ceiling rules.
     let repo = Repository::discover(Some(anchor), options).context(DiscoveryError::Open)?;
 
     #[cfg(unix)]

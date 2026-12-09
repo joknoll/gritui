@@ -1,4 +1,4 @@
-//! What a Status request names: a diff, a bulk scope, or part of a shown diff.
+//! What Status request names: diff, bulk scope, or part of shown diff.
 use std::borrow::Cow;
 
 use grit_lib::{diff::structured::StructuredLine, repo_relpath::storage_bytes};
@@ -18,11 +18,11 @@ pub(crate) struct StatusDiffRequest {
     pub(crate) key: DiffKey,
 }
 
-/// Bulk stage and unstage select paths from the current Status snapshot, not pathspecs.
+/// Bulk stage and unstage select paths from current Status snapshot, not pathspecs.
 #[derive(Clone, Debug)]
 pub(crate) enum PathScope {
     All,
-    /// A stored repo-relative directory; only strict file descendants are in scope.
+    /// Stored repo-relative directory; only strict file descendants are in scope.
     Directory(String),
 }
 
@@ -34,7 +34,7 @@ impl PathScope {
         }
     }
 
-    /// The stored bytes of a directory scope; `None` for every Status path.
+    /// Stored bytes of directory scope; `None` for every Status path.
     pub(in crate::repository) fn directory(&self) -> Option<Cow<'_, [u8]>> {
         match self {
             Self::All => None,
@@ -43,16 +43,16 @@ impl PathScope {
     }
 }
 
-/// A hunk or changed line of the shown Status diff.
+/// Hunk or changed line of shown Status diff.
 #[derive(Clone, Copy)]
 pub(crate) enum PartialSelection {
-    /// The hunk's `header_hash`.
+    /// Hunk's `header_hash`.
     Hunk(u64),
     Line(DiffLinePosition),
 }
 
 impl PartialSelection {
-    /// Whether a hunk line is part of the selection; a hunk selection takes every line.
+    /// Whether hunk line is part of selection; hunk selection takes every line.
     pub(in crate::repository) fn selects(self, line: &StructuredLine) -> bool {
         match self {
             Self::Hunk(_) => true,

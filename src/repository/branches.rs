@@ -102,7 +102,7 @@ pub(in crate::repository) fn checkout(
     checkout_exact(&open(session)?, reference)
 }
 
-/// Switches to the local branch at its current tip, like `git switch`.
+/// Switches to local branch at its current tip, like `git switch`.
 fn checkout_exact(repo: &Repository, reference: &str) -> RepositoryResult<()> {
     const OPERATION: &str = "switching branch";
     let Some(branch) = reference.strip_prefix("refs/heads/") else {
@@ -132,12 +132,12 @@ fn checkout_exact(repo: &Repository, reference: &str) -> RepositoryResult<()> {
     Ok(())
 }
 
-/// The resets History offers; both keep working files.
+/// Resets History offers; both keep working files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResetKind {
-    /// Keep the index, so changes stay staged.
+    /// Keep index, so changes stay staged.
     Soft,
-    /// Replace the index with the target tree.
+    /// Replace index with target tree.
     Mixed,
 }
 
@@ -229,7 +229,7 @@ pub(in crate::repository) fn create(
         )
         .context(RepositoryError::Operation("creating branch"))
         .attach_with(|| format!("{name} at {target}"))?;
-    // Creation is separate. A failed checkout must not remove the branch.
+    // Creation is separate. Failed checkout must not remove branch.
     if checkout {
         checkout_exact(&repo, &format!("refs/heads/{}", created.name))
             .context(RepositoryError::Operation(
@@ -269,8 +269,8 @@ pub(in crate::repository) fn delete(
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading selected branch tip"))
         .attach_with(|| observed_tip.to_owned())?;
-    // Reuse Grit's merge and worktree checks, but don't let the dry run authorize
-    // a later delete by name. The transaction must enforce the displayed tip itself.
+    // Reuse Grit's merge and worktree checks, but don't let dry run authorize later
+    // delete by name. Transaction must enforce displayed tip itself.
     let checked = repo
         .branches()
         .delete(name, &BranchDeleteOptions::default().with_dry_run(true))
@@ -308,7 +308,7 @@ pub(in crate::repository) fn delete(
         .context(context)
         .attach_with(|| reference.to_owned())?;
 
-    // Keep the normal branch cleanup; these writes are not part of the ref transaction.
+    // Keep normal branch cleanup; these writes are not part of ref transaction.
     store
         .delete_reflog(ref_name.as_ref())
         .context(RepositoryError::Operation(

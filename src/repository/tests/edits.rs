@@ -150,7 +150,7 @@ fn discard_refuses_stale_raw_bytes_even_when_display_is_unchanged() {
         )
     };
 
-    // Move one CR without changing the displayed diff or its reported size.
+    // Move one CR without changing displayed diff or its reported size.
     let newer = "one\ninserted\r\ntwo\r\nthree\r\n";
     fixture.write(newer);
     let fresh = fixture.status_diff(false);

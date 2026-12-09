@@ -3,7 +3,7 @@ use super::{
     StatusDiffRequest, TicketWrite,
 };
 
-/// FIFO identity assigned when a mutation or reword is admitted.
+/// FIFO identity assigned when mutation or reword is admitted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WriteReceipt(u64);
 
@@ -20,7 +20,7 @@ pub(crate) enum OperationKind {
     Push,
 }
 
-/// A long-running remote operation; commits arrive as `Command::Commit`.
+/// Long-running remote operation; commits arrive as `Command::Commit`.
 #[derive(Clone, Copy)]
 pub(crate) enum RemoteOperation {
     Fetch,
@@ -50,7 +50,7 @@ pub(crate) enum Mutation {
     Edit(FileEdit),
     StageBulk(PathScope),
     UnstageBulk(PathScope),
-    /// Check out a local branch at its current tip.
+    /// Check out local branch at its current tip.
     CheckoutBranch {
         reference: String,
     },
@@ -76,7 +76,7 @@ pub(crate) enum Mutation {
     },
 }
 
-/// Which view asked for a commit's file diff; the reply goes back to it.
+/// Which view asked for commit's file diff; reply goes back to it.
 #[derive(Clone, Copy)]
 pub(crate) enum DiffOrigin {
     History,
@@ -99,7 +99,7 @@ pub(crate) enum Command {
         generation: u64,
     },
     Tickets,
-    /// Change a ticket with `ti`, then reload the tickets.
+    /// Change ticket with `ti`, then reload tickets.
     TicketWrite {
         receipt: WriteReceipt,
         write: TicketWrite,
@@ -119,7 +119,7 @@ pub(crate) enum Command {
         path: String,
         parent: bool,
     },
-    /// One file as a commit changed it. `revision` is the requesting view's request identity.
+    /// One file as commit changed it. `revision` is requesting view's request identity.
     CommitFileDiff {
         origin: DiffOrigin,
         revision: u64,

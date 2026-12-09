@@ -36,7 +36,7 @@ impl BulkUnstageTargets {
             if row.status == DiffStatus::Unmerged {
                 continue;
             }
-            // A rename hides a staged deletion. A copy does not delete its source.
+            // Rename hides staged deletion. Copy does not delete its source.
             let rename_source = if row.status == DiffStatus::Renamed {
                 row.old_path.as_deref().map(|path| (path, false))
             } else {
@@ -63,8 +63,8 @@ impl BulkUnstageTargets {
 }
 
 impl BulkUnstageTargets {
-    /// Unstages the scope's staged paths from this Status snapshot; the caller checks that the
-    /// snapshot is still current.
+    /// Unstages scope's staged paths from this Status snapshot;
+    /// caller checks that snapshot is still current.
     pub(in crate::repository::worktree) fn unstage(
         &self,
         session: &SessionTarget,
@@ -89,7 +89,7 @@ impl BulkUnstageTargets {
             .begin_update()
             .context(RepositoryError::Operation("locking index for bulk unstage"))?;
         // Reload after locking. Rows staged outside this snapshot are retained, even inside
-        // the selected directory. Never expand sparse placeholders to manufacture targets.
+        // selected directory. Never expand sparse placeholders to manufacture targets.
         let mut index = load_edit_index(index_file)?;
         let config = repo
             .config()
@@ -135,7 +135,7 @@ impl BulkUnstageTargets {
             }
             let entry = current.get(path).copied();
             check_path(path, FileMode::REGULAR, protect)?;
-            // Like `git restore --staged`, restore HEAD as it is now over whatever the index holds.
+            // Like `git restore --staged`, restore HEAD as it is now over whatever index holds.
             if let Some(mut replacement) = head_leaf(&repo, path)? {
                 check_path(path, replacement.mode, protect)?;
                 if collides_with_retained_path(path, &retained) {
@@ -174,7 +174,7 @@ pub(super) fn check_sparse_index_enabled(
     config: &ConfigSet,
     refusal: &'static str,
 ) -> RepositoryResult<()> {
-    // Without both flags, writing the index can drop its sparse-directory (sdir) extension.
+    // Without both flags, writing index can drop its sparse-directory (sdir) extension.
     for key in ["core.sparseCheckout", "index.sparse"] {
         if config
             .get(key)
