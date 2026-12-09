@@ -125,46 +125,44 @@ impl BulkStageTargets {
             paths.insert(path, target);
         }
         let mut collapsed = BTreeMap::new();
-        if untracked_mode != UntrackedMode::No {
-            let mut ignores = IgnoreMatcher::from_repository(repo);
-            for path in &model.untracked {
-                let raw = storage_bytes(path);
-                if let Some(dir) = raw.strip_suffix(b"/") {
-                    if repo.work_tree().is_some_and(|worktree| {
-                        let git = worktree_path_from_index_rel(worktree, dir).join(".git");
-                        path::metadata_if_present(&git).is_ok_and(|meta| meta.is_some())
-                    }) {
-                        insert_target(&mut paths, dir.to_vec(), repository_target());
-                        continue;
-                    }
-                    let expanded = expand_directory(repo, &mut model.index, config, dir, path);
-                    let result = expanded.map(|children| {
-                        for child in children {
-                            if let Some(nested) = child.strip_suffix(b"/") {
-                                insert_target(&mut paths, nested.to_vec(), repository_target());
-                                continue;
-                            }
-                            capture_untracked(
-                                repo,
-                                &model.index,
-                                config,
-                                ignores.as_mut().ok(),
-                                &mut paths,
-                                child,
-                            );
-                        }
-                    });
-                    collapsed.insert(dir.to_vec(), result.map_err(Report::into_cloneable));
-                } else {
-                    capture_untracked(
-                        repo,
-                        &model.index,
-                        config,
-                        ignores.as_mut().ok(),
-                        &mut paths,
-                        raw.into_owned(),
-                    );
+        let mut ignores = IgnoreMatcher::from_repository(repo);
+        for path in &model.untracked {
+            let raw = storage_bytes(path);
+            if let Some(dir) = raw.strip_suffix(b"/") {
+                if repo.work_tree().is_some_and(|worktree| {
+                    let git = worktree_path_from_index_rel(worktree, dir).join(".git");
+                    path::metadata_if_present(&git).is_ok_and(|meta| meta.is_some())
+                }) {
+                    insert_target(&mut paths, dir.to_vec(), repository_target());
+                    continue;
                 }
+                let expanded = expand_directory(repo, &mut model.index, config, dir, path);
+                let result = expanded.map(|children| {
+                    for child in children {
+                        if let Some(nested) = child.strip_suffix(b"/") {
+                            insert_target(&mut paths, nested.to_vec(), repository_target());
+                            continue;
+                        }
+                        capture_untracked(
+                            repo,
+                            &model.index,
+                            config,
+                            ignores.as_mut().ok(),
+                            &mut paths,
+                            child,
+                        );
+                    }
+                });
+                collapsed.insert(dir.to_vec(), result.map_err(Report::into_cloneable));
+            } else {
+                capture_untracked(
+                    repo,
+                    &model.index,
+                    config,
+                    ignores.as_mut().ok(),
+                    &mut paths,
+                    raw.into_owned(),
+                );
             }
         }
         Self {
