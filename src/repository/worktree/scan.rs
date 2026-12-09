@@ -1,11 +1,11 @@
 use std::{hash::Hash, path::Path, sync::Arc};
 
 use grit_lib::{
-    config::ConfigSet,
+    config::{ConfigSet, parse_git_config_maybe_bool},
     diff::{DiffEntry, DiffStatus},
     index::IndexLoadOptions,
     objects::ObjectId,
-    porcelain::status::{RenameDetection, StatusOptions},
+    porcelain::status::{RenameDetection, StatusOptions, UntrackedMode},
     progress::{CancelToken, NullProgress},
     refs::{check_ref_format::RefNameRef, store::RefStoreError},
     repo::Repository,
@@ -15,10 +15,7 @@ use grit_lib::{
 };
 use rootcause::prelude::ResultExt;
 
-use super::{
-    DiscardDiffSnapshot, StageSnapshot, bulk, diff, edit::FileEditTargets,
-    index::status_untracked_mode,
-};
+use super::{DiscardDiffSnapshot, StageSnapshot, bulk, diff, edit::FileEditTargets};
 use crate::repository::{
     DiffKey, FileDiff, RepositoryError, RepositoryResult, SessionTarget, diff::tree,
     path::short_commit, revert,
@@ -128,8 +125,8 @@ pub(in crate::repository) fn scan_status(
         .context(RepositoryError::Operation("reading Git status"))?;
 
     bulk::normalize_directory_markers(&mut model.untracked);
-    let index_targets = FileEditTargets::from_status(&model, untracked);
-    let stage = bulk::BulkStageTargets::capture(&repo, &mut model, &config, untracked);
+    let index_targets = FileEditTargets::from_status(&model);
+    let stage = bulk::BulkStageTargets::capture(&repo, &mut model, &config);
     let mut staged = status_rows(&model.staged, true);
     let mut unstaged = status_rows(&model.unstaged, false);
     // Grit lists conflicts on staged side; GritUI acts on them from worktree pane.
@@ -255,6 +252,23 @@ fn stable_ancestry(repo: &Repository, config: &ConfigSet) -> bool {
         std::ops::ControlFlow::Break(())
     });
     refs.is_ok() && !replaced
+}
+
+fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
+    // GritUI defaults to individual files, unlike Git's `normal` default.
+    let Some(value) = config
+        .get("status.showUntrackedFiles")
+        .context(RepositoryError::Operation("reading untracked file mode"))?
+    else {
+        return Ok(UntrackedMode::All);
+    };
+    // Like Git, boolean false means `no` and true means `normal`.
+    Ok(match parse_git_config_maybe_bool(&value) {
+        Some(false) => UntrackedMode::No,
+        Some(true) => UntrackedMode::Normal,
+        None if value == "normal" => UntrackedMode::Normal,
+        None => UntrackedMode::All,
+    })
 }
 
 // TODO(grit): Remove once Grit exposes rename policy apart from untracked-mode parsing, which

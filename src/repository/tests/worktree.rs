@@ -2,7 +2,7 @@ use super::worker_fixture::{Fixture, changed_line, edit, mutate};
 use crate::fixture::{git, git_command, init_repo, stage_and_commit};
 use crate::repository::{
     DiscardApproval, EditAction, Mutation, PartialSelection, PathScope, status_diff_snapshot,
-    worktree::status,
+    worker, worktree::status,
 };
 use std::fs;
 
@@ -157,6 +157,32 @@ fn untracked_mode_accepts_git_boolean_spellings() {
         );
         assert_eq!(untracked(), shown, "{value}");
     }
+}
+
+// Like `git add` and `git clean`, edits ignore `status.showUntrackedFiles` set after Status.
+#[test]
+fn untracked_edits_ignore_a_changed_display_mode() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    fs::create_dir(root.join("dir")).expect("create untracked directory");
+    for name in ["new.txt", "gone.txt", "dir/bulk.txt"] {
+        fs::write(root.join(name), name).expect("write untracked file");
+    }
+    let (_, targets) = status(&fixture.target, 0).expect("load Status");
+    git(
+        root,
+        &["config", "--local", "status.showUntrackedFiles", "no"],
+    );
+    let apply = |mutation| worker::mutate(&fixture.target, mutation, Some((0, &targets)));
+
+    apply(edit("new.txt", EditAction::Stage)).expect("stage untracked file");
+    apply(Mutation::StageBulk(PathScope::Directory("dir".into()))).expect("stage directory");
+    let discard = EditAction::Discard {
+        opening_generation: 0,
+    };
+    apply(edit("gone.txt", discard)).expect("discard untracked file");
+    assert_eq!(fixture.staged_paths(), "dir/bulk.txt\nnew.txt\n");
+    assert!(!root.join("gone.txt").exists());
 }
 
 #[test]

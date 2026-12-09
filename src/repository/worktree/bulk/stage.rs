@@ -10,7 +10,7 @@ use grit_lib::{
     index::{Index, sparse_checkout::SparseCheckout, worktree_path_from_index_rel},
     objects::FileMode,
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
-    porcelain::status::{StatusModel, UntrackedMode},
+    porcelain::status::StatusModel,
     repo::Repository,
     repo_relpath::{directory_marker_stored, display, storage_bytes, storage_string},
     worktree::ignore::IgnoreMatcher,
@@ -19,10 +19,7 @@ use rootcause::{Report, markers::Cloneable, prelude::ResultExt};
 
 use super::unstage::check_sparse_index_enabled;
 use crate::repository::worktree::{
-    index::{
-        IndexState, inside_sparse_directory, load_edit_index, sparse_directories, stage_slot,
-        status_untracked_mode,
-    },
+    index::{IndexState, inside_sparse_directory, load_edit_index, sparse_directories, stage_slot},
     path::{self, is_below, parents},
 };
 use crate::repository::{
@@ -31,7 +28,6 @@ use crate::repository::{
 };
 
 pub(in crate::repository) struct BulkStageTargets {
-    untracked_mode: UntrackedMode,
     paths: BTreeMap<Vec<u8>, Target>,
     /// Collapsed untracked directories, only ones whose children were listed at capture.
     /// Failed expansion is reported when directory is staged.
@@ -67,7 +63,6 @@ impl BulkStageTargets {
         repo: &Repository,
         model: &mut StatusModel,
         config: &ConfigSet,
-        untracked_mode: UntrackedMode,
     ) -> Self {
         let mut paths = BTreeMap::new();
         for row in &model.unstaged {
@@ -165,11 +160,7 @@ impl BulkStageTargets {
                 );
             }
         }
-        Self {
-            untracked_mode,
-            paths,
-            collapsed,
-        }
+        Self { paths, collapsed }
     }
 
     pub(in crate::repository) fn is_collapsed(&self, path: &str) -> bool {
@@ -224,9 +215,6 @@ impl BulkStageTargets {
             .context(RepositoryError::Operation(
                 "reading bulk stage configuration",
             ))?;
-        if status_untracked_mode(&config)? != self.untracked_mode {
-            return Err(selection_changed().attach("the untracked file display mode changed"));
-        }
         let sparse = SparseCheckout::from_config(repo.git_dir(), &config)
             .context(RepositoryError::Operation("reading sparse checkout rules"))?;
         if index.sparse_directories {

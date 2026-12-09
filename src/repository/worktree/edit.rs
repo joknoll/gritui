@@ -10,10 +10,7 @@ use grit_lib::{
     index::{Index, sparse_checkout::SparseCheckout, worktree_path_from_index_rel},
     objects::FileMode,
     path_validate::ProtectOptions,
-    porcelain::{
-        restore::RestoreOptions,
-        status::{StatusModel, UntrackedMode},
-    },
+    porcelain::{restore::RestoreOptions, status::StatusModel},
     progress::{CancelToken, NullProgress},
     repo::Repository,
     repo_relpath::{
@@ -24,9 +21,7 @@ use rootcause::prelude::ResultExt;
 
 use super::{
     bulk::BulkUnstageTargets,
-    index::{
-        FileState, HeadSnapshot, head_leaf, load_edit_index, stage_slot, status_untracked_mode,
-    },
+    index::{FileState, HeadSnapshot, head_leaf, load_edit_index, stage_slot},
     patch::{self, DiscardApproval, StageSnapshot},
     path::{self, check_path, is_below},
     selection::{PartialSelection, PathScope},
@@ -85,7 +80,6 @@ impl EditAction {
 }
 
 pub(in crate::repository) struct FileEditTargets {
-    untracked_mode: UntrackedMode,
     head: HeadSnapshot,
     staged: HashMap<String, SelectedIndex>,
     bulk_unstage: BulkUnstageTargets,
@@ -113,10 +107,7 @@ enum WorktreeChange {
 }
 
 impl FileEditTargets {
-    pub(in crate::repository) fn from_status(
-        model: &StatusModel,
-        untracked_mode: UntrackedMode,
-    ) -> Self {
+    pub(in crate::repository) fn from_status(model: &StatusModel) -> Self {
         let conflicts: HashSet<&str> = model.conflicts.iter().map(String::as_str).collect();
         let staged = distinct(model.staged.iter().map(|row| {
             let path = row.path();
@@ -202,7 +193,6 @@ impl FileEditTargets {
             )
         });
         Self {
-            untracked_mode,
             head: HeadSnapshot {
                 head: model.head.clone(),
                 tree: model.head_tree,
@@ -281,11 +271,6 @@ impl FileEditTargets {
                 Some("selection unstaged, but post-index-change hook failed")
             }
             EditAction::Discard { .. } => {
-                if current.is_none() && status_untracked_mode(&config)? != self.untracked_mode {
-                    return Err(
-                        selection_changed().attach("the untracked file display mode changed")
-                    );
-                }
                 let worktree = repo
                     .work_tree()
                     .ok_or_else(|| fail("discard requires a worktree"))?;
