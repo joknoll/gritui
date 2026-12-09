@@ -1,4 +1,3 @@
-//! Raw mode and the alternate screen, and handing the terminal to an external editor.
 use crossterm::{
     cursor::Show,
     event::{
@@ -51,8 +50,7 @@ impl AlternateScreen {
         let owner = std::thread::current().id();
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            // A worker can fail while the session keeps drawing (for example,
-            // a watcher failure falls back to polling). Only the owner restores.
+            // A worker can panic while the session keeps drawing, so only the owner restores.
             if std::thread::current().id() == owner {
                 restore();
             }
@@ -86,8 +84,8 @@ impl Drop for AlternateScreen {
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
-/// OSC 10/11 ask for colours, XTVERSION identifies the renderer, and the final device
-/// attributes reply ends the wait. There is no separate wait for terminal identification.
+/// OSC 10/11 ask for colours and XTVERSION for the renderer; the trailing device
+/// attributes reply ends the wait for all of them.
 const TERMINAL_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[>0q\x1b[c";
 
 pub(super) struct TerminalProbe {
@@ -215,7 +213,7 @@ fn version_triplet(version: &str) -> Option<(u32, u32, u32)> {
     ))
 }
 
-/// Parses `ESC ] <code> ; rgb:RRRR/GGGG/BBBB` from a reply, with one to four hex digits each.
+/// Parses `ESC ] <code> ; rgb:RRRR/GGGG/BBBB` with one to four hex digits per channel.
 fn osc_color(reply: &[u8], code: &[u8]) -> Option<Rgb> {
     let prefix = [b"\x1b]".as_slice(), code, b";"].concat();
     let body = reply_bodies(reply, &prefix).next()?;
@@ -240,7 +238,7 @@ fn osc_channel(hex: &str) -> Option<u8> {
     u8::try_from(value.checked_mul(255)?.checked_div(max)?).ok()
 }
 
-/// Best-effort even during panic. Attempt both steps regardless of either failure.
+/// Best effort, also from the panic hook: both steps run even if one fails.
 fn restore() {
     drop(disable_raw_mode());
     drop(execute!(
@@ -341,7 +339,7 @@ mod tests {
         assert!(answered_device_attributes(b"\x1b[?62;p\x1b[?62;22c"));
     }
 
-    /// Terminals answer OSC 10/11 with one to four hex digits per channel, ended by BEL or ST.
+    /// Replies carry one to four hex digits per channel and end with BEL or ST.
     #[test]
     fn colour_replies_parse() {
         let reply = b"\x1b]10;rgb:d4d4/d4d4/d4d4\x07\x1b]11;rgb:1e/1e/1e\x1b\\\x1b[?62;22c";

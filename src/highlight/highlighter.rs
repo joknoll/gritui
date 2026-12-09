@@ -14,7 +14,6 @@ pub(crate) struct StyledSpan {
     pub(crate) style: SyntaxStyle,
 }
 
-/// Tree-sitter highlighting with the grammars arborium compiles into the binary.
 pub(crate) struct SyntaxHighlighter {
     highlighter: arborium::Highlighter,
     theme: Theme,
@@ -28,8 +27,8 @@ impl SyntaxHighlighter {
         }
     }
 
-    /// Styled spans per line, or `None` when no compiled-in grammar reads the file. A file
-    /// that fails to highlight shows as plain text, so the failure is not reported.
+    /// Styled spans per line, or `None` when no grammar fits or highlighting fails; either
+    /// way the file shows as plain text.
     pub(crate) fn highlight_file(
         &mut self,
         path: &Path,
@@ -153,7 +152,6 @@ pub(super) fn to_lines(source: &str, ranges: Vec<StyledRange>) -> Vec<Vec<Styled
         let Some(text) = source.get(start..end) else {
             continue;
         };
-        // The first fragment starts at its byte column; subsequent ones start at zero.
         let Some(line) = starts
             .partition_point(|&offset| offset <= start)
             .checked_sub(1)
@@ -167,8 +165,7 @@ pub(super) fn to_lines(source: &str, ranges: Vec<StyledRange>) -> Vec<Vec<Styled
             continue;
         };
         for (spans, fragment) in lines.iter_mut().skip(line).zip(text.split('\n')) {
-            // Preserve the existing trimming at the end of each styled fragment, even
-            // when the capture ends at a carriage return that isn't part of CRLF.
+            // Diff rows drop a trailing carriage return, even one outside CRLF; spans must too.
             let visible = fragment.strip_suffix('\r').unwrap_or(fragment);
             if !visible.is_empty()
                 && let Some(end) = column.checked_add(visible.len())

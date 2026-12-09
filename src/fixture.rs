@@ -53,7 +53,7 @@ pub(crate) fn git(path: &Path, args: &[&str]) -> String {
     git_stdout(git_command(path).args(args))
 }
 
-/// Run Git in `path` and return its raw output, for paths and blobs that need not be UTF-8.
+/// Raw output, for paths and blobs that need not be UTF-8.
 #[track_caller]
 pub(crate) fn git_bytes(path: &Path, args: &[&str]) -> Vec<u8> {
     stdout_bytes(git_command(path).args(args))
@@ -97,9 +97,8 @@ pub(crate) fn history_commit(path: &Path, tree: &str, time: i64, parents: &[&str
     git_stdout(&mut command).trim().to_owned()
 }
 
-/// Commits an empty tree at each of `times`, each on the one before and the first on `parent`,
-/// with one `git fast-import`. Moves `refs/heads/main` to the newest and returns the ids, oldest
-/// first.
+/// Adds one commit per time to `refs/heads/main` with one `git fast-import`, the first on
+/// `parent`, without file changes. Returns the ids, oldest first.
 #[track_caller]
 pub(crate) fn linear_history(path: &Path, parent: Option<&str>, times: Range<i64>) -> Vec<String> {
     let mut stream = String::new();

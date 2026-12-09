@@ -18,7 +18,6 @@ pub(super) struct Theme {
     scopes: HashMap<String, SyntaxStyle>,
 }
 
-/// Theme colours used by the interface.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ThemeColors {
     /// Focus, selection markers and refs.
@@ -28,7 +27,7 @@ pub(crate) struct ThemeColors {
     /// Review comments: the theme's control-keyword colour.
     pub(crate) comment: Rgb,
     pub(crate) attention: Rgb,
-    /// History graph lanes, in lane order.
+    /// History graph lanes.
     pub(crate) lanes: [Rgb; 6],
 }
 

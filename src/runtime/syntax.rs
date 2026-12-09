@@ -14,9 +14,8 @@ use crate::{
 const QUEUED_JOBS: usize = 1;
 const CACHED_SOURCES: usize = 64;
 
-/// The thread is detached: a parse holds nothing that needs cleanup and ends with the
-/// process. Arborium offers no parse timeout, so a slow parse only delays later highlights.
-/// The runtime detects worker exit through `replies`, not the replaceable job queue.
+/// The thread is detached: a parse holds nothing to clean up and Arborium cannot time one out.
+/// Its exit shows on `replies`, because `waiting` keeps the job queue open.
 pub(super) struct SyntaxWorker {
     jobs: Sender<SyntaxJob>,
     waiting: Receiver<SyntaxJob>,

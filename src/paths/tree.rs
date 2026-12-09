@@ -1,4 +1,3 @@
-//! Repository-relative byte paths and the rows exposed by their current expansion.
 mod natural;
 
 use natural::NaturalSiblings;
@@ -81,7 +80,7 @@ impl<T> Default for Tree<T> {
 }
 
 impl<T> Tree<T> {
-    /// Browse directories first, with natural names within each sibling group.
+    /// Directories first, then natural name order within each sibling group.
     pub(crate) fn with_natural_order() -> Self {
         Self {
             natural_siblings: Some(NaturalSiblings::default()),
