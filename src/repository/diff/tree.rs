@@ -47,7 +47,7 @@ pub(in crate::repository) fn staged_structured(
     path: &[u8],
 ) -> RepositoryResult<Vec<TreeDiffStructured>> {
     let diff = repo.diff();
-    // A rename destination is displayed as an addition, as in the legacy single-path diff.
+    // Like `git diff --cached -- <path>`, a rename destination shows as an addition.
     let Some(entry) = staged_entry(repo, index, tree, path)? else {
         return Ok(Vec::new());
     };
@@ -55,7 +55,7 @@ pub(in crate::repository) fn staged_structured(
         .context(RepositoryError::Operation("loading staged diff"))
 }
 
-// Project just the selected byte path into the app's single-file diff, not a pathspec.
+// Compare the exact byte path in HEAD and the index instead of matching a pathspec.
 fn staged_entry(
     repo: &Repository,
     index: &Index,
@@ -137,7 +137,7 @@ pub(in crate::repository) fn changed_files(
     for entry in diff.entries {
         let path = storage_bytes(entry.path()).into_owned();
         let status = if entry.status == DiffStatus::TypeChanged {
-            // The existing unpaired history list represents type changes as delete/add.
+            // Like the diff, list a type change as a deletion and an addition.
             files.push(HistoryFile {
                 path: path.clone(),
                 status: 'D',
@@ -167,7 +167,7 @@ pub(in crate::repository) fn load(
     let id = id
         .parse::<ObjectId>()
         .context(RepositoryError::Operation("reading commit id"))?;
-    // Callers pass Grit's lossless storage form at this API boundary.
+    // `path` arrives in Grit's lossless storage form.
     let pathspec = Pathspec::scoped(
         [format!(":(top,literal){path}")],
         PathspecGlobalFlags::default(),

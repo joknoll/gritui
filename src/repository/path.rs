@@ -1,7 +1,7 @@
 //! Display text for repository paths, which Grit stores as escaped strings or raw bytes.
 use grit_lib::repo_relpath::display;
 
-// Keep the stored-string encoding and the byte-path conversion behind this adapter.
+// The rest of the app reaches Grit's path encoding only through this module.
 pub(crate) use grit_lib::{
     index::worktree_path_from_index_rel,
     repo_relpath::{storage_bytes, storage_string, worktree_abs},
@@ -24,7 +24,6 @@ pub(crate) fn stored_path_label(stored: &str) -> Cow<'_, str> {
     Cow::Borrowed(stored)
 }
 
-/// Label for raw path bytes.
 pub(crate) fn byte_path_label(path: &[u8]) -> Cow<'_, str> {
     std::str::from_utf8(path).map_or_else(
         |_| Cow::Owned(display(&storage_string(path), true)),
