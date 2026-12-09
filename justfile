@@ -9,6 +9,10 @@ check:
     CARGO_BUILD_WARNINGS=deny cargo test --locked
     CARGO_BUILD_WARNINGS=deny cargo build --locked
 
+# Write a license report for the locked dependency graph to docs/licenses.txt.
+licenses:
+    cargo deny list > docs/licenses.txt
+
 # Capture the terminal walkthrough of a debug build into target/screens.
 walkthrough:
     cargo build --locked
