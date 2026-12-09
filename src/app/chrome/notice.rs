@@ -68,7 +68,6 @@ impl ChromeState {
         self.notice.as_ref()
     }
 
-    /// The notice text.
     pub(in crate::app) fn message(&self) -> Option<&str> {
         self.notice.as_ref().map(|notice| notice.text.as_str())
     }
