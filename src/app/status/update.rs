@@ -74,13 +74,14 @@ impl Reducer<'_> {
                     );
                 old != self.app.diff.horizontal
             }
+            // Without selected file there is no diff to focus, so cycle skips it.
             StatusKey::NextPane => match self.app.status.focus {
-                Focus::Staged => self.enter_diff(true),
+                Focus::Staged => self.enter_diff(true) || self.focus_list(Focus::Unstaged),
                 Focus::Unstaged => self.focus_list(Focus::Staged),
                 Focus::Diff => self.focus_list(Focus::Unstaged),
             },
             StatusKey::PreviousPane => match self.app.status.focus {
-                Focus::Unstaged => self.enter_diff(false),
+                Focus::Unstaged => self.enter_diff(false) || self.focus_list(Focus::Staged),
                 Focus::Staged => self.focus_list(Focus::Unstaged),
                 Focus::Diff => self.focus_list(Focus::Staged),
             },

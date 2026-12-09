@@ -215,6 +215,32 @@ fn leaving_the_diff_leaves_fullscreen() {
 }
 
 #[test]
+fn tab_skips_the_diff_when_the_list_has_no_file() {
+    use super::Focus;
+
+    let back_tab = || input(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    let (mut app, _) = status_with(["a.txt", "b.txt"]);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.status.focus, Focus::Staged);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.status.focus, Focus::Unstaged);
+    send(&mut app, back_tab());
+    assert_eq!(app.status.focus, Focus::Diff);
+    send(&mut app, back_tab());
+    assert_eq!(app.status.focus, Focus::Staged);
+
+    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
+    send(&mut app, Message::Start);
+    let staged = vec![modified("a.txt")];
+    send(&mut app, completed(status_reply(1, Vec::new(), staged)));
+    assert_eq!(app.status.focus, Focus::Unstaged);
+    send(&mut app, back_tab());
+    assert_eq!(app.status.focus, Focus::Staged);
+    send(&mut app, back_tab());
+    assert_eq!(app.status.focus, Focus::Unstaged);
+}
+
+#[test]
 fn reselecting_a_file_ignores_its_older_diff_and_highlight() {
     use crate::app::{Highlighted, SyntaxTarget};
 
