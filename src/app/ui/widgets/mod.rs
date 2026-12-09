@@ -9,7 +9,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
 };
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::style::Palette;
 use crate::app::text::TextInput;
@@ -492,6 +492,71 @@ pub(in crate::app) fn fit(text: &str, width: usize) -> String {
     }
     result.push('…');
     result
+}
+
+/// Columns between tab stops in code views.
+const TAB_STOP: usize = 4;
+
+/// Code line scrolled `skip` display columns and clipped to `width`. Tabs expand to next
+/// stop, control characters are dropped, and tab or wide character cut by left edge keeps its
+/// visible cells as blanks. `style` gets each character's byte offset into `text`, so
+/// byte-range highlights stay aligned with expanded text.
+pub(in crate::app) fn code_spans(
+    text: &str,
+    skip: usize,
+    width: usize,
+    style: impl Fn(usize) -> Style,
+) -> Vec<Span<'_>> {
+    fn flush<'a>(text: &'a str, run: Option<(usize, usize, Style)>, spans: &mut Vec<Span<'a>>) {
+        if let Some((start, end, style)) = run
+            && let Some(fragment) = text.get(start..end)
+        {
+            spans.push(Span::styled(fragment, style));
+        }
+    }
+    let mut spans = Vec::new();
+    // Contiguous whole characters sharing one style, borrowed from `text`.
+    let mut run: Option<(usize, usize, Style)> = None;
+    let mut column = 0_usize;
+    let mut room = width;
+    for (byte, ch) in text.char_indices() {
+        let cells = match ch {
+            '\t' => TAB_STOP - column % TAB_STOP,
+            _ if ch.is_control() => continue,
+            _ => ch.width().unwrap_or(0),
+        };
+        let start = column;
+        column = column.saturating_add(cells);
+        // Zero-width character shows only when attached to visible one.
+        if cells == 0 && start <= skip || cells > 0 && column <= skip {
+            continue;
+        }
+        let end = byte.saturating_add(ch.len_utf8());
+        if ch == '\t' || start < skip {
+            let blank = column.saturating_sub(start.max(skip));
+            let drawn = blank.min(room);
+            if drawn == 0 {
+                break;
+            }
+            flush(text, run.take(), &mut spans);
+            spans.push(Span::styled(" ".repeat(drawn), style(byte)));
+            room = room.saturating_sub(drawn);
+            continue;
+        }
+        let Some(left) = room.checked_sub(cells) else {
+            break;
+        };
+        room = left;
+        let style = style(byte);
+        match &mut run {
+            Some((_, run_end, run_style)) if *run_end == byte && *run_style == style => {
+                *run_end = end;
+            }
+            _ => flush(text, run.replace((byte, end, style)), &mut spans),
+        }
+    }
+    flush(text, run, &mut spans);
+    spans
 }
 
 pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize) -> usize {

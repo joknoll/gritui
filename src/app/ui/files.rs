@@ -15,7 +15,6 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthChar;
 
 impl App {
     pub(in crate::app) fn draw_file_finder(
@@ -290,50 +289,15 @@ pub(in crate::app) fn source_spans<'a>(
     background: Color,
     palette: &Palette,
 ) -> Vec<Span<'a>> {
-    let mut spans = Vec::new();
-    if width == 0 {
-        return spans;
-    }
-    let mut column = 0_usize;
-    for (byte, ch) in text.char_indices() {
-        let cells = if ch == '\t' {
-            let Some(cells) = 4_usize.checked_sub(column % 4) else {
-                break;
-            };
-            cells
-        } else {
-            ch.width().unwrap_or(0)
-        };
-        if let Some(used) = column.checked_sub(horizontal) {
-            let Some(room) = width.checked_sub(used) else {
-                break;
-            };
-            if room == 0 || cells > room {
-                break;
-            }
-            let style = syntax
-                .iter()
-                .find(|span| byte >= span.start && byte < span.end)
-                .map_or_else(
-                    || Style::default().bg(background),
-                    |span| syntax_style(span.style, background, palette),
-                );
-            if ch == '\t' {
-                spans.push(Span::styled(" ".repeat(cells), style));
-            } else if !ch.is_control()
-                && let Some(fragment) = byte
-                    .checked_add(ch.len_utf8())
-                    .and_then(|end| text.get(byte..end))
-            {
-                spans.push(Span::styled(fragment, style));
-            }
-        }
-        let Some(next) = column.checked_add(cells) else {
-            break;
-        };
-        column = next;
-    }
-    spans
+    widgets::code_spans(text, horizontal, width, |byte| {
+        syntax
+            .iter()
+            .find(|span| span.start <= byte && byte < span.end)
+            .map_or_else(
+                || Style::default().bg(background),
+                |span| syntax_style(span.style, background, palette),
+            )
+    })
 }
 
 #[cfg(test)]
@@ -365,17 +329,20 @@ mod tests {
             visible(1, 3),
             [Span::styled("   ", Style::default().bg(Color::Reset))]
         );
-        assert_eq!(visible(1, 2), []);
+        assert_eq!(
+            visible(1, 2),
+            [Span::styled("  ", Style::default().bg(Color::Reset))]
+        );
         assert_eq!(visible(0, 0), []);
         assert_eq!(visible(usize::MAX, 2), []);
 
-        let spans = visible(2, 6);
+        let spans = visible(4, 6);
         assert_eq!(
             spans
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<Vec<_>>(),
-            ["界", "x", "\u{301}"]
+            ["界", "x\u{301}"]
         );
         assert_eq!(
             spans.first().unwrap().style,
@@ -388,6 +355,21 @@ mod tests {
                 .collect::<String>(),
             "ab"
         );
+    }
+
+    #[test]
+    fn source_scrolling_keeps_tabs_and_wide_characters_in_their_columns() {
+        let palette = Palette::for_test();
+        let text = |source, horizontal| {
+            source_spans(source, &[], horizontal, 6, Color::Reset, &palette)
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        for horizontal in 0..6 {
+            assert_eq!(text("\tab", horizontal), text("    ab", horizontal));
+        }
+        assert_eq!(text("界x", 1), " x");
     }
 
     #[test]
