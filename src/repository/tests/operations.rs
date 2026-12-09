@@ -136,7 +136,7 @@ fn commit_runs_hooks_in_order_and_accepts_message_mutation() {
     install_hook(
         &fixture.path,
         "pre-commit",
-        &format!("printf 'pre-output\\n'\nprintf 'pre\\n' >> '{marker_arg}'"),
+        &format!("printf 'pre\\n' >> '{marker_arg}'"),
     );
     install_hook(
         &fixture.path,

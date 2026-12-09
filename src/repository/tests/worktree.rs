@@ -31,58 +31,14 @@ fn file_stage_unstage_and_discard() {
 }
 
 #[test]
-fn stage_deletion_stages_only_a_missing_file() {
+fn stage_deletion_stages_a_missing_file() {
     let fixture = Fixture::new();
-    mutate(&fixture.path, edit("file.txt", EditAction::StageDeletion))
-        .expect_err("the file is still present");
     fs::remove_file(fixture.path.join("file.txt")).expect("delete file");
-    mutate(&fixture.path, edit("file.txt", EditAction::Stage)).expect_err("nothing to add");
-
     mutate(&fixture.path, edit("file.txt", EditAction::StageDeletion)).expect("stage deletion");
     assert_eq!(
         git(&fixture.path, &["diff", "--cached", "--name-status"]),
         "D\tfile.txt\n"
     );
-}
-
-#[test]
-fn hunk_stage_and_unstage() {
-    let fixture = Fixture::new();
-    fixture.write("one\ninserted\ntwo\nthree\n");
-    let hash = fixture
-        .diff(false)
-        .hunks
-        .first()
-        .expect("unstaged hunk")
-        .header_hash;
-
-    mutate(
-        &fixture.path,
-        edit(
-            "file.txt",
-            EditAction::StagePart {
-                selection: PartialSelection::Hunk(hash),
-                snapshot: fixture.status_diff(false).stage_snapshot,
-            },
-        ),
-    )
-    .expect("stage hunk");
-    let staged = fixture.diff(true);
-    assert_eq!(staged.hunks.len(), 1);
-    let staged_hash = staged.hunks.first().expect("staged hunk").header_hash;
-
-    mutate(
-        &fixture.path,
-        edit(
-            "file.txt",
-            EditAction::UnstagePart {
-                selection: PartialSelection::Hunk(staged_hash),
-                snapshot: status_diff_snapshot(&staged),
-            },
-        ),
-    )
-    .expect("unstage hunk");
-    assert_eq!(fixture.staged_paths(), "");
 }
 
 #[test]

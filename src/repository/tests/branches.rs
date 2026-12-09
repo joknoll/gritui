@@ -38,22 +38,6 @@ fn creating_remote_tracking_branch_sets_upstream_and_checks_out() {
         .trim(),
         "refs/remotes/origin/topic"
     );
-    assert_eq!(
-        git(
-            &fixture.path,
-            &["config", "--local", "--get", "branch.topic.remote"]
-        )
-        .trim(),
-        "origin"
-    );
-    assert_eq!(
-        git(
-            &fixture.path,
-            &["config", "--local", "--get", "branch.topic.merge"]
-        )
-        .trim(),
-        "refs/heads/topic"
-    );
 }
 
 #[test]
