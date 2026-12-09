@@ -94,14 +94,12 @@ impl Reducer<'_> {
                     return false;
                 };
                 match confirmation.action {
-                    ConfirmAction::ApprovePush => {
+                    ConfirmAction::ApproveOperation(operation) => {
                         if self.app.operations.changing() {
-                            self.app
-                                .chrome
-                                .notify("Wait for the current operation before pushing");
+                            self.notify_wait_before(operation);
                             self.app.show_confirmation(confirmation);
                         } else {
-                            self.queue_operation(RemoteOperation::Push);
+                            self.queue_operation(operation);
                         }
                     }
                     ConfirmAction::Mutation(mutation) => self.send_mutation(mutation),
@@ -142,7 +140,7 @@ impl Reducer<'_> {
                     ConfirmAction::CreateBranch { .. }
                     | ConfirmAction::Mutation(_)
                     | ConfirmAction::ApproveRevert(_)
-                    | ConfirmAction::ApprovePush
+                    | ConfirmAction::ApproveOperation(_)
                     | ConfirmAction::Reword { .. }
                     | ConfirmAction::InitTickets => (),
                 }
@@ -266,24 +264,39 @@ impl Reducer<'_> {
 
     pub(in crate::app) fn start_operation(&mut self, operation: RemoteOperation) -> bool {
         if self.app.operations.changing() {
-            let action = match operation {
-                RemoteOperation::Fetch => "fetching",
-                RemoteOperation::Push => "pushing",
-            };
-            self.app
-                .chrome
-                .notify(format!("Wait for the current operation before {action}"));
+            self.notify_wait_before(operation);
             return true;
         }
-        if matches!(operation, RemoteOperation::Push) {
-            self.app.show_confirmation(Confirmation {
-                title: "Confirm push",
-                prompt: "Push using this repository's configured remote and refspecs?".into(),
-                action: ConfirmAction::ApprovePush,
-            });
-            return true;
-        }
-        self.queue_operation(operation)
+        let (title, prompt) = match operation {
+            RemoteOperation::Fetch => return self.queue_operation(operation),
+            RemoteOperation::Push => (
+                "Confirm push",
+                "Push using this repository's configured remote and refspecs?",
+            ),
+            RemoteOperation::TicketSync => (
+                "Sync tickets",
+                "Run ti sync? It pulls ticket metadata from the git-meta remote, then pushes \
+                 local ticket changes to it. A remote without ticket metadata first gets an \
+                 empty start commit.",
+            ),
+        };
+        self.app.show_confirmation(Confirmation {
+            title,
+            prompt: prompt.into(),
+            action: ConfirmAction::ApproveOperation(operation),
+        });
+        true
+    }
+
+    fn notify_wait_before(&mut self, operation: RemoteOperation) {
+        let action = match operation {
+            RemoteOperation::Fetch => "fetching",
+            RemoteOperation::Push => "pushing",
+            RemoteOperation::TicketSync => "syncing tickets",
+        };
+        self.app
+            .chrome
+            .notify(format!("Wait for the current operation before {action}"));
     }
 
     fn queue_operation(&mut self, operation: RemoteOperation) -> bool {
@@ -442,7 +455,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Ends commit, fetch or push in operation drawer and reloads what it changed.
+    /// Ends commit, fetch, push or ticket sync in operation drawer and reloads what it changed.
     pub(in crate::app) fn complete_operation(
         &mut self,
         kind: OperationKind,
@@ -468,7 +481,7 @@ impl Reducer<'_> {
             at: self.now,
             outcome,
         };
-        // Fetch and push move remote-tracking refs, even when they fail partway.
+        // Fetch, push and sync move remote-tracking refs, even when they fail partway.
         let refresh = if refresh_history || kind != OperationKind::Commit {
             WriteRefresh::History
         } else {
@@ -481,6 +494,10 @@ impl Reducer<'_> {
         }
         self.append_operation_output(summary.as_bytes());
         self.reload_after_write(refresh);
+        // Pull may have brought tickets in even if push failed.
+        if kind == OperationKind::TicketSync {
+            self.tickets_changed();
+        }
     }
 
     pub(in crate::app) fn complete_revert(&mut self, event: RevertEvent) {

@@ -105,6 +105,12 @@ impl Reducer<'_> {
             TicketsKey::Init => return self.confirm_ticket_init(),
             TicketsKey::Fetch => return self.start_operation(RemoteOperation::Fetch),
             TicketsKey::Push => return self.start_operation(RemoteOperation::Push),
+            TicketsKey::Sync => {
+                if self.can_write_tickets() {
+                    self.start_operation(RemoteOperation::TicketSync);
+                }
+                return true;
+            }
             _ => {}
         }
         if !matches!(self.app.tickets.load, Load::Ready) {
@@ -130,6 +136,7 @@ impl Reducer<'_> {
             | TicketsKey::Filter
             | TicketsKey::Refresh
             | TicketsKey::Init
+            | TicketsKey::Sync
             | TicketsKey::Fetch
             | TicketsKey::Push => {}
         }
@@ -155,6 +162,7 @@ impl Reducer<'_> {
             | TicketsKey::Back
             | TicketsKey::Refresh
             | TicketsKey::Init
+            | TicketsKey::Sync
             | TicketsKey::Fetch
             | TicketsKey::Push
             | TicketsKey::Lifecycle
@@ -182,6 +190,7 @@ impl Reducer<'_> {
             | TicketsKey::Filter
             | TicketsKey::Refresh
             | TicketsKey::Init
+            | TicketsKey::Sync
             | TicketsKey::Fetch
             | TicketsKey::Push
             | TicketsKey::Lifecycle

@@ -341,6 +341,7 @@ fn operate(
     let result = match operation {
         RemoteOperation::Fetch => remote::fetch::run(repo, completions),
         RemoteOperation::Push => remote::push::run(repo, completions),
+        RemoteOperation::TicketSync => super::tickets::sync(repo, completions),
     };
     Completion::OperationFinished { kind, result }
 }

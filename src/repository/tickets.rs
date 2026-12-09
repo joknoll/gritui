@@ -1,9 +1,11 @@
 //! Read `TicGit` project keys from local database or serialized `git-meta` snapshot, and
-//! change tickets through `ti` CLI.
+//! change and sync tickets through `ti` CLI.
 mod local;
+mod sync;
 mod write;
 
 pub(super) use local::DATABASE;
+pub(super) use sync::sync;
 
 pub(crate) use write::{TicketChange, TicketWrite, TicketWritten, write};
 
@@ -222,13 +224,17 @@ pub(crate) fn load(target: &SessionTarget) -> RepositoryResult<TicketSnapshot> {
     })
 }
 
-fn load_snapshot(repo: &Repository) -> RepositoryResult<TicketSnapshot> {
-    let namespace = repo
+/// `meta.namespace`, which holds git-meta's refs under `refs/<namespace>/`.
+fn namespace(repo: &Repository) -> RepositoryResult<String> {
+    Ok(repo
         .config()
         .get("meta.namespace")
         .context(RepositoryError::Operation("reading git-meta namespace"))?
-        .unwrap_or_else(|| "meta".to_owned());
-    let prefix = format!("refs/{namespace}/");
+        .unwrap_or_else(|| "meta".to_owned()))
+}
+
+fn load_snapshot(repo: &Repository) -> RepositoryResult<TicketSnapshot> {
+    let prefix = format!("refs/{}/", namespace(repo)?);
     let refs = repo
         .references()
         .list(&prefix)

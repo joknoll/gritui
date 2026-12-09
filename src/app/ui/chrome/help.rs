@@ -330,6 +330,7 @@ impl App {
             shortcut("P", "priority"),
             shortcut("t", "tags"),
             shortcut("m", "milestone"),
+            shortcut("S", "sync tickets"),
         ];
         if self.tickets.detail_scroll.is_some() {
             let mut hints = vec![shortcut("esc/enter", "back")];

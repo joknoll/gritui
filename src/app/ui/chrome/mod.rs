@@ -236,6 +236,7 @@ const fn running_label(phase: &OperationPhase) -> Option<&'static str> {
         OperationPhase::Running(OperationKind::Commit) => "Committing",
         OperationPhase::Running(OperationKind::Fetch) => "Fetching",
         OperationPhase::Running(OperationKind::Push) => "Pushing",
+        OperationPhase::Running(OperationKind::TicketSync) => "Syncing tickets",
         OperationPhase::Finished { .. } | OperationPhase::LogOnlyCommit => return None,
     })
 }

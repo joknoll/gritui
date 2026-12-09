@@ -14,12 +14,12 @@ See the [README](../README.md) to install and launch GritUI. This guide covers n
 | `h` / `l` | Collapse / expand a tree entry, open a pane, or scroll horizontally, depending on focus |
 | `Esc` | Go back, leave fullscreen, or cancel |
 | `?` | Show every key of the current view, then the keys that work everywhere and in comments, full screen; scroll with `j` / `k`, `PgUp` / `PgDn`, or `g` / `G`. Close with `Esc`, `?`, or `q`. |
-| `O` | Show the log of the last commit, fetch or push; scroll and close it like help |
+| `O` | Show the log of the last commit, fetch, push or ticket sync; scroll and close it like help |
 | `q` | Quit |
 
 The header shows the current view, repository, and branch. A `›` marks the focused pane. The footer shows shortcuts for the current focus, comment count, and whether comments need copying. Prompts and editors open at the bottom of the screen. Confirm with `y`, `1`, or `Enter`; decline with `n` or `2`; dismiss with `Esc`.
 
-The line above the footer shows status, errors, and Git operation progress. Press `O` to view the latest commit, fetch, or push log. GritUI waits to show a completed revert or reword confirmation until other prompts and editors are closed.
+The line above the footer shows status, errors, and Git operation progress. Press `O` to view the latest commit, fetch, push, or ticket sync log. GritUI waits to show a completed revert or reword confirmation until other prompts and editors are closed.
 
 ### Text fields
 
@@ -143,7 +143,7 @@ git fetch origin refs/meta/main:refs/meta/remotes/main
 
 Ticket changes require a local TicGit store and the `ti` command installed. Press `I` to initialize a local store after confirmation. The new store is empty until synced. A board loaded from a serialized snapshot is read-only until a local store exists.
 
-GritUI runs `ti` in the worktree. Ticket changes are local and are not serialized or synced by GritUI. TicGit records changes under Git's `user.email`, or as `unknown` when it is not set.
+GritUI runs `ti` in the worktree. Ticket changes stay in the local store until you sync them with `S`. TicGit records changes under Git's `user.email`, or as `unknown` when it is not set.
 
 | Keys | Action |
 | --- | --- |
@@ -157,9 +157,14 @@ GritUI runs `ti` in the worktree. Ticket changes are local and are not serialize
 | `m` | Choose a milestone already on the board, type a new one, or pick No milestone |
 | `e` | Edit the title and description in the external editor. The first line is the title |
 | `c` | Add a comment |
+| `S` | Sync tickets with the git-meta remote after confirmation |
 | `f` / `p` | Fetch / push, as in Status |
 
 Moving a card changes its state to match the lane. Assigning a person does not move it. After an edit, the board reloads and keeps the ticket selected; new tickets are selected in Backlog. If `ti` fails, the error appears above the footer. Unchanged values are not written. The edit keys also work in ticket details, which show the milestone, points, and creator.
+
+### Syncing tickets
+
+`S` runs `ti sync`, which pulls ticket metadata from the git-meta remote and then pushes local ticket changes to it. Like `ti`, GritUI syncs with the first remote that has `remote.<name>.meta` set, else `origin`, else the first remote. If that remote has no `refs/<namespace>/main` yet, GritUI first pushes an empty start commit there, because `ti sync` cannot pull from a remote without one. Sync runs like fetch and push: progress appears above the footer, `O` shows its output, and the board reloads when it finishes. `f` and `p` fetch and push exactly as in Status; `S` and `p` both ask first because they write to the remote.
 
 ## Comments
 

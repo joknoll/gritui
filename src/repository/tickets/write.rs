@@ -4,11 +4,11 @@ use std::{
     ffi::{OsStr, OsString},
     io::{self, Write as _},
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
 };
 
 use grit_lib::repo::Repository;
-use rootcause::prelude::ResultExt;
+use rootcause::{Report, prelude::ResultExt};
 use serde::Deserialize;
 
 use super::{
@@ -16,8 +16,9 @@ use super::{
     local, ticket_id,
 };
 
-const TI: &str = "ti";
-const READ_ONLY: &str = "tickets are read-only without a local TicGit store; run ti init";
+pub(super) const TI: &str = "ti";
+pub(super) const READ_ONLY: &str =
+    "tickets are read-only without a local TicGit store; run ti init";
 const NO_EMAIL: &str = "user.email is not set; run git config user.email you@example.com";
 
 /// Ticket to create, one change to existing ticket named by its full UUID,
@@ -258,41 +259,52 @@ fn edit_buffer(title: &str, description: &str) -> RepositoryResult<tempfile::Nam
 }
 
 fn run(ti: &OsStr, worktree: &Path, args: &[OsString]) -> RepositoryResult<Vec<u8>> {
-    let output = Command::new(ti)
+    let output = ti_command(ti, worktree)
         .args(args)
+        .output()
+        .map_err(not_started)?;
+    if !output.status.success() {
+        return Err(failed(output.status, &output.stderr));
+    }
+    Ok(output.stdout)
+}
+
+/// `ti` in worktree, without input.
+pub(super) fn ti_command(ti: &OsStr, worktree: &Path) -> Command {
+    let mut command = Command::new(ti);
+    command
         .current_dir(worktree)
         .stdin(Stdio::null())
         .env("NO_COLOR", "1")
         // Every change passes its content explicitly.
         // Editor `ti` still opened would take over GritUI's terminal, so make it fail instead.
         .env("EDITOR", "false")
-        .env("VISUAL", "false")
-        .output();
-    let output = match output {
-        Ok(output) => output,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(fail("ti is not installed or not on PATH"));
-        }
-        Err(error) => {
-            return Err(error).context(RepositoryError::Operation("running ti"));
-        }
-    };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let message = stderr.trim();
-        let message = message.strip_prefix("Error: ").unwrap_or(message);
-        let message = if message.is_empty() {
-            output.status.to_string()
-        } else {
-            message.to_owned()
-        };
-        return Err(fail("ti failed").attach(message));
+        .env("VISUAL", "false");
+    command
+}
+
+pub(super) fn not_started(error: io::Error) -> Report<RepositoryError> {
+    if error.kind() == io::ErrorKind::NotFound {
+        return fail("ti is not installed or not on PATH");
     }
-    Ok(output.stdout)
+    Report::<io::Error>::new(error).context(RepositoryError::Operation("running ti"))
+}
+
+/// `ti`'s error message, or its exit status when it printed none.
+pub(super) fn failed(status: ExitStatus, stderr: &[u8]) -> Report<RepositoryError> {
+    let stderr = String::from_utf8_lossy(stderr);
+    let message = stderr.trim();
+    let message = message.strip_prefix("Error: ").unwrap_or(message);
+    let message = if message.is_empty() {
+        status.to_string()
+    } else {
+        message.to_owned()
+    };
+    fail("ti failed").attach(message)
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
     use rusqlite::Connection;
@@ -503,7 +515,7 @@ mod tests {
     }
 
     /// Local store with only `TicGit`'s schema version, as `ti init` leaves it.
-    fn create_store(path: &Path) {
+    pub(in crate::repository::tickets) fn create_store(path: &Path) {
         Connection::open(path)
             .expect("create local store")
             .execute_batch(

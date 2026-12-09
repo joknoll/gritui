@@ -15,7 +15,9 @@ use crate::app::{
     ui::chrome::draw_pager,
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
-use crate::repository::{CommitKind, Completion, MutationOutcome, OperationKind, RepositoryError};
+use crate::repository::{
+    CommitKind, Completion, MutationOutcome, OperationKind, RemoteOperation, RepositoryError,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, text::Line};
 use std::time::{Duration, Instant};
@@ -314,7 +316,7 @@ fn confirmations_show_their_question_and_choices() {
     app.show_confirmation(Confirmation {
         title: "Confirm push",
         prompt: "Push using this repository's configured remote and refspecs?".into(),
-        action: ConfirmAction::ApprovePush,
+        action: ConfirmAction::ApproveOperation(RemoteOperation::Push),
     });
     let rows = screen(&app);
     for expected in [

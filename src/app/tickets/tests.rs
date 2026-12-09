@@ -16,8 +16,9 @@ use crate::{
         update::{EditTarget, ExternalReply},
     },
     repository::{
-        Command, Completion, RemoteOperation, RepositoryError, RepositoryResult, Ticket,
-        TicketChange, TicketSnapshot, TicketState, TicketWrite, TicketWritten, Users, WriteReceipt,
+        Command, Completion, OperationKind, RemoteOperation, RepositoryError, RepositoryResult,
+        Ticket, TicketChange, TicketSnapshot, TicketState, TicketWrite, TicketWritten, Users,
+        WriteReceipt,
     },
 };
 
@@ -101,6 +102,43 @@ fn init_is_offered_over_a_snapshot_with_a_warning_and_not_once_local() {
 }
 
 #[test]
+fn shift_s_syncs_after_confirmation_and_reloads_the_board() {
+    let mut app = board(local(vec![ticket(PLAN, TicketState::Assigned)]));
+    assert!(
+        send(&mut app, input(shifted('S'))).is_empty(),
+        "nothing runs yet"
+    );
+    assert!(matches!(
+        &app.foreground,
+        Foreground::Confirm(Confirm::Repository(Confirmation {
+            action: ConfirmAction::ApproveOperation(RemoteOperation::TicketSync),
+            prompt,
+            ..
+        })) if prompt.contains("ti sync") && prompt.contains("empty start commit")
+    ));
+    assert!(matches!(
+        press(&mut app, Char('y')).as_slice(),
+        [Effect::Repository(Command::Operate(
+            RemoteOperation::TicketSync
+        ))]
+    ));
+
+    let finished = send(
+        &mut app,
+        completed(Completion::OperationFinished {
+            kind: OperationKind::TicketSync,
+            result: Ok(()),
+        }),
+    );
+    assert!(
+        finished
+            .iter()
+            .any(|effect| matches!(effect, Effect::Repository(Command::Tickets))),
+        "the board reloads"
+    );
+}
+
+#[test]
 fn f_fetches_and_p_pushes_after_confirmation_like_status() {
     let mut app = board(TicketSnapshot::Uninitialized);
     assert!(matches!(
@@ -113,7 +151,7 @@ fn f_fetches_and_p_pushes_after_confirmation_like_status() {
     assert!(matches!(
         app.foreground,
         Foreground::Confirm(Confirm::Repository(Confirmation {
-            action: ConfirmAction::ApprovePush,
+            action: ConfirmAction::ApproveOperation(RemoteOperation::Push),
             ..
         }))
     ));
@@ -379,6 +417,7 @@ fn serialized_snapshots_are_read_only() {
         key(Char('s')),
         key(Char('c')),
         key(Char('e')),
+        shifted('S'),
     ] {
         assert!(send(&mut app, input(action)).is_empty());
         assert!(!app.modal_open());

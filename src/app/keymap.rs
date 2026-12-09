@@ -136,6 +136,8 @@ pub(in crate::app) enum TicketsKey {
     Priority,
     Tags,
     Milestone,
+    /// `ti sync` with git-meta remote.
+    Sync,
     Fetch,
     Push,
 }
@@ -447,6 +449,7 @@ pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
         Char('P') => TicketsKey::Priority,
         Char('t') => TicketsKey::Tags,
         Char('m') => TicketsKey::Milestone,
+        Char('S') => TicketsKey::Sync,
         Char('f') => TicketsKey::Fetch,
         Char('p') => TicketsKey::Push,
     )

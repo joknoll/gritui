@@ -1,5 +1,7 @@
 use crate::app::text::TextBuffer;
-use crate::repository::{CommitKind, Mutation, OperationKind, RevertStatus, WriteReceipt};
+use crate::repository::{
+    CommitKind, Mutation, OperationKind, RemoteOperation, RevertStatus, WriteReceipt,
+};
 use std::{collections::VecDeque, time::Instant};
 
 pub(in crate::app) struct OperationState {
@@ -123,7 +125,8 @@ pub(in crate::app) struct Confirmation {
 pub(in crate::app) enum ConfirmAction {
     Mutation(Mutation),
     ApproveRevert(u64),
-    ApprovePush,
+    /// Push, or `ti sync`, which pushes too.
+    ApproveOperation(RemoteOperation),
     Reword {
         preview: u64,
     },

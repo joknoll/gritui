@@ -18,6 +18,7 @@ pub(crate) enum OperationKind {
     Commit,
     Fetch,
     Push,
+    TicketSync,
 }
 
 /// Long-running remote operation; commits arrive as `Command::Commit`.
@@ -25,6 +26,8 @@ pub(crate) enum OperationKind {
 pub(crate) enum RemoteOperation {
     Fetch,
     Push,
+    /// `ti sync`: pull, then push ticket metadata.
+    TicketSync,
 }
 
 impl From<RemoteOperation> for OperationKind {
@@ -32,6 +35,7 @@ impl From<RemoteOperation> for OperationKind {
         match operation {
             RemoteOperation::Fetch => Self::Fetch,
             RemoteOperation::Push => Self::Push,
+            RemoteOperation::TicketSync => Self::TicketSync,
         }
     }
 }
@@ -42,6 +46,7 @@ impl OperationKind {
             Self::Commit => "commit",
             Self::Fetch => "fetch",
             Self::Push => "push",
+            Self::TicketSync => "ticket sync",
         }
     }
 }
