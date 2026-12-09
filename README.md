@@ -2,7 +2,7 @@
 
 GritUI is a terminal Git client built on [Grit](https://github.com/gitbutlerapp/grit), an experimental Rust git library.
 
-![GritUI showing the Status view with a file diff and an inline review comment](docs/images/status.png)
+![GritUI showing the Status view with a file diff and an inline review comment](docs/images/status.webp)
 
 ## Features
 
@@ -13,6 +13,20 @@ GritUI is a terminal Git client built on [Grit](https://github.com/gitbutlerapp/
 - **Tickets**: Browse and manage repository tickets using [TicGit](https://github.com/schacon/ticgit).
 
 Press `?` in the app to see the keys for the current view. See the [guide](docs/guide.md) for workflows, settings, and details.
+
+## Screenshots
+
+**History**: the commit graph with branches and tags, and the selected commit's message and files.
+
+![GritUI showing the History view with a commit graph and the selected commit's details](docs/images/history.webp)
+
+**Files**: the tracked file tree with a syntax-highlighted source preview.
+
+![GritUI showing the Files view with the file tree and a source preview](docs/images/files.webp)
+
+**Tickets**: the TicGit board with Todo, In Progress, and Done lanes.
+
+![GritUI showing the Tickets view with a board of TicGit tickets](docs/images/tickets.webp)
 
 ## Installation
 
