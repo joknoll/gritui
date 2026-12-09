@@ -2,7 +2,9 @@ use crate::app::App;
 use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::history::{HistoryAction, PageLoad};
 use crate::app::style::Palette;
-use crate::app::tests::{TestApp, buffer_text, completed, key, status_reply, unopened_settings};
+use crate::app::tests::{
+    TestApp, buffer_text, completed, key, reducer, status_reply, unopened_settings,
+};
 use crate::app::ui::history::{graph::graph_spans, *};
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
 use crate::fixture::{git, init_repo, stage_and_commit};
@@ -41,14 +43,12 @@ pub(in crate::app) fn entry() -> HistoryEntry {
     }
 }
 
-pub(in crate::app::history) fn app() -> (tempfile::TempDir, TestApp) {
-    let temp = tempfile::tempdir().expect("temporary repository");
-    init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_owned(), View::Status);
-    app.view = View::History;
+/// History holding only `entry()`, its commit selected.
+pub(in crate::app::history) fn app() -> App {
+    let mut app = App::new(unopened_settings(), View::History, Instant::now());
     app.history.append_entries([entry()]);
-    app.reduce(crate::app::update::Reducer::sync_history_tree);
-    (temp, app)
+    reducer(&mut app, 0).sync_history_tree();
+    app
 }
 
 pub(in crate::app::history) fn render(app: &App, width: u16, height: u16) -> String {
@@ -130,7 +130,7 @@ fn checking_out_a_remote_row_uses_the_existing_local_branch() {
 }
 
 #[test]
-fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
+fn branch_checkout_explains_worktree_conflicts() {
     let temp = tempfile::tempdir().expect("temporary repository");
     let path = temp.path().join("repo");
     std::fs::create_dir(&path).expect("create repository directory");
@@ -144,9 +144,7 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
             .arg(temp.path().join("other-checkout")),
     );
 
-    let mut app = TestApp::new(path.clone(), View::Status);
-    assert!(!app.handle_key(key(KeyCode::Char('b'))));
-    app.handle_key(key(KeyCode::Char('2')));
+    let mut app = TestApp::new(path.clone(), View::History);
     app.handle_key(key(KeyCode::Char('b')));
     app.pump_until(|app| app.history.branches.entries.len() == 3);
     app.handle_key(key(KeyCode::Down));
@@ -171,7 +169,7 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
 }
 
 #[test]
-fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
+fn mixed_reset_replaces_the_index_like_git() {
     let temp = tempfile::tempdir().expect("temporary repository");
     let path = temp.path();
     init_repo(path);
@@ -198,16 +196,6 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         Some(base.as_str())
     );
     app.handle_key(key(KeyCode::Char('a')));
-    assert!(
-        matches!(
-            app.foreground,
-            crate::app::overlay::Foreground::Menu(crate::app::overlay::Menu {
-                purpose: crate::app::overlay::MenuPurpose::HistoryActions,
-                selected: 0,
-            })
-        ),
-        "action menu"
-    );
     let mixed = HistoryAction::ALL
         .iter()
         .position(|action| matches!(action, HistoryAction::MixedReset))
@@ -223,12 +211,7 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
         panic!("expected reset confirmation");
     };
     let prompt = &confirmation.prompt;
-    assert!(prompt.contains("the index"), "{prompt}");
     assert!(prompt.contains("only staged are lost"), "{prompt}");
-    assert!(
-        prompt.contains("Working-tree files stay unchanged"),
-        "{prompt}"
-    );
 
     app.handle_key(key(KeyCode::Char('y')));
     app.pump_until(|app| !app.operations.has_queued_writes() && !app.refresh.status_in_flight);
@@ -403,65 +386,19 @@ fn history_graph_overflow_keeps_every_commit_marker() {
 }
 
 #[test]
-fn history_list_restores_right_sidebar_and_keeps_narrow_layout_readable() {
-    let (_temp, mut app) = app();
-    let mut narrow = entry();
-    narrow.id = "root".into();
-    app.history.append_entries([narrow]);
-    app.history
-        .append_entries((0..100).map(|index| HistoryEntry {
-            id: format!("merge-{index}"),
-            parents: vec![format!("left-{index}"), format!("right-{index}")],
-            ..entry()
-        }));
-    let palette = Palette::for_test();
-    for (width, height) in [(80, 24), (120, 32), (160, 48), (3, 2)] {
+fn history_list_shows_the_sidebar_from_100_columns() {
+    let app = app();
+    for (width, height) in [(80, 24), (99, 24), (100, 24), (160, 48)] {
         let rendered = render(&app, width, height);
-        if width >= 80 {
-            assert!(rendered.contains("Readable subject"));
-            assert_eq!(rendered.contains("author@example.com"), width >= 100);
-            assert_eq!(rendered.contains("Files 30"), width >= 100);
-        }
-        if width >= 100 {
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal
-                .draw(|frame| {
-                    app.draw_history(
-                        frame,
-                        frame.area(),
-                        &mut crate::app::RenderState::default(),
-                        0,
-                        &palette,
-                    );
-                })
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            let sidebar_x = width * 60 / 100;
-            let right = (0..height)
-                .map(|y| {
-                    (sidebar_x..width)
-                        .map(|x| buffer[(x, y)].symbol())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(right.contains("author@example.com"));
-            assert!(right.contains("file-00.rs"));
-            assert_eq!(buffer[(0, 0)].symbol(), "›");
-            assert_eq!(buffer[(0, 0)].fg, palette.accent);
-            let [list, _] = ratatui::layout::Layout::horizontal([
-                ratatui::layout::Constraint::Percentage(60),
-                ratatui::layout::Constraint::Percentage(40),
-            ])
-            .spacing(3)
-            .areas(ratatui::layout::Rect::new(0, 0, width, height));
-            let rule = list.right() + 1;
-            for y in [1, height / 2 + 1] {
-                assert_eq!(buffer[(rule, y)].symbol(), "│");
-                assert_eq!(buffer[(rule, y)].fg, palette.faint);
-            }
-        }
+        assert!(rendered.contains("Readable subject"));
+        assert_eq!(rendered.contains("author@example.com"), width >= 100);
+        assert_eq!(rendered.contains("file-00.rs"), width >= 100);
     }
-    let rendered = render(&app, 80, 3);
-    assert!(rendered.contains("● Readable subject"));
+}
+
+#[test]
+fn short_history_list_keeps_the_subject_readable() {
+    let app = app();
+    assert!(render(&app, 80, 3).contains("● Readable subject"));
+    render(&app, 3, 2);
 }

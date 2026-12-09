@@ -46,13 +46,6 @@ impl RenderState {
     pub(crate) fn take_metrics(&mut self, previous: RenderMetrics) -> RenderMetrics {
         std::mem::take(&mut self.measurements).merge(previous)
     }
-
-    #[cfg(test)]
-    pub(in crate::app) const fn history_commit_layout(
-        &self,
-    ) -> Option<&history::commit::CommitLayout> {
-        self.history_commit_layout.as_ref()
-    }
 }
 
 /// The session's monotonic and wall-clock readings for this frame.
