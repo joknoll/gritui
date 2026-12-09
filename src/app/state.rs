@@ -26,7 +26,7 @@ pub(crate) struct RenderMetrics {
     pub(in crate::app) ticket_detail_max_scroll: Option<usize>,
 }
 
-/// Settings fixed for session: where repository is and which external commands to run.
+/// Where repository is, which external commands to run, and Status pane width, which user can resize.
 pub(crate) struct Settings {
     pub(crate) root: PathBuf,
     pub(crate) clipboard: String,

@@ -68,14 +68,13 @@ fn run() -> Result<(), Report<FatalError>> {
             .unwrap_or(config.status_pane_percent),
     };
     let mut app = App::new(settings, state.view, std::time::Instant::now());
+    let started = app.settings.status_pane_percent;
 
     let result = runtime::run(&mut app, target).context(FatalError::Run);
-    let saved = Preferences {
-        status_pane_percent: Some(app.settings.status_pane_percent),
-        view: app.view,
-    }
-    .save()
-    .context(FatalError::SaveState);
+    let saved = state
+        .after_session(started, app.settings.status_pane_percent, app.view)
+        .save()
+        .context(FatalError::SaveState);
     match (result, saved) {
         (Err(mut run), Err(save)) => {
             run.children_mut().push(save.into());
