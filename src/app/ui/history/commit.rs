@@ -13,8 +13,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthChar;
 
-/// A commit's subject, metadata and message, wrapped to a width; rows index into one text so
-/// scrolling needs no re-layout.
+/// Commit's subject, metadata and message, wrapped to width; rows index into one text
+/// so scrolling needs no re-layout.
 pub(in crate::app) struct CommitLayout {
     id: String,
     decorations: Vec<String>,
@@ -103,7 +103,7 @@ impl App {
             );
             return;
         };
-        // The pane is drawn after the layout so that its title can show the scroll position.
+        // Pane is drawn after layout so its title can show scroll position.
         let width = usize::from(area.width);
         let height = usize::from(area.height.saturating_sub(1));
         let cached = &mut render.history_commit_layout;

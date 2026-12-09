@@ -1,6 +1,6 @@
-//! Every colour the interface paints. Views name a role; the role's colour comes from the
-//! terminal's own foreground and background and from the syntax theme, so the interface
-//! follows the terminal and matches the code it shows. No other module picks a colour.
+//! Every colour the interface paints. Views name a role; role's colour comes from
+//! terminal's own foreground and background and from syntax theme, so interface
+//! follows terminal and matches code it shows. No other module picks a colour.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use crate::highlight::{Rgb, ThemeColors};
 #[cfg(test)]
 mod tests;
 
-/// How many colours the terminal can show; blended colours are reduced to fit.
+/// How many colours terminal can show; blended colours are reduced to fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColorLevel {
     TrueColor,
@@ -34,7 +34,7 @@ impl ColorLevel {
     }
 }
 
-/// What the runtime learned about the terminal; unknown colours assume a dark terminal.
+/// What runtime learned about terminal; unknown colours assume dark terminal.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalColors {
     pub(crate) foreground: Option<Rgb>,
@@ -55,7 +55,7 @@ impl Default for TerminalColors {
 
 const DARK_FOREGROUND: Rgb = (212, 212, 212);
 const DARK_BACKGROUND: Rgb = (30, 30, 30);
-/// Text roles keep at least this contrast with the background, as WCAG asks of large text.
+/// Text roles keep at least this contrast with background, as WCAG asks of large text.
 const MIN_CONTRAST: f32 = 3.0;
 
 pub(crate) struct Palette {
@@ -68,7 +68,7 @@ pub(crate) struct Palette {
     pub(crate) deleted: Color,
     pub(crate) comment: Color,
     pub(crate) attention: Color,
-    /// Background of the selected row.
+    /// Background of selected row.
     pub(crate) selection: Color,
     /// Background of sheets, hunk headers and comment blocks.
     pub(crate) surface: Color,
@@ -118,12 +118,12 @@ impl Palette {
         }
     }
 
-    /// A syntax colour, adjusted to stay readable on the terminal background.
+    /// Syntax colour, adjusted to stay readable on terminal background.
     pub(crate) fn syntax(&self, rgb: Rgb) -> Color {
         reduce(readable(rgb, self.foreground, self.background), self.level)
     }
 
-    /// Text drawn on an accent-coloured background.
+    /// Text drawn on accent-coloured background.
     pub(crate) fn on_accent(&self) -> Color {
         reduce(self.background, self.level)
     }
@@ -145,7 +145,7 @@ impl Palette {
         Style::default().fg(self.accent)
     }
 
-    /// The selected row of a list or of code.
+    /// Selected row of list or of code.
     pub(in crate::app) fn selected(&self) -> Style {
         Style::default().bg(self.selection)
     }
@@ -155,7 +155,7 @@ impl Palette {
     }
 }
 
-/// One pass of the shimmer band across a label, as in Codex.
+/// One pass of shimmer band across label, as in Codex.
 const SHIMMER_PERIOD_MS: u128 = 2000;
 const SHIMMER_PADDING: u128 = 10;
 const SHIMMER_HALF_WIDTH: f32 = 5.0;
@@ -176,11 +176,11 @@ pub(super) fn spinner(palette: &Palette, elapsed: Duration) -> Span<'static> {
     Span::styled(glyph, palette.accent())
 }
 
-/// A bold label with a band that sweeps across it every two seconds while work runs. The band
-/// fades the text toward the background; without truecolour it steps through dim and bold.
+/// Bold label with band that sweeps across it every two seconds while work runs. Band
+/// fades text toward background; without truecolour it steps through dim and bold.
 pub(super) fn shimmer(palette: &Palette, text: &str, elapsed: Duration) -> Vec<Span<'static>> {
     let phase = elapsed.as_millis() % SHIMMER_PERIOD_MS;
-    // Keep the phase product wide before dividing, even for long labels.
+    // Keep phase product wide before dividing, even for long labels.
     let position = u128::try_from(text.chars().count())
         .ok()
         .and_then(|count| count.checked_add(SHIMMER_PADDING * 2))
@@ -203,7 +203,7 @@ pub(super) fn shimmer(palette: &Palette, text: &str, elapsed: Duration) -> Vec<S
                 }
             });
             let style = if palette.level == ColorLevel::TrueColor {
-                // Up to 90% of the way to the background at the band's centre.
+                // Up to 90% of the way to background at band's centre.
                 let fade = (0..=900u16)
                     .step_by(100)
                     .rev()
@@ -232,7 +232,7 @@ pub(super) fn blend(color: Rgb, base: Rgb, alpha: u32) -> Rgb {
     let alpha = alpha.min(1000);
     let base_weight = 1000_u32.abs_diff(alpha);
     let mix = |a: u8, b: u8| {
-        // Both weights sum to 1000, so the carry is zero and the rounded result fits a byte.
+        // Both weights sum to 1000, so carry is zero and rounded result fits a byte.
         let (base, _) = u32::from(b).carrying_mul_add(base_weight, 500, 0);
         let (total, _) = u32::from(a).carrying_mul_add(alpha, base, 0);
         u8::try_from(total / 1000).unwrap_or(u8::MAX)
@@ -262,7 +262,7 @@ pub(super) fn contrast(a: Rgb, b: Rgb) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Moves `color` toward the foreground until it reads on the background.
+/// Moves `color` toward foreground until it reads on background.
 pub(super) fn readable(color: Rgb, foreground: Rgb, background: Rgb) -> Rgb {
     (0..=1000)
         .step_by(100)
@@ -286,7 +286,7 @@ fn distance_squared((r, g, b): Rgb, (other_r, other_g, other_b): Rgb) -> u32 {
         .sum()
 }
 
-/// The closest entry of the xterm 6×6×6 cube or grey ramp; the first 16 vary by theme.
+/// Closest entry of xterm 6×6×6 cube or grey ramp; first 16 vary by theme.
 pub(super) fn nearest_xterm(rgb: Rgb) -> u8 {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     let step = |value: u8, offsets: [u8; 6]| {
@@ -296,7 +296,7 @@ pub(super) fn nearest_xterm(rgb: Rgb) -> u8 {
             .min_by_key(|&(level, _)| level.abs_diff(value))
             .unwrap_or_default()
     };
-    // Xterm's index is 16 + 36*r + 6*g + b for the chosen cube steps.
+    // Xterm's index is 16 + 36*r + 6*g + b for chosen cube steps.
     let (r, red_index) = step(rgb.0, [16, 52, 88, 124, 160, 196]);
     let (g, green_index) = step(rgb.1, [0, 6, 12, 18, 24, 30]);
     let (b, blue_index) = step(rgb.2, [0, 1, 2, 3, 4, 5]);

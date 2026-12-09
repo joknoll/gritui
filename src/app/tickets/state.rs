@@ -53,7 +53,7 @@ impl Lane {
         }
     }
 
-    /// The state a ticket moved into this lane gets.
+    /// State a ticket moved into this lane gets.
     pub(in crate::app::tickets) const fn canonical_state(self) -> TicketState {
         match self {
             Self::Backlog => TicketState::New,
@@ -63,7 +63,7 @@ impl Lane {
         }
     }
 
-    /// The lane `H` or `L` moves a card to: Backlog sits before Todo.
+    /// Lane `H` or `L` moves card to: Backlog sits before Todo.
     const fn adjacent(self, direction: Direction) -> Self {
         match (self, direction) {
             (Self::Backlog | Self::Column(Column::Todo), Direction::Previous) => Self::Backlog,
@@ -101,12 +101,12 @@ impl Column {
     }
 }
 
-/// A ticket change the worker has accepted and not yet answered.
+/// Ticket change the worker has accepted and not yet answered.
 pub(in crate::app) struct PendingWrite {
     pub(in crate::app) receipt: WriteReceipt,
-    /// Shown when the change succeeds and the board alone does not show it.
+    /// Shown when change succeeds and board alone does not show it.
     pub(in crate::app) done: Option<&'static str>,
-    /// Open the written ticket in the editor once the board shows it.
+    /// Open written ticket in editor once board shows it.
     pub(in crate::app) then_edit: bool,
 }
 
@@ -115,10 +115,10 @@ pub(in crate::app) struct Board {
     pub(in crate::app) load: Load,
     pub(in crate::app) row: usize,
     pub(in crate::app) detail_scroll: Option<usize>,
-    /// Accepted changes in the order the worker runs them.
+    /// Accepted changes in order worker runs them.
     pub(in crate::app) pending: Vec<PendingWrite>,
     pub(in crate::app::tickets) loading: bool,
-    /// The store changed after the load on its way was read, or while no load could be sent.
+    /// Store changed after load on its way was read, or while no load could be sent.
     pub(in crate::app::tickets) stale: bool,
     tickets: Vec<Ticket>,
     users: Users,
@@ -130,7 +130,7 @@ pub(in crate::app) struct Board {
 }
 
 impl Board {
-    /// A board already shown stays on screen until the new one arrives.
+    /// Board already shown stays on screen until new one arrives.
     pub(in crate::app::tickets) fn start_load(&mut self) {
         self.loading = true;
         if !matches!(self.load, Load::Ready) {
@@ -172,8 +172,8 @@ impl Board {
         self.reconcile_selection(selected.as_deref());
     }
 
-    /// Replaces the tickets after a change and selects `id` in the lane it now belongs to.
-    /// Details stay open when they showed that ticket.
+    /// Replaces tickets after change and selects `id` in lane it now belongs to. Details
+    /// stay open when they showed that ticket.
     pub(in crate::app::tickets) fn replace_and_follow(
         &mut self,
         snapshot: TicketSnapshot,
@@ -196,7 +196,7 @@ impl Board {
         &self.tickets
     }
 
-    /// Names for the emails on these tickets.
+    /// Names for emails on these tickets.
     pub(in crate::app) const fn users(&self) -> &Users {
         &self.users
     }
@@ -205,12 +205,12 @@ impl Board {
         self.source.as_deref()
     }
 
-    /// The local `TicGit` store backs this board, so `ti` can change its tickets.
+    /// Local `TicGit` store backs this board, so `ti` can change its tickets.
     pub(in crate::app) const fn writable(&self) -> bool {
         self.writable
     }
 
-    /// The selected ticket and the state `H` or `L` gives it, unless it cannot move that way.
+    /// Selected ticket and state `H` or `L` gives it, unless it cannot move that way.
     pub(in crate::app::tickets) fn move_target(
         &self,
         direction: Direction,
@@ -315,7 +315,7 @@ impl Board {
         self.filter.as_str()
     }
 
-    /// Shows the lane that holds ticket `id`; reports whether that changed the lane.
+    /// Shows lane that holds ticket `id`; reports whether that changed lane.
     fn show_lane_of(&mut self, id: &str) -> bool {
         let Some(lane) = self
             .tickets

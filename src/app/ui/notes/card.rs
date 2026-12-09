@@ -33,7 +33,7 @@ pub(super) fn note_scope(target: &Target) -> String {
 
 pub(in crate::app) const COMMENT_CARD_MAX_WIDTH: usize = 96;
 
-/// The bar down a comment's left edge, in the colour reserved for comments.
+/// Bar down comment's left edge, in colour reserved for comments.
 const BAR: &str = "▌";
 const CURSOR: char = '▏';
 
@@ -52,14 +52,14 @@ fn framed_width(width: usize) -> Option<usize> {
     width.checked_sub(3).filter(|&content| content > 0)
 }
 
-/// The indent before a comment block, its width, and the width left for text after the bar.
+/// Indent before comment block, its width, and width left for text after bar.
 fn comment_card_dimensions(width: usize) -> (usize, usize, usize) {
     let indent = if width >= 20 { 2 } else { 0 };
     let card = width.saturating_sub(indent).min(COMMENT_CARD_MAX_WIDTH);
     (indent, card, framed_width(card).unwrap_or(card))
 }
 
-/// Wraps at most `max_rows` rows of a comment and reports whether it was cut. The card adds
+/// Wraps at most `max_rows` rows of comment and reports whether it was cut. Card adds
 /// borders and padding, so its edges stay aligned at narrow widths.
 fn comment_lines(text: &str, width: usize, max_rows: usize) -> (Vec<Line<'static>>, bool) {
     if max_rows == 0 || width == 0 {
@@ -109,7 +109,7 @@ fn comment_lines(text: &str, width: usize, max_rows: usize) -> (Vec<Line<'static
     (rows, false)
 }
 
-/// One row of a comment block: the bar, then `body` on the tinted background to `width`.
+/// One row of comment block: bar, then `body` on tinted background to `width`.
 fn comment_card_row(
     body: Line<'static>,
     indent: usize,
@@ -186,8 +186,8 @@ pub(in crate::app) fn note_editor_projection(
         return (Vec::new(), 0);
     }
     let (indent, card_width, content_width) = comment_card_dimensions(width);
-    // One heading row and the body; the cursor row stays near the middle of short panes, so
-    // the heading stays in view.
+    // One heading row and body; cursor row stays near middle of short panes, so heading
+    // stays in view.
     let card_height = height.saturating_sub(height / 2).clamp(2, 11).min(height);
     let framed = card_width >= 4 && card_height >= 2;
     let error_height = usize::from(editor.error.is_some() && card_height >= 3);
@@ -207,7 +207,7 @@ pub(in crate::app) fn note_editor_projection(
         .last()
         .and_then(|(byte, ch)| byte.checked_add(ch.len_utf8()))
         .unwrap_or(0);
-    // These bounds come from char_indices on the two halves of the editor text.
+    // These bounds come from char_indices on two halves of editor text.
     let prefix = format!("{}{CURSOR}", before.split_at(start).1);
     let text = format!("{prefix}{}", after.split_at(end).0);
     let prefix_rows = comment_lines(&prefix, content_width, budget.saturating_add(1)).0;
@@ -251,7 +251,7 @@ pub(in crate::app) fn note_editor_projection(
             comment_heading(&editor.target),
             if start > 0 || offset > 0 { " ↑" } else { "" }
         );
-        // Without room for its own row, an error replaces the heading.
+        // Without room for its own row, error replaces heading.
         let heading = match &editor.error {
             Some(error) if error_height == 0 => {
                 Line::styled(error.clone(), Style::default().fg(palette.deleted))
@@ -289,7 +289,7 @@ pub(in crate::app) fn note_editor_projection(
     (rows, cursor_row)
 }
 
-/// A whole comment behind the comment bar: `heading`, then `text` wrapped to the card.
+/// Whole comment behind comment bar: `heading`, then `text` wrapped to card.
 pub(in crate::app) fn comment_card(
     heading: Line<'static>,
     text: &str,
@@ -320,7 +320,7 @@ pub(in crate::app) fn note_lines(
     let (indent, card_width, content_width) = comment_card_dimensions(width);
     let card_height = (height / 2).saturating_add(1).clamp(3, 10).min(height);
     let framed = card_width >= 4 && card_height >= 3;
-    // The heading and a possible "read more" row take two rows of a framed block.
+    // Heading and possible "read more" row take two rows of framed block.
     let (body, clipped) = comment_lines(
         &note.text,
         content_width,

@@ -1,4 +1,4 @@
-//! The picker sheet: the query, then the matching values and, last, the typed text.
+//! Picker sheet: query, then matching values and, last, typed text.
 use ratatui::{Frame, layout::Rect, text::Line, text::Span};
 use unicode_width::UnicodeWidthStr;
 
@@ -7,7 +7,7 @@ use crate::app::picker::{Picker, Row};
 
 pub(super) fn draw_picker(frame: &mut Frame, area: Rect, picker: &Picker, palette: &Palette) {
     let width = widgets::sheet_width(area);
-    // The gutter that `list_row` adds.
+    // Gutter that `list_row` adds.
     let text = width.saturating_sub(2);
     let mut body = vec![widgets::input_line(palette, &picker.query, width)];
     let height = usize::from(area.height.saturating_sub(4)).min(8);

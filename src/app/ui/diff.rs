@@ -171,7 +171,7 @@ fn clip_spans<'a>(
                 skip = after;
                 continue;
             }
-            // A wide character intersecting the left edge leaves one styled blank cell.
+            // Wide character intersecting left edge leaves one styled blank cell.
             let (character, columns) = if skip > 0 {
                 skip = 0;
                 (' ', 1)
@@ -309,7 +309,7 @@ impl App {
     }
 }
 
-/// `+added −deleted` for a diff pane title.
+/// `+added −deleted` for diff pane title.
 fn change_counts(diff: &FileDiff, palette: &Palette) -> Vec<Span<'static>> {
     let (mut added, mut deleted) = (0_usize, 0_usize);
     for line in diff.diff_lines() {

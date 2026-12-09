@@ -58,7 +58,7 @@ const NOTES: &[Shortcut] = &[
 ];
 
 impl App {
-    /// The keys of the modal layer that takes them, else of the focused view, most useful first.
+    /// Keys of modal layer that takes them, else of focused view, most useful first.
     pub(super) fn context_shortcuts(&self) -> Vec<Shortcut> {
         let confirm = || vec![shortcut("y/enter", "confirm"), shortcut("n/esc", "cancel")];
         let menu = |choose| {
@@ -363,7 +363,7 @@ impl App {
         hints
     }
 
-    /// Every key of the current view, then the keys that work everywhere and in comments, in the
+    /// Every key of current view, then keys that work everywhere and in comments, in
     /// full-screen pager.
     pub(in crate::app) fn draw_help(
         &self,

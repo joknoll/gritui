@@ -8,13 +8,13 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-/// Hook output lines the commit sheet shows under the message; `O` shows all of it.
+/// Hook output lines the commit sheet shows under message; `O` shows all of it.
 const COMMIT_OUTPUT_LINES: usize = 5;
 const CURSOR: char = '▏';
 
 impl App {
-    /// The commit message sheet: the message with a cursor at its end, and the latest hook
-    /// output of the running or failed commit.
+    /// Commit message sheet: message with cursor at its end, and latest hook output of
+    /// running or failed commit.
     pub(in crate::app) fn draw_editor(
         &self,
         frame: &mut Frame,
@@ -61,7 +61,7 @@ impl App {
                 Span::styled("subject, a blank line, then the body", palette.muted()),
             ]));
         } else {
-            // Wrap with the cursor in the text, so it lands where the wrapped text puts it.
+            // Wrap with cursor in text, so it lands where wrapped text puts it.
             let (before, after) = editor.message.cursor_parts();
             let text = format!("{before}{CURSOR}{after}");
             for (index, row) in widgets::wrap(&text, message_width).into_iter().enumerate() {
@@ -85,7 +85,7 @@ impl App {
                 message.push(Line::from(spans));
             }
         }
-        // Keep the cursor's row in view.
+        // Keep cursor's row in view.
         let room = [3, output.len()]
             .into_iter()
             .try_fold(usize::from(area.height), usize::checked_sub)

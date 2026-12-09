@@ -1,5 +1,5 @@
-//! Ticket fields with a value to choose or type: the assignee and milestone through the picker,
-//! the priority and tags through the one-line prompt.
+//! Ticket fields with value to choose or type: assignee and milestone through picker,
+//! priority and tags through one-line prompt.
 use std::collections::BTreeSet;
 
 use super::{Board, TicketPrompt};
@@ -10,7 +10,7 @@ use crate::app::{
 };
 use crate::repository::TicketChange;
 
-/// What a picker chooses for ticket `id`, titled `title`, whose value is now `current`.
+/// What picker chooses for ticket `id`, titled `title`, whose value is now `current`.
 pub(in crate::app) enum TicketPick {
     Assignee {
         id: String,
@@ -104,8 +104,8 @@ impl Reducer<'_> {
         true
     }
 
-    /// Uses a picker's choice; reports whether the picker can close. Typed assignees must be an
-    /// email or a `ti users` nick.
+    /// Uses picker's choice; reports whether picker can close. Typed assignees must be
+    /// email or `ti users` nick.
     pub(in crate::app) fn submit_ticket_pick(&mut self, purpose: &TicketPick, pick: Pick) -> bool {
         match purpose {
             TicketPick::Assignee { id, current, .. } => {
@@ -135,7 +135,7 @@ impl Reducer<'_> {
         }
     }
 
-    /// The email for a typed assignee: an email as `ti` accepts it, or a known nick.
+    /// Email for typed assignee: email as `ti` accepts it, or known nick.
     fn typed_assignee(&self, text: &str) -> Option<String> {
         if text.contains('@') {
             return valid_email(text).then(|| text.to_owned());
@@ -147,7 +147,7 @@ impl Reducer<'_> {
             .map(str::to_owned)
     }
 
-    /// An empty priority clears it; anything else must be a whole number.
+    /// Empty priority clears it; anything else must be whole number.
     pub(in crate::app::tickets) fn submit_ticket_priority(
         &mut self,
         id: &str,
@@ -166,8 +166,8 @@ impl Reducer<'_> {
             || self.write_ticket(id.to_owned(), TicketChange::Priority(priority), None)
     }
 
-    /// Sends the tags added to and removed from `current`; the text lists the tags to keep,
-    /// separated by spaces or commas.
+    /// Sends tags added to and removed from `current`; text lists tags to keep, separated
+    /// by spaces or commas.
     pub(in crate::app::tickets) fn submit_ticket_tags(
         &mut self,
         id: &str,
@@ -197,8 +197,8 @@ impl Reducer<'_> {
     }
 }
 
-/// "Unassigned" when someone is, then you, the `ti users` emails, and everyone else the board
-/// mentions, each once.
+/// "Unassigned" when someone is, then you, `ti users` emails, and everyone else the
+/// board mentions, each once.
 fn assignee_candidates(board: &Board, current: Option<&str>) -> Vec<Candidate> {
     let users = board.users();
     let mut candidates = Vec::new();
@@ -241,7 +241,7 @@ fn assignee_candidates(board: &Board, current: Option<&str>) -> Vec<Candidate> {
     candidates
 }
 
-/// "No milestone" when one is set, then every milestone on the board.
+/// "No milestone" when one is set, then every milestone on board.
 fn milestone_candidates(board: &Board, current: Option<&str>) -> Vec<Candidate> {
     let clear = current.map(|_| Candidate {
         value: None,

@@ -1,4 +1,4 @@
-//! Drawing helpers shared by every view; nothing here knows the app state.
+//! Drawing helpers shared by every view; nothing here knows app state.
 
 use ratatui::{
     Frame,
@@ -15,7 +15,7 @@ use super::style::Palette;
 use crate::app::text::TextInput;
 use crate::paths::{RowKind, Tree, byte_path_label};
 
-/// Columns before every list row's text, under the title's focus marker.
+/// Columns before every list row's text, under title's focus marker.
 const GUTTER: &str = "  ";
 const SHEET_MARGIN: u16 = 2;
 
@@ -30,8 +30,8 @@ pub(in crate::app) fn selection_style(palette: &Palette, active: bool) -> Style 
     }
 }
 
-/// A pane's title row: an accent `›` and title when focused, a bold title otherwise, then muted
-/// details, and muted text at the right edge.
+/// Pane's title row: accent `›` and title when focused, bold title otherwise, then
+/// muted details, and muted text at right edge.
 pub(in crate::app) struct Pane<'a> {
     palette: &'a Palette,
     title: &'a str,
@@ -71,7 +71,7 @@ impl<'a> Pane<'a> {
         self
     }
 
-    /// Draws the title row and returns the area below it.
+    /// Draws title row and returns area below it.
     pub(in crate::app) fn render(self, frame: &mut Frame, area: Rect) -> Rect {
         if area.height == 0 {
             return area;
@@ -126,8 +126,8 @@ impl<'a> Pane<'a> {
     }
 }
 
-/// A tinted band at the bottom of `area` for prompts, menus, inputs and the commit message: a
-/// heading, then `body`. Rows that do not fit are cut from the end.
+/// Tinted band at bottom of `area` for prompts, menus, inputs and commit message:
+/// heading, then `body`. Rows that do not fit are cut from end.
 pub(in crate::app) fn sheet(
     palette: &Palette,
     frame: &mut Frame,
@@ -153,7 +153,7 @@ pub(in crate::app) fn sheet(
     if text.is_empty() {
         return;
     }
-    // With no room for vertical margins, leave just the heading.
+    // With no room for vertical margins, leave only heading.
     if band.height <= 2 {
         text.height = 1;
     }
@@ -164,7 +164,7 @@ pub(in crate::app) fn sheet(
     frame.render_widget(Paragraph::new(lines).style(palette.surface()), text);
 }
 
-/// A sheet heading: the title in bold, then a muted detail.
+/// Sheet heading: title in bold, then muted detail.
 pub(in crate::app) fn heading(palette: &Palette, title: &str, detail: &str) -> Line<'static> {
     let mut spans = vec![Span::styled(
         title.to_owned(),
@@ -176,7 +176,7 @@ pub(in crate::app) fn heading(palette: &Palette, title: &str, detail: &str) -> L
     Line::from(spans)
 }
 
-/// The width a sheet leaves its body text in `area`.
+/// Width sheet leaves body text in `area`.
 pub(in crate::app) fn sheet_width(area: Rect) -> usize {
     usize::from(
         area.inner(Margin {
@@ -187,7 +187,7 @@ pub(in crate::app) fn sheet_width(area: Rect) -> usize {
     )
 }
 
-/// A sheet holding one text field under `title`.
+/// Sheet holding one text field under `title`.
 pub(in crate::app) fn line_input(
     palette: &Palette,
     frame: &mut Frame,
@@ -205,8 +205,8 @@ pub(in crate::app) fn line_input(
     );
 }
 
-/// `› text` with the cursor drawn where it is; the text before the cursor scrolls so the
-/// cursor stays in `width`, and the text after it is cut to fit.
+/// `› text` with cursor drawn where it is; text before cursor scrolls so cursor stays
+/// in `width`, and text after it is cut to fit.
 pub(in crate::app) fn input_line(
     palette: &Palette,
     input: &TextInput,
@@ -228,8 +228,8 @@ pub(in crate::app) fn input_line(
     ])
 }
 
-/// A numbered choice in a sheet: `› 1. Label` in the accent colour when selected, followed by a
-/// muted note such as the key or what the choice does.
+/// Numbered choice in sheet: `› 1. Label` in accent colour when selected, followed by
+/// muted note such as key or what choice does.
 pub(in crate::app) fn choice(
     palette: &Palette,
     index: usize,
@@ -298,7 +298,7 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Splits `area` into side-by-side panes with a muted rule between them.
+/// Splits `area` into side-by-side panes with muted rule between them.
 pub(in crate::app) fn columns(
     palette: &Palette,
     frame: &mut Frame,
@@ -316,8 +316,8 @@ pub(in crate::app) fn columns(
     [left, right]
 }
 
-/// Splits `area` into stacked panes with a faint rule between them. Call it after [`columns`]:
-/// the rule reaches across the gap to a neighbouring column rule and joins it with `┤` or `├`.
+/// Splits `area` into stacked panes with faint rule between them. Call it after [`columns`]:
+/// rule reaches across gap to neighbouring column rule and joins it with `┤` or `├`.
 pub(in crate::app) fn stack(
     palette: &Palette,
     frame: &mut Frame,
@@ -339,7 +339,7 @@ pub(in crate::app) fn stack(
     let row = Rect { height: 1, ..gap };
     let faint = palette.faint();
     draw_rule(buffer, row, "─", faint);
-    // A column rule sits two cells past the pane, across one blank cell.
+    // Column rule sits two cells past pane, across one blank cell.
     join_rule(
         buffer,
         (area.right()..screen.right()).map(|x| Position::new(x, row.y)),
@@ -384,8 +384,7 @@ fn join_rule(
     }
 }
 
-/// A list row: the gutter, then `spans`, filled to `width` with the selection colour when
-/// `selected`.
+/// List row: gutter, then `spans`, filled to `width` with selection colour when `selected`.
 pub(in crate::app) fn list_row(
     palette: &Palette,
     mut spans: Vec<Span<'static>>,
@@ -402,7 +401,7 @@ pub(in crate::app) fn list_row(
     Line::from(spans).style(palette.selected())
 }
 
-/// A file's change letter (`A`, `M`, `D`, …) in bold, coloured by what happened to it.
+/// File's change letter (`A`, `M`, `D`, …) in bold, coloured by what happened to it.
 pub(in crate::app) fn change_letter(palette: &Palette, letter: char) -> Span<'static> {
     let color = match letter {
         'A' | '?' => Some(palette.added),
@@ -415,7 +414,7 @@ pub(in crate::app) fn change_letter(palette: &Palette, letter: char) -> Span<'st
     Span::styled(letter.to_string(), style.add_modifier(Modifier::BOLD))
 }
 
-/// A muted line in an empty list, such as `Working tree clean`.
+/// Muted line in empty list, such as `Working tree clean`.
 pub(in crate::app) fn empty_row(palette: &Palette, text: &str) -> Line<'static> {
     Line::from(vec![
         Span::raw(GUTTER),
@@ -423,8 +422,8 @@ pub(in crate::app) fn empty_row(palette: &Palette, text: &str) -> Line<'static> 
     ])
 }
 
-/// The visible rows of a path tree: directories with a muted `▸`/`▾` and a trailing `/`, files
-/// after `marker`, each nested two columns per level.
+/// Visible rows of path tree: directories with muted `▸`/`▾` and trailing `/`,
+/// files after `marker`, each nested two columns per level.
 pub(in crate::app) fn tree_lines<T>(
     palette: &Palette,
     tree: &Tree<T>,

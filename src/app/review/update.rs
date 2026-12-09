@@ -10,7 +10,7 @@ use crate::app::{
 use crate::repository::{DiffLine, DiffLineType, FileDiff};
 use crossterm::event::KeyEvent;
 
-/// Why the selected diff rows cannot carry a note; each variant is shown to the user.
+/// Why selected diff rows cannot carry note; each variant is shown to user.
 pub(in crate::app) enum NoteRejection {
     NoLine,
     SelectionGone,
@@ -29,7 +29,7 @@ impl NoteRejection {
     }
 }
 
-/// The note target for the selected diff rows.
+/// Note target for selected diff rows.
 pub(in crate::app) fn diff_note(
     diff: &FileDiff,
     path: ReviewPath,
@@ -120,7 +120,7 @@ impl App {
         }
     }
 
-    /// The number of rows in the focused diff or source.
+    /// Number of rows in focused diff or source.
     fn preview_len(&self) -> usize {
         if self.view == View::Files {
             return self.files.preview_len();
@@ -128,8 +128,8 @@ impl App {
         self.diff_len()
     }
 
-    /// The cursor row and range anchor of the source or diff that takes review keys: Files
-    /// keeps its own, Status and History share the diff's.
+    /// Cursor row and range anchor of source or diff that takes review keys: Files keeps
+    /// its own, Status and History share diff's.
     pub(in crate::app) fn preview_rows(&self) -> (usize, Option<usize>) {
         if self.view == View::Files {
             (self.files.selected(), self.files.visual)
@@ -146,7 +146,7 @@ impl App {
         }
     }
 
-    /// Ends a line-range selection in both the diff and the Files source.
+    /// Ends line-range selection in both diff and Files source.
     pub(in crate::app) const fn clear_visual_selection(&mut self) {
         self.diff.visual_anchor = None;
         self.files.visual = None;
@@ -179,7 +179,7 @@ impl App {
         self.notes.active = None;
     }
 
-    /// Toggles the line range of the focused source or diff.
+    /// Toggles line range of focused source or diff.
     pub(in crate::app) fn toggle_preview_range(&mut self) -> bool {
         if !self.preview_focused() {
             return false;
@@ -193,7 +193,7 @@ impl App {
 
 impl Reducer<'_> {
     pub(in crate::app) fn handle_preview_shortcut(&mut self, key: KeyEvent) -> Option<bool> {
-        // A bracket sequence takes its next key, so an incomplete one never stages or pushes.
+        // Bracket sequence takes its next key, so incomplete one never stages or pushes.
         if !self.app.preview_focused() || self.app.notes.pending_navigation.is_some() {
             return None;
         }

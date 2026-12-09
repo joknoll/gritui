@@ -68,7 +68,7 @@ impl NoteEditor {
     }
 }
 
-/// Review notes being written, chosen or navigated; the notes themselves live in `Review`.
+/// Review notes being written, chosen or navigated; notes themselves live in `Review`.
 #[derive(Default)]
 pub(in crate::app) struct NotesState {
     pub(in crate::app) pending_delete: bool,
@@ -77,14 +77,13 @@ pub(in crate::app) struct NotesState {
 }
 
 impl NotesState {
-    /// Forgets the selected comment and a half-typed `dd`, as when the preview under them
-    /// changes.
+    /// Forgets selected comment and half-typed `dd`, as when preview under them changes.
     pub(in crate::app) const fn deselect(&mut self) {
         self.active = None;
         self.pending_delete = false;
     }
 
-    /// Forgets the selection and every half-typed note chord, as when the view changes.
+    /// Forgets selection and every half-typed note chord, as when view changes.
     pub(in crate::app) const fn reset(&mut self) {
         self.deselect();
         self.pending_navigation = None;

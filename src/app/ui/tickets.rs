@@ -107,7 +107,7 @@ pub(super) fn prompt_title(purpose: &TicketPrompt) -> String {
     }
 }
 
-/// Every `TicGit` lifecycle state with the lane it shows in; the current one is marked.
+/// Every `TicGit` lifecycle state with lane it shows in; current one is marked.
 pub(super) fn draw_lifecycle_picker(
     frame: &mut Frame,
     area: Rect,
@@ -293,7 +293,7 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
     }
 }
 
-/// The first card to draw so the cards from it through the selected one fit in `height`,
+/// First card to draw so cards from it through selected one fit in `height`,
 /// scrolling no further than needed.
 fn first_card(heights: &[usize], selected: Option<usize>, height: usize) -> usize {
     let Some(selected) = selected else {
@@ -313,7 +313,7 @@ fn first_card(heights: &[usize], selected: Option<usize>, height: usize) -> usiz
         .unwrap_or(selected)
 }
 
-/// The title on up to two rows, then the state and who owns the ticket.
+/// Title on up to two rows, then state and who owns ticket.
 fn card_lines(
     palette: &Palette,
     users: &Users,
@@ -321,7 +321,7 @@ fn card_lines(
     width: usize,
     selected: bool,
 ) -> Vec<Line<'static>> {
-    // The gutter on the left and one column of padding on the right.
+    // Gutter on left and one column of padding on right.
     let text = width.saturating_sub(3).max(1);
     let title_style = if closed(ticket.state) {
         palette.muted()
@@ -349,7 +349,7 @@ fn card_lines(
     lines
 }
 
-/// `text` wrapped to `width`, with the last of `rows` rows ending in `…` when it is longer.
+/// `text` wrapped to `width`, with last of `rows` rows ending in `…` when it is longer.
 fn clamp_wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
     let mut lines = widgets::wrap(text, width);
     if lines.len() > rows {
@@ -382,8 +382,8 @@ fn compact_row(
     widgets::list_row(palette, spans, width, selected)
 }
 
-/// The exact `TicGit` state in its colour, then priority, milestone, owner and, with `tags`, the
-/// points and tags, fitted to `width`.
+/// Exact `TicGit` state in its colour, then priority, milestone, owner and, with
+/// `tags`, points and tags, fitted to `width`.
 fn ticket_metadata(
     palette: &Palette,
     users: &Users,
