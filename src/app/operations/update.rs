@@ -256,7 +256,7 @@ impl Reducer<'_> {
 
     /// Shows commit in operation drawer like Fetch and Push.
     fn send_commit(&mut self, command: Command) {
-        if self.wait_for_operation() || self.queue_repository(command).is_err() {
+        if self.queue_repository(command).is_err() {
             return;
         }
         self.app.chrome.clear_notice();
@@ -267,15 +267,6 @@ impl Reducer<'_> {
         } else {
             self.start_operation_state(OperationPhase::Running(OperationKind::Commit));
         }
-    }
-
-    fn wait_for_operation(&mut self) -> bool {
-        if self.app.operations.running() {
-            self.app
-                .chrome
-                .notify("Wait for the current operation before changing the repository");
-        }
-        self.app.operations.running()
     }
 
     pub(in crate::app) fn start_operation(&mut self, operation: RemoteOperation) -> bool {
