@@ -84,102 +84,100 @@ fn apply(
     write: &TicketWrite,
     ti: &OsStr,
 ) -> RepositoryResult<Option<String>> {
-    let id = match write {
-        TicketWrite::Init | TicketWrite::Create { .. } => None,
-        TicketWrite::Change { id, .. } => Some(
-            ticket_id(id.as_bytes()).ok_or_else(|| fail("invalid ticket id").attach(id.clone()))?,
-        ),
-    };
     let repo = target
         .open()
         .context(RepositoryError::Operation("opening ticket repository"))?;
-    if *write == TicketWrite::Init {
-        run(ti, target.worktree(), &args(["init"]))?;
-        return Ok(None);
-    }
-    if !local::initialized(&repo)? {
+    if *write != TicketWrite::Init && !local::initialized(&repo)? {
         return Err(fail(READ_ONLY));
     }
 
     // Keep edit buffer alive until `ti` has read it.
     let mut buffer = None;
     let mut expect = Expect::Nothing;
-    let calls: Vec<Vec<OsString>> = match (write, id) {
-        (TicketWrite::Create { title }, _) => {
+    let mut changed = None;
+    let calls: Vec<Vec<OsString>> = match write {
+        TicketWrite::Init => {
+            run(ti, target.worktree(), &args(["init"]))?;
+            return Ok(None);
+        }
+        TicketWrite::Create { title } => {
             let title = one_line_title(title)?;
             expect = Expect::State(TicketState::New);
             // `--title=` keeps title that starts with `-` from reading as option.
             vec![args(["new", &format!("--title={title}"), "--json"])]
         }
-        // `Init` returned above.
-        (TicketWrite::Init, _) | (TicketWrite::Change { .. }, None) => {
-            return Err(fail("invalid ticket id"));
+        TicketWrite::Change { id, change } => {
+            let id = ticket_id(id.as_bytes())
+                .ok_or_else(|| fail("invalid ticket id").attach(id.clone()))?;
+            changed = Some(id);
+            match change {
+                TicketChange::Lifecycle(state) => {
+                    expect = Expect::State(*state);
+                    vec![args(["state", state.as_str(), "--ticket", id, "--json"])]
+                }
+                TicketChange::AssignToMe => {
+                    // `ti assign` needs user; there is no one to assign without `user.email`.
+                    let email = effective_email(&repo)?.ok_or_else(|| fail(NO_EMAIL))?;
+                    let call = args(["assign", "--ticket", id, "--json", "--", &email]);
+                    expect = Expect::Assigned(Some(email));
+                    vec![call]
+                }
+                TicketChange::Assign(assignee) => {
+                    expect = Expect::Assigned(assignee.clone());
+                    vec![set_or_clear("assign", id, assignee.as_deref())]
+                }
+                TicketChange::Priority(priority) => {
+                    expect = Expect::Priority(*priority);
+                    let value = priority.map(|priority| priority.to_string());
+                    vec![set_or_clear("priority", id, value.as_deref())]
+                }
+                TicketChange::Milestone(milestone) => {
+                    let milestone = milestone.as_deref().map(one_line_milestone).transpose()?;
+                    expect = Expect::Milestone(milestone.map(str::to_owned));
+                    vec![set_or_clear("milestone", id, milestone)]
+                }
+                TicketChange::Tags { add, remove } => {
+                    if add.is_empty() && remove.is_empty() {
+                        return Err(fail("no tag changes"));
+                    }
+                    if let Some(tag) = add.iter().chain(remove).find(|tag| !valid_tag(tag)) {
+                        return Err(
+                            fail("a tag must be one word without commas").attach(tag.clone())
+                        );
+                    }
+                    expect = Expect::Tags {
+                        add: add.clone(),
+                        remove: remove.clone(),
+                    };
+                    // `ti tag` adds or removes in one run, not both.
+                    let mut calls = Vec::new();
+                    if !remove.is_empty() {
+                        let remove = format!("--remove={}", remove.join(","));
+                        calls.push(args(["tag", "--ticket", id, "--json", &remove]));
+                    }
+                    if !add.is_empty() {
+                        let mut call = args(["tag", "--ticket", id, "--json", "--"]);
+                        call.extend(add.iter().map(OsString::from));
+                        calls.push(call);
+                    }
+                    calls
+                }
+                TicketChange::Edit { title, description } => {
+                    let file = edit_buffer(one_line_title(title)?, description)?;
+                    let mut call = args(["edit", "--json", "--file"]);
+                    call.push(file.path().into());
+                    call.extend(["--".into(), id.into()]);
+                    buffer = Some(file);
+                    vec![call]
+                }
+                TicketChange::Comment(body) => {
+                    if body.trim().is_empty() {
+                        return Err(fail("comment cannot be empty"));
+                    }
+                    vec![args(["comment", "--ticket", id, "--json", "--", body])]
+                }
+            }
         }
-        (TicketWrite::Change { change, .. }, Some(id)) => match change {
-            TicketChange::Lifecycle(state) => {
-                expect = Expect::State(*state);
-                vec![args(["state", state.as_str(), "--ticket", id, "--json"])]
-            }
-            TicketChange::AssignToMe => {
-                // `ti assign` needs user; there is no one to assign without `user.email`.
-                let email = effective_email(&repo)?.ok_or_else(|| fail(NO_EMAIL))?;
-                let call = args(["assign", "--ticket", id, "--json", "--", &email]);
-                expect = Expect::Assigned(Some(email));
-                vec![call]
-            }
-            TicketChange::Assign(assignee) => {
-                expect = Expect::Assigned(assignee.clone());
-                vec![set_or_clear("assign", id, assignee.as_deref())]
-            }
-            TicketChange::Priority(priority) => {
-                expect = Expect::Priority(*priority);
-                let value = priority.map(|priority| priority.to_string());
-                vec![set_or_clear("priority", id, value.as_deref())]
-            }
-            TicketChange::Milestone(milestone) => {
-                let milestone = milestone.as_deref().map(one_line_milestone).transpose()?;
-                expect = Expect::Milestone(milestone.map(str::to_owned));
-                vec![set_or_clear("milestone", id, milestone)]
-            }
-            TicketChange::Tags { add, remove } => {
-                if add.is_empty() && remove.is_empty() {
-                    return Err(fail("no tag changes"));
-                }
-                if let Some(tag) = add.iter().chain(remove).find(|tag| !valid_tag(tag)) {
-                    return Err(fail("a tag must be one word without commas").attach(tag.clone()));
-                }
-                expect = Expect::Tags {
-                    add: add.clone(),
-                    remove: remove.clone(),
-                };
-                // `ti tag` adds or removes in one run, not both.
-                let mut calls = Vec::new();
-                if !remove.is_empty() {
-                    let remove = format!("--remove={}", remove.join(","));
-                    calls.push(args(["tag", "--ticket", id, "--json", &remove]));
-                }
-                if !add.is_empty() {
-                    let mut call = args(["tag", "--ticket", id, "--json", "--"]);
-                    call.extend(add.iter().map(OsString::from));
-                    calls.push(call);
-                }
-                calls
-            }
-            TicketChange::Edit { title, description } => {
-                let file = edit_buffer(one_line_title(title)?, description)?;
-                let mut call = args(["edit", "--json", "--file"]);
-                call.push(file.path().into());
-                call.extend(["--".into(), id.into()]);
-                buffer = Some(file);
-                vec![call]
-            }
-            TicketChange::Comment(body) => {
-                if body.trim().is_empty() {
-                    return Err(fail("comment cannot be empty"));
-                }
-                vec![args(["comment", "--ticket", id, "--json", "--", body])]
-            }
-        },
     };
 
     let mut ticket = None;
@@ -187,7 +185,7 @@ fn apply(
         let output = run(ti, target.worktree(), call)?;
         let written: Written = serde_json::from_slice(&output)
             .context(RepositoryError::Operation("reading ti output"))?;
-        match id {
+        match changed {
             Some(id) if written.id != id => {
                 return Err(fail("ti changed a different ticket").attach(written.id));
             }
