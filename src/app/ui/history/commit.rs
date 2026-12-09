@@ -120,9 +120,10 @@ impl App {
         let max_scroll = layout.rows.len().saturating_sub(height);
         render.measurements.history_commit_viewport = Some((height, max_scroll));
         let scroll = self.history.detail.commit_scroll.min(max_scroll);
-        let position = match (scroll.checked_add(1), max_scroll.checked_add(1)) {
-            (Some(current), Some(total @ 2..)) => format!("{current} of {total}"),
-            _ => String::new(),
+        let position = if max_scroll > 0 {
+            format!("{} of {}", scroll + 1, max_scroll + 1)
+        } else {
+            String::new()
         };
         let body = Pane::new(palette, "Commit", focused)
             .right(position)

@@ -12,15 +12,16 @@ pub(in crate::app) fn graph_spans(
     if width == 0 {
         return Vec::new();
     }
-    let node_column = row.lane.checked_mul(2);
-    let merge = node_column
-        .and_then(|column| row.cells.get(column))
+    let node_column = row.lane * 2;
+    let merge = row
+        .cells
+        .get(node_column)
         .is_some_and(|cell| matches!(cell, GraphCell::Commit { merge: true, .. }));
     // If node is clipped, show detached marker, not fabricated connection.
     let marker = classic_marker(merge);
-    let lane = row.lane.checked_rem(palette.lanes.len());
-    let node_color = lane
-        .and_then(|index| palette.lanes.get(index))
+    let node_color = palette
+        .lanes
+        .get(row.lane % palette.lanes.len())
         .copied()
         .unwrap_or(palette.accent);
     let node_style = Style::default().fg(node_color);
@@ -58,11 +59,7 @@ pub(in crate::app) fn graph_spans(
         .collect::<Vec<_>>();
     if overflow {
         spans.push(Span::styled("…", connector_style));
-        let clipped_node = if node_column.is_none_or(|column| column >= visible) {
-            marker
-        } else {
-            ' '
-        };
+        let clipped_node = if node_column >= visible { marker } else { ' ' };
         spans.push(Span::styled(clipped_node.to_string(), node_style));
     } else if let Some(padding @ 1..) = width.checked_sub(visible) {
         spans.push(Span::raw(" ".repeat(padding)));
