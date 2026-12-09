@@ -28,7 +28,6 @@ pub(crate) enum Input {
 pub(crate) enum RepositoryMessage {
     Completed(Completion),
     Changed(RefreshScope),
-    /// The local `TicGit` store changed.
     TicketsChanged,
     WatchFailed(Report<Dynamic>),
 }
@@ -119,7 +118,7 @@ pub(crate) enum ExternalReply {
     },
 }
 
-/// Failures of external commands, shown in the UI; the command's own report is the cause.
+/// External command failures; the command's own report is the cause.
 #[derive(Debug, Error)]
 pub(crate) enum ExternalError {
     #[error("working-tree file is unavailable: {0}")]
@@ -236,7 +235,7 @@ impl<'a> Reducer<'a> {
         self.repository_slots > 0
     }
 
-    /// Queues a command into a slot the runtime reported free, or tells the user the queue is full.
+    /// Takes a slot the runtime reported free, or tells the user the queue is full.
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
         let Some(slots) = self.repository_slots.checked_sub(1) else {
             self.app.chrome.notify(Notice::error(QUEUE_FULL));
@@ -247,8 +246,8 @@ impl<'a> Reducer<'a> {
         Ok(())
     }
 
-    /// Offer a read whose caller keeps the previous data if the queue is full.
-    /// Admission already posts the reason; the feature's existing trigger retries it.
+    /// Queues a read whose caller keeps its previous data when the queue is full; the
+    /// feature's next trigger retries it.
     pub(super) fn offer_read(&mut self, command: Command) {
         match self.queue_repository(command) {
             Ok(()) | Err(QueueFull) => (),

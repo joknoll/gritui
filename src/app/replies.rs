@@ -8,8 +8,7 @@ use crate::report::error_summary;
 use crate::repository::{Completion, DiffOrigin};
 
 impl Reducer<'_> {
-    /// Routes a repository reply to the feature that sent its request and reports whether
-    /// handling the reply needs a redraw.
+    /// Routes a repository reply to the feature that sent its request; reports whether to redraw.
     pub(super) fn complete(&mut self, completion: Completion) -> bool {
         match completion {
             Completion::Status {

@@ -1,11 +1,10 @@
-//! Every key binding. Each input context maps a key to what it means there; handlers act on
-//! the meaning and never inspect key codes. A context binds exactly the keys listed here, so a
-//! key missing from a table is unbound in that context.
+//! Every key binding. Each input context maps a key to what it means there, so handlers never
+//! inspect key codes; a key missing from a context's table is unbound there.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{View, diff::HunkDirection, tickets::Direction};
 
-/// Cursor movement. Which keys produce which movement differs per context.
+/// Cursor movement; each context picks its own keys for it.
 #[derive(Clone, Copy)]
 pub(in crate::app) enum Nav {
     Up,
@@ -20,7 +19,7 @@ pub(in crate::app) enum Nav {
     Right,
 }
 
-/// Commands that write review notes, shared by every pane that shows reviewable lines.
+/// Note commands, shared by every pane that shows reviewable lines.
 #[derive(Clone, Copy)]
 pub(in crate::app) enum ReviewKey {
     NoteLines,
@@ -43,8 +42,7 @@ pub(in crate::app) enum PagerKey {
     Move(Nav),
 }
 
-/// Finder arrows move the selected result, while character keys still edit the query: the file
-/// finder and the picker.
+/// The file finder and the picker: arrows move the selection while characters edit the query.
 pub(in crate::app) enum FinderKey {
     Up,
     Down,
@@ -75,7 +73,6 @@ pub(in crate::app) enum TextEdit {
     Backspace,
     Delete,
     DeleteWord,
-    /// Delete back to the start of the line.
     DeleteToStart,
 }
 
@@ -129,7 +126,6 @@ pub(in crate::app) enum TicketsKey {
     Refresh,
     /// Run `ti init` where no local store exists yet.
     Init,
-    /// Choose or type the assignee.
     Assign,
     Priority,
     Tags,
@@ -165,7 +161,6 @@ pub(in crate::app) enum StatusKey {
     PreviousPane,
     Review(ReviewKey),
     Stage,
-    /// Discard a working-tree change.
     Discard,
     Commit,
     StageAll,
@@ -251,8 +246,8 @@ pub(in crate::app) enum FilesKey {
     Review(ReviewKey),
 }
 
-/// The key codes that can be listed in a binding. Matching just these codes keeps
-/// lookup const without depending on crossterm's non-const `KeyCode` equality.
+/// Key codes a binding can list; matching only these keeps lookup const, since crossterm's
+/// `KeyCode` equality is not.
 enum BoundKey {
     Char(char),
     Backspace,
@@ -309,7 +304,7 @@ macro_rules! bindings {
     };
 }
 
-/// Look up a key code, ignoring modifiers. Contexts check modifiers where needed.
+/// Ignores modifiers; contexts check them where needed.
 const fn lookup<T>(code: KeyCode, mut bindings: &mut [Binding<T>]) -> Option<T> {
     while let [binding, rest @ ..] = bindings {
         let mut keys = binding.keys;
@@ -715,7 +710,7 @@ pub(in crate::app) const fn branches(key: KeyEvent) -> Option<BranchKey> {
     }
 }
 
-/// The Files view, in source and file-history modes.
+/// Both Files modes, source and file history, share these keys.
 pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
     bindings!(key.code;
         [Tab, BackTab] => FilesKey::SwitchPane,

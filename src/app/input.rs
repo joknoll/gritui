@@ -93,8 +93,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Whether an unanswered write forbids quitting now, which a direct quit and an accepted
-    /// discard both check; it says why in the footer.
+    /// Whether an unanswered write forbids quitting; if so, the footer says why.
     fn quit_blocked(&mut self) -> bool {
         if !self.app.operations.writing() {
             return false;

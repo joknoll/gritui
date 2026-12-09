@@ -1,7 +1,6 @@
-//! The overlay above the views. At most one overlay is open; it takes the keys and is the only
-//! sheet drawn. One-line prompts, numbered menus and pickers are shared: a feature names the
-//! purpose and says what submitting or choosing does, and this module handles editing, selection
-//! and paste.
+//! The overlay above the views. At most one is open; it takes the keys and is the only sheet
+//! drawn. Prompts, menus and pickers are shared: a feature names the purpose and handles the
+//! submission, and this module handles editing, selection and paste.
 use crossterm::event::KeyEvent;
 
 use crate::app::{
@@ -19,8 +18,8 @@ use crate::app::{
 };
 use crate::repository::TicketState;
 
-/// A commit draft is not an overlay: it belongs to Operations because it stays open, and
-/// becomes visible again, while an overlay such as Help covers it.
+/// A commit draft is not an overlay: it belongs to Operations because it stays open under an
+/// overlay such as Help and shows again when that closes.
 #[derive(Default)]
 pub(in crate::app) enum Foreground {
     #[default]
@@ -34,7 +33,6 @@ pub(in crate::app) enum Foreground {
     NoteEditor(NoteEditor),
 }
 
-/// A one-line text field and what its text is for.
 pub(in crate::app) struct Prompt {
     pub(in crate::app) purpose: PromptPurpose,
     pub(in crate::app) input: TextInput,
@@ -64,7 +62,6 @@ impl PromptPurpose {
     }
 }
 
-/// A numbered list of choices and the selected one.
 pub(in crate::app) struct Menu {
     pub(in crate::app) purpose: MenuPurpose,
     pub(in crate::app) selected: usize,
@@ -141,7 +138,6 @@ impl App {
         self.operations.commit_draft.open_editor()
     }
 
-    /// Opens `overlay` in place of the one open.
     pub(in crate::app) fn open_overlay(&mut self, overlay: Foreground) {
         self.foreground = overlay;
     }
@@ -161,7 +157,8 @@ impl App {
         self.foreground = Foreground::None;
     }
 
-    /// Keep a preview that arrives during input from changing the action a confirmation names.
+    /// Queues behind an open modal, so a preview arriving during input cannot change the action
+    /// a confirmation names.
     pub(in crate::app) fn offer_confirmation(&mut self, confirmation: Confirmation) {
         if self.modal_open() || !self.chrome.deferred_confirmations.is_empty() {
             self.chrome.deferred_confirmations.push_back(confirmation);
