@@ -4,6 +4,7 @@ use grit_lib::{
     index::{Index, IndexEntry, IndexFile, IndexLoadOptions, SparseIndexLoad},
     objects::{FileMode, ObjectId, TreeEntry},
     porcelain::status::UntrackedMode,
+    repo::Repository,
     state::HeadState,
 };
 use rootcause::prelude::ResultExt;
@@ -111,17 +112,30 @@ pub(super) fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<In
     Ok(IndexEntry::new(path, entry.oid, entry.mode))
 }
 
-/// HEAD as a Status snapshot saw it, with the tree its index edits restore from.
+/// The file at `path` in HEAD as it is now, as an index entry, or `None` if HEAD has none.
+pub(super) fn head_leaf(repo: &Repository, path: &[u8]) -> RepositoryResult<Option<IndexEntry>> {
+    let Some(tree) = repo
+        .head_tree()
+        .context(RepositoryError::Operation("reading HEAD tree"))?
+    else {
+        return Ok(None);
+    };
+    repo.odb()
+        .tree_entry_at_path(&tree, path)
+        .context(RepositoryError::Operation("looking up exact HEAD path"))?
+        .filter(|entry| entry.mode != FileMode::TREE)
+        .map(|leaf| from_head(path.to_vec(), &leaf))
+        .transpose()
+}
+
+/// HEAD as a Status snapshot saw it, with the tree its partial unstages restore from.
 pub(super) struct HeadSnapshot {
     pub(super) head: HeadState,
     pub(super) tree: Option<ObjectId>,
 }
 
 impl HeadSnapshot {
-    pub(super) fn checked_tree(
-        &self,
-        repo: &grit_lib::repo::Repository,
-    ) -> RepositoryResult<Option<&ObjectId>> {
+    pub(super) fn checked_tree(&self, repo: &Repository) -> RepositoryResult<Option<&ObjectId>> {
         let head = repo
             .references()
             .head()

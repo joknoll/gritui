@@ -25,7 +25,7 @@ use rootcause::prelude::ResultExt;
 use super::{
     bulk::BulkUnstageTargets,
     index::{
-        FileState, HeadSnapshot, from_head, load_edit_index, stage_slot, status_untracked_mode,
+        FileState, HeadSnapshot, head_leaf, load_edit_index, stage_slot, status_untracked_mode,
     },
     patch::{self, DiscardApproval, DiscardDiffSnapshot, StageSnapshot},
     path::{self, check_path, is_below},
@@ -504,7 +504,6 @@ impl FileEditTargets {
         protect: ProtectOptions,
         part: Option<&UnstagePatch>,
     ) -> RepositoryResult<()> {
-        let tree = self.head.checked_tree(repo)?;
         let current = index.get(path, 0);
         let replacement = match part {
             Some(UnstagePatch {
@@ -515,6 +514,7 @@ impl FileEditTargets {
                     return Err(fail("unstaging a line requires an existing index entry"));
                 };
                 check_path(path, current.mode, protect)?;
+                let tree = self.head.checked_tree(repo)?;
                 let entry =
                     patch::unstage::reverse(repo, index, current, tree, *position, *snapshot)?;
                 index.add_or_replace(entry);
@@ -523,17 +523,12 @@ impl FileEditTargets {
             Some(UnstagePatch {
                 selection: PartialSelection::Hunk(hash),
                 snapshot,
-            }) => patch::unstage::reverse_hunk(repo, index, path, tree, *hash, *snapshot)?,
-            None => match tree {
-                Some(tree) => repo
-                    .odb()
-                    .tree_entry_at_path(tree, path)
-                    .context(RepositoryError::Operation("looking up exact HEAD path"))?
-                    .filter(|entry| entry.mode != FileMode::TREE)
-                    .map(|leaf| from_head(path.to_vec(), &leaf))
-                    .transpose()?,
-                None => None,
-            },
+            }) => {
+                let tree = self.head.checked_tree(repo)?;
+                patch::unstage::reverse_hunk(repo, index, path, tree, *hash, *snapshot)?
+            }
+            // Like `git restore --staged`, restore from HEAD as it is now.
+            None => head_leaf(repo, path)?,
         };
         if let Some(mut entry) = replacement {
             check_path(path, entry.mode, protect)?;
@@ -570,7 +565,7 @@ impl FileEditTargets {
         scope: &PathScope,
     ) -> RepositoryResult<()> {
         let result = if generation == self.generation {
-            self.bulk_unstage.unstage(session, scope, &self.head)
+            self.bulk_unstage.unstage(session, scope)
         } else {
             Err(selection_changed().attach("status generation no longer matches"))
         };

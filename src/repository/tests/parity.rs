@@ -246,7 +246,7 @@ fn selected_unstage_reports_hook_failure_after_writing_the_index() {
 }
 
 #[test]
-fn exact_unstage_restores_head_over_a_newer_selected_index_entry() {
+fn exact_unstage_restores_the_current_head_over_a_newer_selected_index_entry() {
     let fixture = Fixture::new();
     let root = &fixture.path;
     fixture.write("first selection\n");
@@ -254,8 +254,20 @@ fn exact_unstage_restores_head_over_a_newer_selected_index_entry() {
     let (_, targets) = status(&fixture.target, 0).expect("load Status");
     fixture.write("newer edit\n");
     git(root, &["add", "--", "file.txt"]);
+    let newer_head = git(
+        root,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-m",
+            "newer HEAD",
+        ],
+    );
+    git(root, &["update-ref", "HEAD", newer_head.trim()]);
 
-    // Like `git restore --staged`, the newer staged entry is unstaged too.
+    // Like `git restore --staged`, the newer staged entry is unstaged from the newer HEAD.
     worker::mutate(
         &fixture.target,
         edit("file.txt", EditAction::Unstage),

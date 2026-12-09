@@ -12,9 +12,7 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use crate::repository::worktree::{
-    index::{
-        HeadSnapshot, from_head, inside_sparse_directory, load_edit_index, sparse_directories,
-    },
+    index::{head_leaf, inside_sparse_directory, load_edit_index, sparse_directories},
     path::{check_path, is_below, parents},
 };
 use crate::repository::{
@@ -71,7 +69,6 @@ impl BulkUnstageTargets {
         &self,
         session: &SessionTarget,
         scope: &PathScope,
-        head: &HeadSnapshot,
     ) -> RepositoryResult<()> {
         let directory = scope.directory();
         let selected: HashMap<&[u8], bool> = self
@@ -94,7 +91,6 @@ impl BulkUnstageTargets {
         // Reload after locking. Rows staged outside this snapshot are retained, even inside
         // the selected directory. Never expand sparse placeholders to manufacture targets.
         let mut index = load_edit_index(index_file)?;
-        let tree = head.checked_tree(&repo)?;
         let config = repo
             .config()
             .snapshot()
@@ -140,20 +136,14 @@ impl BulkUnstageTargets {
             }
             let entry = current.get(path).copied();
             check_path(path, FileMode::REGULAR, protect)?;
-            let leaf = tree
-                .map(|tree| repo.odb().tree_entry_at_path(tree, path))
-                .transpose()
-                .context(RepositoryError::Operation("looking up exact HEAD path"))?
-                .flatten()
-                .filter(|entry| entry.mode != FileMode::TREE);
-            if let Some(leaf) = leaf {
-                check_path(path, leaf.mode, protect)?;
+            // Like `git restore --staged`, restore from HEAD as it is now.
+            if let Some(mut replacement) = head_leaf(&repo, path)? {
+                check_path(path, replacement.mode, protect)?;
                 if collides_with_retained_path(path, &retained) {
                     return Err(fail(
                         "restoring a file would collide with an unselected index path",
                     ));
                 }
-                let mut replacement = from_head(path.to_vec(), &leaf)?;
                 replacement.set_skip_worktree(entry.map_or_else(
                     || {
                         sparse
@@ -172,7 +162,6 @@ impl BulkUnstageTargets {
             index.version = index.version.max(3);
         }
         index.remove_paths_and_insert(selected.keys().copied(), replacements);
-        head.checked_tree(&repo)?;
         index_file
             .commit_update(&mut lock, &mut index, false)
             .context(RepositoryError::Operation(
