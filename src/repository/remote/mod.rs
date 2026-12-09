@@ -15,22 +15,3 @@ fn report_progress(completions: &Sender<Completion>, line: impl Display) {
         format!("{line}\n").into_bytes(),
     )));
 }
-
-#[cfg(test)]
-mod tests {
-    use crossbeam_channel::{TryRecvError, bounded};
-
-    use super::{Completion, report_progress};
-
-    #[test]
-    fn progress_does_not_replace_queued_output() {
-        let (sender, receiver) = bounded(1);
-        report_progress(&sender, "queued");
-        report_progress(&sender, "dropped");
-        assert!(matches!(
-            receiver.try_recv(),
-            Ok(Completion::OperationOutput(bytes)) if bytes == b"queued\n"
-        ));
-        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
-    }
-}

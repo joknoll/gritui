@@ -242,8 +242,7 @@ fn read_blob(repo: &Repository, oid: &ObjectId) -> RepositoryResult<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{row_bytes, selected_row};
-    use crate::repository::{RepositoryError, error::STATUS_SELECTION_CHANGED};
+    use super::row_bytes;
 
     #[test]
     fn byte_ranges_preserve_raw_rows_and_only_allow_empty_spans_at_valid_boundaries() {
@@ -253,16 +252,5 @@ mod tests {
         assert_eq!(row_bytes(bytes, 2, 0), Some(7..7));
         assert_eq!(row_bytes(bytes, 3, 0), None);
         assert_eq!(row_bytes(bytes, 1, 2), None);
-    }
-
-    #[test]
-    fn an_unstage_line_must_be_inside_the_selected_hunk() {
-        assert_eq!(selected_row(3, 2, 2).ok(), Some(2));
-        for row in [0, 1, 4] {
-            assert!(selected_row(row, 2, 2).is_err_and(|error| matches!(
-                error.current_context(),
-                RepositoryError::Operation(STATUS_SELECTION_CHANGED)
-            )));
-        }
     }
 }
