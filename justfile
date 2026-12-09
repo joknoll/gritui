@@ -6,7 +6,7 @@ default:
 check:
     cargo fmt -- --check
     cargo clippy --locked --all-targets
-    CARGO_BUILD_WARNINGS=deny cargo test --locked
+    CARGO_BUILD_WARNINGS=deny cargo nextest run --locked
     CARGO_BUILD_WARNINGS=deny cargo build --locked
 
 # Write a license report for the locked dependency graph to docs/licenses.txt.
