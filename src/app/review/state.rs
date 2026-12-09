@@ -75,12 +75,11 @@ impl LineRange {
         (self.start..=self.end).contains(&number)
     }
 
-    fn moved_to(self, start: u32) -> Option<Self> {
-        let width = self.end.checked_sub(self.start)?;
-        Some(Self {
+    const fn moved_to(self, start: u32) -> Self {
+        Self {
             start,
-            end: start.saturating_add(width),
-        })
+            end: start.saturating_add(self.end - self.start),
+        }
     }
 
     fn label(self) -> String {
@@ -165,7 +164,7 @@ impl SourceLines {
                     )
             });
         let (start, _) = only_match(matches)?;
-        self.range.moved_to(source_line(start)?)
+        Some(self.range.moved_to(source_line(start)?))
     }
 }
 
@@ -216,7 +215,7 @@ impl Target {
                 side,
                 range,
                 excerpt,
-                excerpt_offset: excerpt_line.checked_sub(range.start)?,
+                excerpt_offset: excerpt_line - range.start,
                 context: LineContext { before, after },
             },
         })
