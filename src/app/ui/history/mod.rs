@@ -126,30 +126,25 @@ impl App {
             }
             return;
         }
-        if area.width >= 100 {
+        let list = if area.width >= 100 {
             let [list, sidebar] = widgets::columns(
                 palette,
                 frame,
                 area,
                 [Constraint::Percentage(60), Constraint::Percentage(40)],
             );
-            self.draw_history_list(
-                frame,
-                list,
-                unix_seconds,
-                render.connected_history_graph,
-                palette,
-            );
             self.draw_history_sidebar(frame, sidebar, render, palette);
+            list
         } else {
-            self.draw_history_list(
-                frame,
-                area,
-                unix_seconds,
-                render.connected_history_graph,
-                palette,
-            );
-        }
+            area
+        };
+        self.draw_history_list(
+            frame,
+            list,
+            unix_seconds,
+            render.connected_history_graph,
+            palette,
+        );
     }
 
     fn draw_history_sidebar(
