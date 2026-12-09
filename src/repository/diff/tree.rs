@@ -120,18 +120,12 @@ pub(in crate::repository) fn staged_display(
 
 pub(in crate::repository) fn changed_files(
     repo: &Repository,
-    old_tree: Option<&[u8]>,
-    new_tree: &[u8],
+    old_tree: Option<&ObjectId>,
+    new_tree: &ObjectId,
 ) -> RepositoryResult<Vec<HistoryFile>> {
-    let old = old_tree
-        .map(ObjectId::from_bytes)
-        .transpose()
-        .context(RepositoryError::Operation("reading history parent tree id"))?;
-    let new = ObjectId::from_bytes(new_tree)
-        .context(RepositoryError::Operation("reading history tree id"))?;
     let diff = repo
         .diff()
-        .tree_to_tree(old.as_ref(), Some(&new), &TreeDiffOptions::default())
+        .tree_to_tree(old_tree, Some(new_tree), &TreeDiffOptions::default())
         .context(RepositoryError::Operation("listing changed history files"))?;
     let mut files = Vec::with_capacity(diff.entries.len());
     for entry in diff.entries {

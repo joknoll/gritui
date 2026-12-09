@@ -15,7 +15,7 @@ use grit_lib::{
 use rootcause::prelude::ResultExt;
 
 use super::{
-    RepositoryError, RepositoryResult, SessionTarget, log::short_commit_id,
+    RepositoryError, RepositoryResult, SessionTarget, path::short_commit,
     signing::signing_repository,
 };
 
@@ -109,8 +109,8 @@ impl RevertWorker {
         let branch = head.branch_name().unwrap_or("detached HEAD");
         let prompt = format!(
             "Revert {} on {branch} ({})?\nA clean revert creates a commit immediately.",
-            short_commit_id(source),
-            short_commit_id(&tip)
+            short_commit(source),
+            short_commit(&tip)
         );
         self.serial = self.serial.wrapping_add(1);
         self.approval = Some((self.serial, Approval { head, source: oid }));

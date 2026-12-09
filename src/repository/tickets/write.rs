@@ -84,102 +84,88 @@ fn apply(
     write: &TicketWrite,
     ti: &OsStr,
 ) -> RepositoryResult<Option<String>> {
-    let id = match write {
-        TicketWrite::Init | TicketWrite::Create { .. } => None,
-        TicketWrite::Change { id, .. } => Some(
-            ticket_id(id.as_bytes()).ok_or_else(|| fail("invalid ticket id").attach(id.clone()))?,
-        ),
-    };
     let repo = target
         .open()
         .context(RepositoryError::Operation("opening ticket repository"))?;
-    if *write == TicketWrite::Init {
-        run(ti, target.worktree(), &args(["init"]))?;
-        return Ok(None);
-    }
-    if !local::initialized(&repo)? {
+    if *write != TicketWrite::Init && !local::initialized(&repo)? {
         return Err(fail(READ_ONLY));
     }
 
     // Keep edit buffer alive until `ti` has read it.
     let mut buffer = None;
-    let mut expect = Expect::Nothing;
-    let calls: Vec<Vec<OsString>> = match (write, id) {
-        (TicketWrite::Create { title }, _) => {
+    let mut changed = None;
+    let calls: Vec<Vec<OsString>> = match write {
+        TicketWrite::Init => {
+            run(ti, target.worktree(), &args(["init"]))?;
+            return Ok(None);
+        }
+        TicketWrite::Create { title } => {
             let title = one_line_title(title)?;
-            expect = Expect::State(TicketState::New);
             // `--title=` keeps title that starts with `-` from reading as option.
             vec![args(["new", &format!("--title={title}"), "--json"])]
         }
-        // `Init` returned above.
-        (TicketWrite::Init, _) | (TicketWrite::Change { .. }, None) => {
-            return Err(fail("invalid ticket id"));
+        TicketWrite::Change { id, change } => {
+            let id = ticket_id(id.as_bytes())
+                .ok_or_else(|| fail("invalid ticket id").attach(id.clone()))?;
+            changed = Some(id);
+            match change {
+                TicketChange::Lifecycle(state) => {
+                    vec![args(["state", state.as_str(), "--ticket", id, "--json"])]
+                }
+                TicketChange::AssignToMe => {
+                    // `ti assign` needs user; there is no one to assign without `user.email`.
+                    let email = effective_email(&repo)?.ok_or_else(|| fail(NO_EMAIL))?;
+                    vec![args(["assign", "--ticket", id, "--json", "--", &email])]
+                }
+                TicketChange::Assign(assignee) => {
+                    vec![set_or_clear("assign", id, assignee.as_deref())]
+                }
+                TicketChange::Priority(priority) => {
+                    let value = priority.map(|priority| priority.to_string());
+                    vec![set_or_clear("priority", id, value.as_deref())]
+                }
+                TicketChange::Milestone(milestone) => {
+                    let milestone = milestone.as_deref().map(one_line_milestone).transpose()?;
+                    vec![set_or_clear("milestone", id, milestone)]
+                }
+                TicketChange::Tags { add, remove } => {
+                    if add.is_empty() && remove.is_empty() {
+                        return Err(fail("no tag changes"));
+                    }
+                    if let Some(tag) = add.iter().chain(remove).find(|tag| !valid_tag(tag)) {
+                        return Err(
+                            fail("a tag must be one word without commas").attach(tag.clone())
+                        );
+                    }
+                    // `ti tag` adds or removes in one run, not both.
+                    let mut calls = Vec::new();
+                    if !remove.is_empty() {
+                        let remove = format!("--remove={}", remove.join(","));
+                        calls.push(args(["tag", "--ticket", id, "--json", &remove]));
+                    }
+                    if !add.is_empty() {
+                        let mut call = args(["tag", "--ticket", id, "--json", "--"]);
+                        call.extend(add.iter().map(OsString::from));
+                        calls.push(call);
+                    }
+                    calls
+                }
+                TicketChange::Edit { title, description } => {
+                    let file = edit_buffer(one_line_title(title)?, description)?;
+                    let mut call = args(["edit", "--json", "--file"]);
+                    call.push(file.path().into());
+                    call.extend(["--".into(), id.into()]);
+                    buffer = Some(file);
+                    vec![call]
+                }
+                TicketChange::Comment(body) => {
+                    if body.trim().is_empty() {
+                        return Err(fail("comment cannot be empty"));
+                    }
+                    vec![args(["comment", "--ticket", id, "--json", "--", body])]
+                }
+            }
         }
-        (TicketWrite::Change { change, .. }, Some(id)) => match change {
-            TicketChange::Lifecycle(state) => {
-                expect = Expect::State(*state);
-                vec![args(["state", state.as_str(), "--ticket", id, "--json"])]
-            }
-            TicketChange::AssignToMe => {
-                // `ti assign` needs user; there is no one to assign without `user.email`.
-                let email = effective_email(&repo)?.ok_or_else(|| fail(NO_EMAIL))?;
-                let call = args(["assign", "--ticket", id, "--json", "--", &email]);
-                expect = Expect::Assigned(Some(email));
-                vec![call]
-            }
-            TicketChange::Assign(assignee) => {
-                expect = Expect::Assigned(assignee.clone());
-                vec![set_or_clear("assign", id, assignee.as_deref())]
-            }
-            TicketChange::Priority(priority) => {
-                expect = Expect::Priority(*priority);
-                let value = priority.map(|priority| priority.to_string());
-                vec![set_or_clear("priority", id, value.as_deref())]
-            }
-            TicketChange::Milestone(milestone) => {
-                let milestone = milestone.as_deref().map(one_line_milestone).transpose()?;
-                expect = Expect::Milestone(milestone.map(str::to_owned));
-                vec![set_or_clear("milestone", id, milestone)]
-            }
-            TicketChange::Tags { add, remove } => {
-                if add.is_empty() && remove.is_empty() {
-                    return Err(fail("no tag changes"));
-                }
-                if let Some(tag) = add.iter().chain(remove).find(|tag| !valid_tag(tag)) {
-                    return Err(fail("a tag must be one word without commas").attach(tag.clone()));
-                }
-                expect = Expect::Tags {
-                    add: add.clone(),
-                    remove: remove.clone(),
-                };
-                // `ti tag` adds or removes in one run, not both.
-                let mut calls = Vec::new();
-                if !remove.is_empty() {
-                    let remove = format!("--remove={}", remove.join(","));
-                    calls.push(args(["tag", "--ticket", id, "--json", &remove]));
-                }
-                if !add.is_empty() {
-                    let mut call = args(["tag", "--ticket", id, "--json", "--"]);
-                    call.extend(add.iter().map(OsString::from));
-                    calls.push(call);
-                }
-                calls
-            }
-            TicketChange::Edit { title, description } => {
-                let file = edit_buffer(one_line_title(title)?, description)?;
-                let mut call = args(["edit", "--json", "--file"]);
-                call.push(file.path().into());
-                call.extend(["--".into(), id.into()]);
-                buffer = Some(file);
-                vec![call]
-            }
-            TicketChange::Comment(body) => {
-                if body.trim().is_empty() {
-                    return Err(fail("comment cannot be empty"));
-                }
-                vec![args(["comment", "--ticket", id, "--json", "--", body])]
-            }
-        },
     };
 
     let mut ticket = None;
@@ -187,7 +173,7 @@ fn apply(
         let output = run(ti, target.worktree(), call)?;
         let written: Written = serde_json::from_slice(&output)
             .context(RepositoryError::Operation("reading ti output"))?;
-        match id {
+        match changed {
             Some(id) if written.id != id => {
                 return Err(fail("ti changed a different ticket").attach(written.id));
             }
@@ -196,12 +182,10 @@ fn apply(
             }
             Some(_) | None => {}
         }
-        ticket = Some(written);
+        ticket = Some(written.id);
     }
     drop(buffer);
-    let ticket = ticket.ok_or_else(|| fail("ti did not run"))?;
-    expect.check(&ticket)?;
-    Ok(Some(ticket.id))
+    ticket.ok_or_else(|| fail("ti did not run")).map(Some)
 }
 
 /// `ti <command> --ticket ID --json -- VALUE`, or `--clear` without value. `--` keeps value
@@ -226,55 +210,6 @@ fn valid_tag(tag: &str) -> bool {
     !tag.is_empty() && !tag.contains(|ch: char| ch == ',' || ch.is_whitespace())
 }
 
-/// What ticket `ti` printed last must show for write to count as applied.
-enum Expect {
-    Nothing,
-    State(TicketState),
-    Assigned(Option<String>),
-    Priority(Option<i64>),
-    Milestone(Option<String>),
-    /// Tags that must be present, and tags that must be gone.
-    Tags {
-        add: Vec<String>,
-        remove: Vec<String>,
-    },
-}
-
-impl Expect {
-    fn check(self, ticket: &Written) -> RepositoryResult<()> {
-        let unset = |value: Option<String>| value.unwrap_or_else(|| "none".to_owned());
-        match self {
-            Self::State(state) if ticket.state != state.as_str() => {
-                Err(fail("ti did not apply the state").attach(ticket.state.clone()))
-            }
-            Self::Assigned(assigned) if ticket.assigned != assigned => {
-                Err(fail("ti did not apply the assignee").attach(unset(assigned)))
-            }
-            Self::Priority(priority) if ticket.priority != priority => {
-                let priority = priority.map(|priority| priority.to_string());
-                Err(fail("ti did not apply the priority").attach(unset(priority)))
-            }
-            Self::Milestone(milestone) if ticket.milestone != milestone => {
-                Err(fail("ti did not apply the milestone").attach(unset(milestone)))
-            }
-            Self::Tags { add, remove } => {
-                let wrong = add
-                    .iter()
-                    .find(|tag| !ticket.tags.contains(tag))
-                    .or_else(|| remove.iter().find(|tag| ticket.tags.contains(tag)));
-                wrong.map_or(Ok(()), |tag| {
-                    Err(fail("ti did not apply the tags").attach(tag.clone()))
-                })
-            }
-            Self::Nothing
-            | Self::State(_)
-            | Self::Assigned(_)
-            | Self::Priority(_)
-            | Self::Milestone(_) => Ok(()),
-        }
-    }
-}
-
 /// Repository's effective `user.email`; empty value counts as unset.
 fn effective_email(repo: &Repository) -> RepositoryResult<Option<String>> {
     Ok(repo
@@ -293,18 +228,10 @@ fn one_line_title(title: &str) -> RepositoryResult<&str> {
     Ok(title)
 }
 
-/// Fields of `ti … --json` output that confirm change.
+/// Ticket `ti … --json` wrote.
 #[derive(Deserialize)]
 struct Written {
     id: String,
-    state: String,
-    assigned: Option<String>,
-    #[serde(default)]
-    priority: Option<i64>,
-    #[serde(default)]
-    milestone: Option<String>,
-    #[serde(default)]
-    tags: Vec<String>,
 }
 
 fn args<const N: usize>(values: [&str; N]) -> Vec<OsString> {
@@ -369,7 +296,6 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
     use rusqlite::Connection;
-    use serde_json::{Value, json};
 
     use super::*;
     use crate::{
@@ -380,7 +306,7 @@ mod tests {
     const ID: &str = "34c62a60-e199-4033-bc42-af68e8ef6923";
 
     /// Repository with `user.email`, optionally local store, and stand-in `ti` that records
-    /// each run and answers with ticket the test gives it.
+    /// each run and answers with ticket `ID`.
     struct Fixture {
         _dir: tempfile::TempDir,
         target: SessionTarget,
@@ -400,12 +326,14 @@ mod tests {
             let ti = dir.path().join("ti");
             fs::write(
                 &ti,
-                "#!/bin/sh\n\
-                 { pwd; echo \"$EDITOR\"; printf '%s\\n' \"$@\"; echo; } >> \"$0.log\"\n\
-                 [ \"$1\" = init ] && exit 0\n\
-                 [ \"$1\" = edit ] && cat \"$4\" > \"$0.buffer\"\n\
-                 [ -f \"$0.fail\" ] && { echo 'Error: database is locked' >&2; exit 1; }\n\
-                 cat \"$0.json\"\n",
+                format!(
+                    "#!/bin/sh\n\
+                     {{ pwd; echo \"$EDITOR\"; printf '%s\\n' \"$@\"; echo; }} >> \"$0.log\"\n\
+                     [ \"$1\" = init ] && exit 0\n\
+                     [ \"$1\" = edit ] && cat \"$4\" > \"$0.buffer\"\n\
+                     [ -f \"$0.fail\" ] && {{ echo 'Error: database is locked' >&2; exit 1; }}\n\
+                     echo '{{\"id\":\"{ID}\"}}'\n"
+                ),
             )
             .expect("write stand-in ti");
             fs::set_permissions(&ti, fs::Permissions::from_mode(0o755))
@@ -418,19 +346,13 @@ mod tests {
             }
         }
 
-        /// Applies `write` with `ti` answering ticket `ID` in state `new`, changed by `fields`.
-        fn apply(&self, write: &TicketWrite, fields: Value) -> RepositoryResult<Option<String>> {
-            let mut answer = json!({ "id": ID, "state": "new" });
-            if let (Some(answer), Value::Object(fields)) = (answer.as_object_mut(), fields) {
-                answer.extend(fields);
-            }
-            fs::write(self.ti.with_extension("json"), answer.to_string()).expect("write answer");
+        fn apply(&self, write: &TicketWrite) -> RepositoryResult<Option<String>> {
             apply(&self.target, write, self.ti.as_os_str())
         }
 
-        fn change(&self, change: TicketChange, fields: Value) -> RepositoryResult<Option<String>> {
+        fn change(&self, change: TicketChange) -> RepositoryResult<Option<String>> {
             let id = ID.to_owned();
-            self.apply(&TicketWrite::Change { id, change }, fields)
+            self.apply(&TicketWrite::Change { id, change })
         }
 
         /// Each run so far: working directory, `$EDITOR`, then each argument.
@@ -461,52 +383,43 @@ mod tests {
         let cases = [
             (
                 TicketChange::Lifecycle(TicketState::Assigned),
-                json!({ "state": "assigned" }),
                 &["state", "assigned", "--ticket", ID, "--json"][..],
             ),
             (
                 TicketChange::AssignToMe,
-                json!({ "assigned": "me@example.com" }),
                 &["assign", "--ticket", ID, "--json", "--", "me@example.com"],
             ),
             (
                 TicketChange::Assign(Some("ann@example.com".into())),
-                json!({ "assigned": "ann@example.com" }),
                 &["assign", "--ticket", ID, "--json", "--", "ann@example.com"],
             ),
             (
                 TicketChange::Assign(None),
-                json!({}),
                 &["assign", "--clear", "--ticket", ID, "--json"],
             ),
             (
                 TicketChange::Priority(Some(-1)),
-                json!({ "priority": -1 }),
                 &["priority", "--ticket", ID, "--json", "--", "-1"],
             ),
             (
                 TicketChange::Priority(None),
-                json!({}),
                 &["priority", "--clear", "--ticket", ID, "--json"],
             ),
             (
                 TicketChange::Milestone(Some(" v1 ".into())),
-                json!({ "milestone": "v1" }),
                 &["milestone", "--ticket", ID, "--json", "--", "v1"],
             ),
             (
                 TicketChange::Milestone(None),
-                json!({}),
                 &["milestone", "--clear", "--ticket", ID, "--json"],
             ),
             (
                 TicketChange::Comment("-x works".into()),
-                json!({}),
                 &["comment", "--ticket", ID, "--json", "--", "-x works"],
             ),
         ];
-        for (change, fields, args) in cases {
-            let id = fixture.change(change, fields).expect("change applies");
+        for (change, args) in cases {
+            let id = fixture.change(change).expect("change applies");
             assert_eq!(id.as_deref(), Some(ID));
             assert_eq!(fixture.last_run(), fixture.run(args));
         }
@@ -519,7 +432,7 @@ mod tests {
             title: " Title ".into(),
             description: "\nFirst\n  indented\n\n".into(),
         };
-        fixture.change(edit, json!({})).expect("edit");
+        fixture.change(edit).expect("edit");
         let run = fixture.last_run();
         assert_eq!(
             run.get(2..5),
@@ -538,7 +451,7 @@ mod tests {
         let create = TicketWrite::Create {
             title: " --help me ".into(),
         };
-        let id = fixture.apply(&create, json!({})).expect("create");
+        let id = fixture.apply(&create).expect("create");
         assert_eq!(id.as_deref(), Some(ID));
         assert_eq!(
             fixture.last_run(),
@@ -546,7 +459,7 @@ mod tests {
         );
 
         let blank = TicketWrite::Create { title: " ".into() };
-        let error = fixture.apply(&blank, json!({})).expect_err("blank");
+        let error = fixture.apply(&blank).expect_err("blank");
         assert_eq!(
             error_summary(&error),
             "ticket title must be one non-empty line"
@@ -558,7 +471,7 @@ mod tests {
         let fixture = Fixture::new(true);
         fs::write(fixture.ti.with_extension("fail"), "").expect("make ti fail");
         let resolve = TicketChange::Lifecycle(TicketState::Resolved);
-        let error = fixture.change(resolve, json!({})).expect_err("ti failure");
+        let error = fixture.change(resolve).expect_err("ti failure");
         assert_eq!(error_summary(&error), "ti failed (database is locked)");
     }
 
@@ -569,9 +482,8 @@ mod tests {
             add: add.iter().map(|&tag| tag.to_owned()).collect(),
             remove: remove.iter().map(|&tag| tag.to_owned()).collect(),
         };
-        let answer = || json!({ "tags": ["perf", "ui"] });
         fixture
-            .change(tags(&["perf"], &["bug", "old"]), answer())
+            .change(tags(&["perf"], &["bug", "old"]))
             .expect("tags apply");
         assert_eq!(
             fixture.runs(),
@@ -582,11 +494,7 @@ mod tests {
         );
 
         let error = fixture
-            .change(tags(&["ux"], &[]), answer())
-            .expect_err("a tag ti did not add");
-        assert_eq!(error_summary(&error), "ti did not apply the tags (ux)");
-        let error = fixture
-            .change(tags(&["two words"], &[]), answer())
+            .change(tags(&["two words"], &[]))
             .expect_err("a tag ti would split");
         assert_eq!(
             error_summary(&error),
@@ -612,7 +520,7 @@ mod tests {
     #[test]
     fn init_runs_ti_init() {
         let fixture = Fixture::new(false);
-        let id = fixture.apply(&TicketWrite::Init, json!({})).expect("init");
+        let id = fixture.apply(&TicketWrite::Init).expect("init");
         assert_eq!(id, None);
         assert_eq!(fixture.runs(), [fixture.run(&["init"])]);
     }
@@ -625,12 +533,10 @@ mod tests {
         let create = TicketWrite::Create {
             title: "ticket".into(),
         };
-        fixture
-            .apply(&create, json!({}))
-            .expect("create without email");
+        fixture.apply(&create).expect("create without email");
 
         let error = fixture
-            .change(TicketChange::AssignToMe, json!({}))
+            .change(TicketChange::AssignToMe)
             .expect_err("no one to assign");
         assert_eq!(error_summary(&error), NO_EMAIL);
         assert_eq!(fixture.runs().len(), 1, "assign to me never ran");
@@ -640,9 +546,7 @@ mod tests {
     fn without_a_local_store_tickets_stay_read_only() {
         let fixture = Fixture::new(false);
         let assign = TicketChange::Lifecycle(TicketState::Assigned);
-        let error = fixture
-            .change(assign, json!({}))
-            .expect_err("no local store");
+        let error = fixture.change(assign).expect_err("no local store");
         assert_eq!(error_summary(&error), READ_ONLY);
         assert!(fixture.runs().is_empty(), "ti never ran");
     }

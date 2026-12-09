@@ -249,24 +249,31 @@ fn load_branches(repo: &SessionTarget, generation: u64) -> Completion {
     }
 }
 
-/// Applies one mutation against Status snapshot of `generation`.
+/// Applies one mutation; Status edits need the snapshot of the generation they were chosen in.
 pub(super) fn mutate(
     repo: &SessionTarget,
     mutation: Mutation,
     status_targets: Option<(u64, &status::StatusTargets)>,
 ) -> RepositoryResult<()> {
+    let status = status_targets
+        .and_then(|(generation, targets)| (generation == targets.generation).then_some(targets));
+    let status = |label: &str| {
+        status.ok_or_else(|| {
+            selection_changed()
+                .attach("status generation no longer matches")
+                .attach(label.to_owned())
+        })
+    };
     match mutation {
-        Mutation::Edit(edit) => edit_file(repo, &edit, status_targets),
-        Mutation::UnstageBulk(scope) => {
-            let (generation, targets) = status_targets
-                .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
-            targets.index.unstage_bulk(repo, generation, &scope)
-        }
-        Mutation::StageBulk(scope) => {
-            let (generation, targets) = status_targets
-                .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
-            targets.stage.apply(repo, generation, &scope)
-        }
+        Mutation::Edit(edit) => edit_file(repo, &edit, status(&edit.path)?),
+        Mutation::UnstageBulk(scope) => status(scope.label())?
+            .index
+            .unstage_bulk(repo, &scope)
+            .attach_with(|| scope.label().to_owned()),
+        Mutation::StageBulk(scope) => status(scope.label())?
+            .stage
+            .apply(repo, &scope)
+            .attach_with(|| scope.label().to_owned()),
         Mutation::CheckoutBranch { reference } => branches::checkout(repo, &reference),
         Mutation::CreateBranch {
             name,
@@ -292,15 +299,25 @@ pub(super) fn mutate(
 fn edit_file(
     repo: &SessionTarget,
     edit: &FileEdit,
-    status_targets: Option<(u64, &status::StatusTargets)>,
+    targets: &status::StatusTargets,
 ) -> RepositoryResult<()> {
-    let (generation, targets) =
-        status_targets.ok_or_else(|| selection_changed().attach(edit.path.clone()))?;
-    if matches!(edit.action, EditAction::Stage) && targets.stage.is_collapsed(&edit.path) {
-        let scope = PathScope::Directory(edit.path.clone());
-        return targets.stage.apply(repo, generation, &scope);
+    if edit
+        .action
+        .opening_generation()
+        .is_some_and(|opening| opening != targets.generation)
+    {
+        return Err(selection_changed()
+            .attach("status generation no longer matches")
+            .attach(edit.path.clone()));
     }
-    targets.index.apply(repo, generation, edit)
+    let result =
+        if matches!(edit.action, EditAction::Stage) && targets.stage.is_collapsed(&edit.path) {
+            let scope = PathScope::Directory(edit.path.clone());
+            targets.stage.apply(repo, &scope)
+        } else {
+            targets.index.apply(repo, &edit.path, &edit.action)
+        };
+    result.attach_with(|| edit.path.clone())
 }
 
 fn prepare_commit(repo: &SessionTarget, amend: bool) -> Completion {

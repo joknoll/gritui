@@ -302,14 +302,7 @@ impl Reducer<'_> {
                         .selected_directory()
                         .map(|path| Mutation::StageBulk(PathScope::Directory(storage_string(path))))
                 },
-                |(path, status)| {
-                    let action = if status == StatusItemType::Deleted {
-                        EditAction::StageDeletion
-                    } else {
-                        EditAction::Stage
-                    };
-                    Some(file_edit(path, action))
-                },
+                |(path, _)| Some(file_edit(path, EditAction::Stage)),
             ),
             Focus::Staged => self.selected_status(true).map_or_else(
                 || {

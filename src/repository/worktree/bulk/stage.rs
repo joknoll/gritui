@@ -10,7 +10,7 @@ use grit_lib::{
     index::{Index, sparse_checkout::SparseCheckout, worktree_path_from_index_rel},
     objects::FileMode,
     path_validate::{PathValidationKind, ProtectOptions, validate_path},
-    porcelain::status::{StatusModel, UntrackedMode},
+    porcelain::status::StatusModel,
     repo::Repository,
     repo_relpath::{directory_marker_stored, display, storage_bytes, storage_string},
     worktree::ignore::IgnoreMatcher,
@@ -19,10 +19,7 @@ use rootcause::{Report, markers::Cloneable, prelude::ResultExt};
 
 use super::unstage::check_sparse_index_enabled;
 use crate::repository::worktree::{
-    index::{
-        IndexState, inside_sparse_directory, load_edit_index, sparse_directories, stage_slot,
-        status_untracked_mode,
-    },
+    index::{IndexState, inside_sparse_directory, load_edit_index, sparse_directories, stage_slot},
     path::{self, is_below, parents},
 };
 use crate::repository::{
@@ -31,8 +28,6 @@ use crate::repository::{
 };
 
 pub(in crate::repository) struct BulkStageTargets {
-    generation: u64,
-    untracked_mode: UntrackedMode,
     paths: BTreeMap<Vec<u8>, Target>,
     /// Collapsed untracked directories, only ones whose children were listed at capture.
     /// Failed expansion is reported when directory is staged.
@@ -65,11 +60,9 @@ pub(in crate::repository::worktree) fn normalize_directory_markers(paths: &mut [
 
 impl BulkStageTargets {
     pub(in crate::repository::worktree) fn capture(
-        generation: u64,
         repo: &Repository,
         model: &mut StatusModel,
         config: &ConfigSet,
-        untracked_mode: UntrackedMode,
     ) -> Self {
         let mut paths = BTreeMap::new();
         for row in &model.unstaged {
@@ -127,54 +120,47 @@ impl BulkStageTargets {
             paths.insert(path, target);
         }
         let mut collapsed = BTreeMap::new();
-        if untracked_mode != UntrackedMode::No {
-            let mut ignores = IgnoreMatcher::from_repository(repo);
-            for path in &model.untracked {
-                let raw = storage_bytes(path);
-                if let Some(dir) = raw.strip_suffix(b"/") {
-                    if repo.work_tree().is_some_and(|worktree| {
-                        let git = worktree_path_from_index_rel(worktree, dir).join(".git");
-                        path::metadata_if_present(&git).is_ok_and(|meta| meta.is_some())
-                    }) {
-                        insert_target(&mut paths, dir.to_vec(), repository_target());
-                        continue;
-                    }
-                    let expanded = expand_directory(repo, &mut model.index, config, dir, path);
-                    let result = expanded.map(|children| {
-                        for child in children {
-                            if let Some(nested) = child.strip_suffix(b"/") {
-                                insert_target(&mut paths, nested.to_vec(), repository_target());
-                                continue;
-                            }
-                            capture_untracked(
-                                repo,
-                                &model.index,
-                                config,
-                                ignores.as_mut().ok(),
-                                &mut paths,
-                                child,
-                            );
-                        }
-                    });
-                    collapsed.insert(dir.to_vec(), result.map_err(Report::into_cloneable));
-                } else {
-                    capture_untracked(
-                        repo,
-                        &model.index,
-                        config,
-                        ignores.as_mut().ok(),
-                        &mut paths,
-                        raw.into_owned(),
-                    );
+        let mut ignores = IgnoreMatcher::from_repository(repo);
+        for path in &model.untracked {
+            let raw = storage_bytes(path);
+            if let Some(dir) = raw.strip_suffix(b"/") {
+                if repo.work_tree().is_some_and(|worktree| {
+                    let git = worktree_path_from_index_rel(worktree, dir).join(".git");
+                    path::metadata_if_present(&git).is_ok_and(|meta| meta.is_some())
+                }) {
+                    insert_target(&mut paths, dir.to_vec(), repository_target());
+                    continue;
                 }
+                let expanded = expand_directory(repo, &mut model.index, config, dir, path);
+                let result = expanded.map(|children| {
+                    for child in children {
+                        if let Some(nested) = child.strip_suffix(b"/") {
+                            insert_target(&mut paths, nested.to_vec(), repository_target());
+                            continue;
+                        }
+                        capture_untracked(
+                            repo,
+                            &model.index,
+                            config,
+                            ignores.as_mut().ok(),
+                            &mut paths,
+                            child,
+                        );
+                    }
+                });
+                collapsed.insert(dir.to_vec(), result.map_err(Report::into_cloneable));
+            } else {
+                capture_untracked(
+                    repo,
+                    &model.index,
+                    config,
+                    ignores.as_mut().ok(),
+                    &mut paths,
+                    raw.into_owned(),
+                );
             }
         }
-        Self {
-            generation,
-            untracked_mode,
-            paths,
-            collapsed,
-        }
+        Self { paths, collapsed }
     }
 
     pub(in crate::repository) fn is_collapsed(&self, path: &str) -> bool {
@@ -184,22 +170,8 @@ impl BulkStageTargets {
     pub(in crate::repository) fn apply(
         &self,
         session: &SessionTarget,
-        generation: u64,
         scope: &PathScope,
     ) -> RepositoryResult<()> {
-        self.apply_scope(session, generation, scope)
-            .attach_with(|| scope.label().to_owned())
-    }
-
-    fn apply_scope(
-        &self,
-        session: &SessionTarget,
-        generation: u64,
-        scope: &PathScope,
-    ) -> RepositoryResult<()> {
-        if generation != self.generation {
-            return Err(selection_changed().attach("status generation no longer matches"));
-        }
         let dir = scope.directory();
         let in_scope = |path: &[u8]| dir.as_deref().is_none_or(|dir| is_below(path, dir));
         let roots: Vec<_> = self
@@ -243,9 +215,6 @@ impl BulkStageTargets {
             .context(RepositoryError::Operation(
                 "reading bulk stage configuration",
             ))?;
-        if status_untracked_mode(&config)? != self.untracked_mode {
-            return Err(selection_changed().attach("the untracked file display mode changed"));
-        }
         let sparse = SparseCheckout::from_config(repo.git_dir(), &config)
             .context(RepositoryError::Operation("reading sparse checkout rules"))?;
         if index.sparse_directories {

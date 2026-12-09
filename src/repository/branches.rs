@@ -23,7 +23,7 @@ use grit_lib::{
     repo::Repository,
     state::HeadState,
 };
-use rootcause::{Report, prelude::ResultExt};
+use rootcause::prelude::ResultExt;
 
 use super::{
     RepositoryError, RepositoryResult, SessionTarget, error::fail, log::commit_subject_pretty,
@@ -190,16 +190,6 @@ pub(in crate::repository) fn reset(
             fail(OPERATION).attach("current branch or tip changed; select the target again")
         );
     }
-    if target == observed_tip
-        || !repo
-            .revwalk()
-            .is_ancestor(target, observed_tip)
-            .context(RepositoryError::Operation(OPERATION))?
-    {
-        return Err(
-            fail(OPERATION).attach("reset target must be an earlier commit on the current branch")
-        );
-    }
     let options = ResetOptions::new(target, mode, identity, format!("reset: moving to {target}"));
     repo.checkout()
         .reset(&options, &mut NullProgress, &CancelToken::never())
@@ -278,21 +268,10 @@ pub(in crate::repository) fn delete(
         .attach_with(|| observed_tip.to_owned())?;
     // Reuse Grit's merge and worktree checks, but don't let dry run authorize later
     // delete by name. Transaction must enforce displayed tip itself.
-    let checked = repo
-        .branches()
+    repo.branches()
         .delete(name, &BranchDeleteOptions::default().with_dry_run(true))
         .context(RepositoryError::Operation("checking branch deletion"))
         .attach_with(|| reference.to_owned())?;
-    let changed = || {
-        RepositoryError::Operation(
-            "branch no longer points directly at the selected commit; select it again",
-        )
-    };
-    if checked.oid != tip {
-        return Err(
-            Report::<RepositoryError>::new(changed()).attach(format!("{reference} at {tip}"))
-        );
-    }
 
     let ref_name = RefName::new(reference)
         .context(RepositoryError::Operation("reading selected branch ref"))?;
@@ -307,7 +286,9 @@ pub(in crate::repository) fn delete(
             RefStoreError::ExpectedMismatch { .. }
         )))
     ) {
-        changed()
+        RepositoryError::Operation(
+            "branch no longer points directly at the selected commit; select it again",
+        )
     } else {
         RepositoryError::Operation("deleting branch")
     };

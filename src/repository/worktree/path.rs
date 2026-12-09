@@ -123,12 +123,6 @@ pub(super) fn stage(repo: &Repository, index: &mut Index, paths: &[&[u8]]) -> Re
     Ok(())
 }
 
-pub(super) fn remove_untracked(root: &Path, path: &[u8]) -> RepositoryResult<()> {
-    fs::remove_file(worktree_path_from_index_rel(root, path)).context(RepositoryError::Operation(
-        "removing selected untracked file",
-    ))
-}
-
 pub(super) fn worktree_metadata(worktree: &Path, path: &[u8]) -> std::io::Result<Option<Metadata>> {
     // Treat paths hidden by replaced parent as absent, never read through its symlink.
     for parent in parents(path) {

@@ -1,9 +1,7 @@
 //! Index state that exact edits check under index lock.
 use grit_lib::{
-    config::{ConfigSet, parse_git_config_maybe_bool},
     index::{Index, IndexEntry, IndexFile, IndexLoadOptions, SparseIndexLoad},
-    objects::{FileMode, ObjectId, TreeEntry},
-    porcelain::status::UntrackedMode,
+    objects::{FileMode, ObjectId},
     repo::Repository,
     state::HeadState,
 };
@@ -31,23 +29,6 @@ pub(super) fn stage_slot<T>(
     slots
         .get_mut(usize::from(stage))
         .ok_or_else(|| selection_changed().attach("the selected index entry has an invalid stage"))
-}
-
-pub(super) fn status_untracked_mode(config: &ConfigSet) -> RepositoryResult<UntrackedMode> {
-    // GritUI defaults to individual files, unlike Git's `normal` default.
-    let Some(value) = config
-        .get("status.showUntrackedFiles")
-        .context(RepositoryError::Operation("reading untracked file mode"))?
-    else {
-        return Ok(UntrackedMode::All);
-    };
-    // Like Git, boolean false means `no` and true means `normal`.
-    Ok(match parse_git_config_maybe_bool(&value) {
-        Some(false) => UntrackedMode::No,
-        Some(true) => UntrackedMode::Normal,
-        None if value == "normal" => UntrackedMode::Normal,
-        None => UntrackedMode::All,
-    })
 }
 
 #[derive(PartialEq)]
@@ -103,17 +84,6 @@ pub(super) fn inside_sparse_directory(path: &[u8], directories: &HashSet<&[u8]>)
     directories.contains(path) || parents(path).any(|parent| directories.contains(parent))
 }
 
-pub(super) fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {
-    if !matches!(
-        entry.mode,
-        FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
-    ) {
-        return Err(fail("cannot restore an unsupported HEAD file mode"));
-    }
-    // Worktree may hold different content: don't attach its cached stat data.
-    Ok(IndexEntry::new(path, entry.oid, entry.mode))
-}
-
 /// File at `path` in HEAD as it is now, as index entry, or `None` if HEAD has none.
 pub(super) fn head_leaf(repo: &Repository, path: &[u8]) -> RepositoryResult<Option<IndexEntry>> {
     let Some(tree) = repo
@@ -126,7 +96,16 @@ pub(super) fn head_leaf(repo: &Repository, path: &[u8]) -> RepositoryResult<Opti
         .tree_entry_at_path(&tree, path)
         .context(RepositoryError::Operation("looking up exact HEAD path"))?
         .filter(|entry| entry.mode != FileMode::TREE)
-        .map(|leaf| from_head(path.to_vec(), &leaf))
+        .map(|leaf| {
+            if !matches!(
+                leaf.mode,
+                FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
+            ) {
+                return Err(fail("cannot restore an unsupported HEAD file mode"));
+            }
+            // Worktree may hold different content: don't attach its cached stat data.
+            Ok(IndexEntry::new(path.to_vec(), leaf.oid, leaf.mode))
+        })
         .transpose()
 }
 

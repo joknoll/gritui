@@ -2,7 +2,7 @@ use super::worker_fixture::{Fixture, changed_line, edit, mutate};
 use crate::fixture::{git, git_command, init_repo, stage_and_commit};
 use crate::repository::{
     DiscardApproval, EditAction, Mutation, PartialSelection, PathScope, status_diff_snapshot,
-    worktree::status,
+    worker, worktree::status,
 };
 use std::fs;
 
@@ -33,15 +33,26 @@ fn file_stage_unstage_and_discard() {
     );
 }
 
+// Like `git add`, staging deleted row stages whatever is on disk by then.
 #[test]
-fn stage_deletion_stages_a_missing_file() {
+fn stage_stages_a_deletion_or_the_restored_file() {
     let fixture = Fixture::new();
+    let staged = || git(&fixture.path, &["diff", "--cached", "--name-status"]);
     fs::remove_file(fixture.path.join("file.txt")).expect("delete file");
-    mutate(&fixture.path, edit("file.txt", EditAction::StageDeletion)).expect("stage deletion");
-    assert_eq!(
-        git(&fixture.path, &["diff", "--cached", "--name-status"]),
-        "D\tfile.txt\n"
-    );
+    let (_, targets) = status(&fixture.target, 0).expect("load Status");
+    fixture.write("restored\n");
+    worker::mutate(
+        &fixture.target,
+        edit("file.txt", EditAction::Stage),
+        Some((0, &targets)),
+    )
+    .expect("stage restored file");
+    assert_eq!(staged(), "M\tfile.txt\n");
+
+    git(&fixture.path, &["reset", "-q"]);
+    fs::remove_file(fixture.path.join("file.txt")).expect("delete file again");
+    mutate(&fixture.path, edit("file.txt", EditAction::Stage)).expect("stage deletion");
+    assert_eq!(staged(), "D\tfile.txt\n");
 }
 
 // Like `git add`, staging conflict resolved by deletion removes all its stages.
@@ -159,6 +170,32 @@ fn untracked_mode_accepts_git_boolean_spellings() {
     }
 }
 
+// Like `git add` and `git clean`, edits ignore `status.showUntrackedFiles` set after Status.
+#[test]
+fn untracked_edits_ignore_a_changed_display_mode() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    fs::create_dir(root.join("dir")).expect("create untracked directory");
+    for name in ["new.txt", "gone.txt", "dir/bulk.txt"] {
+        fs::write(root.join(name), name).expect("write untracked file");
+    }
+    let (_, targets) = status(&fixture.target, 0).expect("load Status");
+    git(
+        root,
+        &["config", "--local", "status.showUntrackedFiles", "no"],
+    );
+    let apply = |mutation| worker::mutate(&fixture.target, mutation, Some((0, &targets)));
+
+    apply(edit("new.txt", EditAction::Stage)).expect("stage untracked file");
+    apply(Mutation::StageBulk(PathScope::Directory("dir".into()))).expect("stage directory");
+    let discard = EditAction::Discard {
+        opening_generation: 0,
+    };
+    apply(edit("gone.txt", discard)).expect("discard untracked file");
+    assert_eq!(fixture.staged_paths(), "dir/bulk.txt\nnew.txt\n");
+    assert!(!root.join("gone.txt").exists());
+}
+
 #[test]
 fn bulk_stage_reads_sparse_index_booleans() {
     let fixture = Fixture::new();
@@ -234,23 +271,6 @@ fn line_stage_unstage_and_discard() {
         fs::read_to_string(fixture.path.join("file.txt")).expect("read discarded line"),
         "one\ntwo\nthree\n",
     );
-}
-
-// Worker routes directory to bulk staging.
-#[test]
-fn staging_a_collapsed_untracked_directory_stages_its_files() {
-    let fixture = Fixture::new();
-    git(
-        &fixture.path,
-        &["config", "--local", "status.showUntrackedFiles", "normal"],
-    );
-    fs::create_dir(fixture.path.join("dir")).expect("create untracked directory");
-    for name in ["a.txt", "b.txt"] {
-        fs::write(fixture.path.join("dir").join(name), name).expect("write untracked file");
-    }
-
-    mutate(&fixture.path, edit("dir", EditAction::Stage)).expect("stage collapsed directory");
-    assert_eq!(fixture.staged_paths(), "dir/a.txt\ndir/b.txt\n");
 }
 
 #[test]
