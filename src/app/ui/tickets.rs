@@ -598,10 +598,6 @@ mod tests {
             id: id.into(),
             title: title.into(),
             state,
-            description: None,
-            assigned: None,
-            priority: None,
-            tags: Vec::new(),
             comments: vec![TicketComment {
                 author: "dev@example.com".into(),
                 body: "Ready for review".into(),

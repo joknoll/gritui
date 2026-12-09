@@ -175,11 +175,6 @@ impl OperationsState {
         !self.queued_writes.is_empty()
     }
 
-    #[cfg(test)]
-    pub(in crate::app::operations) fn queued_write_count(&self) -> usize {
-        self.queued_writes.len()
-    }
-
     /// An operation is keeping the editor busy.
     pub(in crate::app) fn running(&self) -> bool {
         self.current
