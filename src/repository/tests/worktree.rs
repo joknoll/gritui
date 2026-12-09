@@ -1,5 +1,5 @@
 use super::worker_fixture::{Fixture, changed_line, edit, mutate};
-use crate::fixture::git;
+use crate::fixture::{git, stage_and_commit};
 use crate::repository::{DiscardApproval, EditAction, PartialSelection, status_diff_snapshot};
 use std::fs;
 
@@ -133,4 +133,41 @@ fn staging_nested_untracked_paths_and_glob_names_stays_exact() {
         fixture.staged_paths(),
         "work/a*.txt\nwork/pixel-heart.html\n"
     );
+}
+
+// Like `git add`, staged path replaces index entries it clashes with.
+#[test]
+fn staging_a_path_replaces_clashing_index_entries() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    fs::create_dir(root.join("dir")).expect("create tracked directory");
+    fs::write(root.join("dir/old"), "old\n").expect("write tracked child");
+    fs::write(root.join("leaf"), "leaf\n").expect("write tracked file");
+    stage_and_commit(root, ".", "track directory and file");
+    fs::remove_dir_all(root.join("dir")).expect("remove tracked directory");
+    fs::write(root.join("dir"), "file\n").expect("replace directory with file");
+    fs::remove_file(root.join("leaf")).expect("remove tracked file");
+    fs::create_dir(root.join("leaf")).expect("replace file with directory");
+    fs::write(root.join("leaf/new"), "new\n").expect("write child");
+
+    mutate(root, edit("dir", EditAction::Stage)).expect("stage file over directory");
+    mutate(root, edit("leaf/new", EditAction::Stage)).expect("stage directory over file");
+    assert_eq!(git(root, &["ls-files"]), "dir\nfile.txt\nleaf/new\n");
+    git(root, &["write-tree"]);
+}
+
+#[test]
+fn staging_a_collapsed_directory_replaces_a_tracked_file() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    git(
+        root,
+        &["config", "--local", "status.showUntrackedFiles", "normal"],
+    );
+    fs::remove_file(root.join("file.txt")).expect("remove tracked file");
+    fs::create_dir(root.join("file.txt")).expect("replace file with directory");
+    fs::write(root.join("file.txt/new"), "new\n").expect("write child");
+
+    mutate(root, edit("file.txt", EditAction::Stage)).expect("stage collapsed directory");
+    assert_eq!(git(root, &["ls-files"]), "file.txt/new\n");
 }

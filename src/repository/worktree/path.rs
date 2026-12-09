@@ -1,5 +1,6 @@
 use crate::repository::error::fail;
 use std::{
+    collections::HashSet,
     fs::{self, Metadata},
     io::ErrorKind,
     path::Path,
@@ -88,6 +89,20 @@ pub(super) fn stage(repo: &Repository, index: &mut Index, paths: &[&[u8]]) -> Re
             })
         })
         .collect::<RepositoryResult<Vec<_>>>()?;
+    // Like Git's ADD_CACHE_OK_TO_REPLACE, staged leaf replaces index entries
+    // below it or at its parent directories.
+    let staged: HashSet<&[u8]> = paths.iter().copied().collect();
+    let staged_parents: HashSet<&[u8]> = paths.iter().flat_map(|path| parents(path)).collect();
+    let clashing: Vec<Vec<u8>> = index
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_slice())
+        .filter(|path| {
+            staged_parents.contains(path) || parents(path).any(|parent| staged.contains(parent))
+        })
+        .map(<[u8]>::to_vec)
+        .collect();
+    index.remove_paths(clashing.iter().map(Vec::as_slice));
     for entry in replacements {
         index.stage_file(entry);
     }
