@@ -381,6 +381,13 @@ mod tests {
             spans.first().unwrap().style,
             syntax_style(syntax.first().unwrap().style, Color::Reset, &palette)
         );
+        assert_eq!(
+            source_spans("a\u{1b}b", &[], 0, 10, Color::Reset, &palette)
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "ab"
+        );
     }
 
     #[test]
