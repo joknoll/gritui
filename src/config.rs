@@ -6,7 +6,6 @@ use thiserror::Error;
 /// The Status file panes take this share of the screen width; the diff takes the rest.
 pub(crate) const STATUS_PANE_PERCENT: RangeInclusive<u16> = 20..=45;
 const DEFAULT_STATUS_PANE_PERCENT: u16 = 30;
-/// The command that receives exported review text when the config names none.
 pub(crate) const DEFAULT_CLIPBOARD: &str = "wl-copy";
 
 #[derive(Debug, Error)]
@@ -65,7 +64,7 @@ pub(crate) fn clamp_status_pane(percent: u16) -> u16 {
     percent.clamp(*STATUS_PANE_PERCENT.start(), *STATUS_PANE_PERCENT.end())
 }
 
-/// Reads a settings file; a missing file is `None` so the caller can use its default.
+/// A missing file is `None`, so the caller can fall back to its default.
 pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> SettingsResult<Option<T>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
