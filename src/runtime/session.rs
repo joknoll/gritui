@@ -140,10 +140,7 @@ impl Runtime {
                 break;
             };
             if let ClipboardPhase::Replay(remaining) = self.clipboard_phase {
-                self.clipboard_phase = remaining
-                    .get()
-                    .checked_sub(1)
-                    .map_or(ClipboardPhase::Idle, ClipboardPhase::replay);
+                self.clipboard_phase = ClipboardPhase::replay(remaining.get() - 1);
             }
             changed |= self.handle_pump_event(app, next)?;
         }
@@ -248,13 +245,10 @@ impl Runtime {
         // Immediate editor or clipboard result is dispatched in order, but cannot
         // take slot that outer update already reserved for later sibling effect.
         let mut reserved = outer_reservations
-            .checked_add(
-                effects
-                    .iter()
-                    .filter(|effect| matches!(effect, Effect::Repository(_)))
-                    .count(),
-            )
-            .ok_or_else(|| Report::new(RuntimeError::RepositoryQueueFull))?;
+            + effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Repository(_)))
+                .count();
         let mut changed = false;
         for effect in effects {
             let reply = match effect {
@@ -268,9 +262,8 @@ impl Runtime {
                         };
                         return Err(Report::new(context));
                     }
-                    reserved = reserved
-                        .checked_sub(1)
-                        .ok_or_else(|| Report::new(RuntimeError::RepositoryQueueFull))?;
+                    // Count above included this effect.
+                    reserved -= 1;
                     continue;
                 }
                 Effect::Files(request) => {
