@@ -249,7 +249,9 @@ impl Reducer<'_> {
             stage_snapshot,
             discard_approval,
         };
-        self.app.diff.open(DiffPreview::loaded(target, diff));
+        self.app
+            .diff
+            .install_status(DiffPreview::loaded(target, diff));
     }
 
     pub(in crate::app) fn selected_key(&self) -> Option<DiffKey> {

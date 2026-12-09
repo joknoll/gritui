@@ -1,8 +1,8 @@
 use crate::app::{
-    App, Effect, Message, RenderMetrics, View,
+    App, Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View,
     tests::{
-        completed, header_line, loaded_status_diff, modified, one_hunk, press, send, status_reply,
-        unopened_settings,
+        added_line, completed, header_line, loaded_status_diff, modified, one_hunk, press, send,
+        status_reply, unopened_settings,
     },
 };
 use crate::repository::{
@@ -20,10 +20,14 @@ fn unstaged(path: &str) -> DiffKey {
 }
 
 fn diff_reply(request: &StatusDiffRequest) -> Message {
+    file_reply(request, FileDiff::default())
+}
+
+fn file_reply(request: &StatusDiffRequest, diff: FileDiff) -> Message {
     completed(Completion::Diff {
         request: request.clone(),
         result: Ok(Box::new(StatusDiff {
-            diff: FileDiff::default(),
+            diff,
             stage_snapshot: None,
             discard_snapshot: None,
         })),
@@ -107,6 +111,50 @@ fn discard_warns_only_for_an_applicable_row_without_approval() {
     assert!(press(&mut app, KeyCode::Char('r')).is_empty());
     assert!(app.chrome.message().is_none());
     assert!(!app.modal_open());
+}
+
+/// Refreshes Status after worktree change and answers its diff request with `diff`.
+fn refresh_with(app: &mut App, generation: u64, diff: FileDiff) {
+    let changed = RepositoryMessage::Changed(RefreshScope::Status);
+    send(app, Message::Repository(changed));
+    let rows = vec![modified("a.txt"), modified("b.txt")];
+    let effects = send(app, completed(status_reply(generation, rows, Vec::new())));
+    send(app, file_reply(requested_diff(&effects), diff));
+}
+
+/// Diff of new file with `count` lines.
+fn lines(count: u32) -> FileDiff {
+    let mut lines = vec![header_line("@@ -0,0 +1 @@")];
+    lines.extend((1..=count).map(|number| added_line(number, "line")));
+    one_hunk(lines)
+}
+
+#[test]
+fn refresh_keeps_the_diff_position_of_the_same_file() {
+    let (mut app, initial) = status_with(["a.txt", "b.txt"]);
+    send(&mut app, file_reply(requested_diff(&initial), lines(4)));
+    app.diff.horizontal = 2;
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!((app.diff.selected, app.diff.visual_anchor), (3, Some(2)));
+
+    refresh_with(&mut app, 2, lines(4));
+    assert_eq!((app.diff.selected, app.diff.visual_anchor), (3, Some(2)));
+    assert_eq!(app.diff.horizontal, 2);
+
+    // Shorter diff clamps cursor and drops range that no longer fits.
+    refresh_with(&mut app, 3, lines(1));
+    assert_eq!((app.diff.selected, app.diff.visual_anchor), (1, None));
+    assert_eq!(app.diff.horizontal, 2);
+
+    // Another file starts at top.
+    press(&mut app, KeyCode::Esc);
+    let effects = press(&mut app, KeyCode::Char('j'));
+    send(&mut app, file_reply(requested_diff(&effects), lines(4)));
+    assert_eq!((app.diff.selected, app.diff.horizontal), (0, 0));
 }
 
 #[test]

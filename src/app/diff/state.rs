@@ -102,6 +102,31 @@ impl DiffState {
         self.preview = DiffPreview::LoadingStatus { request, previous };
     }
 
+    /// Installs reply to pending status request. Refreshing diff already shown keeps cursor,
+    /// scroll and range where they still fit; other file starts at top.
+    pub(in crate::app) fn install_status(&mut self, preview: DiffPreview) {
+        let refreshed = matches!(
+            self.preview,
+            DiffPreview::LoadingStatus {
+                previous: Some(_),
+                ..
+            }
+        );
+        self.preview = preview;
+        if !refreshed {
+            self.reset_position();
+            return;
+        }
+        let (lines, width) = self
+            .loaded()
+            .map_or((0, 0), |loaded| (loaded.file.lines, loaded.max_width));
+        self.selected = self.selected.min(lines.saturating_sub(1));
+        self.horizontal = self
+            .horizontal
+            .min(u16::try_from(width).unwrap_or(u16::MAX));
+        self.visual_anchor = self.visual_anchor.filter(|&anchor| anchor < lines);
+    }
+
     pub(in crate::app) const fn pending_status(&self) -> Option<&StatusDiffRequest> {
         match &self.preview {
             DiffPreview::LoadingStatus { request, .. } => Some(request),
