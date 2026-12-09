@@ -372,8 +372,7 @@ impl App {
         scroll: u16,
         palette: &Palette,
     ) {
-        let area = frame.area();
-        let width = usize::from(area.width);
+        let width = usize::from(frame.area().width);
         let accent = palette.accent();
         let mut rows = vec![Line::raw("")];
         let mut section = |title: &str, shortcuts: &[Shortcut]| {
@@ -405,8 +404,6 @@ impl App {
         section("Everywhere", GLOBAL);
         section("Comments in source and diffs", NOTES);
         section("Text fields", TEXT);
-        render.measurements.help = Some(super::draw_pager(
-            frame, area, "keys", rows, scroll, palette,
-        ));
+        render.measurements.help = Some(super::draw_pager(frame, "keys", rows, scroll, palette));
     }
 }
