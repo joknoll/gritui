@@ -75,11 +75,7 @@ fn pump_input(sender: &Sender<PumpEvent>, stop: &AtomicBool, input: &InputGate) 
         }
         let input = {
             let _input = input.reading.lock().unwrap_or_else(PoisonError::into_inner);
-            match event::poll(POLL_INTERVAL) {
-                Ok(false) => Ok(None),
-                Ok(true) => event::read().map(Some),
-                Err(error) => Err(error),
-            }
+            event::poll(POLL_INTERVAL).and_then(|ready| ready.then(event::read).transpose())
         };
         match input {
             Ok(Some(event)) => {

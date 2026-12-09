@@ -51,9 +51,7 @@ impl RepositoryWatcher {
 impl Drop for RepositoryWatcher {
     fn drop(&mut self) {
         // Full already means stop is queued; disconnected means watcher exited.
-        match self.stop.try_send(()) {
-            Ok(()) | Err(TrySendError::Full(()) | TrySendError::Disconnected(())) => {}
-        }
+        self.stop.try_send(()).ok();
         if let Some(thread) = self.thread.take() {
             drop(thread.join());
         }
@@ -97,7 +95,7 @@ fn run(target: &SessionTarget, events: Sender<WatchEvent>, stop: &Receiver<()>) 
         if outcome.rebuild {
             update_watches(&mut watcher, target, &mut installed, &mut sink);
         }
-        sink.refresh(outcome.scope);
+        sink.pending_scope.merge(outcome.scope);
         sink.pending_tickets |= outcome.tickets;
     }
 }
@@ -177,10 +175,6 @@ pub(super) struct EventSink {
 impl EventSink {
     pub(super) fn report(&mut self, failure: Report<&'static str>) {
         self.pending_failure = Some(failure);
-    }
-
-    fn refresh(&mut self, scope: RefreshScope) {
-        self.pending_scope.merge(scope);
     }
 
     fn flush(&mut self) {
