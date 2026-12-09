@@ -1,12 +1,13 @@
 //! Status refreshes: generation that retires obsolete replies, coalesced external changes,
-//! fallback timer, and what finished refresh reloads in each view.
+//! fallback timer, and what finished refresh reloads in each view. History keeps its own
+//! generation, moved only by refreshes that can change refs or HEAD.
 use crate::app::chrome::Notice;
 use std::time::{Duration, Instant};
 
 use crate::repository::path::storage_bytes;
 use rootcause::Report;
 
-use crate::app::{View, diff::DiffPreview, history::PageLoad, update::Reducer};
+use crate::app::{View, diff::DiffPreview, update::Reducer};
 use crate::paths::Expansion;
 use crate::repository::{Command, REVERT_IN_PROGRESS, RepositoryError, RevertStatus, StatusItem};
 
@@ -44,6 +45,8 @@ impl PendingRefresh {
 /// Repository refresh bookkeeping; generation retires replies to older refreshes.
 pub(in crate::app) struct RefreshState {
     pub(in crate::app) generation: u64,
+    /// Last refresh generation that could have moved refs or HEAD; History loads under it.
+    pub(in crate::app) history_generation: u64,
     pub(in crate::app) last_fallback: Instant,
     pending: PendingRefresh,
     pub(in crate::app) status_in_flight: bool,
@@ -53,6 +56,7 @@ impl RefreshState {
     pub(in crate::app) const fn new(now: Instant) -> Self {
         Self {
             generation: 0,
+            history_generation: 0,
             last_fallback: now,
             pending: PendingRefresh::EMPTY,
             status_in_flight: false,
@@ -63,6 +67,7 @@ impl RefreshState {
 impl Reducer<'_> {
     pub(in crate::app) fn reload(&mut self) {
         if self.request_status_refresh() {
+            self.retire_history();
             self.finish_reload();
         }
     }
@@ -95,11 +100,13 @@ impl Reducer<'_> {
         self.app.refresh.generation = generation;
         self.app.diff.retire_status_request();
         self.app.refresh.status_in_flight = true;
-        // Page still loading belongs to previous generation; its reply is dropped.
-        if self.app.history.page == PageLoad::Loading {
-            self.app.history.page = PageLoad::Idle;
-        }
         true
+    }
+
+    /// Makes admitted refresh's generation History's, so pages of older loads are dropped.
+    fn retire_history(&mut self) {
+        self.app.refresh.history_generation = self.app.refresh.generation;
+        self.app.history.retire_page();
     }
 
     pub(in crate::app) fn schedule_external_refresh(&mut self, refresh: RefreshScope) {
@@ -129,6 +136,11 @@ impl Reducer<'_> {
         if pending.write.is_some() {
             self.finish_reload();
         }
+        let history_changed = pending.write >= Some(WriteRefresh::History)
+            || pending.external == RefreshScope::History;
+        if history_changed {
+            self.retire_history();
+        }
         if pending.write >= Some(WriteRefresh::History)
             || pending.external == RefreshScope::History
                 && (self.app.view == View::History || !self.app.history.rows().is_empty())
@@ -140,8 +152,7 @@ impl Reducer<'_> {
         {
             self.request_branches();
         }
-        if pending.write >= Some(WriteRefresh::History) || pending.external == RefreshScope::History
-        {
+        if history_changed {
             self.invalidate_branch_review();
         }
         true
@@ -204,7 +215,7 @@ impl Reducer<'_> {
         }
         self.flush_pending_refresh();
         if self.app.view == View::History
-            && self.app.history.generation != Some(self.app.refresh.generation)
+            && self.app.history.generation != Some(self.app.refresh.history_generation)
         {
             self.request_history();
         }

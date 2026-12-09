@@ -480,10 +480,14 @@ impl Reducer<'_> {
             at: self.now,
             outcome,
         };
-        let mut refresh = WriteRefresh::Status;
+        // Fetch and push move remote-tracking refs, even when they fail partway.
+        let refresh = if refresh_history || kind != OperationKind::Commit {
+            WriteRefresh::History
+        } else {
+            WriteRefresh::Status
+        };
         if refresh_history {
             self.app.operations.commit_draft = CommitDraft::Empty;
-            refresh = WriteRefresh::History;
         } else if kind == OperationKind::Commit {
             self.app.operations.commit_draft.reopen();
         }

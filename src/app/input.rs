@@ -133,7 +133,7 @@ impl Reducer<'_> {
             }
         }
         if view == View::History
-            && (self.app.history.generation != Some(self.app.refresh.generation)
+            && (self.app.history.generation != Some(self.app.refresh.history_generation)
                 || (self.app.history.rows().is_empty()
                     && self.app.history.page != PageLoad::Loading))
         {

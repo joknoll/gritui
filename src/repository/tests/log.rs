@@ -3,9 +3,10 @@ use crate::fixture::{
     stage_and_commit,
 };
 use crate::repository::{
-    DiffLineType, SessionTarget,
+    Command, Completion, DiffLineType, RepositoryWorker, SessionTarget,
     log::{HISTORY_PAGE_SIZE, HistoryTraversal},
 };
+use std::time::Duration;
 
 /// Page size's worth of commit times, as end of range starting at `start`.
 fn page_end(start: i64) -> i64 {
@@ -147,4 +148,38 @@ fn history_rejects_stale_cursors() {
     let last = traversal.page(3, cursor).expect("last page");
     assert_eq!(last.entries.len(), 1);
     assert!(traversal.page(3, cursor).is_err(), "replayed cursor");
+}
+
+#[test]
+fn status_refresh_keeps_the_history_cursor() {
+    let temp = tempfile::tempdir().expect("repository directory");
+    let path = temp.path();
+    init_repo(path);
+    linear_history(path, None, 0..page_end(1));
+    let target = SessionTarget::discover(path).expect("discover fixture");
+    let worker = RepositoryWorker::start(target);
+    let request = |command| {
+        worker.commands.send(command).expect("queue command");
+        worker
+            .completions
+            .recv_timeout(Duration::from_secs(10))
+            .expect("completion")
+    };
+    let Completion::History {
+        page: Ok(first), ..
+    } = request(Command::History {
+        generation: 1,
+        cursor: None,
+    })
+    else {
+        panic!("expected first History page");
+    };
+    request(Command::Refresh { generation: 2 });
+    let Completion::History { page, .. } = request(Command::History {
+        generation: 1,
+        cursor: first.next,
+    }) else {
+        panic!("expected History reply");
+    };
+    assert_eq!(page.expect("second page").entries.len(), 1);
 }

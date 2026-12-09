@@ -242,6 +242,56 @@ fn modal_drops_the_g_prefix() {
 }
 
 #[test]
+fn only_history_scope_changes_reload_history() {
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+    let mut state = App::new(unopened_settings(), View::History, now);
+    let status = |generation| completed(status_reply(generation, Vec::new(), Vec::new()));
+    let page = |generation| {
+        completed(Completion::History {
+            generation,
+            cursor: None,
+            page: Ok(HistoryPage {
+                entries: vec![entry()],
+                next: None,
+            }),
+        })
+    };
+    let changed = |scope| Message::Repository(RepositoryMessage::Changed(scope));
+    let requests_history = |effects: &[Effect]| {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Repository(Command::History { .. })))
+    };
+    state.update(Message::Start, now, 3, metrics);
+    state.update(status(1), now, 3, metrics);
+
+    // Page in flight survives worktree change and still applies afterwards.
+    let mut effects = state
+        .update(changed(RefreshScope::Status), now, 3, metrics)
+        .effects;
+    effects.extend(state.update(status(2), now, 3, metrics).effects);
+    assert!(!requests_history(&effects));
+    state.update(page(1), now, 3, metrics);
+    assert_eq!(state.history.rows().len(), 1);
+    assert!(state.history.page == PageLoad::Exhausted);
+
+    let mut effects = state
+        .update(changed(RefreshScope::Status), now, 3, metrics)
+        .effects;
+    effects.extend(state.update(status(3), now, 3, metrics).effects);
+    assert!(!requests_history(&effects));
+
+    let effects = state
+        .update(changed(RefreshScope::History), now, 3, metrics)
+        .effects;
+    assert!(requests_history(&effects));
+    // Page of superseded History load never applies.
+    state.update(page(1), now, 3, metrics);
+    assert!(state.history.page == PageLoad::Loading);
+}
+
+#[test]
 fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     let now = Instant::now();
     let metrics = RenderMetrics::default();
