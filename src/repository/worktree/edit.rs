@@ -126,8 +126,10 @@ enum ResolvedEdit<'a> {
 impl ResolvedEdit<'_> {
     fn matches_index(&self, current: &SelectedIndex) -> bool {
         match self {
-            Self::Unstage { expected, .. } => {
-                matches!(current, SelectedIndex::Merged(entry) if entry == *expected)
+            // Like `git restore --staged`, unstaging a whole file restores HEAD over whatever
+            // the index holds now. A selection only applies to the entry its diff was shown for.
+            Self::Unstage { expected, part } => {
+                matches!(current, SelectedIndex::Merged(entry) if part.is_none() || entry == *expected)
             }
             Self::Worktree { expected, .. } => current == *expected,
         }

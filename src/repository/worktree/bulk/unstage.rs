@@ -13,8 +13,7 @@ use rootcause::prelude::ResultExt;
 
 use crate::repository::worktree::{
     index::{
-        HeadSnapshot, IndexState, from_head, inside_sparse_directory, load_edit_index,
-        sparse_directories,
+        HeadSnapshot, from_head, inside_sparse_directory, load_edit_index, sparse_directories,
     },
     path::{check_path, is_below, parents},
 };
@@ -24,22 +23,8 @@ use crate::repository::{
 };
 
 pub(in crate::repository::worktree) struct BulkUnstageTargets {
-    by_path: HashMap<Vec<u8>, StagedPath>,
-}
-
-#[derive(PartialEq)]
-enum StagedPath {
-    Present(IndexState),
-    Deleted,
-    Unavailable,
-}
-
-impl From<Option<&IndexEntry>> for StagedPath {
-    fn from(entry: Option<&IndexEntry>) -> Self {
-        entry.map_or(Self::Deleted, |entry| {
-            Self::Present(IndexState::from(entry))
-        })
-    }
+    /// Each staged Status path, and whether Status showed it exactly.
+    by_path: HashMap<Vec<u8>, bool>,
 }
 
 impl BulkUnstageTargets {
@@ -67,17 +52,12 @@ impl BulkUnstageTargets {
                     continue;
                 }
                 let path = storage_bytes(stored_path);
-                let entry = model.index.get(&path, 0);
-                let target =
-                    if present == entry.is_some() && !inside_sparse_directory(&path, &sparse) {
-                        StagedPath::from(entry)
-                    } else {
-                        StagedPath::Unavailable
-                    };
+                let exact = present == model.index.get(&path, 0).is_some()
+                    && !inside_sparse_directory(&path, &sparse);
                 targets
                     .entry(path.into_owned())
-                    .and_modify(|target| *target = StagedPath::Unavailable)
-                    .or_insert(target);
+                    .and_modify(|exact| *exact = false)
+                    .or_insert(exact);
             }
         }
         Self { by_path: targets }
@@ -94,11 +74,11 @@ impl BulkUnstageTargets {
         head: &HeadSnapshot,
     ) -> RepositoryResult<()> {
         let directory = scope.directory();
-        let selected: HashMap<&[u8], &StagedPath> = self
+        let selected: HashMap<&[u8], bool> = self
             .by_path
             .iter()
             .filter(|(path, _)| directory.as_deref().is_none_or(|dir| is_below(path, dir)))
-            .map(|(path, expected)| (path.as_slice(), expected))
+            .map(|(path, &exact)| (path.as_slice(), exact))
             .collect();
         if selected.is_empty() {
             return Err(selection_changed().attach("no staged Status paths in the selected scope"));
@@ -148,17 +128,17 @@ impl BulkUnstageTargets {
         }
 
         let mut replacements = Vec::new();
-        for (&path, &expected) in &selected {
+        for (&path, &exact) in &selected {
             if inside_sparse_directory(path, &placeholders) {
                 return Err(fail(
                     "a selected path is covered by a sparse index directory",
                 ));
             }
-            let entry = current.get(path).copied();
-            if &StagedPath::from(entry) != expected {
-                return Err(selection_changed()
-                    .attach("a selected index entry changed or was not exact in Status"));
+            // Like `git restore --staged`, restore HEAD over whatever the index holds now.
+            if !exact {
+                return Err(selection_changed().attach("a selected path was not exact in Status"));
             }
+            let entry = current.get(path).copied();
             check_path(path, FileMode::REGULAR, protect)?;
             let leaf = tree
                 .map(|tree| repo.odb().tree_entry_at_path(tree, path))

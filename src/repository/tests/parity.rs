@@ -246,7 +246,7 @@ fn selected_unstage_reports_hook_failure_after_writing_the_index() {
 }
 
 #[test]
-fn exact_unstage_refuses_a_newer_selected_index_entry() {
+fn exact_unstage_restores_head_over_a_newer_selected_index_entry() {
     let fixture = Fixture::new();
     let root = &fixture.path;
     fixture.write("first selection\n");
@@ -254,22 +254,18 @@ fn exact_unstage_refuses_a_newer_selected_index_entry() {
     let (_, targets) = status(&fixture.target, 0).expect("load Status");
     fixture.write("newer edit\n");
     git(root, &["add", "--", "file.txt"]);
-    let index = root.join(".git/index");
-    let newer = fs::read(&index).expect("read newer index");
 
-    let error = worker::mutate(
+    // Like `git restore --staged`, the newer staged entry is unstaged too.
+    worker::mutate(
         &fixture.target,
         edit("file.txt", EditAction::Unstage),
         Some((0, &targets)),
     )
-    .expect_err("refuse the old selection");
-    assert!(
-        error
-            .to_string()
-            .contains("the selected index entry changed"),
-        "{error}"
+    .expect("unstage the newer entry");
+    assert_eq!(
+        git_bytes(root, &["cat-file", "blob", ":file.txt"]),
+        b"one\ntwo\nthree\n"
     );
-    assert_eq!(fs::read(index).unwrap(), newer);
     assert_eq!(fs::read(root.join("file.txt")).unwrap(), b"newer edit\n");
     assert!(!root.join(".git/index.lock").exists());
 }
