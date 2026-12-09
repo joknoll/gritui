@@ -13,10 +13,10 @@ check:
 licenses:
     cargo deny list > docs/licenses.txt
 
-# Capture the terminal walkthrough of a debug build into target/screens.
+# Drive a debug build through every view and save its screens to target/screens.
 walkthrough:
     cargo build --locked
-    tests/walkthrough/walkthrough.sh target/debug target/screens
+    tests/walkthrough.sh target/debug target/screens
 
 # Install or update gritui in Cargo's bin directory.
 install:
