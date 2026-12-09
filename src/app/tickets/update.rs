@@ -113,10 +113,11 @@ impl Reducer<'_> {
             TicketsKey::Edit => return self.edit_ticket(),
             TicketsKey::Comment => return self.open_ticket_comment(),
             TicketsKey::New => return self.open_new_ticket(),
-            TicketsKey::Assign => return self.open_assignee_picker(),
+            TicketsKey::Assign | TicketsKey::Milestone => {
+                return self.open_field_picker(matches!(action, TicketsKey::Milestone));
+            }
             TicketsKey::Priority => return self.open_priority_prompt(),
             TicketsKey::Tags => return self.open_tags_prompt(),
-            TicketsKey::Milestone => return self.open_milestone_picker(),
             TicketsKey::Move(_)
             | TicketsKey::MoveCard(_)
             | TicketsKey::Detail

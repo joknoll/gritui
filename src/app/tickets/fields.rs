@@ -34,34 +34,21 @@ impl TicketPick {
 }
 
 impl Reducer<'_> {
-    pub(in crate::app::tickets) fn open_assignee_picker(&mut self) -> bool {
+    /// Picks selected ticket's milestone, or else its assignee.
+    pub(in crate::app::tickets) fn open_field_picker(&mut self, milestone: bool) -> bool {
         let Some(ticket) = self.app.tickets.selected() else {
             return false;
         };
-        let current = ticket.assigned.clone();
-        let candidates = assignee_candidates(&self.app.tickets, current.as_deref());
-        let purpose = TicketPick::Assignee {
-            id: ticket.id.clone(),
-            title: ticket.title.clone(),
-            current,
-        };
-        if self.can_write_tickets() {
-            let picker = Picker::new(purpose, candidates);
-            self.app.open_overlay(Foreground::Picker(picker));
-        }
-        true
-    }
-
-    pub(in crate::app::tickets) fn open_milestone_picker(&mut self) -> bool {
-        let Some(ticket) = self.app.tickets.selected() else {
-            return false;
-        };
-        let current = ticket.milestone.clone();
-        let candidates = milestone_candidates(&self.app.tickets, current.as_deref());
-        let purpose = TicketPick::Milestone {
-            id: ticket.id.clone(),
-            title: ticket.title.clone(),
-            current,
+        let (id, title) = (ticket.id.clone(), ticket.title.clone());
+        let board = &self.app.tickets;
+        let (purpose, candidates) = if milestone {
+            let current = ticket.milestone.clone();
+            let candidates = milestone_candidates(board, current.as_deref());
+            (TicketPick::Milestone { id, title, current }, candidates)
+        } else {
+            let current = ticket.assigned.clone();
+            let candidates = assignee_candidates(board, current.as_deref());
+            (TicketPick::Assignee { id, title, current }, candidates)
         };
         if self.can_write_tickets() {
             let picker = Picker::new(purpose, candidates);
