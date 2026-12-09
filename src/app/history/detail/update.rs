@@ -154,16 +154,11 @@ impl Reducer<'_> {
             // Highlight is dropped when another view's job replaces it or its reply arrives
             // elsewhere, so shown diff without one asks again; repeats hit cache.
             if diff.syntax.is_empty()
-                && let Some(revision) = diff.commit_revision()
+                && let DiffTarget::Commit { revision, .. } = diff.target
             {
-                let target = SyntaxTarget::History {
-                    generation: self.app.refresh.generation,
-                    revision,
-                    id,
-                    path: path.clone(),
-                };
-                let job = diff::syntax_job(target, &path, &diff.file);
-                self.effects.push(Effect::Highlight(job));
+                let generation = self.app.refresh.generation;
+                self.effects
+                    .push(highlight(generation, revision, id, &path, &diff.file));
             }
             return true;
         }
@@ -248,14 +243,9 @@ impl Reducer<'_> {
         }
         match result {
             Ok(diff) => {
-                let target = SyntaxTarget::History {
-                    generation: self.app.refresh.generation,
-                    revision,
-                    id: id.clone(),
-                    path: path.clone(),
-                };
-                let job = diff::syntax_job(target, &path, &diff);
-                self.effects.push(Effect::Highlight(job));
+                let generation = self.app.refresh.generation;
+                self.effects
+                    .push(highlight(generation, revision, id.clone(), &path, &diff));
                 self.app.diff.open(DiffPreview::loaded(
                     DiffTarget::Commit { revision, id, path },
                     diff,
@@ -376,4 +366,15 @@ impl Reducer<'_> {
         });
         true
     }
+}
+
+/// Highlight job for History detail's commit file diff.
+fn highlight(generation: u64, revision: u64, id: String, path: &str, diff: &FileDiff) -> Effect {
+    let target = SyntaxTarget::History {
+        generation,
+        revision,
+        id,
+        path: path.to_owned(),
+    };
+    Effect::Highlight(diff::syntax_job(target, path, diff))
 }
