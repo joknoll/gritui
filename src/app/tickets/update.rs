@@ -13,8 +13,8 @@ use crate::app::{
 };
 use crate::report::error_summary;
 use crate::repository::{
-    Command, RepositoryResult, TicketChange, TicketSnapshot, TicketState, TicketWrite,
-    TicketWritten, WriteReceipt,
+    Command, RemoteOperation, RepositoryResult, TicketChange, TicketSnapshot, TicketState,
+    TicketWrite, TicketWritten, WriteReceipt,
 };
 
 const READ_ONLY: &str = "Tickets from a serialized snapshot are read-only; run ti init to edit";
@@ -96,12 +96,16 @@ impl Reducer<'_> {
         let Some(action) = keymap::tickets(key) else {
             return false;
         };
-        if matches!(action, TicketsKey::Refresh) {
-            self.request_tickets();
-            return true;
-        }
-        if matches!(action, TicketsKey::Init) {
-            return self.confirm_ticket_init();
+        // Keys that need no loaded board.
+        match action {
+            TicketsKey::Refresh => {
+                self.request_tickets();
+                return true;
+            }
+            TicketsKey::Init => return self.confirm_ticket_init(),
+            TicketsKey::Fetch => return self.start_operation(RemoteOperation::Fetch),
+            TicketsKey::Push => return self.start_operation(RemoteOperation::Push),
+            _ => {}
         }
         if !matches!(self.app.tickets.load, Load::Ready) {
             return false;
@@ -125,7 +129,9 @@ impl Reducer<'_> {
             | TicketsKey::Backlog
             | TicketsKey::Filter
             | TicketsKey::Refresh
-            | TicketsKey::Init => {}
+            | TicketsKey::Init
+            | TicketsKey::Fetch
+            | TicketsKey::Push => {}
         }
         if self.app.tickets.detail_scroll.is_some() {
             return self.handle_ticket_detail_key(&action);
@@ -149,6 +155,8 @@ impl Reducer<'_> {
             | TicketsKey::Back
             | TicketsKey::Refresh
             | TicketsKey::Init
+            | TicketsKey::Fetch
+            | TicketsKey::Push
             | TicketsKey::Lifecycle
             | TicketsKey::AssignToMe
             | TicketsKey::Edit
@@ -174,6 +182,8 @@ impl Reducer<'_> {
             | TicketsKey::Filter
             | TicketsKey::Refresh
             | TicketsKey::Init
+            | TicketsKey::Fetch
+            | TicketsKey::Push
             | TicketsKey::Lifecycle
             | TicketsKey::AssignToMe
             | TicketsKey::Edit

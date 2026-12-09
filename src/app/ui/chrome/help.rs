@@ -312,12 +312,13 @@ impl App {
     }
 
     fn ticket_shortcuts(&self) -> Vec<Shortcut> {
+        let remote = shortcut("f/p", "fetch/push");
         let refresh = shortcut("R", "refresh tickets");
         if matches!(self.tickets.load, Load::Uninitialized) {
-            return vec![shortcut("I", "init TicGit"), refresh];
+            return vec![shortcut("I", "init TicGit"), remote, refresh];
         }
         if !matches!(self.tickets.load, Load::Ready) {
-            return vec![refresh];
+            return vec![remote, refresh];
         }
         let writable = self.tickets.writable();
         let actions = [
@@ -335,7 +336,7 @@ impl App {
             if writable {
                 hints.extend(actions);
             }
-            hints.extend([shortcut("j/k", "scroll"), refresh]);
+            hints.extend([shortcut("j/k", "scroll"), remote, refresh]);
             return hints;
         }
         let backlog = self.tickets.lane() == Lane::Backlog;
@@ -359,7 +360,7 @@ impl App {
         if !backlog {
             hints.push(shortcut("h/l", "switch lanes"));
         }
-        hints.extend([shortcut("j/k", "select"), refresh]);
+        hints.extend([shortcut("j/k", "select"), remote, refresh]);
         hints
     }
 

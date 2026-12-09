@@ -136,6 +136,8 @@ pub(in crate::app) enum TicketsKey {
     Priority,
     Tags,
     Milestone,
+    Fetch,
+    Push,
 }
 
 /// Selection keys in focused diff or source pane.
@@ -445,6 +447,8 @@ pub(in crate::app) fn tickets(key: KeyEvent) -> Option<TicketsKey> {
         Char('P') => TicketsKey::Priority,
         Char('t') => TicketsKey::Tags,
         Char('m') => TicketsKey::Milestone,
+        Char('f') => TicketsKey::Fetch,
+        Char('p') => TicketsKey::Push,
     )
     .or_else(|| row_nav(key.code).map(TicketsKey::Move))
 }

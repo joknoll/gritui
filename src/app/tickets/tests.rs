@@ -16,8 +16,8 @@ use crate::{
         update::{EditTarget, ExternalReply},
     },
     repository::{
-        Command, Completion, RepositoryError, RepositoryResult, Ticket, TicketChange,
-        TicketSnapshot, TicketState, TicketWrite, TicketWritten, Users, WriteReceipt,
+        Command, Completion, RemoteOperation, RepositoryError, RepositoryResult, Ticket,
+        TicketChange, TicketSnapshot, TicketState, TicketWrite, TicketWritten, Users, WriteReceipt,
     },
 };
 
@@ -98,6 +98,29 @@ fn init_is_offered_over_a_snapshot_with_a_warning_and_not_once_local() {
     let mut app = board(local(tickets()));
     assert!(send(&mut app, input(shifted('I'))).is_empty());
     assert!(init_prompt(&app).is_none(), "the local store exists");
+}
+
+#[test]
+fn f_fetches_and_p_pushes_after_confirmation_like_status() {
+    let mut app = board(TicketSnapshot::Uninitialized);
+    assert!(matches!(
+        press(&mut app, Char('f')).as_slice(),
+        [Effect::Repository(Command::Operate(RemoteOperation::Fetch))]
+    ));
+
+    let mut app = board(TicketSnapshot::Uninitialized);
+    assert!(press(&mut app, Char('p')).is_empty(), "nothing runs yet");
+    assert!(matches!(
+        app.foreground,
+        Foreground::Confirm(Confirm::Repository(Confirmation {
+            action: ConfirmAction::ApprovePush,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        press(&mut app, Char('y')).as_slice(),
+        [Effect::Repository(Command::Operate(RemoteOperation::Push))]
+    ));
 }
 
 #[test]

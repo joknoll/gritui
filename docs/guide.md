@@ -157,6 +157,7 @@ GritUI runs `ti` in the worktree. Ticket changes are local and are not serialize
 | `m` | Choose a milestone already on the board, type a new one, or pick No milestone |
 | `e` | Edit the title and description in the external editor. The first line is the title |
 | `c` | Add a comment |
+| `f` / `p` | Fetch / push, as in Status |
 
 Moving a card changes its state to match the lane. Assigning a person does not move it. After an edit, the board reloads and keeps the ticket selected; new tickets are selected in Backlog. If `ti` fails, the error appears above the footer. Unchanged values are not written. The edit keys also work in ticket details, which show the milestone, points, and creator.
 
