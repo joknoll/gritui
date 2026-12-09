@@ -1,4 +1,3 @@
-//! Which grammar highlights a file, and our additions to arborium's queries.
 use std::{borrow::Cow, path::Path, sync::Arc};
 
 use arborium::{
@@ -53,7 +52,7 @@ const QUERY_ADDITIONS: &[QueryAdditions] = &[
     },
 ];
 
-/// The grammars arborium ships, with our query additions compiled in.
+/// Arborium's grammars, with the query additions compiled in.
 pub(super) fn grammar_store() -> Arc<GrammarStore> {
     let store = Arc::new(GrammarStore::new());
     for additions in QUERY_ADDITIONS {
@@ -112,8 +111,7 @@ pub(super) fn theme_scope(capture: &str) -> Cow<'_, str> {
     renamed.into()
 }
 
-/// The arborium language for a path: its extension, a well-known file name, then a
-/// shebang interpreter.
+/// Picks a grammar by well-known file name, then extension, then shebang interpreter.
 pub(super) fn language_for(path: &Path, source: &str) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
     let by_name = match name.to_ascii_lowercase().as_str() {

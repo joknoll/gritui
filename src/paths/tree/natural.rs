@@ -1,4 +1,4 @@
-//! Browse a byte-sorted tree without changing its path lookup order.
+//! Natural order for browsing, kept apart so path lookups stay byte-sorted.
 use super::{Node, NodeId, directory_closed};
 use std::{
     cmp::Ordering,
