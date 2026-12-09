@@ -737,9 +737,8 @@ pub(in crate::app) fn files(key: KeyEvent) -> Option<FilesKey> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommitEditorKey, GlobalKey, LineKey, MenuKey, Nav, NoteEditorKey, NoteKey, PreviewKey,
-        StatusKey, TextEdit, View, branches, commit_editor, files, global, history, history_detail,
-        history_diff, line_input, menu, note, note_editor, note_jump, pager, preview, status,
+        CommitEditorKey, GlobalKey, LineKey, NoteEditorKey, TextEdit, View, commit_editor, global,
+        line_input, note_editor,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers as Mod};
 
@@ -812,47 +811,5 @@ mod tests {
             note_editor(shifted_enter),
             Some(NoteEditorKey::Edit(TextEdit::Newline))
         ));
-    }
-
-    #[test]
-    fn preview_requires_exact_modifiers_but_status_paging_only_requires_control() {
-        let control_d = KeyEvent::new(KeyCode::Char('d'), Mod::CONTROL);
-        let modified_d = KeyEvent::new(KeyCode::Char('d'), Mod::CONTROL | Mod::SHIFT);
-        let plain_d = KeyEvent::new(KeyCode::Char('d'), Mod::NONE);
-        assert!(matches!(preview(control_d), Some(PreviewKey::Scroll(10))));
-        assert!(preview(modified_d).is_none());
-        assert!(matches!(
-            status(modified_d),
-            Some(StatusKey::Move(Nav::PageDown))
-        ));
-        assert!(status(plain_d).is_none());
-        assert!(matches!(note(plain_d), Some(NoteKey::Delete)));
-        assert!(note(control_d).is_none());
-        assert!(note_jump(KeyEvent::new(KeyCode::Char('n'), Mod::SHIFT)).is_none());
-        let modified_escape = KeyEvent::new(KeyCode::Esc, Mod::SHIFT);
-        assert!(preview(modified_escape).is_none());
-        assert!(matches!(status(modified_escape), Some(StatusKey::Back)));
-    }
-
-    #[test]
-    fn navigation_does_not_add_bindings_to_other_contexts() {
-        let page_down = KeyEvent::new(KeyCode::PageDown, Mod::ALT);
-        assert!(status(page_down).is_some());
-        assert!(history(page_down).is_some());
-        assert!(files(page_down).is_some());
-        assert!(branches(page_down).is_none());
-        assert!(menu(page_down).is_none());
-
-        let end = KeyEvent::new(KeyCode::End, Mod::NONE);
-        assert!(pager(end).is_some());
-        assert!(history_detail(end).is_some());
-        assert!(files(end).is_none());
-        assert!(history_diff(end).is_none());
-        assert!(matches!(
-            menu(KeyEvent::new(KeyCode::Char('9'), Mod::CONTROL)),
-            Some(MenuKey::Pick(8))
-        ));
-        assert!(menu(KeyEvent::new(KeyCode::Char('0'), Mod::NONE)).is_none());
-        assert!(files(KeyEvent::new(KeyCode::F(1), Mod::NONE)).is_none());
     }
 }

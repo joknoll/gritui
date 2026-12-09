@@ -228,92 +228,115 @@ impl Reducer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::tests::{completed, input, key, status_reply, unopened_settings};
+    use crate::app::tests::{completed, input, key, send, status_reply, unopened_settings};
     use crate::app::{App, Effect, Message, RenderMetrics, RepositoryMessage, View};
+    use crate::repository::files::{FileLoad, FilesError, Request};
     use crate::repository::{Command, Completion, RefreshScope, RepositoryError};
     use crossterm::event::KeyCode;
     use rootcause::Report;
     use std::time::{Duration, Instant};
 
+    const QUEUE_FULL: &str = "repository operation queue is full";
+
+    fn started(view: View) -> App {
+        let mut app = App::new(unopened_settings(), view, Instant::now());
+        send(&mut app, Message::Start);
+        app
+    }
+
+    fn send_full(app: &mut App, message: Message) -> Vec<Effect> {
+        app.update(message, Instant::now(), 0, RenderMetrics::default())
+            .effects
+    }
+
+    fn watched() -> Message {
+        Message::Repository(RepositoryMessage::Changed(RefreshScope::Status))
+    }
+
+    fn refreshes(effects: &[Effect]) -> bool {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Repository(Command::Refresh { .. })))
+    }
+
     #[test]
-    fn refused_watch_refresh_retries_on_tick_without_repeating_the_files_load_while_full() {
-        let now = Instant::now();
-        let send = |app: &mut App, message, seconds, slots| {
-            app.update(
-                message,
-                now.checked_add(Duration::from_secs(seconds)).unwrap(),
-                slots,
-                RenderMetrics::default(),
-            )
+    fn refused_reload_leaves_the_accepted_refresh_to_complete() {
+        let failed = || Completion::RefreshFailed {
+            generation: 1,
+            error: Report::new(RepositoryError::Operation("fixture error")),
         };
-        let status = |generation| completed(status_reply(generation, Vec::new(), Vec::new()));
-        for status_in_flight in [false, true] {
-            let mut app = App::new(unopened_settings(), View::History, now);
-            send(&mut app, Message::Start, 0, 3);
-            if !status_in_flight {
-                send(&mut app, status(1), 0, 3);
-            }
-            send(&mut app, input(key(KeyCode::Char('3'))), 0, 3);
-            assert_eq!(app.view, View::Files);
+        for reply in [status_reply(1, Vec::new(), Vec::new()), failed()] {
+            let mut app = started(View::Status);
+            assert!(send_full(&mut app, input(key(KeyCode::Char('R')))).is_empty());
+            assert_eq!(app.chrome.message(), Some(QUEUE_FULL));
 
-            let watched = send(
-                &mut app,
-                Message::Repository(RepositoryMessage::Changed(RefreshScope::Status)),
-                1,
-                0,
-            );
-            let refused = if status_in_flight {
-                assert!(watched.effects.is_empty());
-                send(&mut app, status(1), 1, 0)
-            } else {
-                watched
-            };
-            assert!(matches!(refused.effects.as_slice(), [Effect::Files(_)]));
-            assert_eq!(app.refresh.generation, 1);
-            assert!(!app.refresh.status_in_flight);
-
-            // The outstanding branches read is still applicable and doesn't drain the intent.
-            let branches = send(
-                &mut app,
-                completed(Completion::Branches {
-                    generation: 1,
-                    entries: Err(Report::new(RepositoryError::Operation(
-                        "branch fixture error",
-                    ))),
-                }),
-                2,
-                1,
-            );
-            assert!(branches.changed);
-            assert!(branches.effects.is_empty());
-            for seconds in [2, 3] {
-                let full = send(&mut app, Message::Tick, seconds, 0);
-                assert!(!full.changed);
-                assert!(full.effects.is_empty());
-                assert_eq!(app.chrome.message(), Some("branch fixture error"));
-            }
-
-            let retry = send(&mut app, Message::Tick, 4, 1);
-            assert!(retry.changed);
-            assert!(matches!(
-                retry.effects.as_slice(),
-                [
-                    Effect::Files(_),
-                    Effect::Repository(Command::Refresh { generation: 2 })
-                ]
-            ));
-            send(&mut app, status(2), 5, 1);
-            assert!(!send(&mut app, Message::Tick, 59, 1).changed);
-
-            // A watch retry doesn't move the existing 60-second polling deadline.
-            let fallback = send(&mut app, Message::Tick, 60, 1);
-            assert!(matches!(
-                fallback.effects.as_slice(),
-                [
-                    Effect::Files(_),
-                    Effect::Repository(Command::Refresh { generation: 3 })
-                ]
-            ));
+            send(&mut app, completed(reply));
+            assert!(refreshes(&send(&mut app, watched())));
         }
+    }
+
+    #[test]
+    fn watch_during_a_refresh_waits_for_its_reply() {
+        let mut app = started(View::Status);
+        assert!(send(&mut app, watched()).is_empty());
+        let effects = send(&mut app, completed(status_reply(1, Vec::new(), Vec::new())));
+        assert!(refreshes(&effects));
+    }
+
+    #[test]
+    fn refused_refresh_retries_on_tick_without_repeating_the_files_load() {
+        let mut app = App::new(unopened_settings(), View::Files, Instant::now());
+        let started = send(&mut app, Message::Start);
+        let Some(Effect::Files(old)) = started.first() else {
+            panic!("expected a Files load");
+        };
+        send(&mut app, completed(status_reply(1, Vec::new(), Vec::new())));
+
+        let refused = send_full(&mut app, watched());
+        let [Effect::Files(current)] = refused.as_slice() else {
+            panic!("expected only Files to reload");
+        };
+        assert_eq!(app.chrome.message(), Some(QUEUE_FULL));
+        let failed = |request: &Request, message| {
+            Message::Files(FileLoad::Failed {
+                request: request.clone(),
+                error: Report::new(FilesError::Operation(message)),
+            })
+        };
+        let metrics = RenderMetrics::default();
+        let now = Instant::now();
+        assert!(!app.update(failed(old, "obsolete"), now, 0, metrics).changed);
+        assert!(
+            app.update(failed(current, "current"), now, 0, metrics)
+                .changed
+        );
+
+        assert!(send_full(&mut app, Message::Tick).is_empty());
+        assert!(matches!(
+            send(&mut app, Message::Tick).as_slice(),
+            [
+                Effect::Files(_),
+                Effect::Repository(Command::Refresh { .. })
+            ]
+        ));
+    }
+
+    #[test]
+    fn fallback_refreshes_a_minute_after_the_last_reload() {
+        let now = Instant::now();
+        let at = |seconds| now.checked_add(Duration::from_secs(seconds)).unwrap();
+        let metrics = RenderMetrics::default();
+        let mut app = App::new(unopened_settings(), View::Status, now);
+        app.update(Message::Start, now, 1, metrics);
+        let status = completed(status_reply(1, Vec::new(), Vec::new()));
+        app.update(status, now, 1, metrics);
+
+        assert!(
+            app.update(Message::Tick, at(59), 1, metrics)
+                .effects
+                .is_empty()
+        );
+        let fallback = app.update(Message::Tick, at(60), 1, metrics);
+        assert!(refreshes(&fallback.effects));
     }
 }

@@ -165,21 +165,16 @@ mod tests {
 
     #[test]
     fn an_exact_match_is_selected_and_hides_the_typed_row() {
-        let mut picker = picker();
-        typed(&mut picker, " V2 ");
-        assert_eq!(picker.rows(), [Row::Candidate(2)]);
-        assert_eq!(picker.pick(), Some(Pick::Value(Some("v2"))));
+        let mut exact = picker();
+        typed(&mut exact, " V2 ");
+        assert_eq!(exact.rows(), [Row::Candidate(2)]);
+        assert_eq!(exact.pick(), Some(Pick::Value(Some("v2"))));
 
-        let mut picker = picker_with_query("zzz");
-        assert_eq!(picker.rows(), [Row::Typed]);
-        assert_eq!(picker.pick(), Some(Pick::Typed("zzz")));
-        picker.select_previous();
-        assert_eq!(picker.pick(), Some(Pick::Typed("zzz")));
-    }
-
-    fn picker_with_query(text: &str) -> Picker {
-        let mut picker = picker();
-        typed(&mut picker, text);
-        picker
+        let mut unmatched = picker();
+        typed(&mut unmatched, "zzz");
+        assert_eq!(unmatched.rows(), [Row::Typed]);
+        assert_eq!(unmatched.pick(), Some(Pick::Typed("zzz")));
+        unmatched.select_previous();
+        assert_eq!(unmatched.pick(), Some(Pick::Typed("zzz")));
     }
 }
