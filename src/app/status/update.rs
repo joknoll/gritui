@@ -236,13 +236,8 @@ impl Reducer<'_> {
             Focus::Staged => true,
             Focus::Diff => self.app.diff.staged,
         };
-        let tree = if staged {
-            &self.app.status.staged_tree
-        } else {
-            &self.app.status.unstaged_tree
-        };
         Some(DiffKey {
-            path: storage_string(tree.selected_file()?.0),
+            path: storage_string(self.selected_status(staged)?.0),
             staged,
         })
     }
