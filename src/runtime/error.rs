@@ -8,8 +8,6 @@ pub(crate) enum RuntimeError {
     Terminal(&'static str),
     #[error("terminal input pump stopped unexpectedly")]
     InputDisconnected,
-    #[error("terminal input lock is poisoned")]
-    InputLock,
     /// Worker hung up while session still holds its queue, so it panicked.
     #[error("{0} worker stopped unexpectedly")]
     WorkerStopped(&'static str),

@@ -3,7 +3,7 @@ use rootcause::{Report, handlers, prelude::ResultExt};
 use std::{
     num::NonZeroUsize,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, PoisonError, atomic::Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -321,7 +321,7 @@ impl Runtime {
             .input
             .reading
             .lock()
-            .map_err(|_poisoned_read_guard| Report::new(RuntimeError::InputLock))?;
+            .unwrap_or_else(PoisonError::into_inner);
         self.editor_returned = true;
         match edit() {
             Err(error) if matches!(error.current_context(), TerminalError::Restore(_)) => {
