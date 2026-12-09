@@ -9,7 +9,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
 };
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::style::Palette;
 use crate::app::text::TextInput;
@@ -487,14 +487,7 @@ pub(in crate::app) fn fit(text: &str, width: usize) -> String {
     };
     let mut result = String::new();
     for grapheme in clean.graphemes(true) {
-        // Keep each glyph whole, but count it as wide as its first scalar: comment cards
-        // rely on that cutoff for glyphs such as `❤️`.
-        let columns = grapheme
-            .chars()
-            .next()
-            .and_then(UnicodeWidthChar::width)
-            .unwrap_or_default();
-        let Some(left) = room.checked_sub(columns) else {
+        let Some(left) = room.checked_sub(UnicodeWidthStr::width(grapheme)) else {
             break;
         };
         room = left;

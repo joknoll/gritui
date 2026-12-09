@@ -296,16 +296,16 @@ mod card {
         let mut review = Review::default();
         review
             .add(
-                "❤️a".into(),
+                "❤️ab".into(),
                 Target::File {
                     path: ReviewPath::Status("f".into()),
                 },
             )
             .unwrap();
         let note = review.notes().first().unwrap();
-        let rows = note_lines(note, 5, 6, &Palette::for_test());
+        let rows = note_lines(note, 6, 6, &Palette::for_test());
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(5, 6)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(6, 6)).unwrap();
         terminal
             .draw(|frame| frame.render_widget(Paragraph::new(rows), frame.area()))
             .unwrap();
