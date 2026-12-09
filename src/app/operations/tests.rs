@@ -179,14 +179,12 @@ fn app_with_review_draft() -> App {
         &mut app,
         completed(status_reply(1, Vec::new(), vec![modified("file.txt")])),
     );
-    app.review
-        .add(
-            "keep".into(),
-            Target::File {
-                path: ReviewPath::Status("file.txt".into()),
-            },
-        )
-        .unwrap();
+    app.review.add(
+        "keep".into(),
+        Target::File {
+            path: ReviewPath::Status("file.txt".into()),
+        },
+    );
     assert!(app.review.dirty());
     app
 }

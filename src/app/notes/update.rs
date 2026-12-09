@@ -363,11 +363,8 @@ impl Reducer<'_> {
         let (text, target) = editor.into_parts();
         if let Some(id) = id {
             self.app.review.edit(id, text);
-        } else if let Err(error) = self.app.review.add(text, target) {
-            self.app
-                .chrome
-                .notify(Notice::error(error.current_context().to_string()));
-            return true;
+        } else {
+            self.app.review.add(text, target);
         }
         self.app
             .chrome

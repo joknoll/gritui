@@ -225,7 +225,7 @@ fn natural_navigation_keeps_the_selected_file_when_refresh_reorders_rows() {
 fn a_reply_for_an_unselected_file_does_not_change_its_notes() {
     let mut app = files_app();
     let target = Target::source_lines("file10".into(), &["original".into()], 0, 0).unwrap();
-    app.review.add("note".into(), target).unwrap();
+    app.review.add("note".into(), target);
     let effects = load(&mut app, &[b"file10", b"file2"], b"file10", unavailable());
     assert!(matches!(
         effects.as_slice(),
@@ -281,14 +281,12 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
     std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut app = TestApp::new(dir.path().to_owned(), View::Files);
     app.settings.clipboard = command.to_string_lossy().into_owned();
-    app.review
-        .add(
-            "feedback".into(),
-            Target::File {
-                path: ReviewPath::Status("a".into()),
-            },
-        )
-        .unwrap();
+    app.review.add(
+        "feedback".into(),
+        Target::File {
+            path: ReviewPath::Status("a".into()),
+        },
+    );
     app.reduce(|reducer| {
         reducer.handle_files_key(key(Char('y')));
     });
@@ -298,14 +296,12 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
         std::fs::read_to_string(command.with_extension("output")).unwrap(),
         review::markdown(app.review.draft()).unwrap()
     );
-    app.review
-        .add(
-            "more".into(),
-            Target::File {
-                path: ReviewPath::Status("b".into()),
-            },
-        )
-        .unwrap();
+    app.review.add(
+        "more".into(),
+        Target::File {
+            path: ReviewPath::Status("b".into()),
+        },
+    );
     app.settings.clipboard = "/bin/false".into();
     app.copy_review();
     assert!(app.review.dirty());
@@ -319,8 +315,7 @@ fn source_range_note_renders_its_multiline_text() {
     let target = Target::source_lines("a".into(), &lines.map(String::from), 0, 1).unwrap();
     load(&mut app, &[b"a"], b"a", source(&lines));
     app.review
-        .add("first comment line\nsecond comment line".into(), target)
-        .unwrap();
+        .add("first comment line\nsecond comment line".into(), target);
     let text = draw(&app);
     assert!(text.contains("Comment on lines 1–2"));
     assert!(text.contains("second comment line"));

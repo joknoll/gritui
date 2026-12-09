@@ -8,8 +8,6 @@ use thiserror::Error;
 pub(crate) enum ReviewError {
     #[error("there are no comments to copy")]
     EmptyReview,
-    #[error("no more comment IDs are available")]
-    NoteIdsExhausted,
 }
 
 type ReviewResult<T> = Result<T, Report<ReviewError>>;
@@ -348,18 +346,14 @@ impl Review {
         self.draft != self.exported
     }
 
-    pub(in crate::app) fn add(&mut self, text: String, target: Target) -> ReviewResult<()> {
-        let id = self.next_id;
-        self.next_id = id
-            .checked_add(1)
-            .ok_or_else(|| Report::new(ReviewError::NoteIdsExhausted))?;
+    pub(in crate::app) fn add(&mut self, text: String, target: Target) {
         self.draft.notes.push(Note {
-            id,
+            id: self.next_id,
             text,
             target,
             freshness: Freshness::Current,
         });
-        Ok(())
+        self.next_id += 1;
     }
 
     pub(in crate::app) fn edit(&mut self, id: u64, text: String) {

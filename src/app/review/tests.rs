@@ -19,7 +19,7 @@ mod state {
         let mut review = Review::default();
         let source = ["one".into(), "two".into()];
         let target = Target::source_lines("a".into(), &source, 0, 1).unwrap();
-        review.add("note".into(), target).unwrap();
+        review.add("note".into(), target);
         review.reconcile("a", &[]);
         assert!(!review.notes().first().unwrap().is_stale());
         review.reconcile_source("a", Some(&["prefix".into(), "one".into(), "two".into()]));
@@ -63,10 +63,8 @@ mod state {
             None,
         )
         .unwrap();
-        review.add(" first\nsecond ".into(), target).unwrap();
-        review
-            .add("file".into(), Target::SourceFile { path: "b".into() })
-            .unwrap();
+        review.add(" first\nsecond ".into(), target);
+        review.add("file".into(), Target::SourceFile { path: "b".into() });
         assert_eq!(
             markdown(review.draft()).unwrap(),
             "## Review notes\n\n1. **`a:7-9 (old)`** first\n   second\n2. **`b` (source)** file\n"
@@ -80,7 +78,7 @@ mod state {
             id: "bb9346cb9f52e8ff950c630745cb9e69394fc8c2".into(),
             path: "src/main.rs".into(),
         };
-        review.add("note".into(), Target::File { path }).unwrap();
+        review.add("note".into(), Target::File { path });
         assert_eq!(
             markdown(review.draft()).unwrap(),
             "## Review notes\n\n1. **`bb9346cb:src/main.rs`** note\n"
@@ -98,7 +96,7 @@ mod state {
             },
             ReviewPath::Status("a".into()),
         ] {
-            review.add("note".into(), Target::File { path }).unwrap();
+            review.add("note".into(), Target::File { path });
         }
         review.mark_commit_stale(&id);
         let [commit, status] = review.notes() else {
@@ -111,9 +109,7 @@ mod state {
     #[test]
     fn diff_relocation_requires_a_unique_match() {
         let mut review = Review::default();
-        review
-            .add("note".into(), diff_target("a", (9, 11), 10))
-            .unwrap();
+        review.add("note".into(), diff_target("a", (9, 11), 10));
         review.reconcile("a", &[(Side::New, 5, "x".into())]);
         let note = review.notes().first().unwrap();
         assert_eq!(note.target, diff_target("a", (4, 6), 5));
@@ -140,7 +136,7 @@ mod state {
             )
             .unwrap()
         };
-        review.add("context".into(), after_c(1)).unwrap();
+        review.add("context".into(), after_c(1));
         review.reconcile(
             "b",
             &[
@@ -155,9 +151,7 @@ mod state {
     #[test]
     fn relocation_near_the_top_starts_at_line_one() {
         let mut review = Review::default();
-        review
-            .add("note".into(), diff_target("f", (2, 5), 4))
-            .unwrap();
+        review.add("note".into(), diff_target("f", (2, 5), 4));
         review.reconcile("f", &[(Side::New, 1, "x".into())]);
         assert!(!review.notes().first().unwrap().is_stale());
         assert_eq!(
@@ -169,17 +163,13 @@ mod state {
     #[test]
     fn unavailable_content_stales_non_file_notes_only_until_diff_relocates() {
         let mut review = Review::default();
-        review
-            .add(
-                "file".into(),
-                Target::File {
-                    path: ReviewPath::Status("a".into()),
-                },
-            )
-            .unwrap();
-        review
-            .add("lines".into(), diff_target("a", (1, 1), 1))
-            .unwrap();
+        review.add(
+            "file".into(),
+            Target::File {
+                path: ReviewPath::Status("a".into()),
+            },
+        );
+        review.add("lines".into(), diff_target("a", (1, 1), 1));
         review.mark_content_unavailable("a");
         review.reconcile("a", &[]);
         let [file, lines] = review.notes() else {
