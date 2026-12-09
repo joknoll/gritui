@@ -1,9 +1,7 @@
 use rootcause::{Report, prelude::ResultExt};
 use serde::{Deserialize, de::DeserializeOwned};
-use std::{fs, io, ops::RangeInclusive, path::Path};
+use std::{fs, io, path::Path};
 
-/// Status file panes take this share of screen width; diff takes the rest.
-pub(crate) const STATUS_PANE_PERCENT: RangeInclusive<u16> = 20..=45;
 const DEFAULT_STATUS_PANE_PERCENT: u16 = 30;
 pub(crate) const DEFAULT_CLIPBOARD: &str = "wl-copy";
 
@@ -45,16 +43,13 @@ impl Config {
         let Some(path) = dirs::config_dir().map(|path| path.join("gritui/config.toml")) else {
             return Ok(Self::default());
         };
-        let Some(mut config) = read_toml::<Self>(&path)? else {
-            return Ok(Self::default());
-        };
-        config.status_pane_percent = clamp_status_pane(config.status_pane_percent);
-        Ok(config)
+        Ok(read_toml(&path)?.unwrap_or_default())
     }
 }
 
+/// Status file panes take this share of screen width; diff takes rest.
 pub(crate) fn clamp_status_pane(percent: u16) -> u16 {
-    percent.clamp(*STATUS_PANE_PERCENT.start(), *STATUS_PANE_PERCENT.end())
+    percent.clamp(20, 45)
 }
 
 /// Missing file is `None`, so caller can fall back to its default.

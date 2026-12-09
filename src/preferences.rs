@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf};
 
 use crate::{
     app::View,
-    config::{SettingsResult, clamp_status_pane, read_toml},
+    config::{SettingsResult, read_toml},
 };
 
 /// `~/.local/state/gritui/ui.toml`: what last session left open.
@@ -21,9 +21,7 @@ impl Preferences {
         let Some(path) = state_path() else {
             return Ok(Self::default());
         };
-        let mut state = read_toml::<Self>(&path)?.unwrap_or_default();
-        state.status_pane_percent = state.status_pane_percent.map(clamp_status_pane);
-        Ok(state)
+        Ok(read_toml(&path)?.unwrap_or_default())
     }
 
     pub(crate) fn save(&self) -> SettingsResult<()> {
