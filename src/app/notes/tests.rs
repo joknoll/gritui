@@ -23,7 +23,7 @@ fn line_target(path: &str, side: Side, number: u32) -> Target {
         .unwrap_or_else(|rejection| panic!("{}", rejection.message()))
 }
 
-/// Status with the diff of `a` focused on its added line.
+/// Status with diff of `a` focused on its added line.
 fn app() -> App {
     let mut app = App::new(unopened_settings(), View::Status, Instant::now());
     app.status.focus = Focus::Diff;

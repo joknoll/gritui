@@ -77,7 +77,7 @@ impl App {
                     if Some(path) != self.files.path() {
                         return None;
                     }
-                    // A stale comment beyond the current source still lands on the last row.
+                    // Stale comment beyond current source still lands on last row.
                     let last_row = self.files.preview_len().saturating_sub(1);
                     let row = range.map_or(0, |range| {
                         range
@@ -94,7 +94,7 @@ impl App {
         let Some(path) = self.review_diff_path() else {
             return Vec::new();
         };
-        // A note whose line is not in the shown diff sits at the top.
+        // Note whose line is not in shown diff sits at top.
         let lines: Vec<_> = self
             .review_diff()
             .into_iter()
@@ -134,7 +134,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Note commands shared by the Status diff, the History diff and file history.
+    /// Note commands shared by Status diff, History diff and file history.
     pub(in crate::app) fn apply_review_key(&mut self, key: ReviewKey) -> bool {
         match key {
             ReviewKey::NoteLines => self.open_note(),
@@ -299,7 +299,7 @@ impl Reducer<'_> {
         let Some(diff) = self.app.review_diff() else {
             return false;
         };
-        // The opaque line iterator keeps `self` borrowed until it is dropped.
+        // Opaque line iterator keeps `self` borrowed until it is dropped.
         let target = {
             let mut headers = diff.diff_lines().enumerate().filter_map(|(index, line)| {
                 (line.line_type == DiffLineType::Header).then_some(index)

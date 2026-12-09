@@ -252,7 +252,7 @@ impl App {
     }
 }
 
-/// One row per commit: graph, subject, a ref hint if it fits, then relative age.
+/// One row per commit: graph, subject, ref hint if it fits, then relative age.
 pub(in crate::app) fn history_row(
     entry: &HistoryEntry,
     graph: &GraphRow,
@@ -271,7 +271,7 @@ pub(in crate::app) fn history_row(
         .saturating_sub(graph_width)
         .saturating_sub(usize::from(graph_width > 0));
     let age = relative_age(entry.time, now);
-    // Keep the text budget the same for ordinary ages from `2d` to `12mo`.
+    // Keep text budget same for ordinary ages from `2d` to `12mo`.
     let room_with_age = available.saturating_sub(age.len().max(4)).saturating_sub(2);
     let (age, message_width) = if room_with_age >= 38 {
         (age, room_with_age)
@@ -316,8 +316,8 @@ fn list_subject(subject: &str, width: usize) -> String {
     if prefix.ends_with(char::is_whitespace) || rest.starts_with(char::is_whitespace) {
         return format!("{}…", prefix.trim_end());
     }
-    // Preserve a whole word when the break is nearby. A long word or an unspaced subject
-    // still gets to use the available cells.
+    // Preserve whole word when break is nearby. Long word or unspaced subject still
+    // gets to use available cells.
     if let Some((whole_words, _)) = prefix.rsplit_once(char::is_whitespace) {
         let whole_words = whole_words.trim_end();
         if UnicodeWidthStr::width(whole_words) >= width.saturating_sub(width / 5) {
@@ -443,7 +443,7 @@ mod tests {
                 .draw(|frame| app.draw(frame, render, palette, FrameTime { now, unix_seconds }))
                 .unwrap();
             let buffer = terminal.backend().buffer();
-            // The email appears only in the cached commit metadata.
+            // Email appears only in cached commit metadata.
             let at = buffer
                 .content()
                 .iter()

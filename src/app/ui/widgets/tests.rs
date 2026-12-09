@@ -116,7 +116,7 @@ fn stacked_panes_are_ruled_and_join_the_column_rule() {
                 left,
                 [Constraint::Length(2), Constraint::Min(1)],
             );
-            // Too narrow for the gap: the rule must not cover either pane.
+            // Too narrow for gap: rule must not cover either pane.
             let narrow = super::columns(
                 &palette,
                 frame,
@@ -126,7 +126,7 @@ fn stacked_panes_are_ruled_and_join_the_column_rule() {
             for cell in narrow.into_iter().flat_map(Rect::positions) {
                 assert_eq!(frame.buffer_mut()[cell].symbol(), " ");
             }
-            // Reaches past the right edge of the screen.
+            // Reaches past right edge of screen.
             super::stack(
                 &palette,
                 frame,

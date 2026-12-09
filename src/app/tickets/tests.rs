@@ -37,7 +37,7 @@ fn l_promotes_a_backlog_ticket_and_the_board_follows_it_to_todo() {
     let (receipt, write) = sent(send(&mut app, input(shifted('L'))));
     let promote = change(PLAN, TicketChange::Lifecycle(TicketState::Assigned));
     assert_eq!(write, promote);
-    // The worker runs changes in order; the next one starts from the board as shown.
+    // Worker runs changes in order; next one starts from board as shown.
     let (second, again) = sent(send(&mut app, input(shifted('L'))));
     assert_eq!(again, promote);
 
@@ -517,7 +517,7 @@ fn n_creates_a_ticket_and_the_board_follows_it_into_backlog() {
     );
     assert!(!app.modal_open());
 
-    // ti chose the UUID; the board follows it from Todo into Backlog, then opens the editor.
+    // ti chose UUID; board follows it from Todo into Backlog, then opens editor.
     let effects = send(
         &mut app,
         written(
@@ -550,7 +550,7 @@ fn ticket(id: &str, state: TicketState) -> Ticket {
     }
 }
 
-/// `tickets` from the local store, which `ti` can change, or else from a read-only snapshot.
+/// `tickets` from local store, which `ti` can change, or else from read-only snapshot.
 fn snapshot(writable: bool, tickets: Vec<Ticket>, users: Users) -> TicketSnapshot {
     TicketSnapshot::Loaded {
         source: if writable {
@@ -579,7 +579,7 @@ fn paste(text: &str) -> Message {
     Message::Input(Input::Paste(text.to_owned()))
 }
 
-/// Clears a one-line field: `ctrl-u` deletes to the start from the cursor at the end.
+/// Clears one-line field: `ctrl-u` deletes to start from cursor at end.
 fn clear_line() -> Message {
     input(KeyEvent::new(Char('u'), KeyModifiers::CONTROL))
 }

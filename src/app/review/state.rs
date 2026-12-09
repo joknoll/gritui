@@ -20,7 +20,7 @@ pub(in crate::app) enum Side {
     New,
 }
 
-/// The side a diff line is noted on and its number there; deletions sit on the old side.
+/// Side a diff line is noted on and its number there; deletions sit on old side.
 pub(in crate::app) fn line_anchor(line: &DiffLine) -> (Side, Option<u32>) {
     if line.line_type == DiffLineType::Delete {
         (Side::Old, line.position.old_lineno)
@@ -36,7 +36,7 @@ pub(in crate::app) enum ReviewPath {
 }
 
 impl ReviewPath {
-    /// The Grit storage string preserves the exact repository path bytes.
+    /// Grit storage string preserves exact repository path bytes.
     pub(in crate::app) fn path(&self) -> &str {
         match self {
             Self::Status(path) | Self::Commit { path, .. } => path,
@@ -132,7 +132,7 @@ impl DiffLines {
                 )
         });
         let (_, (_, number, _)) = only_match(matches)?;
-        // When lines above the excerpt are gone, the range shrinks to start at line 1.
+        // When lines above excerpt are gone, range shrinks to start at line 1.
         let below = self
             .range
             .end
@@ -188,7 +188,7 @@ pub(in crate::app) enum Target {
         path: ReviewPath,
         lines: DiffLines,
     },
-    /// Worktree source, distinct from a staged/unstaged diff target.
+    /// Worktree source, distinct from staged/unstaged diff target.
     SourceFile {
         path: String,
     },
@@ -224,7 +224,7 @@ impl Target {
         })
     }
 
-    /// Captures a range and the full excerpt from the same source snapshot.
+    /// Captures range and full excerpt from same source snapshot.
     pub(in crate::app) fn source_lines(
         path: String,
         source: &[String],
@@ -251,7 +251,7 @@ impl Target {
         })
     }
 
-    /// The path of the diff the target is in; worktree source targets are in none.
+    /// Path of diff the target is in; worktree source targets are in none.
     pub(in crate::app) const fn diff_path(&self) -> Option<&ReviewPath> {
         match self {
             Self::File { path } | Self::Lines { path, .. } => Some(path),
@@ -267,7 +267,7 @@ impl Target {
         }
     }
 
-    /// Whether the target is a line range holding the diff line.
+    /// Whether target is line range holding diff line.
     pub(in crate::app) fn covers(&self, side: Side, number: Option<u32>) -> bool {
         match self {
             Self::Lines { lines, .. } => {
@@ -299,9 +299,9 @@ impl Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Freshness {
     Current,
-    /// Relocation through the diff could not be verified; the last known range stays marked.
+    /// Relocation through diff could not be verified; last known range stays marked.
     Uncertain,
-    /// The old range no longer marks live lines.
+    /// Old range no longer marks live lines.
     Stale,
 }
 
@@ -394,7 +394,7 @@ impl Review {
         }
     }
 
-    /// Marks source notes stale when their path left the tracked file set.
+    /// Marks source notes stale when their path left tracked file set.
     pub(in crate::app) fn mark_untracked_sources(&mut self, tracked: impl Fn(&str) -> bool) {
         for note in &mut self.draft.notes {
             if note
@@ -472,7 +472,7 @@ pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
     Ok(output)
 }
 
-/// One-based line number for a zero-based row, unless it overflows `u32`.
+/// One-based line number for zero-based row, unless it overflows `u32`.
 pub(in crate::app) fn source_line(index: usize) -> Option<u32> {
     u32::try_from(index).ok()?.checked_add(1)
 }

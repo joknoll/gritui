@@ -220,7 +220,7 @@ mod update {
             diff(&["first", "paragraph", "", "second", ""]),
         ));
         app.diff.selected = 1;
-        // Without a pending refresh, only the key handling keeps these tests from staging.
+        // Without pending refresh, only key handling keeps these tests from staging.
         app.refresh.status_in_flight = false;
         (dir, app)
     }

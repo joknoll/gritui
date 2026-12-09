@@ -1,4 +1,4 @@
-//! One graph cell per column, since a classic terminal cannot overlay a rail and a commit dot.
+//! One graph cell per column, since classic terminal cannot overlay rail and commit dot.
 use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::ui::style::Palette;
 use ratatui::{style::Style, text::Span};
@@ -16,7 +16,7 @@ pub(in crate::app) fn graph_spans(
     let merge = node_column
         .and_then(|column| row.cells.get(column))
         .is_some_and(|cell| matches!(cell, GraphCell::Commit { merge: true, .. }));
-    // If the actual node is clipped, show a detached marker, not a fabricated connection.
+    // If node is clipped, show detached marker, not fabricated connection.
     let marker = classic_marker(merge);
     let lane = row.lane.checked_rem(palette.lanes.len());
     let node_color = lane
@@ -94,8 +94,8 @@ const fn classic_glyph(cell: GraphCell) -> char {
     }
 }
 
-// Kitty's branch-drawing range (U+F5D0–U+F60D), which Ghostty also supports. A through
-// crossing drops the horizontal stroke in its own cell, so it reads as passing behind the rail.
+// Kitty's branch-drawing range (U+F5D0–U+F60D), which Ghostty also supports. Through
+// crossing drops horizontal stroke in its own cell, so it reads as passing behind rail.
 fn branch_glyph(cell: GraphCell) -> char {
     match cell {
         GraphCell::Empty => ' ',
@@ -123,7 +123,7 @@ fn branch_glyph(cell: GraphCell) -> char {
 }
 
 fn connected_marker(merge: bool, incoming: bool, continuing: bool, branches: Branches) -> char {
-    // Each filled-circle (merge) glyph is immediately followed by the hollow one.
+    // Each filled-circle (merge) glyph is immediately followed by hollow one.
     let filled = match (incoming, continuing, branches) {
         (false, false, Branches::None) => 0xf5ee,
         (false, false, Branches::Right) => 0xf5f0,

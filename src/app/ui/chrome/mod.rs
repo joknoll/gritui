@@ -1,4 +1,4 @@
-//! The frame around every view: the header, the activity line, the footer and the pager.
+//! Frame around every view: header, activity line, footer and pager.
 use std::time::{Duration, Instant};
 
 use super::{
@@ -20,13 +20,13 @@ use unicode_width::UnicodeWidthStr;
 mod help;
 use help::Shortcut;
 
-/// The footer shows this many of the focused context's keys; `?` lists the rest.
+/// Footer shows this many of focused context's keys; `?` lists the rest.
 const FOOTER_HINTS: usize = 6;
-/// The conventional limit for a commit subject; longer ones are flagged, not refused.
+/// Conventional limit for commit subject; longer ones are flagged, not refused.
 const SUBJECT_LENGTH: usize = 50;
 
 impl App {
-    /// Views on the left, the repository and its branch on the right.
+    /// Views on left, repository and its branch on right.
     pub(in crate::app) fn draw_header(&self, frame: &mut Frame, area: Rect, palette: &Palette) {
         let mut spans = vec![Span::raw(" ")];
         for (index, view) in View::ALL.iter().enumerate() {
@@ -62,7 +62,7 @@ impl App {
         frame.render_widget(Paragraph::new(spread(spans, right, area.width)), area);
     }
 
-    /// What is running, how it ended, or the latest message, one line above the footer.
+    /// What is running, how it ended, or latest message, one line above footer.
     pub(in crate::app) fn draw_activity(
         &self,
         frame: &mut Frame,
@@ -140,8 +140,7 @@ impl App {
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    /// The focused context's most useful keys on the left; the selection and comments on the
-    /// right.
+    /// Focused context's most useful keys on left; selection and comments on right.
     pub(in crate::app) fn draw_footer(&self, frame: &mut Frame, area: Rect, palette: &Palette) {
         let mut right = Vec::new();
         if let Some(editor) = self.commit_editor() {
@@ -192,7 +191,7 @@ impl App {
             .saturating_sub(2);
         let mut shortcuts = self.context_shortcuts();
         shortcuts.truncate(FOOTER_HINTS);
-        // Reserve the Help hint by byte length; `·` takes two bytes for one column.
+        // Reserve Help hint by byte length; `·` takes two bytes for one column.
         let help = !self.modal_open();
         let reserved = if help { " · ? all keys".len() } else { 0 };
         let mut left = hint_spans(&shortcuts, budget.saturating_sub(reserved), palette);
@@ -209,7 +208,7 @@ impl App {
         frame.render_widget(Paragraph::new(spread(left, right, area.width)), area);
     }
 
-    /// The operation log over the whole screen.
+    /// Operation log over whole screen.
     pub(in crate::app) fn draw_operation_log(
         &self,
         frame: &mut Frame,
@@ -275,7 +274,7 @@ fn hint_spans(shortcuts: &[Shortcut], width: usize, palette: &Palette) -> Vec<Sp
     spans
 }
 
-/// A full-screen reader: a muted title band, the text, a rule with the position, and its keys.
+/// Full-screen reader: muted title band, text, rule with position, and its keys.
 pub(in crate::app) fn draw_pager(
     frame: &mut Frame,
     area: Rect,
@@ -344,7 +343,7 @@ pub(in crate::app) fn draw_pager(
     }
 }
 
-/// `left` and `right` on one line, the gap between them filled.
+/// `left` and `right` on one line, gap between them filled.
 fn spread(mut left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: u16) -> Line<'static> {
     let used = left.iter().chain(&right).map(Span::width).sum::<usize>();
     left.push(Span::raw(

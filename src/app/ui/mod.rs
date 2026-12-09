@@ -42,13 +42,13 @@ impl RenderState {
         }
     }
 
-    /// Call only after the terminal presented the measured frame.
+    /// Call only after terminal presented measured frame.
     pub(crate) fn take_metrics(&mut self, previous: RenderMetrics) -> RenderMetrics {
         std::mem::take(&mut self.measurements).merge(previous)
     }
 }
 
-/// The session's monotonic and wall-clock readings for this frame.
+/// Session's monotonic and wall-clock readings for this frame.
 #[derive(Clone, Copy)]
 pub(crate) struct FrameTime {
     pub(crate) now: Instant,
@@ -93,7 +93,7 @@ impl App {
         }
         self.draw_activity(frame, activity, time.now, palette);
         self.draw_footer(frame, footer, palette);
-        // Only the layer that takes keys is drawn, so sheets never stack.
+        // Only layer that takes keys is drawn, so sheets never stack.
         match &self.foreground {
             Foreground::Pager(Pager::OperationLog(scroll)) => {
                 self.draw_operation_log(frame, render, *scroll, palette);

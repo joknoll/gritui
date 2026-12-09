@@ -1,5 +1,5 @@
-//! Ticket board input and the writes it sends: `ti` changes a ticket on the repository worker,
-//! which reloads the board; the board then follows the ticket by its UUID.
+//! Ticket board input and writes it sends: `ti` changes ticket on repository worker,
+//! which reloads board; board then follows ticket by its UUID.
 use crate::app::chrome::Notice;
 use crossterm::event::KeyEvent;
 
@@ -22,17 +22,17 @@ const READ_ONLY: &str = "Tickets from a serialized snapshot are read-only; run t
 pub(in crate::app) enum TicketPrompt {
     /// Show only tickets that match.
     Filter,
-    /// A comment on ticket `id`, titled `title`.
+    /// Comment on ticket `id`, titled `title`.
     Comment { id: String, title: String },
-    /// The title of a ticket to create in Backlog.
+    /// Title of ticket to create in Backlog.
     New,
-    /// The priority of ticket `id`: a whole number, or empty to clear it.
+    /// Priority of ticket `id`: whole number, or empty to clear it.
     Priority {
         id: String,
         title: String,
         current: Option<i64>,
     },
-    /// The tags ticket `id` keeps, replacing `current`.
+    /// Tags ticket `id` keeps, replacing `current`.
     Tags {
         id: String,
         title: String,
@@ -41,7 +41,7 @@ pub(in crate::app) enum TicketPrompt {
 }
 
 impl Reducer<'_> {
-    /// Loads the board. While a load is on its way, asks for one more after it instead.
+    /// Loads board. While load is on its way, asks for one more after it instead.
     pub(in crate::app) fn request_tickets(&mut self) {
         if self.app.tickets.loading {
             self.app.tickets.stale = true;
@@ -51,8 +51,8 @@ impl Reducer<'_> {
         }
     }
 
-    /// The store changed, for example through `ti` in another terminal. The shown board reloads
-    /// in place; another view loads the board when it switches to Tickets.
+    /// Store changed, for example through `ti` in another terminal. Shown board reloads
+    /// in place; another view loads board when it switches to Tickets.
     pub(in crate::app) fn tickets_changed(&mut self) {
         if self.app.view != View::Tickets {
             return;
@@ -60,12 +60,12 @@ impl Reducer<'_> {
         if self.has_repository_capacity() {
             self.request_tickets();
         } else {
-            // Without a free slot, the next tick sends it.
+            // Without free slot, next tick sends it.
             self.app.tickets.stale = true;
         }
     }
 
-    /// Reloads a board that went stale while no load could be sent.
+    /// Reloads board that went stale while no load could be sent.
     pub(in crate::app) fn retry_stale_tickets(&mut self) {
         let board = &self.app.tickets;
         if board.stale
@@ -106,7 +106,7 @@ impl Reducer<'_> {
         if !matches!(self.app.tickets.load, Load::Ready) {
             return false;
         }
-        // Ticket actions work on the board and in the details of the selected ticket.
+        // Ticket actions work on board and in details of selected ticket.
         match action {
             TicketsKey::Lifecycle => return self.open_lifecycle_picker(),
             TicketsKey::AssignToMe => return self.assign_ticket_to_me(),
@@ -185,8 +185,8 @@ impl Reducer<'_> {
         }
     }
 
-    /// Uses a submitted ticket prompt; reports whether the prompt can close. `then_edit`
-    /// opens a created ticket in the editor for its description.
+    /// Uses submitted ticket prompt; reports whether prompt can close. `then_edit` opens
+    /// created ticket in editor for its description.
     pub(in crate::app) fn submit_ticket_prompt(
         &mut self,
         purpose: &TicketPrompt,
@@ -235,8 +235,8 @@ impl Reducer<'_> {
         state != current && self.write_ticket(id, TicketChange::Lifecycle(state), None)
     }
 
-    /// Applies the reply to a ticket write: a new board that follows the ticket it created or
-    /// changed, or the error with the selection left where it was.
+    /// Applies reply to ticket write: new board that follows ticket it created or
+    /// changed, or error with selection left where it was.
     pub(in crate::app) fn complete_ticket_write(
         &mut self,
         receipt: WriteReceipt,
@@ -279,7 +279,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Saves the title and description the editor returned, unless nothing changed.
+    /// Saves title and description the editor returned, unless nothing changed.
     pub(in crate::app) fn complete_ticket_edit(
         &mut self,
         id: String,
@@ -313,7 +313,7 @@ impl Reducer<'_> {
         );
     }
 
-    /// Assigns the repository's `user.email`, leaving the lifecycle state as it is.
+    /// Assigns repository's `user.email`, leaving lifecycle state as it is.
     fn assign_ticket_to_me(&mut self) -> bool {
         let Some(id) = self.app.tickets.selected().map(|ticket| ticket.id.clone()) else {
             return false;
@@ -369,7 +369,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Opens the title and description in the external editor: the first line is the title.
+    /// Opens title and description in external editor: first line is title.
     fn edit_ticket(&mut self) -> bool {
         let Some(ticket) = self.app.tickets.selected() else {
             return false;
@@ -395,8 +395,8 @@ impl Reducer<'_> {
         true
     }
 
-    /// Asks before `ti init`, which also changes the repository's git config. Offered while no
-    /// local store exists: on the empty board and on a board read from a snapshot.
+    /// Asks before `ti init`, which also changes repository's git config. Offered while
+    /// no local store exists: on empty board and on board read from snapshot.
     fn confirm_ticket_init(&mut self) -> bool {
         let board = &self.app.tickets;
         let snapshot = match board.load {
@@ -423,12 +423,12 @@ impl Reducer<'_> {
         true
     }
 
-    /// Runs `ti init`; call it only once the user confirmed.
+    /// Runs `ti init`; call it only once user confirmed.
     pub(in crate::app) fn init_tickets(&mut self) {
         self.send_ticket_write(TicketWrite::Init, Some("TicGit initialized"), false);
     }
 
-    /// Whether `ti` may change this board; if not, tells the user why.
+    /// Whether `ti` may change this board; if not, tells user why.
     pub(in crate::app::tickets) fn can_write_tickets(&mut self) -> bool {
         if !self.app.tickets.writable() {
             self.app.chrome.notify(READ_ONLY);
@@ -447,7 +447,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Sends `write` through the repository worker's write queue; reports whether it was sent.
+    /// Sends `write` through repository worker's write queue; reports whether it was sent.
     fn send_ticket_write(
         &mut self,
         write: TicketWrite,

@@ -20,7 +20,7 @@ use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
 impl App {
-    /// The comment chooser: which comment `e`, `E` or `dd` acts on when several match.
+    /// Comment chooser: which comment `e`, `E` or `dd` acts on when several match.
     pub(in crate::app) fn draw_note_chooser(
         &self,
         frame: &mut Frame,
@@ -69,8 +69,8 @@ impl App {
     }
 }
 
-/// Keeps only the viewport rows around the selected code row or the text cursor. Callers
-/// project at most two screens of code before adding annotations.
+/// Keeps only viewport rows around selected code row or text cursor. Callers project
+/// at most two screens of code before adding annotations.
 pub(in crate::app) fn projected_rows(
     mut rows: Vec<Line<'_>>,
     focus: usize,
@@ -119,14 +119,14 @@ impl<'a> RowProjection<'a> {
                 self.rows.drain(..start);
                 self.focus = self.focus.map(|focus| focus.saturating_sub(start));
             }
-            // Until the focus row arrives, keep the context before it; once it has, drop rows
-            // past the viewport.
+            // Until focus row arrives, keep context before it; once it has, drop rows past
+            // viewport.
             if self.focus.is_some_and(|focus| focus < self.rows.len()) {
                 self.rows.truncate(self.height);
             }
         }
     }
-    /// Adds the note editor and keeps its cursor row in view.
+    /// Adds note editor and keeps its cursor row in view.
     pub(in crate::app) fn push_editor(
         &mut self,
         editor: &NoteEditor,
@@ -186,7 +186,7 @@ impl App {
                 self.project_note(&mut rows, note, width, height, palette);
             }
         }
-        // A file comment's editor sits above the diff, any other at the selected line.
+        // File comment's editor sits above diff, any other at selected line.
         let mut editor_projected = editor
             .filter(|editor| in_diff(&editor.target) && is_file(&editor.target))
             .is_some_and(|editor| {
@@ -238,7 +238,7 @@ impl App {
             }
             rows.push(row);
             for note in self.review.notes() {
-                // A card follows its range's last line.
+                // Card follows its range's last line.
                 let placed = match &note.target {
                     Target::Lines { lines, .. } => {
                         let (end_side, range) = lines.location();
@@ -280,8 +280,8 @@ impl App {
 }
 
 impl App {
-    /// Adds a note's card, focused when it is the active note; a note being edited shows the
-    /// editor instead.
+    /// Adds note's card, focused when it is active note; note being edited shows editor
+    /// instead.
     pub(in crate::app) fn project_note(
         &self,
         rows: &mut RowProjection<'_>,
