@@ -95,7 +95,7 @@ pub(in crate::repository) fn status(
     scan_status(target, generation, &mut None)
 }
 
-/// One worker owns one repository; commit reachability depends on tips and shallow boundaries.
+/// The last ahead/behind counts, reused while both tips and the shallow boundary are unchanged.
 pub(in crate::repository) struct Divergence {
     tips: (ObjectId, ObjectId),
     shallow: std::collections::HashSet<ObjectId>,
@@ -256,8 +256,8 @@ fn stable_ancestry(repo: &Repository, config: &ConfigSet) -> bool {
     refs.is_ok() && !replaced
 }
 
-// TODO(grit): Remove once the pinned library exposes rename policy independently of
-// untracked-mode parsing. Keep GritUI's untracked default and fallback unchanged.
+// TODO(grit): Remove once Grit exposes rename policy apart from untracked-mode parsing, which
+// would replace GritUI's untracked default and fallback.
 fn status_renames_from_config(config: &ConfigSet) -> Option<RenameDetection> {
     // These fixed keys are valid. Keep Grit's lenient lookup and precedence.
     let value = config

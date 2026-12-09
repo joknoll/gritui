@@ -19,8 +19,8 @@ use crate::repository::{
     status_diff_snapshot,
 };
 
-/// The caller holds the index lock and has checked the exact entry and HEAD against Status.
-/// Reverse one row of the staged diff, not a re-diff with different context or a fuzzy patch.
+/// Reverse one row of the staged diff as shown, never a re-diff or a fuzzy patch. The caller
+/// holds the index lock and has checked the entry and HEAD against Status.
 pub(in crate::repository::worktree) fn reverse(
     repo: &Repository,
     index: &Index,
@@ -81,8 +81,8 @@ pub(in crate::repository::worktree) fn reverse(
     write_replacement(repo, entry, &updated)
 }
 
-/// The caller holds the index lock and has checked the exact path and HEAD against Status.
-/// Return no entry only if the selected hunk removes an entire staged addition.
+/// `None` means the hunk removed a whole staged addition. The caller holds the index lock and
+/// has checked the path and HEAD against Status.
 pub(in crate::repository::worktree) fn reverse_hunk(
     repo: &Repository,
     index: &Index,
@@ -178,7 +178,7 @@ fn write_replacement(
         .context(RepositoryError::Operation(
             "writing partially unstaged blob",
         ))?;
-    // The indexed bytes no longer describe the worktree stat (which we did not read).
+    // The new blob may not match the worktree, so drop the cached stat data.
     let mut replacement = IndexEntry::new(entry.path.clone(), oid, entry.mode);
     replacement.set_skip_worktree(entry.skip_worktree());
     replacement.set_assume_unchanged(entry.assume_unchanged());

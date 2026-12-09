@@ -34,8 +34,8 @@ pub(in crate::repository) struct BulkStageTargets {
     generation: u64,
     untracked_mode: UntrackedMode,
     paths: BTreeMap<Vec<u8>, Target>,
-    // These are the only directories whose children were enumerated at capture time.
-    /// Collapsed untracked directories; a failed expansion is reported when it is staged.
+    /// Collapsed untracked directories, the only ones whose children were listed at capture. A
+    /// failed expansion is reported when the directory is staged.
     collapsed: BTreeMap<Vec<u8>, Result<(), Report<RepositoryError, Cloneable>>>,
 }
 
@@ -248,7 +248,7 @@ impl BulkStageTargets {
             )?;
         }
 
-        // The roots constrain expansion, not staging. Do not discover new children at mutation time.
+        // Recheck each expanded root, but stage only the children listed at capture.
         for (path, _) in roots {
             check_directory(worktree, path, &config).attach_with(|| shown(path))?;
         }
