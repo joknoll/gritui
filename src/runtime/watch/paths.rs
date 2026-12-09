@@ -79,7 +79,7 @@ fn add_parent_watches(root: &Path, relative: &Path, watches: &mut HashSet<WatchS
     }
 }
 
-pub(super) fn metadata_watches(git_dir: &Path, common_dir: &Path) -> HashSet<WatchSpec> {
+fn metadata_watches(git_dir: &Path, common_dir: &Path) -> HashSet<WatchSpec> {
     let mut watches = HashSet::new();
     for path in [git_dir, common_dir] {
         if path.is_dir() {

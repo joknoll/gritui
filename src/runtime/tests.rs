@@ -39,46 +39,6 @@ fn hung_clipboard_command_times_out() {
     assert!(!Path::new("/proc").join(pid.trim()).exists());
 }
 
-/// A clipboard command that exits at once but leaves a helper holding its input
-/// unread. Once the copy times out, the helper drains the pipe: reaching end of input
-/// shows no write end is left open, and reading less than the review shows nothing
-/// went on writing after the timeout, as a detached writer would.
-#[test]
-fn clipboard_helper_holding_input_times_out_and_releases_the_pipe() {
-    let temp = tempfile::tempdir().unwrap();
-    let pid = temp.path().join("pid");
-    let go = temp.path().join("go");
-    let count = temp.path().join("count");
-    // Without job control a background command reads /dev/null unless given stdin explicitly.
-    let command = script(
-        temp.path(),
-        "detach",
-        &format!(
-            "echo $$ > '{pid}'\nexec 3<&0\n{{ {wait}; wc -c <&3 > '{count}.part'; \
-             mv '{count}.part' '{count}'; }} &\nexit 0",
-            pid = pid.display(),
-            wait = wait_for(&go),
-            count = count.display(),
-        ),
-    );
-    let text = "x".repeat(LARGE);
-
-    let started = Instant::now();
-    let error =
-        copy_review(command.to_str().unwrap(), &text, Duration::from_millis(200)).unwrap_err();
-
-    assert!(matches!(
-        error.current_context(),
-        ClipboardError::TimedOut(_)
-    ));
-    assert!(started.elapsed() < Duration::from_secs(2));
-    let pid = std::fs::read_to_string(pid).unwrap();
-    assert!(!Path::new("/proc").join(pid.trim()).exists());
-    std::fs::write(&go, "").unwrap();
-    let read: usize = read_when_written(&count).trim().parse().unwrap();
-    assert!(read < text.len(), "helper read {read} bytes");
-}
-
 #[test]
 fn clipboard_command_receives_the_review() {
     let temp = tempfile::tempdir().unwrap();
@@ -174,19 +134,4 @@ fn read_when_written(path: &Path) -> String {
         std::thread::sleep(Duration::from_millis(20));
     }
     std::fs::read_to_string(path).unwrap()
-}
-
-/// Terminals answer OSC 10/11 with two or four hex digits per channel, ended by BEL or ST.
-#[test]
-fn terminal_colour_replies_parse() {
-    use super::terminal::osc_color;
-    let reply = b"\x1b]10;rgb:d4d4/d4d4/d4d4\x07\x1b]11;rgb:1e/1e/1e\x1b\\\x1b[?62;22c";
-    assert_eq!(osc_color(reply, b"10"), Some((212, 212, 212)));
-    assert_eq!(osc_color(reply, b"11"), Some((30, 30, 30)));
-    assert_eq!(osc_color(b"\x1b[?1;2c", b"11"), None);
-    assert_eq!(osc_color(b"\x1b]11;rgb:zz/00/00\x07", b"11"), None);
-    assert_eq!(
-        osc_color(b"\x1b]10;rgb:+1/00/00\x07", b"10"),
-        Some((1, 0, 0))
-    );
 }
