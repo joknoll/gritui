@@ -559,6 +559,19 @@ pub(in crate::app) fn code_spans(
     spans
 }
 
+/// `items` that fit in `height` rows around `selected`, with their indices.
+pub(in crate::app) fn window<T>(
+    items: &[T],
+    selected: usize,
+    height: usize,
+) -> impl Iterator<Item = (usize, &T)> {
+    items
+        .iter()
+        .enumerate()
+        .skip(viewport_start(selected, items.len(), height))
+        .take(height)
+}
+
 pub(in crate::app) fn viewport_start(selected: usize, len: usize, height: usize) -> usize {
     if height == 0 {
         return 0;

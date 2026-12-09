@@ -6,7 +6,7 @@ use crate::{
     app::{
         App,
         review::source_line,
-        ui::{diff::syntax_style, style::Palette, widgets::viewport_start},
+        ui::{diff::syntax_style, style::Palette},
     },
     paths::stored_path_label,
 };
@@ -26,8 +26,7 @@ impl App {
         let width = widgets::sheet_width(area);
         let mut body = vec![widgets::input_line(palette, &finder.query, width)];
         let height = usize::from(area.height.saturating_sub(4)).min(8);
-        let first = viewport_start(finder.selected, finder.matches.len(), height);
-        for (index, path) in finder.matches.iter().enumerate().skip(first).take(height) {
+        for (index, path) in widgets::window(&finder.matches, finder.selected, height) {
             let label = crate::repository::path::byte_path_label(path);
             body.push(widgets::list_row(
                 palette,
@@ -62,12 +61,7 @@ impl App {
             .render(frame, list_area);
         let height = usize::from(list.height);
         let width = usize::from(list.width);
-        let start = viewport_start(selection, entries.len(), height);
-        let mut rows = entries
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
+        let mut rows = widgets::window(entries, selection, height)
             .map(|(index, entry)| {
                 widgets::list_row(
                     palette,

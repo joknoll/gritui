@@ -10,7 +10,7 @@ use crate::app::history::{HistoryAction, HistoryPrompt, PageLoad};
 use crate::app::ui::{
     RenderState,
     style::Palette,
-    widgets::{self, Pane, viewport_start},
+    widgets::{self, Pane},
 };
 use crate::app::{
     App,
@@ -201,15 +201,8 @@ impl App {
         let height = usize::from(body.height);
         let width = usize::from(body.width);
         let text_width = width.saturating_sub(2);
-        let start = viewport_start(self.history.selected, count, height);
-        let visible = height.min(count.saturating_sub(start));
-        let graph_width = self
-            .history
-            .rows()
-            .iter()
-            .skip(start)
-            .take(visible)
-            .map(|row| row.graph.cells.len())
+        let graph_width = widgets::window(self.history.rows(), self.history.selected, height)
+            .map(|(_, row)| row.graph.cells.len())
             .max()
             .unwrap_or(1)
             .min(9)
@@ -224,12 +217,7 @@ impl App {
                 },
             )]
         } else {
-            self.history
-                .rows()
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(height)
+            widgets::window(self.history.rows(), self.history.selected, height)
                 .map(|(index, row)| {
                     widgets::list_row(
                         palette,

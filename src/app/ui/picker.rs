@@ -12,8 +12,7 @@ pub(super) fn draw_picker(frame: &mut Frame, area: Rect, picker: &Picker, palett
     let mut body = vec![widgets::input_line(palette, &picker.query, width)];
     let height = usize::from(area.height.saturating_sub(4)).min(8);
     let rows = picker.rows();
-    let first = widgets::viewport_start(picker.selected(), rows.len(), height);
-    for (index, row) in rows.iter().enumerate().skip(first).take(height) {
+    for (index, row) in widgets::window(rows, picker.selected(), height) {
         let spans = match *row {
             Row::Candidate(candidate) => {
                 let Some(candidate) = picker.candidate(candidate) else {

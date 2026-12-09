@@ -35,29 +35,24 @@ impl App {
         };
         let width = widgets::sheet_width(area);
         let height = usize::from(area.height.saturating_sub(4)).clamp(1, 9);
-        let start = viewport_start(selected, ids.len(), height);
         let mut body = vec![Line::raw("")];
         body.extend(
-            ids.iter()
-                .enumerate()
-                .skip(start)
-                .take(height)
-                .filter_map(|(index, id)| {
-                    let note = self.review.notes().iter().find(|note| note.id == *id)?;
-                    let scope = note_scope(&note.target);
-                    let preview = note.text.lines().next().unwrap_or_default();
-                    let preview = widgets::fit(
-                        preview,
-                        width.saturating_sub(7).saturating_sub(scope.width()),
-                    );
-                    Some(widgets::choice(
-                        palette,
-                        index,
-                        &scope,
-                        &preview,
-                        index == selected,
-                    ))
-                }),
+            widgets::window(ids, selected, height).filter_map(|(index, id)| {
+                let note = self.review.notes().iter().find(|note| note.id == *id)?;
+                let scope = note_scope(&note.target);
+                let preview = note.text.lines().next().unwrap_or_default();
+                let preview = widgets::fit(
+                    preview,
+                    width.saturating_sub(7).saturating_sub(scope.width()),
+                );
+                Some(widgets::choice(
+                    palette,
+                    index,
+                    &scope,
+                    &preview,
+                    index == selected,
+                ))
+            }),
         );
         widgets::sheet(
             palette,

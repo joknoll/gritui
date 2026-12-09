@@ -1,7 +1,7 @@
 use crate::app::App;
 use crate::app::ui::{
     style::Palette,
-    widgets::{self, Pane, viewport_start},
+    widgets::{self, Pane},
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
@@ -22,12 +22,7 @@ impl App {
             .render(frame, list);
         let height = usize::from(body.height);
         let width = usize::from(body.width);
-        let start = viewport_start(self.history.branches.selected, branches.len(), height);
-        let lines = branches
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
+        let lines = widgets::window(branches, self.history.branches.selected, height)
             .map(|(index, branch)| {
                 let mut spans = vec![
                     Span::styled(if branch.is_head { "● " } else { "  " }, palette.accent()),

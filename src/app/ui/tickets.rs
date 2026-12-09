@@ -234,12 +234,7 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
     let width = usize::from(body.width);
     let selected = active.then_some(board.row);
     if lane == Lane::Backlog || body.height < 6 || body.width < 20 {
-        let first = selected.map_or(0, |row| widgets::viewport_start(row, tickets.len(), height));
-        let lines = tickets
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(height)
+        let lines = widgets::window(&tickets, selected.unwrap_or(0), height)
             .map(|(index, ticket)| {
                 compact_row(
                     palette,

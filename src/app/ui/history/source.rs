@@ -32,13 +32,8 @@ impl App {
             return;
         };
         let height = usize::from(body.height);
-        let start = widgets::viewport_start(pane.row, lines.len(), height);
         let width = usize::from(body.width).saturating_sub(8);
-        let rows = lines
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
+        let rows = widgets::window(lines, pane.row, height)
             .map(|(index, text)| {
                 let bg = if index == pane.row {
                     palette.selection
