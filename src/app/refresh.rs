@@ -1,5 +1,5 @@
-//! Status refreshes: the generation that retires obsolete replies, coalesced external
-//! changes, the fallback timer, and what a finished refresh reloads in each view.
+//! Status refreshes: generation that retires obsolete replies, coalesced external changes,
+//! fallback timer, and what finished refresh reloads in each view.
 use crate::app::chrome::Notice;
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,7 @@ impl PendingRefresh {
     }
 }
 
-/// Repository refresh bookkeeping; the generation retires replies to older refreshes.
+/// Repository refresh bookkeeping; generation retires replies to older refreshes.
 pub(in crate::app) struct RefreshState {
     pub(in crate::app) generation: u64,
     pub(in crate::app) last_fallback: Instant,
@@ -68,8 +68,8 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app) fn reload_after_write(&mut self, refresh: WriteRefresh) {
-        // Unlike a watch event, a completed write can immediately supersede a refresh
-        // that was already queued. If denied, leave that generation eligible to complete.
+        // Unlike watch event, completed write can immediately supersede refresh that was
+        // already queued. If denied, leave that generation eligible to complete.
         self.app.refresh.pending.write = self.app.refresh.pending.write.max(Some(refresh));
         self.try_pending_refresh();
     }
@@ -79,8 +79,8 @@ impl Reducer<'_> {
         self.app.diff.open(DiffPreview::Empty);
     }
 
-    /// Queues a status refresh under the next generation. Only an accepted refresh publishes
-    /// that generation; a full queue keeps the current one, so its reply still completes it.
+    /// Queues status refresh under next generation. Only accepted refresh publishes that
+    /// generation; full queue keeps current one, so its reply still completes it.
     pub(in crate::app) fn request_status_refresh(&mut self) -> bool {
         if self.app.view == View::Files {
             self.reload_files();
@@ -95,7 +95,7 @@ impl Reducer<'_> {
         self.app.refresh.generation = generation;
         self.app.diff.retire_status_request();
         self.app.refresh.status_in_flight = true;
-        // A page still loading belongs to the previous generation; its reply is dropped.
+        // Page still loading belongs to previous generation; its reply is dropped.
         if self.app.history.page == PageLoad::Loading {
             self.app.history.page = PageLoad::Idle;
         }
@@ -108,7 +108,7 @@ impl Reducer<'_> {
     }
 
     fn flush_pending_refresh(&mut self) -> bool {
-        // An initial denial reports the full queue and may reload Files independently.
+        // Initial denial reports full queue and may reload Files independently.
         // Once denied, retries wait for room instead of repeating those side effects.
         let pending = &self.app.refresh.pending;
         if self.app.refresh.status_in_flight
@@ -164,7 +164,7 @@ impl Reducer<'_> {
         self.app.reveal_confirmation() || operation_active || refresh_changed
     }
 
-    /// Installs the current refresh's Status rows, then reloads what the shown view needs.
+    /// Installs current refresh's Status rows, then reloads what shown view needs.
     pub(in crate::app) fn complete_refresh(
         &mut self,
         generation: u64,

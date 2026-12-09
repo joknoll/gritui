@@ -8,7 +8,7 @@ use crate::app::{
 use crossterm::event::KeyEvent;
 
 impl Reducer<'_> {
-    /// Pastes into the text field on top; one-line fields take line breaks as spaces.
+    /// Pastes into text field on top; one-line fields take line breaks as spaces.
     pub(in crate::app) fn handle_paste(&mut self, text: &str) -> bool {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let text: String = normalized
@@ -51,7 +51,7 @@ impl Reducer<'_> {
     }
 }
 
-/// Scrolls a pager for `key`: `Some(true)` when it moved, `Some(false)` when it asks to close.
+/// Scrolls pager for `key`: `Some(true)` when it moved, `Some(false)` when it asks to close.
 fn page(scroll: &mut u16, key: KeyEvent, bounds: Option<PagerBounds>) -> Option<bool> {
     match keymap::pager(key)? {
         PagerKey::Close => Some(false),

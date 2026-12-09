@@ -20,7 +20,7 @@ use crossterm::event::KeyEvent;
 
 const PAGE_ROWS: isize = 10;
 const DIFF_SCROLL_COLUMNS: u16 = 4;
-/// Percentage points `<`/`>` move the Status pane divider.
+/// Percentage points `<`/`>` move Status pane divider.
 const PANE_STEP: u16 = 2;
 
 #[derive(Clone, Copy)]
@@ -169,7 +169,7 @@ impl Reducer<'_> {
             .queue_repository(Command::Diff(request.clone()))
             .is_err()
         {
-            // Keep an accepted request for the same selection eligible to complete.
+            // Keep accepted request for same selection eligible to complete.
             if !self
                 .app
                 .diff
@@ -186,7 +186,7 @@ impl Reducer<'_> {
         self.app.diff.begin_status_request(request);
     }
 
-    /// Applies a reply only to the accepted request it answers, even after reselecting a file.
+    /// Applies reply only to accepted request it answers, even after reselecting file.
     pub(in crate::app) fn complete_status_diff(
         &mut self,
         request: StatusDiffRequest,
@@ -283,7 +283,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Opens a directory or steps into it; on a file the caller opens the diff instead.
+    /// Opens directory or steps into it; on file, caller opens diff instead.
     pub(in crate::app::status) fn move_tree_right(&mut self) -> bool {
         let staged = self.app.status.focus == Focus::Staged;
         if self.app.status.focus == Focus::Diff || self.selected_status(staged).is_some() {
@@ -292,8 +292,8 @@ impl Reducer<'_> {
         self.move_tree(MoveSelection::Right)
     }
 
-    /// Moves within the focused tree; the preview follows only when the selected file changes,
-    /// so collapsing or expanding a directory keeps it.
+    /// Moves within focused tree; preview follows only when selected file changes, so
+    /// collapsing or expanding directory keeps it.
     fn move_tree(&mut self, movement: MoveSelection) -> bool {
         let before = self.selected_key();
         let changed = match self.app.status.focus {
@@ -429,7 +429,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Asks before discarding the selected working-tree change; never reverts a commit.
+    /// Asks before discarding selected working-tree change; never reverts commit.
     pub(in crate::app::status) fn confirm_discard(&mut self) -> bool {
         if self.status_edits_wait() {
             return false;
@@ -466,16 +466,16 @@ impl Reducer<'_> {
         true
     }
 
-    /// Status edits act on the shown snapshot, so they wait for its refresh and for earlier
-    /// edits. The worker runs them after any running commit, fetch, or push.
+    /// Status edits act on shown snapshot, so they wait for its refresh and for earlier edits.
+    /// Worker runs them after any running commit, fetch, or push.
     fn status_edits_wait(&self) -> bool {
         self.app.refresh.status_in_flight
             || self.app.operations.has_queued_writes()
             || self.app.operations.revert_pending()
     }
 
-    /// The exact edit of the hunk or line under the diff cursor; the shown side decides
-    /// between staging and unstaging, and only the worktree side can be discarded.
+    /// Exact edit of hunk or line under diff cursor; shown side decides between staging and
+    /// unstaging, and only worktree side can be discarded.
     fn partial_edit(&self, intent: PartialEditIntent) -> PartialEdit {
         let Some(loaded) = self.app.diff.loaded() else {
             return PartialEdit::NotApplicable;

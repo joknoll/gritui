@@ -141,13 +141,13 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app) fn request_branches(&mut self) {
-        // A full queue is reported by `queue_repository`; the next refresh asks again.
+        // Full queue is reported by `queue_repository`; next refresh asks again.
         self.offer_read(Command::Branches {
             generation: self.app.refresh.generation,
         });
     }
 
-    /// Installs the current refresh's branch list, keeping the selected branch if it remains.
+    /// Installs current refresh's branch list, keeping selected branch if it remains.
     pub(in crate::app) fn complete_branches(
         &mut self,
         generation: u64,

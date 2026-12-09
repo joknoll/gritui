@@ -43,8 +43,8 @@ impl Reducer<'_> {
                     .mark_untracked_sources(|path| tree.contains_file(&storage_bytes(path)));
                 if let Some((file, ())) = self.app.files.tree.selected_file() {
                     if Some(file) != path.as_deref() {
-                        // The tracked set changed under the requested path; reload the file
-                        // at the restored visual position, not the worker's fallback.
+                        // Tracked set changed under requested path; reload file at restored
+                        // visual position, not worker's fallback.
                         self.reload_files();
                         return true;
                     }
@@ -336,7 +336,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Opens a note on the Files source; callers have checked that Source is shown.
+    /// Opens note on Files source; callers have checked that Source is shown.
     pub(in crate::app) fn open_source_note(&mut self, file: bool) -> bool {
         let Some(path) = self.app.files.path().map(str::to_owned) else {
             return false;

@@ -66,7 +66,7 @@ pub(crate) struct Highlighted {
     pub(crate) syntax: Vec<Vec<StyledSpan>>,
 }
 
-/// Identifies the pane a highlight was requested for, so an obsolete reply is dropped.
+/// Identifies pane a highlight was requested for, so obsolete reply is dropped.
 pub(crate) enum SyntaxTarget {
     Status(StatusDiffRequest),
     BranchComparison {
@@ -95,7 +95,7 @@ pub(crate) enum SyntaxTarget {
 
 pub(crate) enum EditTarget {
     Note,
-    /// A ticket's title on the first line, then its description.
+    /// Ticket's title on first line, then its description.
     Ticket {
         id: String,
         previous: String,
@@ -118,7 +118,7 @@ pub(crate) enum ExternalReply {
     },
 }
 
-/// External command failures; the command's own report is the cause.
+/// External command failures; command's own report is the cause.
 #[derive(Debug, Error)]
 pub(crate) enum ExternalError {
     #[error("working-tree file is unavailable: {0}")]
@@ -133,7 +133,7 @@ pub(crate) type ExternalResult<T> = Result<T, Report<ExternalError>>;
 
 const QUEUE_FULL: &str = "repository operation queue is full";
 
-/// Every repository queue slot is taken; the command was not sent.
+/// Every repository queue slot is taken; command was not sent.
 pub(in crate::app) struct QueueFull;
 
 pub(crate) struct Update {
@@ -158,14 +158,14 @@ impl App {
     }
 }
 
-/// The runtime inputs and queued effects of one update, borrowing the durable state in place.
+/// Runtime inputs and queued effects of one update, borrowing durable state in place.
 pub(super) struct Reducer<'a> {
     pub(super) app: &'a mut App,
     pub(super) now: Instant,
     repository_slots: usize,
     pub(super) metrics: RenderMetrics,
     pub(super) effects: Vec<Effect>,
-    /// Whether the key being handled follows a `g`, completing a `gg` chord.
+    /// Whether key being handled follows `g`, completing `gg` chord.
     pub(super) after_g: bool,
 }
 
@@ -235,7 +235,7 @@ impl<'a> Reducer<'a> {
         self.repository_slots > 0
     }
 
-    /// Takes a slot the runtime reported free, or tells the user the queue is full.
+    /// Takes slot the runtime reported free, or tells user queue is full.
     pub(super) fn queue_repository(&mut self, command: Command) -> Result<(), QueueFull> {
         let Some(slots) = self.repository_slots.checked_sub(1) else {
             self.app.chrome.notify(Notice::error(QUEUE_FULL));
@@ -246,15 +246,15 @@ impl<'a> Reducer<'a> {
         Ok(())
     }
 
-    /// Queues a read whose caller keeps its previous data when the queue is full; the
-    /// feature's next trigger retries it.
+    /// Queues read whose caller keeps its previous data when queue is full; feature's next
+    /// trigger retries it.
     pub(super) fn offer_read(&mut self, command: Command) {
         match self.queue_repository(command) {
             Ok(()) | Err(QueueFull) => (),
         }
     }
 
-    /// The configured external editor; without one, tells the user how to set it.
+    /// Configured external editor; without one, tells user how to set it.
     pub(super) fn editor_command(&mut self) -> Option<String> {
         if self.app.settings.editor.is_none() {
             self.app

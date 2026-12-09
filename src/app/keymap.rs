@@ -1,5 +1,5 @@
-//! Every key binding. Each input context maps a key to what it means there, so handlers never
-//! inspect key codes; a key missing from a context's table is unbound there.
+//! Every key binding. Each input context maps key to what it means there, so handlers never
+//! inspect key codes; key missing from context's table is unbound there.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{View, diff::HunkDirection, tickets::Direction};
@@ -13,7 +13,7 @@ pub(in crate::app) enum Nav {
     PageDown,
     Top,
     Bottom,
-    /// The first `g` of `gg`.
+    /// First `g` of `gg`.
     GPrefix,
     Left,
     Right,
@@ -36,26 +36,26 @@ pub(in crate::app) enum ConfirmKey {
     Dismiss,
 }
 
-/// A full-screen pager: help and the operation log.
+/// Full-screen pager: help and operation log.
 pub(in crate::app) enum PagerKey {
     Close,
     Move(Nav),
 }
 
-/// The file finder and the picker: arrows move the selection while characters edit the query.
+/// File finder and picker: arrows move selection while characters edit query.
 pub(in crate::app) enum FinderKey {
     Up,
     Down,
     Input(LineKey),
 }
 
-/// A vertical menu: the note chooser and the History action list.
+/// Vertical menu: note chooser and History action list.
 pub(in crate::app) enum MenuKey {
     Close,
     Up,
     Down,
     Choose,
-    /// `1`–`9` choose the numbered entry at this index.
+    /// `1`–`9` choose numbered entry at this index.
     Pick(usize),
 }
 
@@ -76,19 +76,19 @@ pub(in crate::app) enum TextEdit {
     DeleteToStart,
 }
 
-/// A one-line prompt or the file finder's query.
+/// One-line prompt or file finder's query.
 pub(in crate::app) enum LineKey {
     Cancel,
     Submit,
-    /// `ctrl-e`: submit, then continue in the external editor where the prompt supports it.
+    /// `ctrl-e`: submit, then continue in external editor where prompt supports it.
     SubmitAndEdit,
     Edit(TextEdit),
 }
 
 pub(in crate::app) enum CommitEditorKey {
-    /// Hide the editor while its commit runs.
+    /// Hide editor while its commit runs.
     Hide,
-    /// Hide the editor and handle the same key again as a view switch.
+    /// Hide editor and handle same key again as view switch.
     HideAndForward,
     Close,
     Amend,
@@ -112,7 +112,7 @@ pub(in crate::app) enum GlobalKey {
 
 pub(in crate::app) enum TicketsKey {
     Move(Nav),
-    /// Move the selected card to the adjacent lane, as in tiui.
+    /// Move selected card to adjacent lane, as in tiui.
     MoveCard(Direction),
     Lifecycle,
     AssignToMe,
@@ -132,7 +132,7 @@ pub(in crate::app) enum TicketsKey {
     Milestone,
 }
 
-/// Selection keys in a focused diff or source pane.
+/// Selection keys in focused diff or source pane.
 pub(in crate::app) enum PreviewKey {
     Collapse,
     ClearSelection,
@@ -140,11 +140,11 @@ pub(in crate::app) enum PreviewKey {
 }
 
 pub(in crate::app) enum NoteKey {
-    /// `d`; a second `d` opens the delete chooser.
+    /// `d`; second `d` opens delete chooser.
     Delete,
-    /// `[` or `]`, completed by a [`NoteJump`] key.
+    /// `[` or `]`, completed by [`NoteJump`] key.
     Navigate(HunkDirection),
-    /// `e`/`E` act on the active note, so they keep it active.
+    /// `e`/`E` act on active note, so they keep it active.
     Edit,
 }
 
@@ -185,7 +185,7 @@ pub(in crate::app) enum HistoryKey {
     Reword,
 }
 
-/// History commit detail: the file tree and the commit message pane.
+/// History commit detail: file tree and commit message pane.
 #[derive(Clone, Copy)]
 pub(in crate::app) enum DetailKey {
     NextPane,
@@ -310,7 +310,7 @@ const fn lookup<T>(code: KeyCode, mut bindings: &mut [Binding<T>]) -> Option<T> 
         let mut keys = binding.keys;
         while let [bound, rest @ ..] = keys {
             if bound.matches(code) {
-                // Move out of the one-shot table without requiring Copy on actions.
+                // Move out of one-shot table without requiring Copy on actions.
                 return binding.action.take();
             }
             keys = rest;
@@ -374,9 +374,9 @@ pub(in crate::app) const fn menu(key: KeyEvent) -> Option<MenuKey> {
     )
 }
 
-/// Editing keys shared by every text field. `Enter` and `Tab` are left to the field, since
-/// what they do differs between one line and a multi-line editor. Alt-modified characters are
-/// typed, because some terminals report `AltGr` compositions with Alt.
+/// Editing keys shared by every text field. `Enter` and `Tab` are left to field, since what
+/// they do differs between one line and multi-line editor. Alt-modified characters are typed,
+/// because some terminals report `AltGr` compositions with Alt.
 const fn text_edit(key: KeyEvent) -> Option<TextEdit> {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return bindings!(key.code;
@@ -425,8 +425,8 @@ pub(in crate::app) fn finder(key: KeyEvent) -> Option<FinderKey> {
     .or_else(|| line_input(key).map(FinderKey::Input))
 }
 
-/// During its own commit, Escape hides the editor and view keys also pass through.
-/// The caller still handles any other keys according to the operation state.
+/// During its own commit, Escape hides editor and view keys also pass through.
+/// Caller still handles any other keys according to operation state.
 pub(in crate::app) const fn commit_editor(
     key: KeyEvent,
     committing: bool,
@@ -464,7 +464,7 @@ pub(in crate::app) fn note_editor(key: KeyEvent) -> Option<NoteEditorKey> {
     {
         return Some(NoteEditorKey::Save);
     }
-    // Unlike the other fields, a note types only unmodified or shifted characters.
+    // Unlike other fields, a note types only unmodified or shifted characters.
     if key.modifiers.contains(KeyModifiers::ALT) && matches!(key.code, KeyCode::Char(_)) {
         return None;
     }

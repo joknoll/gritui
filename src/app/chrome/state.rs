@@ -46,12 +46,12 @@ pub(in crate::app) struct ChromeState {
 }
 
 impl ChromeState {
-    /// Arms the `g` prefix: the next key may complete a `gg` chord.
+    /// Arms `g` prefix: next key may complete `gg` chord.
     pub(in crate::app) const fn await_g(&mut self) {
         self.pending_g = true;
     }
 
-    /// Disarms the `g` prefix and reports whether it was armed. Every key does this once.
+    /// Disarms `g` prefix and reports whether it was armed. Every key does this once.
     pub(in crate::app) const fn take_g(&mut self) -> bool {
         std::mem::replace(&mut self.pending_g, false)
     }
@@ -62,7 +62,7 @@ pub(in crate::app) enum Pager {
     OperationLog(u16),
 }
 
-/// A yes/no question.
+/// Yes/no question.
 pub(in crate::app) enum Confirm {
     Repository(Confirmation),
     Quit,

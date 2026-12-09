@@ -38,7 +38,7 @@ impl Reducer<'_> {
             }
             return true;
         }
-        // The editor is read-only while an operation runs, including its own commit or amend.
+        // Editor is read-only while operation runs, including its own commit or amend.
         if self.app.operations.running() {
             return true;
         }
@@ -212,7 +212,7 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app) fn send_mutation(&mut self, mutation: Mutation) {
-        // A discard confirmed against an older Status snapshot could hit a different change.
+        // Discard confirmed against older Status snapshot could hit different change.
         if let Mutation::Edit(edit) = &mutation
             && edit
                 .action
@@ -224,7 +224,7 @@ impl Reducer<'_> {
                 .notify("Status changed; refresh and select the file again");
             return;
         }
-        // The worker runs it after any running commit, fetch, or push.
+        // Worker runs it after any running commit, fetch, or push.
         let generation = self.app.refresh.generation;
         self.request_write(|receipt| Command::Mutate {
             receipt,
@@ -233,7 +233,7 @@ impl Reducer<'_> {
         });
     }
 
-    /// Queues a write in FIFO order; quitting waits until the worker answers it.
+    /// Queues write in FIFO order; quitting waits until worker answers it.
     pub(in crate::app) fn request_write(
         &mut self,
         command: impl FnOnce(WriteReceipt) -> Command,
@@ -252,13 +252,13 @@ impl Reducer<'_> {
         Some(receipt)
     }
 
-    /// Shows the commit in the operation drawer like Fetch and Push.
+    /// Shows commit in operation drawer like Fetch and Push.
     fn send_commit(&mut self, command: Command) {
         if self.wait_for_operation() || self.queue_repository(command).is_err() {
             return;
         }
         self.app.chrome.clear_notice();
-        // A commit keeps the output of the operation before it; hooks append to it.
+        // Commit keeps output of operation before it; hooks append to it.
         if let Some(operation) = &mut self.app.operations.current {
             operation.phase = OperationPhase::Running(OperationKind::Commit);
             operation.started = self.now;
@@ -336,7 +336,7 @@ impl Reducer<'_> {
         if let Some(excess @ 1..) = operation.output.len().checked_sub(OPERATION_OUTPUT_LIMIT) {
             operation.output.drain(..excess);
         }
-        // An open log at its end keeps following new output.
+        // Open log at its end keeps following new output.
         if let Foreground::Pager(Pager::OperationLog(scroll)) = &mut self.app.foreground
             && self
                 .metrics
@@ -347,7 +347,7 @@ impl Reducer<'_> {
         }
     }
 
-    /// Opens the commit editor `prepare_commit` asked for.
+    /// Opens commit editor `prepare_commit` asked for.
     pub(in crate::app) fn complete_prepared_commit(&mut self, kind: CommitKind, message: String) {
         if !self.finish_commit_preparation() {
             return;
@@ -399,7 +399,7 @@ impl Reducer<'_> {
         }
     }
 
-    /// Asks to approve the rewrite only if the preview answers the latest request.
+    /// Asks to approve rewrite only if preview answers latest request.
     pub(in crate::app) fn complete_reword_preview(
         &mut self,
         revision: u64,
@@ -445,7 +445,7 @@ impl Reducer<'_> {
             }
             Err(error) => self.app.chrome.notify(Notice::report(&error)),
         }
-        // A failed mutation may have changed the repository too.
+        // Failed mutation may have changed repository too.
         let refresh = match self.app.view {
             View::History => WriteRefresh::HistoryAndBranches,
             View::Status | View::Files | View::Tickets => WriteRefresh::Status,
@@ -454,7 +454,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Ends a commit, fetch or push in the operation drawer and reloads what it changed.
+    /// Ends commit, fetch or push in operation drawer and reloads what it changed.
     pub(in crate::app) fn complete_operation(
         &mut self,
         kind: OperationKind,

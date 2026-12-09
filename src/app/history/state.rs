@@ -10,7 +10,7 @@ pub(in crate::app) enum PageLoad {
     Exhausted,
 }
 
-/// Admission and retry state for the current nonempty query, not reply identity.
+/// Admission and retry state for current nonempty query, not reply identity.
 #[derive(Default)]
 pub(super) enum SearchLoad {
     #[default]
@@ -19,7 +19,7 @@ pub(super) enum SearchLoad {
     Loading(u64),
 }
 
-/// A refresh normally follows the same commit, but rewording gives it a new ID.
+/// Refresh normally follows same commit, but rewording gives it new ID.
 pub(in crate::app) enum RestoreSelection {
     CommitId(String),
     RowAfterReword(usize),
@@ -121,7 +121,7 @@ pub(in crate::app) enum HistoryAction {
 }
 
 impl HistoryAction {
-    /// The action menu, in display order.
+    /// Action menu, in display order.
     pub(in crate::app) const ALL: [Self; 4] = [
         Self::Reword,
         Self::Revert,

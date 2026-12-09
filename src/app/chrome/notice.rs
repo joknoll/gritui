@@ -1,5 +1,4 @@
-//! The one-line notice above the footer: what just happened, what is in progress, or what
-//! failed.
+//! One-line notice above footer: what just happened, what is in progress, or what failed.
 use rootcause::Report;
 
 use super::ChromeState;
@@ -8,7 +7,7 @@ use crate::report::error_summary;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Tone {
     Info,
-    /// Work the user started and is waiting for, such as saving a ticket.
+    /// Work user started and is waiting for, such as saving ticket.
     Progress,
     Error,
 }
@@ -34,7 +33,7 @@ impl Notice {
         }
     }
 
-    /// A failure as its one-line summary.
+    /// Failure as its one-line summary.
     pub(in crate::app) fn report<C: ?Sized>(error: &Report<C>) -> Self {
         Self::error(error_summary(error))
     }
@@ -58,7 +57,7 @@ impl From<String> for Notice {
     }
 }
 
-/// The latest notice replaces the one before; the next key dismisses it.
+/// Latest notice replaces one before; next key dismisses it.
 impl ChromeState {
     pub(in crate::app) fn notify(&mut self, notice: impl Into<Notice>) {
         self.notice = Some(notice.into());
@@ -76,14 +75,14 @@ impl ChromeState {
         self.notice = None;
     }
 
-    /// Clears the notice only while it still shows `text`, so a newer one stays.
+    /// Clears notice only while it still shows `text`, so newer one stays.
     pub(in crate::app) fn clear_notice_if(&mut self, text: &str) {
         if self.message() == Some(text) {
             self.notice = None;
         }
     }
 
-    /// Clears a notice the user has seen; reports whether there was one.
+    /// Clears notice user has seen; reports whether there was one.
     pub(in crate::app) fn dismiss_notice(&mut self) -> bool {
         self.notice.take().is_some()
     }

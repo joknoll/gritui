@@ -26,7 +26,7 @@ pub(crate) struct RenderMetrics {
     pub(in crate::app) ticket_detail_max_scroll: Option<usize>,
 }
 
-/// Settings fixed for the session: where the repository is and which external commands to run.
+/// Settings fixed for session: where repository is and which external commands to run.
 pub(crate) struct Settings {
     pub(crate) root: PathBuf,
     pub(crate) clipboard: String,

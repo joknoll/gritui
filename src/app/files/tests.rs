@@ -18,7 +18,7 @@ fn files_app() -> App {
     App::new(unopened_settings(), View::Files, Instant::now())
 }
 
-/// Answer the current Files request with the tracked `paths`, showing `path`.
+/// Answer current Files request with tracked `paths`, showing `path`.
 fn load(app: &mut App, paths: &[&[u8]], path: &[u8], content: Content) -> Vec<Effect> {
     let request = app.files.request.clone();
     let mut update = reducer(app, 1);
@@ -141,7 +141,7 @@ fn finder_opens_collapsed_raw_path_only_on_submit() {
         assert!(finder_key(&mut app, Char(ch)).is_empty());
     }
     assert!(finder_key(&mut app, KeyCode::Down).is_empty());
-    // A refresh inserts an earlier hit. The highlighted raw path stays selected.
+    // Refresh inserts earlier hit. Highlighted raw path stays selected.
     load(
         &mut app,
         &[b"src/Jk/000", b"src/Jk/aaa", target],
@@ -206,7 +206,7 @@ fn natural_navigation_keeps_the_selected_file_when_refresh_reorders_rows() {
         Some(b"a2.txt".as_slice())
     );
 
-    // The old visual position now belongs to a different file.
+    // Old visual position now belongs to different file.
     let old_row = app.files.tree.selection().0;
     let effects = load(
         &mut app,
@@ -463,7 +463,7 @@ fn status_refresh_keeps_the_file_history_cursor() {
         Ok(FileDiff::default())
     ));
 
-    // Files still invalidates its preview even when the status command is denied.
+    // Files still invalidates its preview even when status command is denied.
     let mut update = reducer(&mut app, 0);
     assert!(!update.request_status_refresh());
     assert!(matches!(update.effects.as_slice(), [Effect::Files(_)]));

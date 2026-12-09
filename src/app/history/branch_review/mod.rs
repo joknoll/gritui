@@ -1,4 +1,4 @@
-//! The read-only changed-files view opened from History's branch picker.
+//! Read-only changed-files view opened from History's branch picker.
 use std::collections::HashMap;
 
 use crate::highlight::StyledSpan;
@@ -23,7 +23,7 @@ pub(in crate::app) struct BranchReview {
     pub(in crate::app) preview: Option<Preview>,
     reload: bool,
     request: Option<u64>,
-    /// A shared counter keeps late comparisons and previews from answering a later session.
+    /// Shared counter keeps late comparisons and previews from answering later session.
     revision: u64,
 }
 
@@ -81,7 +81,7 @@ impl BranchReview {
             comparison.files.into_iter().map(|file| {
                 let path = file.path();
                 // Equality includes object IDs, mode bits and both exact path names. Ref movement
-                // alone does not force the user to reread an unchanged file diff.
+                // alone does not force user to reread unchanged file diff.
                 if let Some(viewed) = previously_viewed.remove(path)
                     && viewed == file
                 {

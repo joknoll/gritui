@@ -116,7 +116,7 @@ impl Reducer<'_> {
         changed
     }
 
-    /// Uses a submitted History prompt; reports whether the prompt can close.
+    /// Uses submitted History prompt; reports whether prompt can close.
     pub(in crate::app) fn submit_history_prompt(
         &mut self,
         purpose: &HistoryPrompt,
@@ -152,7 +152,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Runs a commit or branch search as its query is typed, pasted or submitted.
+    /// Runs commit or branch search as query is typed, pasted or submitted.
     pub(in crate::app) fn apply_history_query(&mut self, purpose: &HistoryPrompt, query: String) {
         match purpose {
             HistoryPrompt::Search => self.update_history_search(query),
@@ -164,7 +164,7 @@ impl Reducer<'_> {
         }
     }
 
-    /// Applies a reply to `request_history` if it answers the page still loading.
+    /// Applies reply to `request_history` if it answers page still loading.
     pub(in crate::app) fn complete_history_page(
         &mut self,
         generation: u64,
@@ -186,7 +186,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Accepts any reply for the current generation and query, so after A → B → A an earlier A
+    /// Accepts any reply for current generation and query, so after A → B → A an earlier A
     /// reply still applies.
     pub(in crate::app) fn complete_history_search(
         &mut self,
@@ -205,7 +205,7 @@ impl Reducer<'_> {
                 self.select_history_match();
             }
             Err(error) => {
-                // An earlier attempt may fail while the current query is still waiting for a slot.
+                // Earlier attempt may fail while current query is still waiting for slot.
                 if matches!(self.app.history.search, SearchLoad::Loading(_)) {
                     self.app.history.search = SearchLoad::Idle;
                 }
@@ -241,9 +241,9 @@ impl Reducer<'_> {
         }
     }
 
-    /// Requests the next History page, or the first page of a newer refresh generation.
-    /// Only an admitted first page publishes that generation; a full queue leaves the list
-    /// stale, so the Status reply for the same generation still retries it.
+    /// Requests next History page, or first page of newer refresh generation.
+    /// Only admitted first page publishes that generation; full queue leaves list stale, so
+    /// Status reply for same generation still retries it.
     pub(in crate::app) fn request_history(&mut self) {
         if self.app.history.generation != Some(self.app.refresh.generation) {
             self.app.history.page = PageLoad::Idle;
@@ -285,7 +285,7 @@ impl Reducer<'_> {
         self.request_history_search();
     }
 
-    /// Called on Tick after refresh retries, so the search uses the current generation.
+    /// Called on Tick after refresh retries, so search uses current generation.
     pub(in crate::app) fn retry_history_search(&mut self) {
         if self.app.view != View::History || !self.has_repository_capacity() {
             return;
@@ -374,7 +374,7 @@ impl Reducer<'_> {
             return true;
         };
         let short = crate::repository::path::short_commit(&target);
-        // `git reset --mixed` replaces the index with the target tree.
+        // `git reset --mixed` replaces index with target tree.
         let prompt = if soft {
             format!(
                 "Reset the current branch to {short}? Keep changes staged; working files are preserved."

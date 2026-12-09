@@ -171,7 +171,7 @@ fn app_after_first_status(view: View, now: Instant) -> App {
     app
 }
 
-/// An app whose first Status refresh answered with one staged file and a dirty review draft.
+/// App whose first Status refresh answered with one staged file and dirty review draft.
 fn app_with_review_draft() -> App {
     let mut app = App::new(unopened_settings(), View::Status, Instant::now());
     send(&mut app, Message::Start);
@@ -256,7 +256,7 @@ fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
         [Effect::Repository(Command::PrepareCommit { amend: false })]
     ));
 
-    // It only reads, so quit asks about the draft instead of waiting.
+    // It only reads, so quit asks about draft instead of waiting.
     press(&mut app, KeyCode::Char('q'));
     assert!(matches!(app.foreground, Foreground::Confirm(Confirm::Quit)));
     press(&mut app, KeyCode::Esc);
@@ -284,7 +284,7 @@ fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
         [Effect::Repository(Command::Commit { .. })]
     ));
 
-    // The submitted commit writes; hide the editor and quit must wait for it.
+    // Submitted commit writes; hide editor and quit must wait for it.
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('q'));
     assert!(!app.quit);

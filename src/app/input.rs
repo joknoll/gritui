@@ -1,4 +1,4 @@
-//! Root key routing: the modal layer on top takes the key, otherwise global keys, then the
+//! Root key routing: modal layer on top takes key, otherwise global keys, then
 //! active view's feature.
 use crossterm::event::KeyEvent;
 
@@ -78,8 +78,8 @@ impl Reducer<'_> {
 
     fn handle_quit_key(&mut self, key: KeyEvent) -> bool {
         match keymap::confirm(key) {
-            // A write accepted while the prompt was open blocks the discard too; the prompt
-            // closes so the views stay usable and `q` asks again afterwards.
+            // Write accepted while prompt was open blocks discard too; prompt closes so
+            // views stay usable and `q` asks again afterwards.
             Some(ConfirmKey::Accept) => {
                 if self.quit_blocked() {
                     self.app.close_overlay();
@@ -93,7 +93,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Whether an unanswered write forbids quitting; if so, the footer says why.
+    /// Whether unanswered write forbids quitting; if so, footer says why.
     fn quit_blocked(&mut self) -> bool {
         if !self.app.operations.writing() {
             return false;

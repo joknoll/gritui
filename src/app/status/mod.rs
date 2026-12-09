@@ -14,7 +14,7 @@ pub(in crate::app) struct StatusState {
 }
 
 impl StatusState {
-    /// Records the branch and upstream an applied Status refresh saw.
+    /// Records branch and upstream an applied Status refresh saw.
     pub(in crate::app) fn set_head(&mut self, head: String, tracking: String) {
         self.head = head;
         self.tracking = tracking;

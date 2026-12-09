@@ -57,11 +57,11 @@ fn h_and_l_move_between_a_directory_and_its_files() {
     send(&mut app, diff_reply(requested_diff(&effects)));
     assert!(app.diff.file().is_some());
 
-    // The directory has no diff to show.
+    // Directory has no diff to show.
     assert!(press(&mut app, KeyCode::Char('h')).is_empty());
     assert!(app.diff.status_key().is_none());
     assert!(app.diff.file().is_none());
-    // Collapsing and expanding keep the directory selected.
+    // Collapsing and expanding keep directory selected.
     assert!(press(&mut app, KeyCode::Char('h')).is_empty());
     assert!(press(&mut app, KeyCode::Char('l')).is_empty());
 

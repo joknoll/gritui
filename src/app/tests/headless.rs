@@ -1,4 +1,4 @@
-//! App sessions driven through messages and a test terminal, without workers.
+//! App sessions driven through messages and test terminal, without workers.
 use std::time::Instant;
 
 use crossterm::event::{
@@ -135,7 +135,7 @@ fn status_pages_by_the_last_drawn_height() {
     assert!(short_rows > 1);
     let short_stride = short_rows.saturating_sub(1);
 
-    // Focus will enlarge Staged at the next draw, not for a key in this batch.
+    // Focus will enlarge Staged at next draw, not for key in this batch.
     session.key(Tab);
     assert_staged_diff(&session.key(PageDown), short_stride);
 
@@ -255,14 +255,14 @@ fn history_search_retries_only_the_latest_unanswered_query() {
     assert_history_search(&session.send(Message::Tick), generation, "ABC");
     assert!(session.send(Message::Tick).effects.is_empty());
 
-    // A refresh interrupts the search, so it is asked again for the new generation.
+    // Refresh interrupts search, so it is asked again for new generation.
     let refreshed = refresh_generation(&session.send(watched_status_change()));
     assert_history_search(&session.send(Message::Tick), refreshed, "ABC");
 
     session.key(Char('/'));
     session.send_with_slots(input(key(Char('D'))), 0);
-    session.key(Esc); // Close the search input.
-    session.key(Esc); // Clear the query.
+    session.key(Esc); // Close search input.
+    session.key(Esc); // Clear query.
     assert!(session.send(Message::Tick).effects.is_empty());
 }
 
@@ -287,7 +287,7 @@ fn delayed_search_closes_the_history_action_menu_before_retargeting_it() {
             .changed
     );
     assert!(!session.draw().contains("Soft reset here"));
-    // Enter now opens the commit details, rather than reverting the newly selected commit.
+    // Enter now opens commit details, rather than reverting newly selected commit.
     assert!(session.key(Enter).effects.is_empty());
     session.key(Esc);
     session.key(Char('a'));
