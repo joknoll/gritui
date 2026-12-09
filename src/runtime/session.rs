@@ -35,8 +35,8 @@ pub(crate) fn run(app: &mut App, target: SessionTarget) -> RuntimeResult<()> {
     let terminal = terminal::probe();
     let palette = Palette::new(terminal.colors, &crate::highlight::theme_colors());
     runtime.render = RenderState::new(terminal.connected_graph);
-    // Declared after the screen so it drops first: the reader is stopped and joined
-    // before the terminal is restored, and cannot consume input meant for the shell.
+    // Declared after the screen so it drops first: the reader is joined before the
+    // terminal is restored and cannot consume input meant for the shell.
     let pump = InputPump::start(Arc::clone(&runtime.input));
     runtime.draw(&mut screen, app, &palette)?;
 
@@ -320,7 +320,7 @@ impl Runtime {
         Ok(changed)
     }
 
-    /// Hands the terminal to an editor. Only a terminal that cannot be restored is fatal.
+    /// Hands the terminal to an editor; only a terminal that cannot be restored is fatal.
     fn with_editor<T>(
         &mut self,
         edit: impl FnOnce() -> TerminalResult<T>,
@@ -351,8 +351,7 @@ impl Runtime {
                 Message::Repository(RepositoryMessage::Completed(reply)),
             )?;
         }
-        // A setup failure is already reported. A panic also leaves polling active,
-        // but the worker could not send its own diagnostic.
+        // A watcher that exited after a setup failure reported it; a panicked one could not.
         for _ in 0..COMPLETION_BATCH {
             let event = match self.watcher.events.try_recv() {
                 Ok(event) => event,
@@ -383,7 +382,6 @@ impl Runtime {
     }
 }
 
-/// The next queued reply, if any; a worker that hung up is fatal.
 fn received<T>(replies: &Receiver<T>, worker: &'static str) -> RuntimeResult<Option<T>> {
     match replies.try_recv() {
         Ok(reply) => Ok(Some(reply)),

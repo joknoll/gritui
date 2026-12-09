@@ -30,7 +30,6 @@ pub(crate) enum WatchError {
     Paths,
 }
 
-/// What the watcher reports; the runtime turns it into an app message.
 pub(crate) enum WatchEvent {
     Changed(RefreshScope),
     /// The local `TicGit` store changed, for example through `ti` in another terminal.
@@ -56,7 +55,7 @@ impl RepositoryWatcher {
         }
     }
 
-    /// Check once after the event sender disconnects. A reported setup failure is not a panic.
+    /// Call once `events` disconnects; a thread that reported a setup failure did not panic.
     pub(crate) fn take_thread_panic(&mut self) -> bool {
         if !self
             .thread
@@ -245,8 +244,7 @@ pub(super) fn classify(event: &Event, git_dir: &Path, common_dir: &Path) -> Batc
     );
     let mut outcome = BatchOutcome::default();
     for path in &event.paths {
-        // `ti` creates and removes the store's journal files on every run. They change
-        // neither Status nor the watched paths, only the tickets.
+        // `ti` creates and removes journal files on every run; they change only the tickets.
         if let Some(data) = ticket_store_file(path, git_dir) {
             outcome.tickets |= data;
             continue;

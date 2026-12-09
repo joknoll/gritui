@@ -32,9 +32,7 @@ pub(super) enum ClipboardError {
 const COPY_TIMEOUT: Duration = Duration::from_secs(5);
 const COPY_POLL: Duration = Duration::from_millis(10);
 
-/// Copies a review through the configured clipboard command on its own thread. One
-/// copy runs at a time; the event loop holds input until its reply arrives, which
-/// is at most `COPY_TIMEOUT` later.
+/// Runs one copy at a time off the event loop, which holds input until the reply arrives.
 pub(super) struct ClipboardWorker {
     jobs: Sender<ClipboardJob>,
     pub(super) replies: Receiver<ExternalReply>,
@@ -66,8 +64,7 @@ impl ClipboardWorker {
         Self { jobs, replies }
     }
 
-    /// Returns the reply to deliver now when another copy is still running. A worker
-    /// that hung up panicked, which ends the session like any other worker's.
+    /// Returns a busy reply to deliver now if another copy is still running.
     pub(super) fn copy(
         &self,
         command: String,
@@ -92,10 +89,8 @@ impl ClipboardWorker {
     }
 }
 
-/// Pipes `text` to the clipboard command and waits for it to exit, both within
-/// `timeout`. Close the pipe before waiting for the command and try to kill and
-/// reap it on failures that leave it running. A clipboard command may legitimately
-/// leave helpers behind to serve the selection, so those are not killed.
+/// Pipes `text` to the command and waits for it to exit, both within `timeout`.
+/// Helpers it leaves behind to serve the selection are never killed.
 pub(super) fn copy_review(
     command: &str,
     text: &str,
@@ -116,8 +111,7 @@ pub(super) fn copy_review(
     };
     let started = Instant::now();
     let written = write_input(&input, text.as_bytes(), started, timeout);
-    // Closing the pipe ends the command's input whether the write finished, failed,
-    // or ran out of time; a helper that inherited it sees end of input too.
+    // Close before waiting, so the command and helpers that inherited the pipe see end of input.
     drop(input);
     let Some(written) = written else {
         stop(&mut child);
@@ -214,8 +208,8 @@ fn wait_until(
     }
 }
 
-/// Best-effort cleanup: reap even if killing fails, and leave the process group
-/// alone so helpers survive. Neither failure replaces the original copy error.
+/// Reaps even if killing fails and spares the process group, so selection helpers survive.
+/// Failures here are dropped so they cannot mask the copy error.
 fn stop(child: &mut Child) {
     drop(child.kill());
     drop(child.wait());
