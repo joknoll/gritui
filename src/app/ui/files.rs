@@ -166,9 +166,6 @@ impl App {
     }
 
     fn source_rows(&self, width: usize, height: usize, palette: &Palette) -> Vec<Line<'_>> {
-        if height == 0 {
-            return Vec::new();
-        }
         let mut rows = notes::RowProjection::new(height);
         let path = self.files.path();
         let notes = self.review.notes().iter().filter_map(|note| {

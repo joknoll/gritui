@@ -73,9 +73,6 @@ impl<'a> Pane<'a> {
 
     /// Draws title row and returns area below it.
     pub(in crate::app) fn render(self, frame: &mut Frame, area: Rect) -> Rect {
-        if area.height == 0 {
-            return area;
-        }
         let [title_row, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         let width = usize::from(title_row.width);
@@ -135,14 +132,8 @@ pub(in crate::app) fn sheet(
     heading: Line<'_>,
     body: Vec<Line<'_>>,
 ) {
-    if area.is_empty() {
-        return;
-    }
-    let height = body
-        .len()
-        .checked_add(3)
-        .and_then(|wanted| u16::try_from(wanted).ok())
-        .map_or(area.height, |wanted| wanted.min(area.height));
+    let height =
+        u16::try_from(body.len() + 3).map_or(area.height, |wanted| wanted.min(area.height));
     let [_, band] = Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
     frame.render_widget(Clear, band);
     frame.render_widget(Block::default().style(palette.surface()), band);

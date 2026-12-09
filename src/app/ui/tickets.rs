@@ -217,9 +217,6 @@ fn draw_lane(frame: &mut Frame, area: Rect, palette: &Palette, board: &Board, la
     let body = Pane::new(palette, lane.title(), active)
         .detail(tickets.len().to_string())
         .render(frame, area);
-    if body.is_empty() {
-        return;
-    }
     if tickets.is_empty() {
         let message = if board.filter().is_empty() {
             "No tickets"
