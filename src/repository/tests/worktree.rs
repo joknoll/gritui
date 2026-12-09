@@ -1,5 +1,5 @@
 use super::worker_fixture::{Fixture, changed_line, edit, mutate};
-use crate::fixture::{git, stage_and_commit};
+use crate::fixture::{git, git_command, stage_and_commit};
 use crate::repository::{DiscardApproval, EditAction, PartialSelection, status_diff_snapshot};
 use std::fs;
 
@@ -39,6 +39,28 @@ fn stage_deletion_stages_a_missing_file() {
         git(&fixture.path, &["diff", "--cached", "--name-status"]),
         "D\tfile.txt\n"
     );
+}
+
+// Like `git add`, staging conflict resolved by deletion removes all its stages.
+#[test]
+fn stage_resolves_a_conflict_by_deletion() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    git(root, &["checkout", "-q", "-b", "side"]);
+    git(root, &["rm", "-q", "file.txt"]);
+    git(root, &["commit", "-q", "-m", "delete"]);
+    git(root, &["checkout", "-q", "main"]);
+    fixture.write("modified\n");
+    git(root, &["commit", "-q", "-a", "-m", "modify"]);
+    let merge = git_command(root)
+        .args(["merge", "side"])
+        .output()
+        .expect("run merge");
+    assert!(!merge.status.success(), "merge must conflict");
+    fs::remove_file(root.join("file.txt")).expect("resolve by deleting");
+
+    mutate(root, edit("file.txt", EditAction::Stage)).expect("stage resolution");
+    assert_eq!(git(root, &["status", "--porcelain"]), "D  file.txt\n");
 }
 
 #[test]

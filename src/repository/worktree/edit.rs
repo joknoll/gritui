@@ -452,14 +452,23 @@ impl FileEditTargets {
                     patch::stage::forward(&repo, &index, entry, stored_path, selection, snapshot)?;
                 index.add_or_replace(replacement);
             }
+            // Like `git add`, missing tracked path stages its removal, conflict stages included.
             WorktreeEdit::Stage => {
                 let worktree = repo
                     .work_tree()
                     .ok_or_else(|| fail("stage requires a worktree"))?;
-                if !path::present(worktree, &path, &config)? {
+                if path::present(worktree, &path, &config)? {
+                    path::stage(&repo, &mut index, &[&path])?;
+                } else if index
+                    .entries()
+                    .iter()
+                    .any(|e| e.path == *path && (e.skip_worktree() || e.assume_unchanged()))
+                {
+                    return Err(selection_changed()
+                        .attach("the index now excludes this path from worktree checks"));
+                } else if !index.remove(&path) {
                     return Err(selection_changed().attach("selected worktree file is missing"));
                 }
-                path::stage(&repo, &mut index, &[&path])?;
             }
             WorktreeEdit::StageDeletion => {
                 let Some(entry) = current else {
