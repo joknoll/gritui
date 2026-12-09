@@ -260,13 +260,9 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
             let word = clean_text(word);
             let size = UnicodeWidthStr::width(word.as_str());
             if used > 0 {
-                if let Some(after_space) = used.checked_add(1).filter(|&after_space| {
-                    after_space
-                        .checked_add(size)
-                        .is_some_and(|end| end <= width)
-                }) {
+                if used + 1 + size <= width {
                     line.push(' ');
-                    used = after_space;
+                    used += 1;
                 } else {
                     lines.push(std::mem::take(&mut line));
                     used = 0;
@@ -274,13 +270,11 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
             }
             for grapheme in word.graphemes(true) {
                 let columns = grapheme.width();
-                let next = used.checked_add(columns);
-                if used > 0 && next.is_none_or(|end| end > width) {
+                if used > 0 && used + columns > width {
                     lines.push(std::mem::take(&mut line));
-                    used = columns;
-                } else {
-                    used = next.unwrap_or(columns);
+                    used = 0;
                 }
+                used += columns;
                 line.push_str(grapheme);
             }
         }

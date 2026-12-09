@@ -236,14 +236,12 @@ impl CommitLayout {
                 continue;
             }
             let columns = UnicodeWidthChar::width(ch).unwrap_or(0);
-            let next_width = used.checked_add(columns);
-            if used > 0 && next_width.is_none_or(|next| next > width.max(1)) {
+            if used > 0 && used + columns > width.max(1) {
                 self.rows.push(start..index);
                 start = index;
-                used = columns;
-            } else {
-                used = next_width.unwrap_or(columns);
+                used = 0;
             }
+            used += columns;
         }
         self.rows.push(start..self.text.len());
     }
