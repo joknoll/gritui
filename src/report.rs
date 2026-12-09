@@ -27,9 +27,7 @@ pub(crate) fn error_summary<C: ?Sized>(error: &Report<C>) -> String {
 
 fn push_step(summary: &mut String, context: impl Display, attachments: &ReportAttachments) {
     // Only failing context formatter can fail this; keep its partial text and go on.
-    match write!(summary, "{context}") {
-        Ok(()) | Err(std::fmt::Error) => {}
-    }
+    write!(summary, "{context}").ok();
     // Source locations and other typed attachments belong in fatal report only.
     for attachment in attachments {
         let text = attachment
@@ -38,14 +36,7 @@ fn push_step(summary: &mut String, context: impl Display, attachments: &ReportAt
             .or_else(|| attachment.downcast_inner::<&str>().copied());
         if let Some(text) = text {
             summary.push_str(" (");
-            let mut words = text.split_whitespace();
-            if let Some(first) = words.next() {
-                summary.push_str(first);
-                for word in words {
-                    summary.push(' ');
-                    summary.push_str(word);
-                }
-            }
+            summary.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
             summary.push(')');
         }
     }
