@@ -112,7 +112,7 @@ impl App {
                 self.history.detail.open
                     && !self.history.branches.open
                     && !self.history.branch_review.open
-                    && !self.history.detail.source_open()
+                    && self.history.detail.source.is_none()
                     && self.history.detail.focus == HistoryFocus::Diff
             }
             View::Files => self.files.source_focus,

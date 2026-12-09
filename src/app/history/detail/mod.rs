@@ -50,12 +50,6 @@ impl SourcePane {
     }
 }
 
-impl DetailState {
-    pub(in crate::app) const fn source_open(&self) -> bool {
-        self.source.is_some()
-    }
-}
-
 #[derive(Default)]
 pub(in crate::app) struct DetailState {
     source_revision: u64,

@@ -104,7 +104,7 @@ impl App {
             return;
         }
         if self.history.detail.open {
-            if self.history.detail.source_open() {
+            if self.history.detail.source.is_some() {
                 self.draw_commit_source(frame, area, palette);
             } else if self.diff.fullscreen {
                 self.draw_history_diff(frame, area, palette);

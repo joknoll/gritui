@@ -22,7 +22,7 @@ use crate::repository::path::{storage_bytes, storage_string};
 
 impl Reducer<'_> {
     pub(in crate::app::history) fn handle_history_detail_key(&mut self, key: KeyEvent) -> bool {
-        if self.app.history.detail.source_open() {
+        if self.app.history.detail.source.is_some() {
             return self.handle_history_source_key(key);
         }
         let action = keymap::history_detail(key);

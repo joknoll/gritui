@@ -243,7 +243,7 @@ impl App {
                 shortcut("esc", "history"),
                 shortcut("n/N", "search match"),
             ],
-            View::History if self.history.detail.source_open() => vec![
+            View::History if self.history.detail.source.is_some() => vec![
                 shortcut("esc", "back to diff"),
                 shortcut("j/k", "move"),
                 shortcut("h/l", "scroll sideways"),

@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr;
 /// Rows `PageUp`/`PageDown` move where no pane height is measured.
 pub(in crate::app) const PAGE_ROWS: usize = 10;
 /// Columns per `h`/`l` sideways scroll.
-pub(in crate::app) const SCROLL_COLUMNS: usize = 4;
+const SCROLL_COLUMNS: usize = 4;
 
 impl Reducer<'_> {
     /// Opens the shown diff's worktree file in the editor, at the selected line in a diff.
