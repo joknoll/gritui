@@ -32,9 +32,7 @@ fn reword_applies_only_the_preview_matching_its_request_revision() {
         result: Ok(prompt),
     } if prompt.contains(short)));
 
-    let receipt = super::super::WriteReceipt::default()
-        .next()
-        .expect("receipt");
+    let receipt = super::super::WriteReceipt::default().next();
     let stale = request(Command::ApplyReword {
         receipt,
         preview: 41,

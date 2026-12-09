@@ -156,7 +156,7 @@ pub(in crate::app) struct OperationsState {
 }
 
 impl OperationsState {
-    pub(super) fn next_write(&self) -> Option<WriteReceipt> {
+    pub(super) const fn next_write(&self) -> WriteReceipt {
         self.last_write.next()
     }
 

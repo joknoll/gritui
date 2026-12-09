@@ -240,12 +240,7 @@ impl Reducer<'_> {
         &mut self,
         command: impl FnOnce(WriteReceipt) -> Command,
     ) -> Option<WriteReceipt> {
-        let Some(receipt) = self.app.operations.next_write() else {
-            self.app
-                .chrome
-                .notify(Notice::error("repository write identifiers exhausted"));
-            return None;
-        };
+        let receipt = self.app.operations.next_write();
         if self.queue_repository(command(receipt)).is_err() {
             return None;
         }
