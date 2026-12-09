@@ -224,9 +224,7 @@ impl Reducer<'_> {
                 .notify("Status changed; refresh and select the file again");
             return;
         }
-        if self.wait_for_operation() {
-            return;
-        }
+        // The worker runs it after any running commit, fetch, or push.
         let generation = self.app.refresh.generation;
         self.request_write(|receipt| Command::Mutate {
             receipt,

@@ -470,7 +470,7 @@ impl Reducer<'_> {
     }
 
     /// Status edits act on the shown snapshot, so they wait for its refresh and for earlier
-    /// edits; a running commit, fetch or push is reported when the edit is sent.
+    /// edits. The worker runs them after any running commit, fetch, or push.
     fn status_edits_wait(&self) -> bool {
         self.app.refresh.status_in_flight
             || self.app.operations.has_queued_writes()
