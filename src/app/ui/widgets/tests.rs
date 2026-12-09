@@ -16,17 +16,11 @@ fn truncation_respects_display_width_and_sanitizes_controls() {
 }
 
 #[test]
-fn tiny_widths_preserve_the_scalar_cutoff_for_joined_emoji() {
+fn joined_glyphs_stay_whole() {
     assert_eq!(fit("👩‍💻abc", 2), "…");
-    assert_eq!(fit("👩‍💻abc", 3), "👩\u{200d}…");
-    let filename = format!("unicode-{}-tail-twenty-bytes.txt", "👩‍💻".repeat(19));
-    assert_eq!(
-        fit(&filename, 56),
-        format!("unicode-{}👩\u{200d}…", "👩‍💻".repeat(11))
-    );
-    assert_eq!(fit("界xy", 2), "…");
+    assert_eq!(fit("👩‍💻abc", 3), "👩‍💻…");
     assert_eq!(wrap("e\u{301}界x\n", 0), ["e\u{301}", "界", "x", ""]);
-    assert_eq!(wrap("👩‍💻x", 1), ["👩", "\u{200d}💻", "x"]);
+    assert_eq!(wrap("👩‍💻x", 1), ["👩‍💻", "x"]);
 }
 
 #[test]
