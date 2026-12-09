@@ -526,7 +526,6 @@ impl FileEditTargets {
                 let Some(current) = current else {
                     return Err(fail("unstaging a line requires an existing index entry"));
                 };
-                check_path(path, current.mode, protect)?;
                 let tree = self.head.checked_tree(repo)?;
                 let entry =
                     patch::unstage::reverse(repo, index, current, tree, *position, *snapshot)?;

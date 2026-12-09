@@ -4,7 +4,6 @@ use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
     index::{IndexEntry, sparse_checkout::SparseCheckout},
-    objects::FileMode,
     path_validate::ProtectOptions,
     porcelain::status::StatusModel,
     repo_relpath::storage_bytes,
@@ -134,7 +133,6 @@ impl BulkUnstageTargets {
                 return Err(selection_changed().attach("a selected path was not exact in Status"));
             }
             let entry = current.get(path).copied();
-            check_path(path, FileMode::REGULAR, protect)?;
             // Like `git restore --staged`, restore HEAD as it is now over whatever index holds.
             if let Some(mut replacement) = head_leaf(&repo, path)? {
                 check_path(path, replacement.mode, protect)?;
