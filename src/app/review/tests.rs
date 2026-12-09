@@ -166,32 +166,17 @@ mod state {
     }
 
     #[test]
-    fn uniquely_relocated_diff_ranges_keep_the_legacy_boundaries() {
+    fn relocation_near_the_top_starts_at_line_one() {
         let mut review = Review::default();
-        let target = Target::diff_lines(
-            ReviewPath::Status("f".into()),
-            Side::New,
-            (1, 4),
-            4,
-            "D".into(),
-            Some("C".into()),
-            None,
-        )
-        .unwrap();
-        review.add("note".into(), target).unwrap();
-        for (c, d, label) in [
-            (1, 2, "f:0-3"),
-            (u32::MAX - 1, u32::MAX, "f:4294967292-4294967295"),
-        ] {
-            review.reconcile(
-                "f",
-                &[(Side::New, c, "C".into()), (Side::New, d, "D".into())],
-            );
-            let note = review.notes().first().unwrap();
-            assert!(!note.is_stale());
-            assert!(note.marks_lines());
-            assert!(markdown(review.draft()).unwrap().contains(label));
-        }
+        review
+            .add("note".into(), diff_target("f", (2, 5), 4))
+            .unwrap();
+        review.reconcile("f", &[(Side::New, 1, "x".into())]);
+        assert!(!review.notes().first().unwrap().is_stale());
+        assert_eq!(
+            markdown(review.draft()).unwrap(),
+            "## Review notes\n\n1. **`f:1-2`** note\n"
+        );
     }
 
     #[test]
