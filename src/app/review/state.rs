@@ -299,7 +299,7 @@ impl Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Freshness {
     Current,
-    /// Diff relocation could not be verified. Keep marking the last known range.
+    /// Relocation through the diff could not be verified; the last known range stays marked.
     Uncertain,
     /// The old range no longer marks live lines.
     Stale,
@@ -472,7 +472,7 @@ pub(in crate::app) fn markdown(draft: &Draft) -> ReviewResult<String> {
     Ok(output)
 }
 
-/// One-based line number for a zero-based row index, if the number is representable.
+/// One-based line number for a zero-based row, unless it overflows `u32`.
 pub(in crate::app) fn source_line(index: usize) -> Option<u32> {
     u32::try_from(index).ok()?.checked_add(1)
 }

@@ -291,7 +291,6 @@ impl Reducer<'_> {
         true
     }
 
-    /// Moves to the previous or next hunk header of the focused diff.
     fn navigate_note_hunk(&mut self, direction: HunkDirection) -> bool {
         if self.app.view == View::Files && self.app.files.request.mode != Mode::History {
             return false;

@@ -59,8 +59,8 @@ fn comment_card_dimensions(width: usize) -> (usize, usize, usize) {
     (indent, card, framed_width(card).unwrap_or(card))
 }
 
-/// Wrap a bounded portion of a comment. These are content rows; the card owns
-/// borders and padding so every edge remains aligned at narrow terminal widths.
+/// Wraps at most `max_rows` rows of a comment and reports whether it was cut. The card adds
+/// borders and padding, so its edges stay aligned at narrow widths.
 fn comment_lines(text: &str, width: usize, max_rows: usize) -> (Vec<Line<'static>>, bool) {
     if max_rows == 0 || width == 0 {
         return (Vec::new(), !text.is_empty());
