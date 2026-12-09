@@ -40,15 +40,8 @@ impl RepositoryWatcher {
         }
     }
 
-    /// Call once `events` disconnects; thread that reported setup failure did not panic.
+    /// Call once `events` disconnects, so thread is exiting and join returns at once.
     pub(crate) fn take_thread_panic(&mut self) -> bool {
-        if !self
-            .thread
-            .as_ref()
-            .is_some_and(thread::JoinHandle::is_finished)
-        {
-            return false;
-        }
         self.thread
             .take()
             .is_some_and(|thread| thread.join().is_err())
