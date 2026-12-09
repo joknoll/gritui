@@ -308,11 +308,9 @@ impl Runtime {
                     text,
                     draft,
                 } => {
-                    let Some(reply) = self.clipboard.copy(command, text, draft)? else {
-                        self.clipboard_phase = ClipboardPhase::Copying;
-                        continue;
-                    };
-                    reply
+                    self.clipboard.copy(command, text, draft)?;
+                    self.clipboard_phase = ClipboardPhase::Copying;
+                    continue;
                 }
             };
             changed |= self.dispatch_with_reservations(app, Message::External(reply), reserved)?;
