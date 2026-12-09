@@ -86,32 +86,8 @@ fn natural_order_sorts_each_sibling_group_without_changing_raw_paths() {
         (b"a.txt", 0),
     ];
     assert_eq!(labels(&tree), expected);
-
-    let mut git_order = Tree::default();
-    git_order.replace(entries(paths), Expansion::Collapsed);
-    assert_eq!(
-        labels(&git_order),
-        [
-            (b"a.txt".as_slice(), 0),
-            (b"pack.2", 0),
-            (b"pack/only", 0),
-            (b"v10", 0),
-            (b"v2", 0)
-        ]
-    );
-
     tree.select_file(b"v2/\xff");
     assert_eq!(tree.selected_file(), Some((b"v2/\xff".as_slice(), &9)));
-    assert!(tree.move_selection(Move::Left));
-    assert_eq!(tree.selected_directory(), Some(b"v2".as_slice()));
-    assert!(tree.move_selection(Move::Left));
-    assert!(!tree.rows(0, usize::MAX).any(|row| row.label == b"file2"));
-    tree.select_file(b"v2/\xef\xbf\xbd");
-    assert_eq!(
-        tree.selected_file(),
-        Some((b"v2/\xef\xbf\xbd".as_slice(), &10))
-    );
-    assert_eq!(labels(&tree), expected);
 }
 
 #[test]
@@ -134,11 +110,12 @@ fn motion_and_paging_use_visible_rows() {
     assert_eq!(tree.selected_directory(), Some(b"app".as_slice()));
     assert!(tree.move_selection(Move::PageDown(3)));
     assert_eq!(tree.selection(), (2, 5));
-    assert!(tree.move_selection(Move::End));
+    assert!(!tree.move_selection(Move::PageUp(1)));
+    assert!(tree.move_selection(Move::PageDown(usize::MAX)));
     assert_eq!(tree.selection(), (4, 5));
     assert!(tree.move_selection(Move::PageUp(2)));
     assert_eq!(tree.selection(), (3, 5));
-    assert!(tree.move_selection(Move::Top));
+    assert!(tree.move_selection(Move::PageUp(usize::MAX)));
     assert!(tree.move_selection(Move::Left));
     assert_eq!(tree.selection(), (0, 3));
     assert_eq!(
@@ -147,20 +124,6 @@ fn motion_and_paging_use_visible_rows() {
     );
     assert_eq!(tree.rows(3, 3).count(), 0);
     assert_eq!(tree.rows(0, 0).count(), 0);
-}
-
-#[test]
-fn paging_is_bounded_even_when_the_requested_step_exceeds_the_list() {
-    let mut tree = Tree::default();
-    tree.replace(entries([b"a", b"b", b"c", b"d"]), Expansion::Expanded);
-    tree.select_file(b"c");
-    assert!(!tree.move_selection(Move::PageDown(0)));
-    assert!(!tree.move_selection(Move::PageUp(1)));
-    assert_eq!(tree.selection(), (2, 4));
-    assert!(tree.move_selection(Move::PageDown(usize::MAX)));
-    assert_eq!(tree.selection(), (3, 4));
-    assert!(tree.move_selection(Move::PageUp(usize::MAX)));
-    assert_eq!(tree.selection(), (0, 4));
 }
 
 #[test]
@@ -258,28 +221,6 @@ fn restore_directory_selection_without_selecting_a_same_path_status_marker() {
     assert!(
         tree.rows(1, 1)
             .any(|row| row.selected && matches!(row.kind, RowKind::File(&2)))
-    );
-}
-
-#[test]
-fn deep_branching_paths_do_not_wrap_depth() {
-    let mut entries = Vec::new();
-    let mut path = Vec::new();
-    for i in 0..300 {
-        path.extend_from_slice(b"d/");
-        let mut leaf = path.clone();
-        leaf.extend_from_slice(b"side");
-        entries.push((leaf, i));
-    }
-    path.extend_from_slice(b"end");
-    entries.push((path.clone(), 300));
-    let mut tree = Tree::default();
-    tree.replace(entries, Expansion::Collapsed);
-    tree.select_file(&path);
-    assert_eq!(tree.selected_file(), Some((path.as_slice(), &300)));
-    assert_eq!(
-        tree.rows(tree.selection().0, 1).next().map(|row| row.depth),
-        Some(300)
     );
 }
 

@@ -216,7 +216,7 @@ fn version_triplet(version: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// Parses `ESC ] <code> ; rgb:RRRR/GGGG/BBBB` from a reply, with one to four hex digits each.
-pub(super) fn osc_color(reply: &[u8], code: &[u8]) -> Option<Rgb> {
+fn osc_color(reply: &[u8], code: &[u8]) -> Option<Rgb> {
     let prefix = [b"\x1b]".as_slice(), code, b";"].concat();
     let body = reply_bodies(reply, &prefix).next()?;
     let body = body.split(|byte| matches!(byte, 0x07 | 0x1b)).next()?;
@@ -341,8 +341,12 @@ mod tests {
         assert!(answered_device_attributes(b"\x1b[?62;p\x1b[?62;22c"));
     }
 
+    /// Terminals answer OSC 10/11 with one to four hex digits per channel, ended by BEL or ST.
     #[test]
-    fn colour_channels_preserve_bounded_radix_parsing() {
+    fn colour_replies_parse() {
+        let reply = b"\x1b]10;rgb:d4d4/d4d4/d4d4\x07\x1b]11;rgb:1e/1e/1e\x1b\\\x1b[?62;22c";
+        assert_eq!(osc_color(reply, b"10"), Some((212, 212, 212)));
+        assert_eq!(osc_color(reply, b"11"), Some((30, 30, 30)));
         assert_eq!(
             osc_color(b"\x1b]10;rgb:f/80/abc\x07", b"10"),
             Some((255, 128, 171))
@@ -352,7 +356,9 @@ mod tests {
             Some((255, 0, 136))
         );
         for malformed in [
-            b"\x1b]10;rgb:fffff/00/00\x07".as_slice(),
+            b"\x1b[?1;2c".as_slice(),
+            b"\x1b]10;rgb:zz/00/00\x07",
+            b"\x1b]10;rgb:fffff/00/00\x07",
             b"\x1b]10;rgb:/00/00\x07",
             b"\x1b]10;rgb:\xff/00/00\x07",
             b"\x1b]10;rgb:ff/00\x07",

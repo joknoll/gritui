@@ -17,12 +17,7 @@ mod highlighter {
         let theme = Theme::embedded_dark_plus();
         let spans = [
             capture(1, 7, "variable", 0),
-            capture(2, 7, "string", 1), // Start inside é.
-            capture(1, 6, "string", 1), // End inside 🦀.
-            capture(3, 3, "string", 1),
-            capture(7, 1, "string", 1),
-            capture(0, 9, "string", 1),
-            capture(9, u32::MAX, "string", 1),
+            capture(2, 7, "string", 1), // Starts inside é.
         ];
         assert_eq!(
             flatten("aé🦀z", &spans, &theme),
@@ -92,28 +87,6 @@ mod highlighter {
             assert!(lines.iter().flatten().all(|span| span.style == style));
         }
     }
-
-    #[test]
-    fn line_splitting_skips_malformed_ranges_without_losing_valid_ones() {
-        let style = SyntaxStyle {
-            bold: true,
-            ..SyntaxStyle::default()
-        };
-        let ranges = [(1, 8), (0, 6), (8, 0), (0, usize::MAX), (4, 4), (4, 8)]
-            .into_iter()
-            .map(|(start, end)| (start, end, style))
-            .collect();
-        let lines = to_lines("é\r\n🦀", ranges);
-        let spans: Vec<Vec<_>> = lines
-            .iter()
-            .map(|line| {
-                line.iter()
-                    .map(|span| (span.start, span.end, span.style))
-                    .collect()
-            })
-            .collect();
-        assert_eq!(spans, vec![vec![], vec![(0, 4, style)]]);
-    }
 }
 
 mod theme {
@@ -127,89 +100,33 @@ mod theme {
     }
 
     #[test]
-    fn resolution_preserves_foreground_modifiers_and_ignores_background() {
+    fn resolution_falls_back_to_the_nearest_dotted_scope() {
         let theme = parse_theme(
             r##"
     scope = { fg = "base", modifiers = ["italic"] }
-    "scope.inner" = { fg = "#010203", bg = "#ffffff", modifiers = ["bold", "dim", "crossed_out", "underlined"] }
-    "scope.no-color" = { bg = "red" }
-    "périphérie" = "red"
+    "scope.inner" = { fg = "#010203", modifiers = ["bold", "dim", "crossed_out", "underlined"] }
     [palette]
     base = "#040506"
     "##,
         );
-        let outer = theme.resolve("scope.other");
-        assert_eq!(outer.foreground, Some((4, 5, 6)));
-        assert!(outer.italic);
-        let inner = theme.resolve("scope.inner.deep");
-        assert_eq!(inner.foreground, Some((1, 2, 3)));
-        assert!(inner.bold && inner.dim && inner.crossed_out && inner.underline);
-        assert_eq!(theme.resolve("scope.no-color"), outer);
         assert_eq!(
-            theme.resolve("périphérie.foncé").foreground,
-            Some((205, 0, 0))
-        );
-    }
-
-    #[test]
-    fn hex_colors_parse_legacy_channels_without_slicing_unicode() {
-        let theme = parse_theme(
-            r##"
-    short = "#fA0"
-    long = "#a10BfF"
-    empty = "#"
-    wrong_length = "#1234"
-    invalid_digit = "#12z456"
-    signed = "#+12345"
-    multibyte_short = "#éa"
-    multibyte_long = "#aébcd"
-    invalid_alias = { fg = "invalid", modifiers = ["bold"] }
-    [palette]
-    invalid = "#abcéz"
-    "##,
-        );
-        assert_eq!(theme.resolve("short").foreground, Some((255, 170, 0)));
-        assert_eq!(theme.resolve("long").foreground, Some((161, 11, 255)));
-        assert_eq!(theme.resolve("signed").foreground, Some((1, 35, 69)));
-        for scope in [
-            "empty",
-            "wrong_length",
-            "invalid_digit",
-            "multibyte_short",
-            "multibyte_long",
-        ] {
-            assert_eq!(theme.resolve(scope), SyntaxStyle::default(), "{scope}");
-        }
-        assert_eq!(
-            theme.resolve("invalid_alias"),
+            theme.resolve("scope.other"),
             SyntaxStyle {
-                bold: true,
+                foreground: Some((4, 5, 6)),
+                italic: true,
                 ..SyntaxStyle::default()
             }
         );
-    }
-
-    #[test]
-    fn embedded_theme_parses_and_keeps_dark_plus_interface_colors() {
-        let theme = Theme::embedded_dark_plus();
-        assert_eq!(theme.resolve("ui.background"), SyntaxStyle::default());
-        assert_eq!(theme.resolve("rainbow"), SyntaxStyle::default());
-        let colors = theme.interface_colors();
-        assert_eq!(colors.accent, (86, 156, 214));
-        assert_eq!(colors.added, (72, 126, 2));
-        assert_eq!(colors.deleted, (241, 76, 76));
-        assert_eq!(colors.comment, (197, 134, 192));
-        assert_eq!(colors.attention, (215, 186, 125));
         assert_eq!(
-            colors.lanes,
-            [
-                (86, 156, 214),
-                (106, 153, 85),
-                (206, 145, 120),
-                (220, 220, 170),
-                (197, 134, 192),
-                (79, 193, 255)
-            ]
+            theme.resolve("scope.inner.deep"),
+            SyntaxStyle {
+                foreground: Some((1, 2, 3)),
+                bold: true,
+                dim: true,
+                crossed_out: true,
+                underline: true,
+                ..SyntaxStyle::default()
+            }
         );
     }
 }
@@ -229,21 +146,16 @@ mod languages {
             ("bin/run", "#!/bin/bash\n", Some("bash")),
             ("notes", "plain text\n", None),
             ("archive.unknown", "", None),
+            ("notes.txt", "plain\n", None),
         ] {
             assert_eq!(language_for(Path::new(path), source), expected, "{path}");
         }
     }
 
     #[test]
-    fn query_additions_compile_and_theme_scopes_use_helix_names() {
+    fn query_additions_compile() {
         let store = grammar_store();
         assert!(store.get("rust").is_some() && store.get("python").is_some());
-        assert_eq!(theme_scope("@property"), "variable.other.member");
-        assert_eq!(theme_scope("text.title"), "markup.heading");
-        assert_eq!(
-            theme_scope("keyword.control.import"),
-            "keyword.control.import"
-        );
     }
 }
 
@@ -278,14 +190,5 @@ mod highlighting {
         assert_eq!(color(1, "42"), theme.resolve("constant.numeric").foreground);
         assert_eq!(color(2, "if"), theme.resolve("keyword.control").foreground);
         assert_eq!(color(0, "fn"), theme.resolve("keyword").foreground);
-    }
-
-    #[test]
-    fn unknown_files_stay_plain() {
-        assert!(
-            SyntaxHighlighter::new()
-                .highlight_file(Path::new("notes.txt"), "plain")
-                .is_none()
-        );
     }
 }

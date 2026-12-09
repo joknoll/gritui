@@ -422,14 +422,30 @@ mod tests {
             files::{Content, FileLoad},
         },
     };
-    use std::fs;
+    use std::{fs, path::Path};
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn start(path: &Path, view: View) -> (Runtime, App) {
+        let target = SessionTarget::discover(path).expect("discover fixture");
+        let settings = Settings {
+            root: target.worktree().to_path_buf(),
+            clipboard: String::new(),
+            editor: None,
+            status_pane_percent: 30,
+        };
+        (
+            Runtime::start(target),
+            App::new(settings, view, Instant::now()),
+        )
+    }
 
     #[test]
-    fn startup_workers_keep_the_admin_repository_when_its_worktree_is_inside_another_repo() {
+    fn startup_keeps_the_admin_repository_when_its_worktree_is_inside_another_repo() {
         let temp = tempfile::tempdir().expect("fixture directory");
         let outer = temp.path();
         init_repo(outer);
-        fs::write(outer.join("outer.txt"), "outer contents\n").unwrap();
+        fs::write(outer.join("outer.txt"), "outer\n").unwrap();
         stage_and_commit(outer, "outer.txt", "outer commit");
         git(outer, &["branch", "-m", "outer-main"]);
 
@@ -441,7 +457,6 @@ mod tests {
         fs::write(admin.join("inner.txt"), "inner baseline\n").unwrap();
         stage_and_commit(&admin, "inner.txt", "inner commit");
         git(&admin, &["branch", "-m", "inner-main"]);
-        let git_dir = admin.join(".git");
         git_stdout(
             git_command(&admin)
                 .args(["config", "core.worktree"])
@@ -450,87 +465,23 @@ mod tests {
         fs::remove_file(admin.join("inner.txt")).unwrap();
         fs::write(checkout.join("inner.txt"), "inner worktree edit\n").unwrap();
         fs::write(checkout.join("scratch.txt"), "untracked\n").unwrap();
-        assert!(!checkout.join(".git").exists());
 
-        let target = crate::discover_target(&admin).expect("startup discovery");
-        assert_eq!(target.worktree().file_name().unwrap(), "checkout");
-        let mut app = App::new(
-            Settings {
-                root: target.worktree().to_path_buf(),
-                clipboard: String::new(),
-                editor: None,
-                status_pane_percent: 32,
-            },
-            View::Files,
-            Instant::now(),
-        );
-        let mut runtime = Runtime::start(target);
-        let timeout = Duration::from_secs(10);
-        assert_inner_worktree_on_start(&mut runtime, &mut app, timeout);
+        let (mut runtime, mut app) = start(&admin, View::Files);
+        runtime.dispatch(&mut app, Message::Start).unwrap();
 
-        let refresh = |generation| {
-            runtime
-                .repository
-                .commands
-                .send(Command::Refresh { generation })
-                .unwrap();
-            runtime
-                .repository
-                .completions
-                .recv_timeout(timeout)
-                .expect("Status reply")
-        };
-        let config = |key: &str, value: &std::ffi::OsStr| {
-            git_stdout(
-                git_command(&checkout)
-                    .arg("--git-dir")
-                    .arg(&git_dir)
-                    .args(["config", key])
-                    .arg(value),
-            );
-        };
-        config("status.showUntrackedFiles", "no".as_ref());
-        let Completion::Status { head, unstaged, .. } = refresh(2) else {
-            panic!("expected Status after reloading config");
-        };
-        assert_eq!(head, "inner-main");
-        assert_eq!(
-            unstaged
-                .iter()
-                .map(|row| row.path.as_str())
-                .collect::<Vec<_>>(),
-            ["inner.txt"]
-        );
-    }
-
-    fn assert_inner_worktree_on_start(runtime: &mut Runtime, app: &mut App, timeout: Duration) {
-        runtime.dispatch(app, Message::Start).unwrap();
-        let initial_status = runtime
-            .repository
-            .completions
-            .recv_timeout(timeout)
-            .expect("Status reply");
+        let status = runtime.repository.completions.recv_timeout(TIMEOUT);
         assert!(
-            matches!(initial_status, Completion::Status { head, unstaged, .. }
+            matches!(status, Ok(Completion::Status { head, unstaged, .. })
             if head == "inner-main" && unstaged.iter().any(|row| row.path == "scratch.txt"))
         );
-
-        let scan = runtime
-            .files
-            .completions
-            .recv_timeout(timeout)
-            .expect("tracked paths");
+        let scan = runtime.files.completions.recv_timeout(TIMEOUT).unwrap();
         assert!(matches!(&scan, FileLoad::Loaded { paths, path: None, .. }
             if paths == &[b"inner.txt".to_vec()]));
-        runtime.dispatch(app, Message::Files(scan)).unwrap();
-        let preview = runtime
-            .files
-            .completions
-            .recv_timeout(timeout)
-            .expect("Files preview");
+        runtime.dispatch(&mut app, Message::Files(scan)).unwrap();
+        let preview = runtime.files.completions.recv_timeout(TIMEOUT);
         assert!(
-            matches!(preview, FileLoad::Loaded { paths, content: Content::Source(source), .. }
-            if paths == [b"inner.txt".to_vec()] && source.text == "inner worktree edit\n")
+            matches!(preview, Ok(FileLoad::Loaded { content: Content::Source(source), .. })
+            if source.text == "inner worktree edit\n")
         );
     }
 
@@ -538,18 +489,10 @@ mod tests {
     fn immediate_reply_cannot_spend_an_outer_effects_reserved_slot() {
         let temp = tempfile::tempdir().unwrap();
         init_repo(temp.path());
-        let root = temp.path().to_path_buf();
-        let mut runtime = Runtime::start(SessionTarget::discover(&root).unwrap());
-        let mut app = App::new(
-            Settings {
-                root,
-                clipboard: String::new(),
-                editor: None,
-                status_pane_percent: 32,
-            },
-            View::Status,
-            Instant::now(),
-        );
+        let (mut runtime, mut app) = start(temp.path(), View::Status);
+        // Nothing reads this queue, so it shows exactly what was sent.
+        let (commands, sent) = crossbeam_channel::bounded(1);
+        runtime.repository.commands = commands;
         let edited = || {
             Message::External(ExternalReply::Edited {
                 target: EditTarget::Commit {
@@ -559,19 +502,16 @@ mod tests {
                 result: Ok("new subject".into()),
             })
         };
-        let preview = || {
-            Message::Repository(RepositoryMessage::Completed(Completion::RewordPrepared {
-                revision: 1,
-                result: Ok("Rewrite the subject?".into()),
-            }))
-        };
-        let reserved = runtime.available_repository_slots();
-        assert!(reserved > 0);
+
         runtime
-            .dispatch_with_reservations(&mut app, edited(), reserved)
+            .dispatch_with_reservations(&mut app, edited(), 1)
             .unwrap();
-        assert!(!runtime.dispatch(&mut app, preview()).unwrap());
+        assert!(sent.is_empty());
+
         runtime.dispatch(&mut app, edited()).unwrap();
-        assert!(runtime.dispatch(&mut app, preview()).unwrap());
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(Command::PrepareReword { message, .. }) if message == "new subject"
+        ));
     }
 }

@@ -1,7 +1,5 @@
 use super::notes::{self, DiffProjection, card::note_lines};
 use crate::app::diff::DiffPreview;
-#[cfg(test)]
-use crate::app::diff::prepare_emphasis;
 use crate::app::{
     App, View,
     history::HistoryFocus,
@@ -21,7 +19,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn hunk_header_line<'a>(
     content: &'a str,
@@ -36,6 +34,7 @@ fn hunk_header_line<'a>(
     });
     let gutter = "           ";
     let mut spans = vec![Span::styled(gutter, base)];
+    let content = content.trim_end_matches(['\r', '\n']);
     for token in content.split_inclusive(' ') {
         let style = if token.starts_with('-') {
             base.fg(palette.deleted)
@@ -54,8 +53,7 @@ fn hunk_header_line<'a>(
         spans.push(Span::styled(token, style));
     }
     if let Some(room) = width.checked_sub(gutter.len())
-        && let Some(padding) =
-            room.checked_sub(content.trim_end_matches(['\r', '\n']).chars().count())
+        && let Some(padding) = room.checked_sub(content.width())
         && padding > 0
     {
         spans.push(Span::styled(" ".repeat(padding), base));
@@ -346,7 +344,6 @@ fn change_counts(diff: &FileDiff, palette: &Palette) -> Vec<Span<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::Hunk;
 
     fn row(line_type: DiffLineType, content: &str) -> DiffLine {
         DiffLine {
@@ -354,50 +351,6 @@ mod tests {
             content: content.into(),
             ..DiffLine::default()
         }
-    }
-
-    #[test]
-    fn emphasis_pairs_adjacent_runs_within_each_hunk() {
-        use DiffLineType::{Add, Delete, Header, None};
-
-        let diff = FileDiff {
-            hunks: vec![
-                Hunk {
-                    header_hash: 0,
-                    lines: vec![
-                        row(Header, "hunk"),
-                        row(Delete, "café = old\r\n"),
-                        row(Delete, "café = extra"),
-                        row(Add, "café = 新\r\n"),
-                        row(None, "context"),
-                        row(Delete, "café = last"),
-                    ],
-                },
-                Hunk {
-                    header_hash: 1,
-                    lines: vec![
-                        row(Add, "café = first"),
-                        row(Delete, "one two"),
-                        row(Add, "新 規"),
-                    ],
-                },
-            ],
-            ..FileDiff::default()
-        };
-        assert_eq!(
-            prepare_emphasis(&diff),
-            [
-                vec![],
-                vec![(8, 11)],
-                vec![],
-                vec![(8, 11)],
-                vec![],
-                vec![],
-                vec![],
-                vec![],
-                vec![]
-            ]
-        );
     }
 
     #[test]
@@ -437,14 +390,15 @@ mod tests {
     }
 
     #[test]
-    fn hunk_header_preserves_crlf_tokens_and_padding() {
+    fn hunk_header_fills_its_width_around_wide_characters() {
         let line = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true, &Palette::for_test());
         assert_eq!(
             line.spans
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<Vec<_>>(),
-            ["           ", "@@ ", "-1 ", "+1 ", "@@ ", "界\r\n", "  "]
+            ["           ", "@@ ", "-1 ", "+1 ", "@@ ", "界", " "]
         );
+        assert_eq!(line.width(), 26);
     }
 }

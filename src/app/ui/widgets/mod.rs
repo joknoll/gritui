@@ -8,6 +8,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::style::Palette;
@@ -281,8 +282,8 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
                     used = 0;
                 }
             }
-            for ch in word.chars() {
-                let columns = ch.width().unwrap_or_default();
+            for grapheme in word.graphemes(true) {
+                let columns = grapheme.width();
                 let next = used.checked_add(columns);
                 if used > 0 && next.is_none_or(|end| end > width) {
                     lines.push(std::mem::take(&mut line));
@@ -290,7 +291,7 @@ pub(in crate::app) fn wrap(text: &str, width: usize) -> Vec<String> {
                 } else {
                     used = next.unwrap_or(columns);
                 }
-                line.push(ch);
+                line.push_str(grapheme);
             }
         }
         lines.push(line);
@@ -484,14 +485,20 @@ pub(in crate::app) fn fit(text: &str, width: usize) -> String {
     let Some(mut room) = width.checked_sub(1) else {
         return String::new();
     };
-    // Preserve the original scalar-width cutoff once a full string does not fit.
     let mut result = String::new();
-    for ch in clean.chars() {
-        let Some(left) = room.checked_sub(ch.width().unwrap_or_default()) else {
+    for grapheme in clean.graphemes(true) {
+        // Keep each glyph whole, but count it as wide as its first scalar: comment cards
+        // rely on that cutoff for glyphs such as `❤️`.
+        let columns = grapheme
+            .chars()
+            .next()
+            .and_then(UnicodeWidthChar::width)
+            .unwrap_or_default();
+        let Some(left) = room.checked_sub(columns) else {
             break;
         };
         room = left;
-        result.push(ch);
+        result.push_str(grapheme);
     }
     result.push('…');
     result

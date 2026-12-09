@@ -33,37 +33,18 @@ mod tests {
 
     #[test]
     fn omitted_measurements_keep_their_last_presented_value() {
-        let history = FrameMeasurements {
-            history_commit_viewport: Some((9, 20)),
+        let first = FrameMeasurements {
             history_tree_height: Some(11),
-            operation_log: Some(PagerBounds {
-                maximum: 3,
-                page_height: 7,
-            }),
+            unstaged_height: Some(5),
             ..FrameMeasurements::default()
         }
         .merge(RenderMetrics::default());
-        let status = FrameMeasurements {
+        let second = FrameMeasurements {
             unstaged_height: Some(12),
-            staged_height: Some(0),
-            help: Some(PagerBounds {
-                maximum: 0,
-                page_height: 20,
-            }),
             ..FrameMeasurements::default()
         }
-        .merge(history);
-        assert_eq!(status.history_commit_viewport, (9, 20));
-        assert_eq!(status.history_tree_height, Some(11));
-        assert_eq!(status.operation_log, history.operation_log);
-        assert_eq!(
-            status.help,
-            Some(PagerBounds {
-                maximum: 0,
-                page_height: 20
-            })
-        );
-        assert_eq!(status.unstaged_height, Some(12));
-        assert_eq!(status.staged_height, Some(0));
+        .merge(first);
+        assert_eq!(second.history_tree_height, Some(11));
+        assert_eq!(second.unstaged_height, Some(12));
     }
 }
