@@ -386,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn hunk_headers_expand_tabs_and_drop_control_characters() {
+    fn hunk_headers_fill_their_width_around_tabs_controls_and_wide_characters() {
         let palette = Palette::for_test();
         let line = hunk_header_line("@@ -1 +1 @@\tfn\u{7} main\r\n", 30, false, &palette);
         assert_eq!(line.width(), 30, "{line:?}");
@@ -396,18 +396,14 @@ mod tests {
         );
         let narrow = hunk_header_line("@@ -1 +1 @@\tfn main", 16, false, &palette);
         assert_eq!(narrow.width(), 16, "{narrow:?}");
-    }
-
-    #[test]
-    fn hunk_header_fills_its_width_around_wide_characters() {
-        let line = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true, &Palette::for_test());
+        let wide = hunk_header_line("@@ -1 +1 @@ 界\r\n", 26, true, &palette);
         assert_eq!(
-            line.spans
+            wide.spans
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<Vec<_>>(),
             ["           ", "@@ ", "-1 ", "+1 ", "@@ ", "界", " "]
         );
-        assert_eq!(line.width(), 26);
+        assert_eq!(wide.width(), 26);
     }
 }
