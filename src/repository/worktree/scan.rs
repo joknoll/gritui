@@ -128,7 +128,7 @@ pub(in crate::repository) fn scan_status(
         .context(RepositoryError::Operation("reading Git status"))?;
 
     bulk::normalize_directory_markers(&mut model.untracked);
-    let index_targets = FileEditTargets::from_status(&model, repo.work_tree(), &config, untracked);
+    let index_targets = FileEditTargets::from_status(&model, untracked);
     let stage = bulk::BulkStageTargets::capture(&repo, &mut model, &config, untracked);
     let mut staged = status_rows(&model.staged, true);
     let mut unstaged = status_rows(&model.unstaged, false);

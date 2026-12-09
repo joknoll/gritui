@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
 };
 
 use grit_lib::{
@@ -96,7 +95,7 @@ pub(in crate::repository) struct FileEditTargets {
 struct WorktreeTarget {
     index: SelectedIndex,
     change: WorktreeChange,
-    discard: Option<bool>,
+    discard: bool,
 }
 
 #[derive(PartialEq)]
@@ -165,8 +164,6 @@ enum WorktreeEdit<'a> {
 impl FileEditTargets {
     pub(in crate::repository) fn from_status(
         model: &StatusModel,
-        worktree: Option<&Path>,
-        config: &ConfigSet,
         untracked_mode: UntrackedMode,
     ) -> Self {
         let conflicts: HashSet<&str> = model.conflicts.iter().map(String::as_str).collect();
@@ -179,10 +176,6 @@ impl FileEditTargets {
                 .then(|| entry.map(FileState::from));
             (path.to_owned(), target)
         }));
-        let capture_discard = |path: &[u8], present| {
-            let observed = path::present(worktree?, path, config, false).ok()?;
-            (observed == present).then_some(observed)
-        };
         let unstaged = model.unstaged.iter().filter_map(|row| {
             let change = if row.status == DiffStatus::Deleted {
                 WorktreeChange::Deleted
@@ -206,7 +199,7 @@ impl FileEditTargets {
                 (!conflicts.contains(row.path())).then(|| {
                     let path = storage_bytes(row.path());
                     let entry = model.index.get(&path, 0);
-                    let discard = (row.new_mode != FileMode::GITLINK
+                    let discard = row.new_mode != FileMode::GITLINK
                         && matches!(
                             row.status,
                             DiffStatus::Modified
@@ -220,9 +213,7 @@ impl FileEditTargets {
                                 FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK
                             ) && !entry.skip_worktree()
                                 && !entry.assume_unchanged()
-                        }))
-                    .then(|| capture_discard(&path, !matches!(change, WorktreeChange::Deleted)))
-                    .flatten();
+                        });
                     WorktreeTarget {
                         index: SelectedIndex::Merged(entry.map(FileState::from)),
                         change,
@@ -240,10 +231,7 @@ impl FileEditTargets {
                     change: WorktreeChange::Contents {
                         gitlink: mode.is_some(),
                     },
-                    discard: mode
-                        .is_none()
-                        .then(|| capture_discard(&storage_bytes(path), true))
-                        .flatten(),
+                    discard: mode.is_none(),
                 }),
             )
         });
@@ -258,7 +246,7 @@ impl FileEditTargets {
                 Some(WorktreeTarget {
                     index: SelectedIndex::Unmerged(conflict_entries),
                     change: WorktreeChange::Contents { gitlink: false },
-                    discard: None,
+                    discard: false,
                 }),
             )
         });
@@ -311,17 +299,21 @@ impl FileEditTargets {
                 selection,
                 snapshot,
             },
-            EditAction::Discard { .. } => WorktreeEdit::Discard {
-                was_present: target?.discard?,
+            EditAction::Discard { .. } if target?.discard => WorktreeEdit::Discard {
+                was_present: !matches!(target?.change, WorktreeChange::Deleted),
             },
             EditAction::DiscardPart {
                 selection,
                 ref approval,
-            } if target?.discard == Some(true) => WorktreeEdit::DiscardPart {
-                selection,
-                snapshot: &approval.snapshot,
-            },
-            EditAction::StageDeletion | EditAction::DiscardPart { .. } => return None,
+            } if target?.discard && !matches!(target?.change, WorktreeChange::Deleted) => {
+                WorktreeEdit::DiscardPart {
+                    selection,
+                    snapshot: &approval.snapshot,
+                }
+            }
+            EditAction::StageDeletion
+            | EditAction::Discard { .. }
+            | EditAction::DiscardPart { .. } => return None,
         };
         Some(ResolvedEdit::Worktree {
             expected: &target?.index,
