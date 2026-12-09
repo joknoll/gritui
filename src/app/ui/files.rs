@@ -6,7 +6,7 @@ use crate::{
     app::{
         App,
         review::source_line,
-        ui::{diff::syntax_style, style::Palette},
+        ui::{diff::syntax_at, style::Palette},
     },
     paths::stored_path_label,
 };
@@ -279,13 +279,7 @@ pub(in crate::app) fn source_spans<'a>(
     palette: &Palette,
 ) -> Vec<Span<'a>> {
     widgets::code_spans(text, horizontal, width, |byte| {
-        syntax
-            .iter()
-            .find(|span| span.start <= byte && byte < span.end)
-            .map_or_else(
-                || Style::default().bg(background),
-                |span| syntax_style(span.style, background, palette),
-            )
+        syntax_at(syntax, byte, background, palette)
     })
 }
 
@@ -335,7 +329,7 @@ mod tests {
         );
         assert_eq!(
             spans.first().unwrap().style,
-            syntax_style(syntax.first().unwrap().style, Color::Reset, &palette)
+            syntax_at(&syntax, 3, Color::Reset, &palette)
         );
         assert_eq!(
             source_spans("a\u{1b}b", &[], 0, 10, Color::Reset, &palette)

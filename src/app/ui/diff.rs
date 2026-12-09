@@ -120,13 +120,7 @@ pub(in crate::app) fn diff_line<'a>(
     };
 
     let style = |byte: usize| {
-        let mut style = syntax
-            .iter()
-            .find(|span| span.start <= byte && byte < span.end)
-            .map_or_else(
-                || Style::default().bg(background),
-                |span| syntax_style(span.style, background, palette),
-            );
+        let mut style = syntax_at(syntax, byte, background, palette);
         if emphasis.iter().any(|&(from, to)| from <= byte && byte < to) {
             style = style
                 .bg(match line.line_type {
@@ -152,11 +146,17 @@ pub(in crate::app) fn diff_line<'a>(
     Line::from(spans)
 }
 
-pub(in crate::app) fn syntax_style(
-    style: SyntaxStyle,
+/// Style of syntax span that covers `byte`, on `background`.
+pub(in crate::app) fn syntax_at(
+    syntax: &[StyledSpan],
+    byte: usize,
     background: Color,
     palette: &Palette,
 ) -> Style {
+    let style = syntax
+        .iter()
+        .find(|span| span.start <= byte && byte < span.end)
+        .map_or_else(SyntaxStyle::default, |span| span.style);
     let mut out = Style::default().bg(background);
     if let Some(foreground) = style.foreground {
         out = out.fg(palette.syntax(foreground));
