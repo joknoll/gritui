@@ -1,15 +1,11 @@
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path};
 
 use crossterm::event::KeyCode;
 
 use crate::app::{
-    App, View,
-    history::tests::{key, render},
-    tests::TestApp,
+    View,
+    history::tests::render,
+    tests::{TestApp, key},
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
 
@@ -18,21 +14,6 @@ use super::PreviewContent;
 fn commit(path: &Path, file: &str, content: &str) {
     fs::write(path.join(file), content).expect("write fixture file");
     stage_and_commit(path, file, content.trim());
-}
-
-fn complete_until(app: &mut TestApp, done: impl Fn(&App) -> bool) {
-    let deadline = Instant::now()
-        .checked_add(Duration::from_secs(10))
-        .expect("repository completion deadline");
-    while !done(app) {
-        let completion = app
-            .runtime
-            .repository
-            .completions
-            .recv_deadline(deadline)
-            .expect("repository reply");
-        app.complete(completion);
-    }
 }
 
 #[test]
@@ -51,9 +32,9 @@ fn branch_review_uses_merge_base_and_retires_only_changed_viewed_files() {
     // Neither index nor working-tree changes belong to branch review.
     fs::write(path.join("b.txt"), "not committed\n").expect("edit worktree");
 
-    let mut app = TestApp::new(path.into(), View::History, 30, None, None);
+    let mut app = TestApp::new(path.into(), View::History);
     app.handle_key(key(KeyCode::Char('b')));
-    complete_until(&mut app, |app| {
+    app.pump_until(|app| {
         app.history
             .branches
             .entries
@@ -71,7 +52,7 @@ fn branch_review_uses_merge_base_and_retires_only_changed_viewed_files() {
     app.reduce(|reducer| reducer.select_branch_query("main"));
     assert!(!app.handle_key(key(KeyCode::Char('v'))));
     assert!(app.handle_key(key(KeyCode::Char('='))));
-    complete_until(&mut app, |app| {
+    app.pump_until(|app| {
         app.history
             .branch_review
             .preview
@@ -86,7 +67,7 @@ fn branch_review_uses_merge_base_and_retires_only_changed_viewed_files() {
 
     app.handle_key(key(KeyCode::Char('v')));
     app.handle_key(key(KeyCode::Char('j')));
-    complete_until(&mut app, |app| {
+    app.pump_until(|app| {
         app.history
             .branch_review
             .preview
@@ -104,7 +85,7 @@ fn branch_review_uses_merge_base_and_retires_only_changed_viewed_files() {
     commit(path, "b.txt", "next revision\n");
     let tip = git(path, &["rev-parse", "HEAD"]).trim().to_owned();
     app.handle_key(key(KeyCode::Char('R')));
-    complete_until(&mut app, |app| {
+    app.pump_until(|app| {
         app.history
             .branch_review
             .bounds

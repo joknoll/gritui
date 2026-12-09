@@ -1,23 +1,16 @@
 use crate::app::{
-    App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View,
-    tests::{loaded_status_diff, unopened_settings},
+    App, Effect, Message, RenderMetrics, View,
+    tests::{
+        completed, input, key, loaded_status_diff, modified, press, send, status_reply,
+        unopened_settings,
+    },
 };
 use crate::repository::{
     Command, Completion, DiffKey, DiffLine, DiffLineType, EditAction, FileDiff, FileEdit, Hunk,
-    Mutation, RevertStatus, StatusDiff, StatusDiffRequest, StatusItem, StatusItemType,
+    Mutation, StatusDiff, StatusDiffRequest, StatusItemType,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use std::time::Instant;
-
-fn send(app: &mut App, message: Message) -> Vec<Effect> {
-    app.update(message, Instant::now(), 8, RenderMetrics::default())
-        .effects
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Effect> {
-    let key = KeyEvent::new(code, KeyModifiers::NONE);
-    send(app, Message::Input(Input::Key(key)))
-}
 
 fn unstaged(path: &str) -> DiffKey {
     DiffKey {
@@ -27,14 +20,14 @@ fn unstaged(path: &str) -> DiffKey {
 }
 
 fn diff_reply(request: &StatusDiffRequest) -> Message {
-    Message::Repository(RepositoryMessage::Completed(Completion::Diff {
+    completed(Completion::Diff {
         request: request.clone(),
         result: Ok(Box::new(StatusDiff {
             diff: FileDiff::default(),
             stage_snapshot: None,
             discard_snapshot: None,
         })),
-    }))
+    })
 }
 
 fn requested_diff(effects: &[Effect]) -> &StatusDiffRequest {
@@ -53,22 +46,10 @@ fn requested_diff(effects: &[Effect]) -> &StatusDiffRequest {
 fn tree_moves_with_h_and_l_keep_the_preview_on_the_file_enter_stages() {
     let mut app = App::new(unopened_settings(), View::Status, Instant::now());
     send(&mut app, Message::Start);
-    let unstaged_items = ["dir/a.txt", "dir/b.txt"]
-        .map(|path| StatusItem {
-            path: path.into(),
-            status: StatusItemType::Modified,
-        })
-        .into();
+    let unstaged_items = ["dir/a.txt", "dir/b.txt"].map(modified).into();
     send(
         &mut app,
-        Message::Repository(RepositoryMessage::Completed(Completion::Status {
-            head: "main".into(),
-            generation: 1,
-            tracking: String::new(),
-            unstaged: unstaged_items,
-            staged: Vec::new(),
-            revert: RevertStatus::None,
-        })),
+        completed(status_reply(1, unstaged_items, Vec::new())),
     );
     let effects = press(&mut app, KeyCode::Char('G'));
     let b = requested_diff(&effects);
@@ -156,19 +137,11 @@ fn reselected_status_diff_and_highlight_require_the_latest_request() {
     send(&mut app, Message::Start);
     let initial = send(
         &mut app,
-        Message::Repository(RepositoryMessage::Completed(Completion::Status {
-            head: "main".into(),
-            generation: 1,
-            tracking: String::new(),
-            unstaged: ["a.txt", "b.txt"]
-                .map(|path| StatusItem {
-                    path: path.into(),
-                    status: StatusItemType::Modified,
-                })
-                .into(),
-            staged: Vec::new(),
-            revert: RevertStatus::None,
-        })),
+        completed(status_reply(
+            1,
+            ["a.txt", "b.txt"].map(modified).into(),
+            Vec::new(),
+        )),
     );
     let first = requested_diff(&initial);
     send(&mut app, diff_reply(first));
@@ -183,10 +156,7 @@ fn reselected_status_diff_and_highlight_require_the_latest_request() {
 
     press(&mut app, KeyCode::Char('g'));
     app.update(
-        Message::Input(Input::Key(KeyEvent::new(
-            KeyCode::Char('g'),
-            KeyModifiers::NONE,
-        ))),
+        input(key(KeyCode::Char('g'))),
         Instant::now(),
         0,
         RenderMetrics::default(),

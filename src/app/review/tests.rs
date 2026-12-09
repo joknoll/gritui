@@ -243,53 +243,21 @@ mod update {
     use crate::app::View;
     use crate::app::review::source_line;
     use crate::app::status::Focus;
-    use crate::app::tests::{TestApp, reducer};
+    use crate::app::tests::{TestApp, added_line, header_line, one_hunk, reducer};
     use crate::repository::Completion;
-    use crate::repository::DiffLine;
-    use crate::repository::DiffLinePosition;
-    use crate::repository::DiffLineType;
     use crate::repository::FileDiff;
-    use crate::repository::Hunk;
     use crate::repository::StatusDiff;
     use crate::repository::files::{Content, FileLoad, Source};
-    use crossterm::event::Event;
     use crossterm::event::KeyCode;
-    use crossterm::event::KeyEvent;
-    use crossterm::event::KeyModifiers;
-
-    fn key(code: KeyCode) -> Event {
-        Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
-    }
-
-    fn press(app: &mut TestApp, text: &str) {
-        for ch in text.chars() {
-            app.handle(key(KeyCode::Char(ch)));
-        }
-    }
 
     fn diff(text: &[&str]) -> FileDiff {
-        let lines: Vec<_> = std::iter::once(DiffLine {
-            line_type: DiffLineType::Header,
-            content: "@@ -0,0 +1,5 @@".into(),
-            ..Default::default()
-        })
-        .chain(text.iter().enumerate().map(|(index, text)| DiffLine {
-            line_type: DiffLineType::Add,
-            content: (*text).into(),
-            position: DiffLinePosition {
-                old_lineno: None,
-                new_lineno: source_line(index),
-            },
-        }))
-        .collect();
-        FileDiff {
-            lines: lines.len(),
-            hunks: vec![Hunk {
-                header_hash: 42,
-                lines,
-            }],
-            ..Default::default()
-        }
+        one_hunk(
+            std::iter::once(header_line("@@ -0,0 +1,5 @@"))
+                .chain(text.iter().enumerate().map(|(index, text)| {
+                    added_line(source_line(index).expect("line number"), text)
+                }))
+                .collect(),
+        )
     }
 
     fn app() -> (tempfile::TempDir, TestApp) {
@@ -308,31 +276,31 @@ mod update {
     #[test]
     fn brackets_cannot_stage_and_escape_clears_selection_before_leaving() {
         let (_dir, mut app) = app();
-        press(&mut app, "[a");
+        app.type_text("[a");
         assert!(!app.operations.has_queued_writes());
-        press(&mut app, "vj");
+        app.type_text("vj");
         assert_eq!(app.preview_selection(), Some((1, 2)));
-        app.handle(key(KeyCode::Esc));
+        app.press(KeyCode::Esc);
         assert!(app.preview_selection().is_none());
         assert_eq!(app.status.focus, Focus::Diff);
-        app.handle(key(KeyCode::Esc));
+        app.press(KeyCode::Esc);
         assert_eq!(app.status.focus, Focus::Unstaged);
     }
 
     #[test]
     fn line_selection_navigation_and_invalid_ranges_remain_predictable() {
         let (_dir, mut app) = app();
-        press(&mut app, "vj");
+        app.type_text("vj");
         assert_eq!(app.preview_selection(), Some((1, 2)));
-        press(&mut app, ";");
+        app.type_text(";");
         assert!(app.preview_selection().is_none());
-        press(&mut app, "G");
+        app.type_text("G");
         assert_eq!(app.diff.selected, 5);
-        press(&mut app, "gg");
+        app.type_text("gg");
         assert_eq!(app.diff.selected, 0);
         app.diff.visual_anchor = Some(0);
         app.diff.selected = 2;
-        press(&mut app, "n");
+        app.type_text("n");
         assert!(app.foreground.note_editor().is_none());
         assert_eq!(app.diff.visual_anchor, Some(0));
         assert!(app.chrome.message().unwrap().contains("numbered lines"));
@@ -351,7 +319,7 @@ mod update {
         }));
         app.files.set_selected(0);
         app.files.visual = Some(99);
-        press(&mut app, "n");
+        app.type_text("n");
         assert!(app.foreground.note_editor().is_none());
         assert_eq!(app.files.visual, Some(99));
         assert!(
@@ -384,9 +352,9 @@ mod update {
             });
             assert_eq!(app.diff.selected, 0); // confirms the completion was accepted
         };
-        press(&mut app, "[");
+        app.type_text("[");
         refresh(&mut app);
-        app.handle(key(KeyCode::Enter));
+        app.press(KeyCode::Enter);
         assert!(!app.operations.has_queued_writes());
         assert!(app.notes.pending_navigation.is_none());
     }

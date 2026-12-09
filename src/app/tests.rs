@@ -11,6 +11,7 @@ use crate::repository::Command;
 use crate::repository::Completion;
 use crate::repository::DiffKey;
 use crate::repository::StatusItemType;
+use crate::repository::{DiffLine, DiffLinePosition, DiffLineType, FileDiff, Hunk, StatusItem};
 use crate::repository::{REVERT_IN_PROGRESS, RevertCommand, RevertEvent, RevertStatus};
 use crate::{
     fixture::{git, history_commit, init_repo},
@@ -21,10 +22,14 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
+use ratatui::buffer::{Buffer, Cell};
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
+
+/// How long a test waits for worker replies before it fails.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) struct TestApp {
     state: App,
@@ -51,10 +56,7 @@ pub(in crate::app) fn unopened_settings() -> Settings {
     }
 }
 
-pub(in crate::app) fn loaded_status_diff(
-    path: &str,
-    file: crate::repository::FileDiff,
-) -> DiffPreview {
+pub(in crate::app) fn loaded_status_diff(path: &str, file: FileDiff) -> DiffPreview {
     DiffPreview::loaded(
         DiffTarget::Status {
             request: crate::repository::StatusDiffRequest {
@@ -72,20 +74,135 @@ pub(in crate::app) fn loaded_status_diff(
     )
 }
 
+/// An unmodified key press.
+pub(in crate::app) const fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// A character typed with Shift held.
+pub(in crate::app) const fn shifted(character: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(character), KeyModifiers::SHIFT)
+}
+
+/// The message a key press delivers.
+pub(in crate::app) const fn input(key: KeyEvent) -> Message {
+    Message::Input(Input::Key(key))
+}
+
+/// The message a repository worker reply delivers.
+pub(in crate::app) const fn completed(completion: Completion) -> Message {
+    Message::Repository(RepositoryMessage::Completed(completion))
+}
+
+/// Apply one message now with free repository slots, returning its effects.
+pub(in crate::app) fn send(app: &mut App, message: Message) -> Vec<Effect> {
+    app.update(message, Instant::now(), 8, RenderMetrics::default())
+        .effects
+}
+
+/// Press one unmodified key, returning its effects.
+pub(in crate::app) fn press(app: &mut App, code: KeyCode) -> Vec<Effect> {
+    send(app, input(key(code)))
+}
+
+/// A modified path, as Status lists it.
+pub(in crate::app) fn modified(path: &str) -> StatusItem {
+    StatusItem {
+        path: path.into(),
+        status: StatusItemType::Modified,
+    }
+}
+
+/// A Status refresh reply on `main` with no revert in progress.
+pub(in crate::app) fn status_reply(
+    generation: u64,
+    unstaged: Vec<StatusItem>,
+    staged: Vec<StatusItem>,
+) -> Completion {
+    Completion::Status {
+        head: "main".into(),
+        tracking: String::new(),
+        generation,
+        unstaged,
+        staged,
+        revert: RevertStatus::None,
+    }
+}
+
+/// A diff made of one hunk holding `lines`.
+pub(in crate::app) fn one_hunk(lines: Vec<DiffLine>) -> FileDiff {
+    FileDiff {
+        lines: lines.len(),
+        hunks: vec![Hunk {
+            header_hash: 42,
+            lines,
+        }],
+        ..FileDiff::default()
+    }
+}
+
+/// A hunk header line.
+pub(in crate::app) fn header_line(content: &str) -> DiffLine {
+    DiffLine {
+        line_type: DiffLineType::Header,
+        content: content.into(),
+        ..DiffLine::default()
+    }
+}
+
+/// A line added as new line `number`.
+pub(in crate::app) fn added_line(number: u32, content: &str) -> DiffLine {
+    DiffLine {
+        line_type: DiffLineType::Add,
+        content: content.into(),
+        position: DiffLinePosition {
+            old_lineno: None,
+            new_lineno: Some(number),
+        },
+    }
+}
+
+/// A line deleted from old line `number`.
+pub(in crate::app) fn deleted_line(number: u32, content: &str) -> DiffLine {
+    DiffLine {
+        line_type: DiffLineType::Delete,
+        content: content.into(),
+        position: DiffLinePosition {
+            old_lineno: Some(number),
+            new_lineno: None,
+        },
+    }
+}
+
+/// Every cell symbol of a drawn buffer, row after row.
+pub(in crate::app) fn buffer_text(buffer: &Buffer) -> String {
+    buffer.content().iter().map(Cell::symbol).collect()
+}
+
+/// Each row of a drawn buffer, without trailing blanks.
+pub(in crate::app) fn buffer_rows(buffer: &Buffer) -> Vec<String> {
+    let width = usize::from(buffer.area.width);
+    assert!(width > 0, "the test screen has at least one column");
+    buffer
+        .content()
+        .chunks_exact(width)
+        .map(|row| {
+            row.iter()
+                .map(Cell::symbol)
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
 impl TestApp {
-    pub(super) fn new(
-        root: PathBuf,
-        view: View,
-        ratio: u16,
-        editor: Option<String>,
-        clipboard: Option<String>,
-    ) -> Self {
+    /// Open `root` with default settings and start its workers.
+    pub(super) fn new(root: PathBuf, view: View) -> Self {
         let target = crate::repository::SessionTarget::discover(&root).expect("discover fixture");
         let settings = Settings {
             root,
-            clipboard: clipboard.unwrap_or_else(|| DEFAULT_CLIPBOARD.to_owned()),
-            editor,
-            status_pane_percent: ratio,
+            ..unopened_settings()
         };
         let mut app = Self {
             state: App::new(settings, view, Instant::now()),
@@ -93,6 +210,55 @@ impl TestApp {
         };
         app.dispatch(Message::Start);
         app
+    }
+
+    /// Press one unmodified key as terminal input.
+    pub(in crate::app) fn press(&mut self, code: KeyCode) -> bool {
+        self.handle(Event::Key(key(code)))
+    }
+
+    /// Type each character of `text` as terminal input.
+    pub(in crate::app) fn type_text(&mut self, text: &str) {
+        for character in text.chars() {
+            self.press(KeyCode::Char(character));
+        }
+    }
+
+    /// Wait for the next worker reply without applying it.
+    fn next_reply(&self) -> Completion {
+        self.reply_by(reply_deadline())
+    }
+
+    /// Apply worker replies until `done` holds.
+    pub(in crate::app) fn pump_until(&mut self, done: impl Fn(&App) -> bool) {
+        let deadline = reply_deadline();
+        while !done(&self.state) {
+            let completion = self.reply_by(deadline);
+            self.complete(completion);
+        }
+    }
+
+    /// Apply worker replies until one is `wanted`, and return that one unapplied.
+    pub(in crate::app) fn pump_until_reply(
+        &mut self,
+        wanted: impl Fn(&Completion) -> bool,
+    ) -> Completion {
+        let deadline = reply_deadline();
+        loop {
+            let completion = self.reply_by(deadline);
+            if wanted(&completion) {
+                return completion;
+            }
+            self.complete(completion);
+        }
+    }
+
+    fn reply_by(&self, deadline: Instant) -> Completion {
+        self.runtime
+            .repository
+            .completions
+            .recv_deadline(deadline)
+            .expect("repository reply")
     }
 
     fn dispatch(&mut self, message: Message) -> bool {
@@ -145,6 +311,12 @@ impl TestApp {
         self.runtime.run_effects(app, effects).unwrap();
         result
     }
+}
+
+fn reply_deadline() -> Instant {
+    Instant::now()
+        .checked_add(REPLY_TIMEOUT)
+        .expect("repository reply deadline")
 }
 
 impl Deref for TestApp {
@@ -205,12 +377,7 @@ fn obsolete_status_failure_does_not_retire_the_current_refresh() {
 fn refused_reload_keeps_the_accepted_refresh_current() {
     let now = Instant::now();
     let metrics = RenderMetrics::default();
-    let reload = || {
-        Message::Input(Input::Key(KeyEvent::new(
-            KeyCode::Char('R'),
-            KeyModifiers::NONE,
-        )))
-    };
+    let reload = || input(key(KeyCode::Char('R')));
     for succeeds in [true, false] {
         let mut state = App::new(unopened_settings(), View::Status, now);
         state.update(Message::Start, now, 1, metrics);
@@ -235,14 +402,7 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
         assert_eq!(state.diff.status_key(), Some(&shown));
 
         let reply = if succeeds {
-            Completion::Status {
-                head: "main".into(),
-                tracking: String::new(),
-                generation: 1,
-                unstaged: Vec::new(),
-                staged: Vec::new(),
-                revert: RevertStatus::None,
-            }
+            status_reply(1, Vec::new(), Vec::new())
         } else {
             Completion::RefreshFailed {
                 generation: 1,
@@ -251,8 +411,7 @@ fn refused_reload_keeps_the_accepted_refresh_current() {
                 )),
             }
         };
-        let completed = Message::Repository(RepositoryMessage::Completed(reply));
-        assert!(state.update(completed, now, 1, metrics).changed);
+        assert!(state.update(completed(reply), now, 1, metrics).changed);
         assert!(!state.refresh.status_in_flight);
 
         let changed = Message::Repository(RepositoryMessage::Changed(RefreshScope::Status));
@@ -273,13 +432,7 @@ fn empty_status_renders_without_workers() {
     terminal
         .draw(|frame| app.draw_test(frame, &mut rendered))
         .unwrap();
-    let text: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(ratatui::buffer::Cell::symbol)
-        .collect();
+    let text = buffer_text(terminal.backend().buffer());
     assert!(text.contains("Status   History   Files   Tickets"));
     assert!(text.contains("Unstaged 0"));
     assert!(text.contains("Staged 0"));
@@ -304,19 +457,14 @@ pub(super) fn history_app(count: usize) -> (tempfile::TempDir, TestApp) {
         }
         git(path, &["update-ref", "refs/heads/main", &parent.unwrap()]);
     }
-    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status);
     app.request_history();
     (temp, app)
 }
 
 fn complete_history_page(app: &mut TestApp) {
     loop {
-        let completion = app
-            .runtime
-            .repository
-            .completions
-            .recv_timeout(Duration::from_secs(10))
-            .expect("history completion");
+        let completion = app.next_reply();
         if matches!(completion, Completion::History { .. }) {
             assert!(matches!(
                 &completion,
@@ -470,9 +618,9 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
             id: "commit".into(),
             path: "deleted.rs".into(),
         },
-        crate::repository::FileDiff::default(),
+        FileDiff::default(),
     ));
-    assert!(app.handle_history_diff_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
+    assert!(app.handle_history_diff_key(key(KeyCode::Char('o'))));
     assert!(!app.diff.fullscreen);
     assert!(!temp.path().join("deleted.rs").exists());
     assert_eq!(
@@ -485,12 +633,9 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
 fn status_diff_l_opens_fullscreen_and_escape_returns_to_tree() {
     let (_temp, mut app) = history_app(0);
     app.status.focus = Focus::Diff;
-    assert!(app.handle(Event::Key(KeyEvent::new(
-        KeyCode::Char('l'),
-        KeyModifiers::NONE
-    ))));
+    assert!(app.press(KeyCode::Char('l')));
     assert!(app.diff.fullscreen);
-    assert!(app.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))));
+    assert!(app.press(KeyCode::Esc));
     assert!(!app.diff.fullscreen);
     assert_eq!(app.status.focus, Focus::Unstaged);
 }
@@ -509,26 +654,16 @@ fn release_events_do_not_dispatch_messages() {
 fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
     let temp = tempfile::tempdir().expect("temporary repository");
     init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status);
     app.refresh.generation = 5;
-    app.complete(Completion::Status {
-        head: "main".into(),
-        generation: 5,
-        tracking: String::new(),
-        unstaged: vec![status("alpha"), status("beta")],
-        staged: Vec::new(),
-        revert: RevertStatus::None,
-    });
+    app.complete(status_reply(
+        5,
+        vec![modified("alpha"), modified("beta")],
+        Vec::new(),
+    ));
     app.status.unstaged_tree.select_file(b"beta");
 
-    app.complete(Completion::Status {
-        head: "main".into(),
-        generation: 4,
-        tracking: String::new(),
-        unstaged: vec![status("stale")],
-        staged: Vec::new(),
-        revert: RevertStatus::None,
-    });
+    app.complete(status_reply(4, vec![modified("stale")], Vec::new()));
     assert_eq!(
         app.state
             .status
@@ -539,14 +674,11 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
         b"beta"
     );
 
-    app.complete(Completion::Status {
-        head: "main".into(),
-        generation: 5,
-        tracking: String::new(),
-        unstaged: vec![status("gamma"), status("beta")],
-        staged: Vec::new(),
-        revert: RevertStatus::None,
-    });
+    app.complete(status_reply(
+        5,
+        vec![modified("gamma"), modified("beta")],
+        Vec::new(),
+    ));
     assert_eq!(
         app.state
             .status
@@ -559,16 +691,8 @@ fn stale_status_is_ignored_and_current_status_preserves_path_selection() {
 }
 
 fn finish_revert_status_refresh(app: &mut TestApp) {
-    let deadline = Instant::now()
-        .checked_add(Duration::from_secs(10))
-        .expect("status refresh deadline");
     while app.refresh.status_in_flight {
-        let completion = app
-            .runtime
-            .repository
-            .completions
-            .recv_deadline(deadline)
-            .expect("status refresh");
+        let completion = app.next_reply();
         if let Completion::RefreshFailed { error, .. } = &completion {
             panic!("status refresh failed: {error:?}");
         }
@@ -577,21 +701,11 @@ fn finish_revert_status_refresh(app: &mut TestApp) {
 }
 
 fn receive_revert_event(app: &mut TestApp) -> RevertEvent {
-    let deadline = Instant::now()
-        .checked_add(Duration::from_secs(10))
-        .expect("revert completion deadline");
-    loop {
-        let completion = app
-            .runtime
-            .repository
-            .completions
-            .recv_deadline(deadline)
-            .expect("revert completion");
-        if let Completion::Revert(event) = completion {
-            return event;
-        }
-        app.complete(completion);
-    }
+    let reply = app.pump_until_reply(|reply| matches!(reply, Completion::Revert(_)));
+    let Completion::Revert(event) = reply else {
+        panic!("expected a revert reply");
+    };
+    event
 }
 
 fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
@@ -609,7 +723,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
     let source = git(path, &["rev-parse", "--verify", "HEAD^"])
         .trim()
         .to_owned();
-    let mut app = TestApp::new(path.to_path_buf(), View::Status, 30, None, None);
+    let mut app = TestApp::new(path.to_path_buf(), View::Status);
     finish_revert_status_refresh(&mut app);
     assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source })));
     let RevertEvent::Preview(result) = receive_revert_event(&mut app) else {
@@ -622,7 +736,7 @@ fn conflicted_revert_app() -> (tempfile::TempDir, TestApp, String) {
         app.foreground,
         overlay::Foreground::Confirm(chrome::Confirm::Repository(_))
     ));
-    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)));
+    assert!(app.handle_key(key(KeyCode::Char('y'))));
     let RevertEvent::Finished(result) = receive_revert_event(&mut app) else {
         panic!("expected revert result");
     };
@@ -644,7 +758,7 @@ fn conflicted_revert_is_left_for_git() {
     assert!(path.join(".git/REVERT_HEAD").exists());
     assert_ne!(git(path, &["ls-files", "--unmerged"]), "");
     app.status.focus = Focus::Staged;
-    assert!(app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)));
+    assert!(app.handle_key(key(KeyCode::Char('c'))));
     assert_eq!(app.chrome.message(), Some(REVERT_IN_PROGRESS));
     assert!(!app.operations.commit_draft.exists());
     assert!(!app.operations.changing());
@@ -652,11 +766,4 @@ fn conflicted_revert_is_left_for_git() {
     assert!(app.reduce(|reducer| reducer.request_revert(RevertCommand::PreviewPrepare { source: head })));
     assert_eq!(app.chrome.message(), Some(REVERT_IN_PROGRESS));
     assert!(!app.operations.revert_pending());
-}
-
-fn status(path: &str) -> crate::repository::StatusItem {
-    crate::repository::StatusItem {
-        path: path.into(),
-        status: StatusItemType::Modified,
-    }
 }

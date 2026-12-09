@@ -6,15 +6,13 @@ use crate::app::review::Side;
 use crate::app::review::{ReviewPath, Target};
 use crate::app::status::Focus;
 use crate::app::style::Palette;
-use crate::app::tests::loaded_status_diff;
-use crate::app::tests::{TestApp, reducer};
+use crate::app::tests::{
+    TestApp, added_line, buffer_text, deleted_line, header_line, key, loaded_status_diff, one_hunk,
+    reducer,
+};
 use crate::app::ui::notes::RowProjection;
 use crate::app::ui::notes::card::note_editor_projection;
 use crate::app::{App, View, review};
-use crate::repository::DiffLine;
-use crate::repository::DiffLinePosition;
-use crate::repository::DiffLineType;
-use crate::repository::FileDiff;
 use crossterm::event::Event;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -23,7 +21,7 @@ use ratatui::text::Line;
 
 use crate::fixture::init_repo;
 use crate::repository::files::{Content, FileCommit, FileLoad, Mode, Source};
-use crate::repository::{Command, Completion, Hunk};
+use crate::repository::{Command, Completion};
 
 fn editor(text: &str) -> NoteEditor {
     NoteEditor::new(
@@ -36,25 +34,11 @@ fn editor(text: &str) -> NoteEditor {
 }
 
 fn line_target(path: &str, side: Side, number: u32) -> Target {
-    let (line_type, old_lineno, new_lineno) = match side {
-        Side::Old => (DiffLineType::Delete, Some(number), None),
-        Side::New => (DiffLineType::Add, None, Some(number)),
+    let line = match side {
+        Side::Old => deleted_line(number, "line"),
+        Side::New => added_line(number, "line"),
     };
-    let diff = FileDiff {
-        hunks: vec![Hunk {
-            header_hash: 42,
-            lines: vec![DiffLine {
-                line_type,
-                content: "line".into(),
-                position: DiffLinePosition {
-                    old_lineno,
-                    new_lineno,
-                },
-            }],
-        }],
-        lines: 1,
-        ..Default::default()
-    };
+    let diff = one_hunk(vec![line]);
     review::diff_note(&diff, ReviewPath::Status(path.into()), 0, None)
         .unwrap_or_else(|rejection| panic!("{}", rejection.message()))
 }
@@ -62,47 +46,18 @@ fn line_target(path: &str, side: Side, number: u32) -> Target {
 fn app() -> (tempfile::TempDir, TestApp) {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
+    let mut app = TestApp::new(dir.path().to_owned(), View::Status);
     app.status.focus = Focus::Diff;
     app.diff.open(loaded_status_diff(
         "a",
-        FileDiff {
-            hunks: vec![Hunk {
-                header_hash: 42,
-                lines: vec![
-                    DiffLine {
-                        line_type: DiffLineType::Header,
-                        content: "@@ -1 +1 @@".into(),
-                        ..Default::default()
-                    },
-                    DiffLine {
-                        line_type: DiffLineType::Delete,
-                        content: "old".into(),
-                        position: DiffLinePosition {
-                            old_lineno: Some(1),
-                            new_lineno: None,
-                        },
-                    },
-                    DiffLine {
-                        line_type: DiffLineType::Add,
-                        content: "new".into(),
-                        position: DiffLinePosition {
-                            old_lineno: None,
-                            new_lineno: Some(1),
-                        },
-                    },
-                ],
-            }],
-            lines: 3,
-            ..Default::default()
-        },
+        one_hunk(vec![
+            header_line("@@ -1 +1 @@"),
+            deleted_line(1, "old"),
+            added_line(1, "new"),
+        ]),
     ));
     app.diff.selected = 2;
     (dir, app)
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
 }
 
 fn load_file_preview(app: &mut App, mode: Mode, content: Content) -> Vec<crate::app::Effect> {
@@ -177,12 +132,10 @@ fn uncertain_diff_relocation_marks_card_and_export_but_keeps_marker() {
         terminal
             .draw(|frame| app.draw_diff(frame, frame.area(), &palette))
             .unwrap();
-        let cells = &terminal.backend().buffer().content;
-        let text = cells
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        let marker = cells
+        let buffer = terminal.backend().buffer();
+        let text = buffer_text(buffer);
+        let marker = buffer
+            .content
             .iter()
             .any(|cell| cell.symbol() == "│" && cell.fg == palette.comment);
         (text.contains("stale · Comment on line 1"), marker)
@@ -446,23 +399,11 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
     let (_dir, mut app) = app();
     app.diff.open(loaded_status_diff(
         "a",
-        FileDiff {
-            hunks: vec![Hunk {
-                header_hash: 42,
-                lines: (1..=100)
-                    .map(|number| DiffLine {
-                        line_type: DiffLineType::Add,
-                        content: format!("row {number}").into(),
-                        position: DiffLinePosition {
-                            old_lineno: None,
-                            new_lineno: Some(number),
-                        },
-                    })
-                    .collect(),
-            }],
-            lines: 100,
-            ..Default::default()
-        },
+        one_hunk(
+            (1..=100)
+                .map(|number| added_line(number, &format!("row {number}")))
+                .collect(),
+        ),
     ));
     app.diff.selected = 2;
     app.diff.visual_anchor = Some(80);
@@ -474,13 +415,7 @@ fn reverse_range_editor_and_unavailable_file_editor_stay_visible() {
         terminal
             .draw(|frame| app.draw_diff(frame, frame.area(), &Palette::for_test()))
             .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>()
+        buffer_text(terminal.backend().buffer())
     };
     let text = render(&app);
     assert!(text.contains("range comment▏"));

@@ -228,10 +228,10 @@ impl Reducer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::tests::unopened_settings;
-    use crate::app::{App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View};
-    use crate::repository::{Command, Completion, RefreshScope, RepositoryError, RevertStatus};
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crate::app::tests::{completed, input, key, status_reply, unopened_settings};
+    use crate::app::{App, Effect, Message, RenderMetrics, RepositoryMessage, View};
+    use crate::repository::{Command, Completion, RefreshScope, RepositoryError};
+    use crossterm::event::KeyCode;
     use rootcause::Report;
     use std::time::{Duration, Instant};
 
@@ -246,32 +246,14 @@ mod tests {
                 RenderMetrics::default(),
             )
         };
-        let completed = |reply| Message::Repository(RepositoryMessage::Completed(reply));
-        let status = |generation| {
-            completed(Completion::Status {
-                generation,
-                head: "main".into(),
-                tracking: String::new(),
-                unstaged: Vec::new(),
-                staged: Vec::new(),
-                revert: RevertStatus::None,
-            })
-        };
+        let status = |generation| completed(status_reply(generation, Vec::new(), Vec::new()));
         for status_in_flight in [false, true] {
             let mut app = App::new(unopened_settings(), View::History, now);
             send(&mut app, Message::Start, 0, 3);
             if !status_in_flight {
                 send(&mut app, status(1), 0, 3);
             }
-            send(
-                &mut app,
-                Message::Input(Input::Key(KeyEvent::new(
-                    KeyCode::Char('3'),
-                    KeyModifiers::NONE,
-                ))),
-                0,
-                3,
-            );
+            send(&mut app, input(key(KeyCode::Char('3'))), 0, 3);
             assert_eq!(app.view, View::Files);
 
             let watched = send(

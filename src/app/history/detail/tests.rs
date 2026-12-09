@@ -12,7 +12,8 @@ use crossterm::event::KeyCode;
 use rootcause::Report;
 use std::time::Instant;
 
-use crate::app::history::tests::{app, entry, key, render};
+use crate::app::history::tests::{app, entry, render};
+use crate::app::tests::key;
 
 #[test]
 fn history_details_focus_scroll_and_file_selection_survive_reentry() {

@@ -367,7 +367,11 @@ mod tests {
     use crate::app::history::tests::entry;
     use crate::app::style::{ColorLevel, TerminalColors};
     use crate::app::text::TextInput;
-    use crate::app::{View, tests::unopened_settings, ui::FrameTime};
+    use crate::app::{
+        View,
+        tests::{buffer_text, unopened_settings},
+        ui::FrameTime,
+    };
     use crate::highlight::theme_colors;
     use ratatui::{Terminal, backend::TestBackend};
     use std::time::Instant;
@@ -438,14 +442,15 @@ mod tests {
             terminal
                 .draw(|frame| app.draw(frame, render, palette, FrameTime { now, unix_seconds }))
                 .unwrap();
-            let cells = terminal.backend().buffer().content();
+            let buffer = terminal.backend().buffer();
             // The email appears only in the cached commit metadata.
-            let at = cells.iter().find(|cell| cell.symbol() == "@").unwrap();
-            assert_eq!(at.fg, palette.muted);
-            cells
+            let at = buffer
+                .content()
                 .iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>()
+                .find(|cell| cell.symbol() == "@")
+                .unwrap();
+            assert_eq!(at.fg, palette.muted);
+            buffer_text(buffer)
         };
         let first = draw(&mut render, &truecolor, 100);
         assert!(first.contains("<1m"));

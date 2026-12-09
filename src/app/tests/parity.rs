@@ -5,20 +5,20 @@ use crossterm::event::{
     KeyCode::{self, Backspace, Char, Enter, Esc, PageDown, Tab},
     KeyEvent, KeyModifiers,
 };
-use ratatui::{Terminal, backend::TestBackend, buffer::Cell};
+use ratatui::{Terminal, backend::TestBackend};
 use rootcause::Report;
 
 use crate::app::{
     App, Effect, ExternalReply, Input, Message, RefreshScope, RenderMetrics, RenderState,
     RepositoryMessage, View,
     style::Palette,
-    tests::unopened_settings,
+    tests::{buffer_text, completed, input, key, modified, status_reply, unopened_settings},
     ui::FrameTime,
     update::{EditTarget, Update},
 };
 use crate::repository::{
     Command, CommitKind, Completion, DiffOrigin, FileDiff, HistoryEntry, HistoryFile, HistoryPage,
-    RepositoryError, RevertStatus, StatusItem, StatusItemType,
+    RepositoryError, StatusItem,
     files::{FileLoad, FilesError, Request},
 };
 
@@ -45,7 +45,11 @@ impl Session {
     fn with_staged(staged: Vec<StatusItem>) -> Self {
         let mut session = Self::new(View::Status);
         let started = session.send(Message::Start);
-        session.complete(status(refresh_generation(&started), staged));
+        session.complete(status_reply(
+            refresh_generation(&started),
+            Vec::new(),
+            staged,
+        ));
         session
     }
 
@@ -53,7 +57,7 @@ impl Session {
         let mut session = Self::new(View::History);
         let started = session.send(Message::Start);
         let generation = refresh_generation(&started);
-        session.complete(status(generation, Vec::new()));
+        session.complete(status_reply(generation, Vec::new(), Vec::new()));
         session.complete(Completion::History {
             generation,
             cursor: None,
@@ -74,11 +78,11 @@ impl Session {
     }
 
     fn key(&mut self, code: KeyCode) -> Update {
-        self.send(key(code, KeyModifiers::NONE))
+        self.send(input(key(code)))
     }
 
     fn complete(&mut self, reply: Completion) -> Update {
-        self.send(Message::Repository(RepositoryMessage::Completed(reply)))
+        self.send(completed(reply))
     }
 
     fn draw(&mut self) -> String {
@@ -91,18 +95,8 @@ impl Session {
             .draw(|frame| self.app.draw(frame, &mut self.rendered, &palette, time))
             .unwrap();
         self.presented = self.rendered.take_metrics(self.presented);
-        self.terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(Cell::symbol)
-            .collect()
+        buffer_text(self.terminal.backend().buffer())
     }
-}
-
-fn key(code: KeyCode, modifiers: KeyModifiers) -> Message {
-    Message::Input(Input::Key(KeyEvent::new(code, modifiers)))
 }
 
 fn refresh_generation(update: &Update) -> u64 {
@@ -122,22 +116,8 @@ fn watched_status_change() -> Message {
     Message::Repository(RepositoryMessage::Changed(RefreshScope::Status))
 }
 
-fn status(generation: u64, staged: Vec<StatusItem>) -> Completion {
-    Completion::Status {
-        head: "fixture-head".into(),
-        tracking: String::new(),
-        generation,
-        unstaged: Vec::new(),
-        staged,
-        revert: RevertStatus::None,
-    }
-}
-
 fn staged_file(index: usize) -> StatusItem {
-    StatusItem {
-        path: format!("staged-{index:02}.txt"),
-        status: StatusItemType::Modified,
-    }
+    modified(&format!("staged-{index:02}.txt"))
 }
 
 fn assert_staged_diff(update: &Update, index: usize) {
@@ -188,7 +168,11 @@ fn full_repository_queue_refuses_status_refresh_but_replaces_the_files_read() {
     for view in [View::Status, View::Files] {
         let mut session = Session::new(view);
         let started = session.send(Message::Start);
-        session.complete(status(refresh_generation(&started), Vec::new()));
+        session.complete(status_reply(
+            refresh_generation(&started),
+            Vec::new(),
+            Vec::new(),
+        ));
         let refused = session.send_with_slots(watched_status_change(), 0);
         assert!(
             session
@@ -246,7 +230,7 @@ fn help_keeps_the_commit_editor_behind_it_when_preparation_finishes() {
     assert!(!editor.contains("K E Y S"));
     assert!(editor.contains("prepared commit subject"));
     assert!(matches!(
-        session.send(key(Char('s'), KeyModifiers::CONTROL)).effects.as_slice(),
+        session.send(input(KeyEvent::new(Char('s'), KeyModifiers::CONTROL))).effects.as_slice(),
         [Effect::Repository(Command::Commit { kind: CommitKind::Normal, message })]
             if message == "prepared commit subject"
     ));
@@ -369,10 +353,10 @@ fn history_search_clears_old_matches_and_retries_only_the_latest_denied_query() 
     session.complete(history_matches(generation, "A", &[id]));
     assert!(session.draw().contains("search 1 of 1"));
 
-    let refused = session.send_with_slots(key(Char('B'), KeyModifiers::NONE), 0);
+    let refused = session.send_with_slots(input(key(Char('B'))), 0);
     assert!(refused.changed && refused.effects.is_empty());
     assert!(session.draw().contains("search 0 of 0"));
-    let overwritten = session.send_with_slots(key(Char('C'), KeyModifiers::NONE), 0);
+    let overwritten = session.send_with_slots(input(key(Char('C'))), 0);
     assert!(overwritten.changed && overwritten.effects.is_empty());
     session.key(Esc);
     assert!(!session.key(Char('n')).changed);
@@ -416,7 +400,7 @@ fn history_search_retries_an_interrupted_request_but_not_a_cleared_query() {
     assert_history_search(&session.send(Message::Tick), refreshed, "A");
 
     session.key(Char('/'));
-    let refused = session.send_with_slots(key(Char('B'), KeyModifiers::NONE), 0);
+    let refused = session.send_with_slots(input(key(Char('B'))), 0);
     assert!(refused.changed && refused.effects.is_empty());
     session.key(Esc); // Close the search input.
     session.key(Esc); // Clear the pending query.

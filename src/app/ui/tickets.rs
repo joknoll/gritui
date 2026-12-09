@@ -573,11 +573,14 @@ fn state_style(palette: &Palette, state: TicketState) -> Style {
 mod tests {
     use std::time::Instant;
 
-    use ratatui::{Terminal, backend::TestBackend, buffer::Cell};
+    use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
     use crate::{
-        app::{View, tests::unopened_settings},
+        app::{
+            View,
+            tests::{buffer_text, unopened_settings},
+        },
         repository::{TicketComment, TicketSnapshot},
     };
 
@@ -662,12 +665,6 @@ mod tests {
         terminal
             .draw(|frame| app.draw_tickets(frame, frame.area(), &mut render, &palette))
             .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(Cell::symbol)
-            .collect()
+        buffer_text(terminal.backend().buffer())
     }
 }

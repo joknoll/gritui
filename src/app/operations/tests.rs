@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     app::{
-        App, Effect, Input, Message, RenderMetrics, RepositoryMessage, View,
+        App, Effect, Message, RenderMetrics, View,
         chrome::Confirm,
         operations::{
             ConfirmAction, Confirmation, OperationPhase, OperationState,
@@ -12,14 +12,16 @@ use crate::{
         overlay::Foreground,
         review::{ReviewPath, Target},
         status::Focus,
-        tests::{TestApp, unopened_settings},
+        tests::{
+            TestApp, completed, input, key, modified, press, send, status_reply, unopened_settings,
+        },
         update::{EditTarget, ExternalReply},
     },
     fixture::init_repo,
     repository::{
         Command, CommitKind, Completion, EditAction, FileEdit, HistoryPage, Mutation,
         MutationOutcome, OperationKind, RemoteOperation, RepositoryError, RevertCommand,
-        RevertEvent, RevertStatus, StatusItem, StatusItemType,
+        RevertEvent, RevertStatus,
     },
 };
 
@@ -27,7 +29,7 @@ use crate::{
 fn operation_output_is_sanitized_and_bounded() {
     let temp = tempfile::tempdir().expect("temporary repository");
     init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status);
     app.operations.current = Some(OperationState {
         phase: OperationPhase::Running(OperationKind::Fetch),
         started: Instant::now(),
@@ -62,12 +64,12 @@ fn operation_output_is_sanitized_and_bounded() {
 fn fetch_waits_for_operations_but_not_for_a_refresh() {
     let temp = tempfile::tempdir().expect("temporary repository");
     init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status, 30, None, None);
+    let mut app = TestApp::new(temp.path().to_path_buf(), View::Status);
     assert!(
         app.refresh.status_in_flight,
         "start queues the first refresh"
     );
-    let fetch = || KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE);
+    let fetch = || key(KeyCode::Char('f'));
 
     // The repository worker runs the fetch after the refresh.
     assert!(app.handle_key(fetch()));
@@ -87,7 +89,7 @@ fn operation_updates_use_their_own_budget_and_time() {
     let now = Instant::now();
     let mut app = App::new(unopened_settings(), View::Status, now);
     let metrics = RenderMetrics::default();
-    let fetch = || key(KeyCode::Char('f'));
+    let fetch = || input(key(KeyCode::Char('f')));
     assert!(app.update(fetch(), now, 0, metrics).effects.is_empty());
     assert!(app.operations.current.is_none());
 
@@ -120,29 +122,13 @@ fn operation_updates_use_their_own_budget_and_time() {
 fn accepted_writes_block_quit_but_accepted_reads_do_not() {
     let now = Instant::now();
     let mut app = App::new(unopened_settings(), View::Status, now);
-    let send = |app: &mut App, message| {
-        app.update(message, now, 8, RenderMetrics::default())
-            .effects
-    };
-    let key = |code| Message::Input(Input::Key(KeyEvent::new(code, KeyModifiers::NONE)));
-    let completed = |completion| Message::Repository(RepositoryMessage::Completed(completion));
     send(&mut app, Message::Start);
     send(
         &mut app,
-        completed(Completion::Status {
-            head: "main".into(),
-            generation: 1,
-            tracking: String::new(),
-            unstaged: vec![StatusItem {
-                path: "file.txt".into(),
-                status: StatusItemType::Modified,
-            }],
-            staged: Vec::new(),
-            revert: RevertStatus::None,
-        }),
+        completed(status_reply(1, vec![modified("file.txt")], Vec::new())),
     );
 
-    let staged = send(&mut app, key(KeyCode::Enter));
+    let staged = press(&mut app, KeyCode::Enter);
     assert!(matches!(
         staged.as_slice(),
         [Effect::Repository(Command::Mutate {
@@ -157,7 +143,7 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
         panic!("showing the stage write");
     };
     assert_eq!(app.operations.queued_write_count(), 1);
-    send(&mut app, key(KeyCode::Char('q')));
+    press(&mut app, KeyCode::Char('q'));
     assert!(!app.quit);
     assert_eq!(
         app.chrome.message(),
@@ -188,7 +174,7 @@ fn accepted_writes_block_quit_but_accepted_reads_do_not() {
     ));
     assert!(!app.operations.has_queued_writes());
     assert!(app.refresh.status_in_flight);
-    send(&mut app, key(KeyCode::Char('q')));
+    press(&mut app, KeyCode::Char('q'));
     assert!(app.quit);
 }
 
@@ -219,7 +205,7 @@ fn denied_mutation_refresh_retries_history_and_branches_after_retiring_the_recei
                 target: "abcdef12".into(),
             },
         });
-        let accepted = app.update(key(KeyCode::Char('y')), now, 1, metrics);
+        let accepted = app.update(input(key(KeyCode::Char('y'))), now, 1, metrics);
         let [Effect::Repository(Command::Mutate { receipt, .. })] = accepted.effects.as_slice()
         else {
             panic!("expected a branch write");
@@ -285,7 +271,7 @@ fn clean_revert_queues_history_only_after_the_new_status_generation_is_admitted(
             prompt: "Revert this commit?".into(),
             action: ConfirmAction::ApproveRevert(42),
         });
-        let accepted = app.update(key(KeyCode::Char('y')), now, 1, metrics);
+        let accepted = app.update(input(key(KeyCode::Char('y'))), now, 1, metrics);
         assert!(matches!(
             accepted.effects.as_slice(),
             [Effect::Repository(Command::Revert(RevertCommand::Approve(
@@ -336,32 +322,12 @@ fn app_after_first_status(view: View, now: Instant) -> App {
     let metrics = RenderMetrics::default();
     app.update(Message::Start, now, 3, metrics);
     app.update(
-        completed(Completion::Status {
-            head: "main".into(),
-            generation: 1,
-            tracking: String::new(),
-            unstaged: Vec::new(),
-            staged: Vec::new(),
-            revert: RevertStatus::None,
-        }),
+        completed(status_reply(1, Vec::new(), Vec::new())),
         now,
         3,
         metrics,
     );
     app
-}
-
-fn send(app: &mut App, message: Message) -> Vec<Effect> {
-    app.update(message, Instant::now(), 8, RenderMetrics::default())
-        .effects
-}
-
-fn key(code: KeyCode) -> Message {
-    Message::Input(Input::Key(KeyEvent::new(code, KeyModifiers::NONE)))
-}
-
-fn completed(completion: Completion) -> Message {
-    Message::Repository(RepositoryMessage::Completed(completion))
 }
 
 /// An app whose first Status refresh answered with one staged file and a dirty review draft.
@@ -370,17 +336,7 @@ fn app_with_review_draft() -> App {
     send(&mut app, Message::Start);
     send(
         &mut app,
-        completed(Completion::Status {
-            head: "main".into(),
-            generation: 1,
-            tracking: String::new(),
-            unstaged: Vec::new(),
-            staged: vec![StatusItem {
-                path: "file.txt".into(),
-                status: StatusItemType::Modified,
-            }],
-            revert: RevertStatus::None,
-        }),
+        completed(status_reply(1, Vec::new(), vec![modified("file.txt")])),
     );
     app.review
         .add(
@@ -423,26 +379,26 @@ fn late_reword_waits_for_the_open_push_confirmation_and_a_tick() {
     let mut app = App::new(unopened_settings(), View::Status, Instant::now());
     let old = request_reword(&mut app, "abc");
     let latest = request_reword(&mut app, "def");
-    send(&mut app, key(KeyCode::Char('p')));
+    press(&mut app, KeyCode::Char('p'));
     send(&mut app, reword_preview(old));
     assert!(app.chrome.deferred_confirmations.is_empty());
     send(&mut app, reword_preview(latest));
     assert!(
         matches!(&app.foreground, Foreground::Confirm(Confirm::Repository(prompt)) if prompt.title == "Confirm push")
     );
-    send(&mut app, key(KeyCode::Char('n')));
+    press(&mut app, KeyCode::Char('n'));
     assert!(!app.modal_open());
-    assert!(send(&mut app, key(KeyCode::Char('y'))).is_empty());
+    assert!(press(&mut app, KeyCode::Char('y')).is_empty());
 
     send(&mut app, Message::Tick);
     assert!(
         matches!(&app.foreground, Foreground::Confirm(Confirm::Repository(prompt)) if prompt.title == "Rewrite history")
     );
     assert!(matches!(
-        send(&mut app, key(KeyCode::Char('y'))).as_slice(),
+        press(&mut app, KeyCode::Char('y')).as_slice(),
         [Effect::Repository(Command::ApplyReword { preview, .. })] if *preview == latest
     ));
-    send(&mut app, key(KeyCode::Char('q')));
+    press(&mut app, KeyCode::Char('q'));
     assert!(!app.quit);
     assert_eq!(app.operations.queued_write_count(), 1);
 }
@@ -451,10 +407,10 @@ fn late_reword_waits_for_the_open_push_confirmation_and_a_tick() {
 fn a_late_preview_leaves_the_quit_confirmation_in_place() {
     let mut app = app_with_review_draft();
     let revision = request_reword(&mut app, "abc");
-    send(&mut app, key(KeyCode::Char('q')));
+    press(&mut app, KeyCode::Char('q'));
     send(&mut app, reword_preview(revision));
     assert!(matches!(app.foreground, Foreground::Confirm(Confirm::Quit)));
-    assert!(send(&mut app, key(KeyCode::Char('y'))).is_empty());
+    assert!(press(&mut app, KeyCode::Char('y')).is_empty());
     assert!(app.quit);
 }
 
@@ -462,23 +418,23 @@ fn a_late_preview_leaves_the_quit_confirmation_in_place() {
 fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
     let mut app = app_with_review_draft();
     app.status.focus = Focus::Staged;
-    let preparing = send(&mut app, key(KeyCode::Char('c')));
+    let preparing = press(&mut app, KeyCode::Char('c'));
     assert!(matches!(
         preparing.as_slice(),
         [Effect::Repository(Command::PrepareCommit { amend: false })]
     ));
     // Preparation still shows as a running commit that other operations wait for.
     assert!(app.operations.running());
-    send(&mut app, key(KeyCode::Char('f')));
+    press(&mut app, KeyCode::Char('f'));
     assert_eq!(
         app.chrome.message(),
         Some("Wait for the current operation before fetching")
     );
 
     // It only reads, so quit asks about the draft instead of waiting.
-    send(&mut app, key(KeyCode::Char('q')));
+    press(&mut app, KeyCode::Char('q'));
     assert!(matches!(app.foreground, Foreground::Confirm(Confirm::Quit)));
-    send(&mut app, key(KeyCode::Esc));
+    press(&mut app, KeyCode::Esc);
     assert!(!matches!(
         app.foreground,
         Foreground::Confirm(Confirm::Quit)
@@ -493,13 +449,10 @@ fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
     );
     assert!(!app.operations.running());
     assert!(app.operations.commit_draft.exists());
-    send(&mut app, key(KeyCode::Char('x')));
+    press(&mut app, KeyCode::Char('x'));
     let submitted = send(
         &mut app,
-        Message::Input(Input::Key(KeyEvent::new(
-            KeyCode::Char('s'),
-            KeyModifiers::CONTROL,
-        ))),
+        input(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
     );
     assert!(matches!(
         submitted.as_slice(),
@@ -507,8 +460,8 @@ fn quitting_may_abandon_commit_preparation_but_not_the_commit() {
     ));
 
     // The submitted commit writes; hide the editor and quit must wait for it.
-    send(&mut app, key(KeyCode::Esc));
-    send(&mut app, key(KeyCode::Char('q')));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('q'));
     assert!(!app.quit);
     assert!(!matches!(
         app.foreground,

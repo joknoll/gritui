@@ -2,18 +2,15 @@ use crate::app::App;
 use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::history::{HistoryAction, PageLoad};
 use crate::app::style::Palette;
-use crate::app::tests::TestApp;
-use crate::app::tests::unopened_settings;
+use crate::app::tests::{TestApp, buffer_text, completed, key, status_reply, unopened_settings};
 use crate::app::ui::history::{graph::graph_spans, *};
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
 use crate::fixture::{git, init_repo, stage_and_commit};
-use crate::repository::{Command, Completion, HistoryEntry, HistoryPage, RevertStatus};
+use crate::repository::{Command, Completion, HistoryEntry, HistoryPage};
 use crossterm::event::KeyCode;
-use crossterm::event::KeyEvent;
-use crossterm::event::KeyModifiers;
 use ratatui::text::Line;
 use ratatui::{Terminal, backend::TestBackend};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(in crate::app) fn entry() -> HistoryEntry {
     HistoryEntry {
@@ -47,7 +44,7 @@ pub(in crate::app) fn entry() -> HistoryEntry {
 pub(in crate::app::history) fn app() -> (tempfile::TempDir, TestApp) {
     let temp = tempfile::tempdir().expect("temporary repository");
     init_repo(temp.path());
-    let mut app = TestApp::new(temp.path().to_owned(), View::Status, 30, None, None);
+    let mut app = TestApp::new(temp.path().to_owned(), View::Status);
     app.view = View::History;
     app.history.append_entries([entry()]);
     app.reduce(crate::app::update::Reducer::sync_history_tree);
@@ -67,33 +64,7 @@ pub(in crate::app::history) fn render(app: &App, width: u16, height: u16) -> Str
             );
         })
         .expect("draw");
-    terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(ratatui::buffer::Cell::symbol)
-        .collect()
-}
-
-pub(in crate::app::history) fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-/// Applies worker replies until `done` holds.
-fn complete_until(app: &mut TestApp, done: impl Fn(&App) -> bool) {
-    let deadline = Instant::now()
-        .checked_add(Duration::from_secs(10))
-        .expect("repository completion deadline");
-    while !done(app) {
-        let completion = app
-            .runtime
-            .repository
-            .completions
-            .recv_deadline(deadline)
-            .expect("repository completion");
-        app.complete(completion);
-    }
+    buffer_text(terminal.backend().buffer())
 }
 
 #[test]
@@ -120,9 +91,9 @@ fn checking_out_a_remote_row_uses_the_existing_local_branch() {
     );
     git(path, &["branch", "--set-upstream-to=origin/topic", "topic"]);
 
-    let mut app = TestApp::new(path.to_path_buf(), View::History, 30, None, None);
+    let mut app = TestApp::new(path.to_path_buf(), View::History);
     app.handle_key(key(KeyCode::Char('b')));
-    complete_until(&mut app, |app| {
+    app.pump_until(|app| {
         app.history
             .branches
             .entries
@@ -136,9 +107,7 @@ fn checking_out_a_remote_row_uses_the_existing_local_branch() {
     app.handle_key(key(KeyCode::Enter));
     app.handle_key(key(KeyCode::Enter));
     app.handle_key(key(KeyCode::Char('y')));
-    complete_until(&mut app, |app| {
-        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
-    });
+    app.pump_until(|app| !app.operations.has_queued_writes() && !app.refresh.status_in_flight);
 
     assert_eq!(app.chrome.message(), None);
     assert_eq!(
@@ -175,16 +144,14 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
             .arg(temp.path().join("other-checkout")),
     );
 
-    let mut app = TestApp::new(path.clone(), View::Status, 30, None, None);
+    let mut app = TestApp::new(path.clone(), View::Status);
     assert!(!app.handle_key(key(KeyCode::Char('b'))));
     app.handle_key(key(KeyCode::Char('2')));
     app.handle_key(key(KeyCode::Char('b')));
-    complete_until(&mut app, |app| app.history.branches.entries.len() == 3);
+    app.pump_until(|app| app.history.branches.entries.len() == 3);
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
-    complete_until(&mut app, |app| {
-        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
-    });
+    app.pump_until(|app| !app.operations.has_queued_writes() && !app.refresh.status_in_flight);
     assert_eq!(
         app.chrome.message(),
         Some("Already checked out in worktree other-checkout")
@@ -193,9 +160,7 @@ fn branch_checkout_is_available_from_history_and_explains_worktree_conflicts() {
 
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
-    complete_until(&mut app, |app| {
-        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
-    });
+    app.pump_until(|app| !app.operations.has_queued_writes() && !app.refresh.status_in_flight);
     assert_eq!(app.chrome.message(), None);
     assert_eq!(app.view, View::History);
     assert_eq!(app.status.head, "topic-free");
@@ -220,8 +185,8 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     git(path, &["add", "file.txt"]);
     std::fs::write(path.join("file.txt"), "worktree\n").expect("write worktree content");
 
-    let mut app = TestApp::new(path.to_path_buf(), View::History, 30, None, None);
-    complete_until(&mut app, |app| {
+    let mut app = TestApp::new(path.to_path_buf(), View::History);
+    app.pump_until(|app| {
         !app.refresh.status_in_flight
             && app.history.page != PageLoad::Loading
             && !app.history.rows().is_empty()
@@ -266,9 +231,7 @@ fn mixed_reset_warns_that_the_index_is_replaced_and_matches_git() {
     );
 
     app.handle_key(key(KeyCode::Char('y')));
-    complete_until(&mut app, |app| {
-        !app.operations.has_queued_writes() && !app.refresh.status_in_flight
-    });
+    app.pump_until(|app| !app.operations.has_queued_writes() && !app.refresh.status_in_flight);
     assert_eq!(app.chrome.message(), None);
     assert_eq!(git(path, &["rev-parse", "HEAD"]).trim(), base);
     assert_eq!(git(path, &["show", ":file.txt"]), "base\n");
@@ -283,17 +246,7 @@ fn refused_history_page_is_retried_when_the_status_refresh_completes() {
     let now = Instant::now();
     let metrics = RenderMetrics::default();
     let mut state = App::new(unopened_settings(), View::History, now);
-    let completed = |completion| Message::Repository(RepositoryMessage::Completed(completion));
-    let status = |generation| {
-        completed(Completion::Status {
-            head: "main".into(),
-            tracking: String::new(),
-            generation,
-            unstaged: Vec::new(),
-            staged: Vec::new(),
-            revert: RevertStatus::None,
-        })
-    };
+    let status = |generation| completed(status_reply(generation, Vec::new(), Vec::new()));
     let page = |generation, id: &str| {
         completed(Completion::History {
             generation,

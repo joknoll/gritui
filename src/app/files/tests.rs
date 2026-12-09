@@ -1,22 +1,20 @@
 use crate::app::diff::{DiffPreview, DiffTarget};
 use crate::app::review::{ReviewPath, Target};
 use crate::app::style::Palette;
-use crate::app::tests::{TestApp, reducer, unopened_settings};
+use crate::app::tests::{
+    TestApp, added_line, buffer_text, header_line, key, one_hunk, reducer, unopened_settings,
+};
 use crate::app::ui::files::*;
 use crate::app::{App, Effect, Highlighted, SyntaxTarget, View, review};
 use crate::fixture::init_repo;
 use crate::paths::RowKind;
-use crate::repository::DiffLinePosition;
-use crate::repository::DiffLineType;
 use crate::repository::FileDiff;
 use crate::repository::files::{
     Content, FileCommit, FileLoad as FilesCompletion, Mode, Request, Source,
 };
 use crate::repository::path::storage_string;
-use crate::repository::{Command, DiffLine, DiffOrigin, Hunk};
-use crossterm::event::KeyCode;
-use crossterm::event::KeyEvent;
-use crossterm::event::KeyModifiers;
+use crate::repository::{Command, DiffOrigin};
+use crossterm::event::KeyCode::{self, Char};
 use ratatui::style::Color;
 use std::time::Instant;
 
@@ -62,7 +60,7 @@ fn queued_history_diff(effects: Vec<Effect>) -> (u64, String, String) {
 fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
+    let mut app = TestApp::new(dir.path().to_owned(), View::Files);
     let request = app.files.request.clone();
     reducer(&mut app, 0).complete_files(FilesCompletion::Loaded {
         request,
@@ -77,14 +75,13 @@ fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
             .all(|row| matches!(row.kind, RowKind::Directory { collapsed: true }))
     );
     assert_eq!(app.files.tree.rows(0, 100).count(), 2);
-    let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-    reducer(&mut app, 0).handle_key(key('G'));
+    reducer(&mut app, 0).handle_key(key(Char('G')));
     assert_eq!(app.files.tree.selection().0, 1);
-    reducer(&mut app, 0).handle_key(key('g'));
+    reducer(&mut app, 0).handle_key(key(Char('g')));
     assert_eq!(app.files.tree.selection().0, 1);
-    reducer(&mut app, 0).handle_key(key('g'));
+    reducer(&mut app, 0).handle_key(key(Char('g')));
     assert_eq!(app.files.tree.selection().0, 0);
-    reducer(&mut app, 0).handle_key(key('l'));
+    reducer(&mut app, 0).handle_key(key(Char('l')));
     assert!(
         app.files.tree.rows(0, 100).any(|row| row.label == b"nested"
             && matches!(row.kind, RowKind::Directory { collapsed: true }))
@@ -93,7 +90,7 @@ fn tracked_tree_starts_collapsed_and_supports_top_and_end() {
 
 fn finder_key(app: &mut App, code: KeyCode) -> Vec<Effect> {
     let mut update = reducer(app, 1);
-    assert!(update.handle_key(KeyEvent::new(code, KeyModifiers::NONE)));
+    assert!(update.handle_key(key(code)));
     update.effects
 }
 
@@ -113,7 +110,7 @@ fn finder_opens_collapsed_raw_path_only_on_submit() {
     let target = b"src/Jk/\xff";
     finder_paths(&mut app, &[b"src/Jk/aaa", target]);
     for ch in "/RC/jk/".chars() {
-        assert!(finder_key(&mut app, KeyCode::Char(ch)).is_empty());
+        assert!(finder_key(&mut app, Char(ch)).is_empty());
     }
     assert!(finder_key(&mut app, KeyCode::Down).is_empty());
     // A refresh inserts an earlier hit. The highlighted raw path stays selected.
@@ -135,7 +132,7 @@ fn finder_cancel_keeps_tree_selection_and_expansion() {
     let before = app.files.tree.selection();
     let selected = app.files.tree.selected_file().unwrap().0.to_vec();
     for ch in "/deep/c".chars() {
-        assert!(finder_key(&mut app, KeyCode::Char(ch)).is_empty());
+        assert!(finder_key(&mut app, Char(ch)).is_empty());
     }
     assert!(finder_key(&mut app, KeyCode::Backspace).is_empty());
     assert!(finder_key(&mut app, KeyCode::Esc).is_empty());
@@ -164,13 +161,12 @@ fn natural_navigation_keeps_the_selected_file_when_refresh_reorders_rows() {
         })
     );
     assert_eq!(app.files.tree.selected_directory(), Some(b"z2".as_slice()));
-    let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-    reducer(&mut app, 0).handle_files_key(key('G'));
+    reducer(&mut app, 0).handle_files_key(key(Char('G')));
     assert_eq!(
         app.files.request.path.as_deref(),
         Some(b"a10.txt".as_slice())
     );
-    reducer(&mut app, 0).handle_files_key(key('k'));
+    reducer(&mut app, 0).handle_files_key(key(Char('k')));
     let request = app.files.request.clone();
     assert_eq!(request.path.as_deref(), Some(b"a2.txt".as_slice()));
 
@@ -234,29 +230,8 @@ fn refresh_loads_the_leaf_at_the_previous_visual_position() {
 fn line_notes_work_in_every_diff_view() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
-    let diff = FileDiff {
-        hunks: vec![Hunk {
-            header_hash: 42,
-            lines: vec![
-                DiffLine {
-                    line_type: DiffLineType::Header,
-                    content: "@@ -1 +1 @@".into(),
-                    ..Default::default()
-                },
-                DiffLine {
-                    line_type: DiffLineType::Add,
-                    content: "new".into(),
-                    position: DiffLinePosition {
-                        old_lineno: None,
-                        new_lineno: Some(1),
-                    },
-                },
-            ],
-        }],
-        lines: 2,
-        ..Default::default()
-    };
+    let mut app = TestApp::new(dir.path().to_owned(), View::Status);
+    let diff = one_hunk(vec![header_line("@@ -1 +1 @@"), added_line(1, "new")]);
     let status = crate::app::tests::loaded_status_diff("a", diff.clone());
     let history = DiffPreview::loaded(
         DiffTarget::Commit {
@@ -288,13 +263,13 @@ fn line_notes_work_in_every_diff_view() {
     let (revision, id, path) = queued_history_diff(effects);
     assert!(reducer(&mut app, 0).complete_file_history_diff(revision, &id, &path, Ok(diff)));
     app.files.set_selected(1);
-    reducer(&mut app, 0).handle_files_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+    reducer(&mut app, 0).handle_files_key(key(Char('n')));
     let editor = app.foreground.note_editor_mut().unwrap();
     assert!(
         matches!(&editor.target, Target::Lines { path: ReviewPath::Commit { id, path }, lines } if id == &"a".repeat(40) && path == "a" && lines.location().1.bounds() == (1, 1))
     );
     editor.replace_text("line feedback".into());
-    reducer(&mut app, 0).handle_note_editor_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    reducer(&mut app, 0).handle_note_editor_key(key(KeyCode::Enter));
     assert_ne!(app.matching_note_ids().len(), 0);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
     terminal
@@ -302,13 +277,7 @@ fn line_notes_work_in_every_diff_view() {
             app.draw_source_view(frame, frame.area(), &Palette::for_test());
         })
         .unwrap();
-    let text = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(ratatui::buffer::Cell::symbol)
-        .collect::<String>();
+    let text = buffer_text(terminal.backend().buffer());
     assert!(text.contains("Comment on line 1"));
     assert!(text.contains("line feedback"));
 }
@@ -321,13 +290,8 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
     let command = dir.path().join("clipboard");
     std::fs::write(&command, "#!/bin/sh\ncat > \"$0.output\"\n").unwrap();
     std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut app = TestApp::new(
-        dir.path().to_owned(),
-        View::Files,
-        30,
-        None,
-        Some(command.to_string_lossy().into_owned()),
-    );
+    let mut app = TestApp::new(dir.path().to_owned(), View::Files);
+    app.settings.clipboard = command.to_string_lossy().into_owned();
     app.review
         .add(
             "feedback".into(),
@@ -337,7 +301,7 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
         )
         .unwrap();
     app.reduce(|reducer| {
-        reducer.handle_files_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        reducer.handle_files_key(key(Char('y')));
     });
     app.complete_clipboard();
     assert!(!app.review.dirty());
@@ -363,7 +327,7 @@ fn copy_exports_directly_and_preserves_dirty_notes_on_failure() {
 fn source_range_notes_mark_every_line_and_render_multiline_text() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
+    let mut app = TestApp::new(dir.path().to_owned(), View::Files);
     let lines = vec!["one".into(), "two".into(), "three".into()];
     let target = Target::source_lines("a".into(), &lines, 0, 1).unwrap();
     file_loaded(
@@ -388,11 +352,7 @@ fn source_range_notes_mark_every_line_and_render_multiline_text() {
     assert_eq!(buffer[(39, 1)].symbol(), "│");
     assert_eq!(buffer[(39, 2)].symbol(), "│");
     assert_eq!(buffer[(39, 1)].fg, palette.comment);
-    let text = buffer
-        .content
-        .iter()
-        .map(ratatui::buffer::Cell::symbol)
-        .collect::<String>();
+    let text = buffer_text(buffer);
     assert!(text.contains("Comment on lines 1–2"));
     assert!(text.contains("second comment line"));
 }
@@ -401,7 +361,7 @@ fn source_range_notes_mark_every_line_and_render_multiline_text() {
 fn stale_source_and_highlight_cannot_replace_selection() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let mut app = TestApp::new(dir.path().to_owned(), View::Status, 30, None, None);
+    let mut app = TestApp::new(dir.path().to_owned(), View::Status);
     app.files.request = Request {
         revision: 2,
         path: Some("new".into()),
@@ -491,9 +451,8 @@ fn source_refresh_clamps_the_saved_row_and_preserves_horizontal_scroll() {
     };
     file_loaded(&mut app, b"a", content(12), 0);
     app.files.source_focus = true;
-    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     assert!(reducer(&mut app, 0).handle_files_key(key(KeyCode::PageDown)));
-    assert!(reducer(&mut app, 0).handle_files_key(key(KeyCode::Char('l'))));
+    assert!(reducer(&mut app, 0).handle_files_key(key(Char('l'))));
     assert_eq!((app.files.selected(), app.files.horizontal()), (10, 4));
     app.files.visual = Some(2);
     assert!(!reducer(&mut app, 0).request_status_refresh());
@@ -526,7 +485,7 @@ fn unavailable_source_keeps_its_file_note_target_but_cannot_accept_syntax() {
 fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let mut app = TestApp::new(dir.path().to_owned(), View::Files, 30, None, None);
+    let mut app = TestApp::new(dir.path().to_owned(), View::Files);
     app.files.request.mode = Mode::History;
     let effects = file_loaded(
         &mut app,
@@ -535,9 +494,8 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
         1,
     );
     let (obsolete, old_id, _) = queued_history_diff(effects);
-    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     let mut update = reducer(&mut app, 1);
-    update.handle_files_key(key(KeyCode::Char('j')));
+    update.handle_files_key(key(Char('j')));
     let (revision, id, path) = queued_history_diff(update.effects);
     assert_eq!(app.files.history_selected(), 1);
     let error = |message| {
@@ -584,11 +542,7 @@ fn file_history_navigation_rejects_obsolete_diffs_and_returns_to_tree() {
         .draw(|frame| app.draw_test(frame, &mut crate::app::RenderState::default()))
         .unwrap();
     let buffer = terminal.backend().buffer();
-    let text = buffer
-        .content
-        .iter()
-        .map(ratatui::buffer::Cell::symbol)
-        .collect::<String>();
+    let text = buffer_text(buffer);
     assert!(text.contains("File history"));
     assert!(!text.contains("Tracked files"));
     assert!(text.contains("current error"));
@@ -617,9 +571,8 @@ fn denied_history_selection_retires_old_target_without_publishing_a_revision() {
         1,
     );
     let (first, id, path) = queued_history_diff(effects);
-    let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
     let mut update = reducer(&mut app, 0);
-    assert!(update.handle_files_key(key('j')));
+    assert!(update.handle_files_key(key(Char('j'))));
     assert!(update.effects.is_empty());
     assert_eq!(
         app.files.history_error(),
@@ -641,7 +594,7 @@ fn denied_history_selection_retires_old_target_without_publishing_a_revision() {
     ));
 
     let mut update = reducer(&mut app, 1);
-    assert!(update.handle_files_key(key('k')));
+    assert!(update.handle_files_key(key(Char('k'))));
     let (latest, latest_id, latest_path) = queued_history_diff(update.effects);
     assert_eq!(
         (latest, &latest_id, &latest_path),
@@ -687,7 +640,7 @@ fn status_reload_retires_ready_history_diff_and_restores_its_list_cursor() {
     let history = || Content::History(vec![commit("a", "new"), commit("b", "old")]);
     queued_history_diff(file_loaded(&mut app, b"a", history(), 1));
     let mut update = reducer(&mut app, 1);
-    assert!(update.handle_files_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)));
+    assert!(update.handle_files_key(key(Char('j'))));
     let (revision, id, path) = queued_history_diff(update.effects);
     assert!(reducer(&mut app, 0).complete_file_history_diff(
         revision,
