@@ -169,11 +169,7 @@ impl HistoryTraversal {
         let parent = parents
             .first()
             .and_then(|id| self.repo.objects().commit_tree(id).ok());
-        let files = diff::tree::changed_files(
-            &self.repo,
-            parent.as_ref().map(ObjectId::as_bytes),
-            commit.tree.as_bytes(),
-        )?;
+        let files = diff::tree::changed_files(&self.repo, parent.as_ref(), &commit.tree)?;
         let message = commit_message(&commit);
         let (author, email) = author_contact(&commit.author_raw);
         let (time, time_offset_minutes) = commit_date(&commit.committer_raw);
