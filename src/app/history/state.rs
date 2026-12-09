@@ -57,6 +57,13 @@ impl HistoryState {
         self.rows.get(self.selected).map(|row| &row.entry)
     }
 
+    /// Drops page still loading, as when newer History generation supersedes it.
+    pub(in crate::app) fn retire_page(&mut self) {
+        if self.page == PageLoad::Loading {
+            self.page = PageLoad::Idle;
+        }
+    }
+
     pub(in crate::app) fn restore_row_after_reword(&mut self) {
         self.restore = Some(RestoreSelection::RowAfterReword(self.selected));
     }

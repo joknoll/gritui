@@ -1,9 +1,11 @@
 use crate::app::App;
+use crate::app::chrome::Confirm;
 use crate::app::history::graph::{Branches, Crossing, GraphCell, GraphRow, Side};
 use crate::app::history::{HistoryAction, PageLoad};
+use crate::app::overlay::Foreground;
 use crate::app::style::Palette;
 use crate::app::tests::{
-    TestApp, buffer_text, completed, key, reducer, status_reply, unopened_settings,
+    TestApp, buffer_text, completed, key, press, reducer, status_reply, unopened_settings,
 };
 use crate::app::ui::history::{graph::graph_spans, *};
 use crate::app::{Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View};
@@ -204,10 +206,7 @@ fn mixed_reset_replaces_the_index_like_git() {
         app.handle_key(key(KeyCode::Char('j')));
     }
     app.handle_key(key(KeyCode::Enter));
-    let crate::app::overlay::Foreground::Confirm(crate::app::chrome::Confirm::Repository(
-        confirmation,
-    )) = &app.foreground
-    else {
+    let Foreground::Confirm(Confirm::Repository(confirmation)) = &app.foreground else {
         panic!("expected reset confirmation");
     };
     let prompt = &confirmation.prompt;
@@ -222,6 +221,74 @@ fn mixed_reset_replaces_the_index_like_git() {
         std::fs::read_to_string(path.join("file.txt")).expect("read worktree file"),
         "worktree\n"
     );
+}
+
+#[test]
+fn modal_drops_the_g_prefix() {
+    let mut app = app();
+    app.history.append_entries([HistoryEntry {
+        id: "second".into(),
+        ..entry()
+    }]);
+    reducer(&mut app, 0).sync_history_tree();
+    app.history.selected = 1;
+    press(&mut app, KeyCode::Char('g'));
+    // Stands in for deferred confirmation opening after `g`.
+    app.open_overlay(Foreground::Confirm(Confirm::Quit));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(matches!(app.foreground, Foreground::None));
+    press(&mut app, KeyCode::Char('g'));
+    assert_eq!(app.history.selected, 1);
+}
+
+#[test]
+fn only_history_scope_changes_reload_history() {
+    let now = Instant::now();
+    let metrics = RenderMetrics::default();
+    let mut state = App::new(unopened_settings(), View::History, now);
+    let status = |generation| completed(status_reply(generation, Vec::new(), Vec::new()));
+    let page = |generation| {
+        completed(Completion::History {
+            generation,
+            cursor: None,
+            page: Ok(HistoryPage {
+                entries: vec![entry()],
+                next: None,
+            }),
+        })
+    };
+    let changed = |scope| Message::Repository(RepositoryMessage::Changed(scope));
+    let requests_history = |effects: &[Effect]| {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Repository(Command::History { .. })))
+    };
+    state.update(Message::Start, now, 3, metrics);
+    state.update(status(1), now, 3, metrics);
+
+    // Page in flight survives worktree change and still applies afterwards.
+    let mut effects = state
+        .update(changed(RefreshScope::Status), now, 3, metrics)
+        .effects;
+    effects.extend(state.update(status(2), now, 3, metrics).effects);
+    assert!(!requests_history(&effects));
+    state.update(page(1), now, 3, metrics);
+    assert_eq!(state.history.rows().len(), 1);
+    assert!(state.history.page == PageLoad::Exhausted);
+
+    let mut effects = state
+        .update(changed(RefreshScope::Status), now, 3, metrics)
+        .effects;
+    effects.extend(state.update(status(3), now, 3, metrics).effects);
+    assert!(!requests_history(&effects));
+
+    let effects = state
+        .update(changed(RefreshScope::History), now, 3, metrics)
+        .effects;
+    assert!(requests_history(&effects));
+    // Page of superseded History load never applies.
+    state.update(page(1), now, 3, metrics);
+    assert!(state.history.page == PageLoad::Loading);
 }
 
 #[test]

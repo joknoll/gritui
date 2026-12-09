@@ -171,7 +171,7 @@ impl Reducer<'_> {
         cursor: Option<HistoryCursor>,
         page: RepositoryResult<HistoryPage>,
     ) -> bool {
-        if generation != self.app.refresh.generation
+        if generation != self.app.refresh.history_generation
             || self.app.history.generation != Some(generation)
             || self.app.history.page != PageLoad::Loading
             || cursor != self.app.history.cursor
@@ -194,7 +194,7 @@ impl Reducer<'_> {
         query: &str,
         ids: RepositoryResult<Vec<String>>,
     ) -> bool {
-        if generation != self.app.refresh.generation || query != self.app.history.query {
+        if generation != self.app.refresh.history_generation || query != self.app.history.query {
             return false;
         }
         match ids {
@@ -241,11 +241,11 @@ impl Reducer<'_> {
         }
     }
 
-    /// Requests next History page, or first page of newer refresh generation.
+    /// Requests next History page, or first page of newer History generation.
     /// Only admitted first page publishes that generation; full queue leaves list stale, so
     /// Status reply for same generation still retries it.
     pub(in crate::app) fn request_history(&mut self) {
-        if self.app.history.generation != Some(self.app.refresh.generation) {
+        if self.app.history.generation != Some(self.app.refresh.history_generation) {
             self.app.history.page = PageLoad::Idle;
             self.app.history.cursor = None;
 
@@ -262,12 +262,12 @@ impl Reducer<'_> {
         }
         if self
             .queue_repository(Command::History {
-                generation: self.app.refresh.generation,
+                generation: self.app.refresh.history_generation,
                 cursor: self.app.history.cursor,
             })
             .is_ok()
         {
-            self.app.history.generation = Some(self.app.refresh.generation);
+            self.app.history.generation = Some(self.app.refresh.history_generation);
             self.app.history.page = PageLoad::Loading;
         }
     }
@@ -292,13 +292,14 @@ impl Reducer<'_> {
         }
         match self.app.history.search {
             SearchLoad::Idle => {}
-            SearchLoad::Loading(generation) if generation == self.app.refresh.generation => {}
+            SearchLoad::Loading(generation)
+                if generation == self.app.refresh.history_generation => {}
             SearchLoad::Pending | SearchLoad::Loading(_) => self.request_history_search(),
         }
     }
 
     fn request_history_search(&mut self) {
-        let generation = self.app.refresh.generation;
+        let generation = self.app.refresh.history_generation;
         let query = self.app.history.query.clone();
         self.app.history.search = SearchLoad::Pending;
         if self

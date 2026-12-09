@@ -113,6 +113,10 @@ fn watched_status_change() -> Message {
     Message::Repository(RepositoryMessage::Changed(RefreshScope::Status))
 }
 
+fn watched_ref_change() -> Message {
+    Message::Repository(RepositoryMessage::Changed(RefreshScope::History))
+}
+
 fn staged_file(index: usize) -> StatusItem {
     modified(&format!("staged-{index:02}.txt"))
 }
@@ -221,7 +225,7 @@ fn history_search_ignores_replies_for_an_old_query_or_generation() {
             .changed
     );
 
-    let refreshed = refresh_generation(&session.send(watched_status_change()));
+    let refreshed = refresh_generation(&session.send(watched_ref_change()));
     session.key(Char('/'));
     assert_history_search(&session.key(Enter), refreshed, "B");
     assert!(
@@ -230,6 +234,14 @@ fn history_search_ignores_replies_for_an_old_query_or_generation() {
             .changed
     );
     session.complete(history_matches(refreshed, "B", &[id]));
+    session.complete(Completion::History {
+        generation: refreshed,
+        cursor: None,
+        page: Ok(HistoryPage {
+            entries: vec![history_entry(id, "Alpha commit")],
+            next: None,
+        }),
+    });
     assert!(session.draw().contains("search 1 of 1"));
 }
 
@@ -255,8 +267,8 @@ fn history_search_retries_only_the_latest_unanswered_query() {
     assert_history_search(&session.send(Message::Tick), generation, "ABC");
     assert!(session.send(Message::Tick).effects.is_empty());
 
-    // Refresh interrupts search, so it is asked again for new generation.
-    let refreshed = refresh_generation(&session.send(watched_status_change()));
+    // Ref change interrupts search, so it is asked again for new generation.
+    let refreshed = refresh_generation(&session.send(watched_ref_change()));
     assert_history_search(&session.send(Message::Tick), refreshed, "ABC");
 
     session.key(Char('/'));

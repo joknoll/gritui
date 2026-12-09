@@ -26,6 +26,19 @@ impl Preferences {
         Ok(state)
     }
 
+    /// What to save after session that opened pane at `started` percent and left it at `ended`.
+    /// Unresized pane keeps loaded value, so configured width still applies while unset.
+    pub(crate) const fn after_session(self, started: u16, ended: u16, view: View) -> Self {
+        Self {
+            status_pane_percent: if ended == started {
+                self.status_pane_percent
+            } else {
+                Some(ended)
+            },
+            view,
+        }
+    }
+
     pub(crate) fn save(&self) -> SettingsResult<()> {
         let Some(path) = state_path() else {
             return Ok(());
@@ -45,4 +58,34 @@ impl Preferences {
 
 fn state_path() -> Option<PathBuf> {
     dirs::state_dir().map(|path| path.join("gritui/ui.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Preferences;
+    use crate::app::View;
+
+    #[test]
+    fn unresized_pane_keeps_configured_width() {
+        let saved = Preferences::default().after_session(40, 40, View::History);
+        assert_eq!(saved.status_pane_percent, None);
+        assert_eq!(saved.view, View::History);
+
+        let loaded = Preferences {
+            status_pane_percent: Some(55),
+            view: View::Status,
+        };
+        assert_eq!(
+            loaded
+                .after_session(55, 55, View::Status)
+                .status_pane_percent,
+            Some(55)
+        );
+    }
+
+    #[test]
+    fn resized_pane_saves_its_width() {
+        let saved = Preferences::default().after_session(40, 45, View::Status);
+        assert_eq!(saved.status_pane_percent, Some(45));
+    }
 }

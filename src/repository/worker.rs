@@ -91,8 +91,8 @@ fn run_worker(
             break;
         }
         let completion = match command {
+            // Traversal outlives Status refreshes; newer History generation replaces it.
             Command::Refresh { generation } => {
-                history = None;
                 refresh(repo, generation, &mut status_targets, &mut divergence)
             }
             Command::History { generation, cursor } => {

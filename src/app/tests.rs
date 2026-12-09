@@ -449,7 +449,7 @@ fn history_refresh_restores_selection_beyond_the_first_page() {
         .id
         .clone();
     app.reduce(|reducer| {
-        assert!(reducer.request_status_refresh());
+        reducer.reload();
         reducer.request_history();
     });
     complete_history_page(&mut app);
