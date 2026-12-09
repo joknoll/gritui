@@ -1,3 +1,5 @@
+mod parity;
+
 use super::diff::{DiffPreview, DiffTarget};
 use super::*;
 use crate::app::history::PageLoad;

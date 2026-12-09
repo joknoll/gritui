@@ -24,8 +24,6 @@ mod keymap;
 mod notes;
 mod operations;
 mod overlay;
-#[cfg(test)]
-mod parity;
 mod picker;
 mod refresh;
 mod replies;

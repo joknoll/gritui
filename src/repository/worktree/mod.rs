@@ -9,7 +9,7 @@ mod path;
 mod scan;
 mod selection;
 #[cfg(test)]
-mod tracking_tests;
+mod tests;
 
 pub(crate) use diff::status_diff_snapshot;
 pub(crate) use edit::{EditAction, FileEdit};

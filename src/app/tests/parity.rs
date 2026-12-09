@@ -8,7 +8,7 @@ use crossterm::event::{
 use ratatui::{Terminal, backend::TestBackend, buffer::Cell};
 use rootcause::Report;
 
-use super::{
+use crate::app::{
     App, Effect, ExternalReply, Input, Message, RefreshScope, RenderMetrics, RenderState,
     RepositoryMessage, View,
     style::Palette,
