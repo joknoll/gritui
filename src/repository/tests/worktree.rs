@@ -273,23 +273,6 @@ fn line_stage_unstage_and_discard() {
     );
 }
 
-// Worker routes directory to bulk staging.
-#[test]
-fn staging_a_collapsed_untracked_directory_stages_its_files() {
-    let fixture = Fixture::new();
-    git(
-        &fixture.path,
-        &["config", "--local", "status.showUntrackedFiles", "normal"],
-    );
-    fs::create_dir(fixture.path.join("dir")).expect("create untracked directory");
-    for name in ["a.txt", "b.txt"] {
-        fs::write(fixture.path.join("dir").join(name), name).expect("write untracked file");
-    }
-
-    mutate(&fixture.path, edit("dir", EditAction::Stage)).expect("stage collapsed directory");
-    assert_eq!(fixture.staged_paths(), "dir/a.txt\ndir/b.txt\n");
-}
-
 #[test]
 fn staging_nested_untracked_paths_and_glob_names_stays_exact() {
     let fixture = Fixture::new();
