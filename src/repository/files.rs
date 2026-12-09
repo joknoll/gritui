@@ -228,14 +228,8 @@ pub(super) fn commit_source(
     parent: bool,
 ) -> super::RepositoryResult<CommitSource> {
     use super::{RepositoryError::Operation, error::fail, path::storage_bytes};
-    use grit_lib::objects::{FileMode, ObjectKind};
+    use grit_lib::objects::FileMode;
     let path = storage_bytes(path);
-    if path
-        .split(|&b| b == b'/')
-        .any(|p| p.is_empty() || p == b"." || p == b".." || p.contains(&0))
-    {
-        return Err(fail("invalid source path"));
-    }
     let repo = target
         .open()
         .context(Operation("opening source repository"))?;
@@ -268,9 +262,6 @@ pub(super) fn commit_source(
         .odb()
         .read_info(&entry.oid)
         .context(Operation("reading blob header"))?;
-    if info.kind != ObjectKind::Blob {
-        return Err(fail("source is not a blob"));
-    }
     if info.size > SOURCE_LIMIT {
         return Err(fail("source exceeds 2 MiB"));
     }
