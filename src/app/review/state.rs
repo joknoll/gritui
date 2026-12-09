@@ -54,7 +54,7 @@ impl ReviewPath {
     }
 }
 
-/// Ordered display coordinates. User selections are one-based; a relocated span may start at zero.
+/// Ordered one-based display coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct LineRange {
     start: u32,
@@ -132,8 +132,16 @@ impl DiffLines {
                 )
         });
         let (_, (_, number, _)) = only_match(matches)?;
-        self.range
-            .moved_to(number.saturating_sub(self.excerpt_offset))
+        // When lines above the excerpt are gone, the range shrinks to start at line 1.
+        let below = self
+            .range
+            .end
+            .checked_sub(self.range.start)?
+            .checked_sub(self.excerpt_offset)?;
+        LineRange::new(
+            number.saturating_sub(self.excerpt_offset).max(1),
+            number.saturating_add(below),
+        )
     }
 }
 
