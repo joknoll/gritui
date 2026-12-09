@@ -88,13 +88,7 @@ pub(super) fn copy_review(
         .spawn()
         .context(ClipboardError::Operation("starting clipboard command"))
         .attach_with(|| command.to_owned())?;
-    let Some(input) = child.stdin.take() else {
-        stop(&mut child);
-        return Err(Report::new(ClipboardError::Operation(
-            "opening input to clipboard command",
-        )))
-        .attach_with(|| command.to_owned());
-    };
+    let input = child.stdin.take().expect("stdin is piped");
     let started = Instant::now();
     let written = write_input(&input, text.as_bytes(), started, timeout);
     // Close before waiting, so command and helpers that inherited pipe see end of input.
@@ -146,14 +140,7 @@ fn write_input(
         let remaining = time_remaining(started, timeout)?;
         match input.write(text) {
             Ok(0) => return Some(Err(ErrorKind::WriteZero.into())),
-            Ok(written) => {
-                let Some(rest) = text.get(written..) else {
-                    return Some(Err(io::Error::other(
-                        "clipboard write exceeded input length",
-                    )));
-                };
-                text = rest;
-            }
+            Ok(written) => text = text.get(written..).unwrap_or_default(),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 if let Err(error) = wait_writable(input, remaining) {
                     return Some(Err(error));
