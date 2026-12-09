@@ -1,6 +1,6 @@
 use super::{
-    CheckoutSelection, CommitKind, ComparisonFile, FileEdit, HistoryCursor, PathScope, ResetKind,
-    RevertCommand, StatusDiffRequest, TicketWrite,
+    CommitKind, ComparisonFile, FileEdit, HistoryCursor, PathScope, ResetKind, RevertCommand,
+    StatusDiffRequest, TicketWrite,
 };
 
 /// FIFO identity assigned when a mutation or reword is admitted.
@@ -50,8 +50,9 @@ pub(crate) enum Mutation {
     Edit(FileEdit),
     StageBulk(PathScope),
     UnstageBulk(PathScope),
+    /// Check out a local branch at its current tip.
     CheckoutBranch {
-        selection: CheckoutSelection,
+        reference: String,
     },
     CreateBranch {
         name: String,

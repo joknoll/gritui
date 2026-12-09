@@ -28,11 +28,6 @@ use super::{
     RepositoryError, RepositoryResult, SessionTarget, error::fail, log::commit_subject_pretty,
 };
 
-pub(crate) struct CheckoutSelection {
-    pub(crate) reference: String,
-    pub(crate) observed_tip: String,
-}
-
 pub(crate) struct BranchEntry {
     pub(crate) name: String,
     pub(crate) reference: String,
@@ -102,30 +97,28 @@ pub(super) fn list(session: &SessionTarget) -> RepositoryResult<Vec<BranchEntry>
 
 pub(in crate::repository) fn checkout(
     session: &SessionTarget,
-    selection: &CheckoutSelection,
+    reference: &str,
 ) -> RepositoryResult<()> {
-    let repo = open(session)?;
-    let tip = selection
-        .observed_tip
-        .parse::<ObjectId>()
-        .context(RepositoryError::Operation("reading selected branch tip"))
-        .attach_with(|| selection.observed_tip.clone())?;
-    checkout_exact(&repo, &selection.reference, tip)
+    checkout_exact(&open(session)?, reference)
 }
 
-fn checkout_exact(repo: &Repository, reference: &str, tip: ObjectId) -> RepositoryResult<()> {
+/// Switches to the local branch at its current tip, like `git switch`.
+fn checkout_exact(repo: &Repository, reference: &str) -> RepositoryResult<()> {
     const OPERATION: &str = "switching branch";
     let Some(branch) = reference.strip_prefix("refs/heads/") else {
         return Err(fail("checkout requires a local branch"));
     };
     let name = RefName::new(reference).context(RepositoryError::Operation(OPERATION))?;
-    let current = repo
+    let Some(RawRef::Direct(tip)) = repo
         .ref_store()
         .read_raw(&name)
-        .context(RepositoryError::Operation(OPERATION))?;
-    if current != Some(RawRef::Direct(tip)) {
-        return Err(fail("Branch tip changed. Select the branch again."));
-    }
+        .context(RepositoryError::Operation(OPERATION))?
+    else {
+        return Err(
+            fail("checkout requires a branch that points directly at a commit")
+                .attach(reference.to_owned()),
+        );
+    };
     repo.checkout()
         .switch(
             &SwitchOptions::new(SwitchMode::Existing {
@@ -238,7 +231,7 @@ pub(in crate::repository) fn create(
         .attach_with(|| format!("{name} at {target}"))?;
     // Creation is separate. A failed checkout must not remove the branch.
     if checkout {
-        checkout_exact(&repo, &format!("refs/heads/{}", created.name), created.oid)
+        checkout_exact(&repo, &format!("refs/heads/{}", created.name))
             .context(RepositoryError::Operation(
                 "branch created, but checkout failed",
             ))

@@ -96,7 +96,7 @@ History draws connected commit nodes on Ghostty, kitty 0.36.2 or newer, and Rex 
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Check out a local branch if its tip still matches the list. On a remote-tracking branch, confirm checkout of the local branch with the same name, or create a tracking branch if that name is available. |
+| `Enter` | Check out a local branch. On a remote-tracking branch, confirm checkout of the local branch with the same name, or create a tracking branch if that name is available. |
 | `c` | Name a branch at the commit selected in History. Then `y` creates and checks it out, `n` creates it without checkout, and `Esc` cancels. |
 | `r` | Rename a local branch. |
 | `d` | Delete a local branch other than the current one. The confirmation shows a `git branch <name> <id>` recovery command. Merged-branch and worktree checks apply. |

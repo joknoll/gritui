@@ -267,7 +267,7 @@ pub(super) fn mutate(
                 .ok_or_else(|| selection_changed().attach(scope.label().to_owned()))?;
             targets.stage.apply(repo, generation, &scope)
         }
-        Mutation::CheckoutBranch { selection } => branches::checkout(repo, &selection),
+        Mutation::CheckoutBranch { reference } => branches::checkout(repo, &reference),
         Mutation::CreateBranch {
             name,
             target,

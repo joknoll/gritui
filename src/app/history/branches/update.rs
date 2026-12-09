@@ -7,7 +7,7 @@ use crate::app::{
     operations::{ConfirmAction, Confirmation},
     update::Reducer,
 };
-use crate::repository::{BranchEntry, CheckoutSelection, Command, Mutation, RepositoryResult};
+use crate::repository::{BranchEntry, Command, Mutation, RepositoryResult};
 use crossterm::event::KeyEvent;
 
 impl Reducer<'_> {
@@ -101,10 +101,7 @@ impl Reducer<'_> {
             return false;
         };
         let checkout = |branch: &BranchEntry| Mutation::CheckoutBranch {
-            selection: CheckoutSelection {
-                reference: branch.reference.clone(),
-                observed_tip: branch.id.clone(),
-            },
+            reference: branch.reference.clone(),
         };
         if branch.is_local {
             self.send_mutation(checkout(branch));
