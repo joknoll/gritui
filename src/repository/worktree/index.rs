@@ -2,7 +2,7 @@
 use grit_lib::{
     config::{ConfigSet, parse_git_config_maybe_bool},
     index::{Index, IndexEntry, IndexFile, IndexLoadOptions, SparseIndexLoad},
-    objects::{FileMode, ObjectId, TreeEntry},
+    objects::{FileMode, ObjectId},
     porcelain::status::UntrackedMode,
     repo::Repository,
     state::HeadState,
@@ -103,17 +103,6 @@ pub(super) fn inside_sparse_directory(path: &[u8], directories: &HashSet<&[u8]>)
     directories.contains(path) || parents(path).any(|parent| directories.contains(parent))
 }
 
-pub(super) fn from_head(path: Vec<u8>, entry: &TreeEntry) -> RepositoryResult<IndexEntry> {
-    if !matches!(
-        entry.mode,
-        FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
-    ) {
-        return Err(fail("cannot restore an unsupported HEAD file mode"));
-    }
-    // Worktree may hold different content: don't attach its cached stat data.
-    Ok(IndexEntry::new(path, entry.oid, entry.mode))
-}
-
 /// File at `path` in HEAD as it is now, as index entry, or `None` if HEAD has none.
 pub(super) fn head_leaf(repo: &Repository, path: &[u8]) -> RepositoryResult<Option<IndexEntry>> {
     let Some(tree) = repo
@@ -126,7 +115,16 @@ pub(super) fn head_leaf(repo: &Repository, path: &[u8]) -> RepositoryResult<Opti
         .tree_entry_at_path(&tree, path)
         .context(RepositoryError::Operation("looking up exact HEAD path"))?
         .filter(|entry| entry.mode != FileMode::TREE)
-        .map(|leaf| from_head(path.to_vec(), &leaf))
+        .map(|leaf| {
+            if !matches!(
+                leaf.mode,
+                FileMode::REGULAR | FileMode::EXECUTABLE | FileMode::SYMLINK | FileMode::GITLINK
+            ) {
+                return Err(fail("cannot restore an unsupported HEAD file mode"));
+            }
+            // Worktree may hold different content: don't attach its cached stat data.
+            Ok(IndexEntry::new(path.to_vec(), leaf.oid, leaf.mode))
+        })
         .transpose()
 }
 

@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     path::Path,
 };
 
@@ -7,7 +8,7 @@ use grit_lib::{
     config::ConfigSet,
     diff::DiffStatus,
     error::Error as GritError,
-    index::{Index, sparse_checkout::SparseCheckout},
+    index::{Index, sparse_checkout::SparseCheckout, worktree_path_from_index_rel},
     objects::FileMode,
     path_validate::ProtectOptions,
     porcelain::{
@@ -426,7 +427,9 @@ impl FileEditTargets {
                         .attach("selected path is no longer the same kind of leaf"));
                 }
                 if current.is_none() {
-                    return path::remove_untracked(worktree, &path);
+                    return fs::remove_file(worktree_path_from_index_rel(worktree, &path)).context(
+                        RepositoryError::Operation("removing selected untracked file"),
+                    );
                 }
                 // Checkout restore acquires its own index lock. Untracked removal above
                 // and partial discard below keep this lock until edit finishes.
