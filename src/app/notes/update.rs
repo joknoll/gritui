@@ -152,9 +152,6 @@ impl Reducer<'_> {
             || self.app.view == View::Status
             || self.app.view == View::Files && self.app.files.request.mode == Mode::Source;
         let delete = std::mem::take(&mut self.app.notes.pending_delete);
-        if delete {
-            self.app.chrome.clear_notice_if("d again to delete comment");
-        }
         let direction = self.app.notes.pending_navigation.take();
         if !note_context {
             self.app.notes.active = None;
@@ -351,7 +348,7 @@ impl Reducer<'_> {
     }
 
     pub(in crate::app::notes) fn save_note_editor(&mut self) -> bool {
-        let Some(mut editor) = self.app.foreground.take_note_editor() else {
+        let Foreground::NoteEditor(mut editor) = std::mem::take(&mut self.app.foreground) else {
             return false;
         };
         if editor.text().trim().is_empty() {

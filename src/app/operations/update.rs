@@ -88,7 +88,8 @@ impl Reducer<'_> {
                         .notify("Wait for the current operation before changing the repository");
                     return true;
                 }
-                let Some(Confirm::Repository(confirmation)) = self.app.foreground.take_confirm()
+                let Foreground::Confirm(Confirm::Repository(confirmation)) =
+                    std::mem::take(&mut self.app.foreground)
                 else {
                     return false;
                 };
@@ -122,7 +123,8 @@ impl Reducer<'_> {
                 }
             }
             ConfirmKey::Decline | ConfirmKey::Dismiss => {
-                let Some(Confirm::Repository(confirmation)) = self.app.foreground.take_confirm()
+                let Foreground::Confirm(Confirm::Repository(confirmation)) =
+                    std::mem::take(&mut self.app.foreground)
                 else {
                     return matches!(action, ConfirmKey::Dismiss);
                 };
@@ -238,12 +240,7 @@ impl Reducer<'_> {
         &mut self,
         command: impl FnOnce(WriteReceipt) -> Command,
     ) -> Option<WriteReceipt> {
-        let Some(receipt) = self.app.operations.next_write() else {
-            self.app
-                .chrome
-                .notify(Notice::error("repository write identifiers exhausted"));
-            return None;
-        };
+        let receipt = self.app.operations.next_write();
         if self.queue_repository(command(receipt)).is_err() {
             return None;
         }
@@ -254,7 +251,7 @@ impl Reducer<'_> {
 
     /// Shows commit in operation drawer like Fetch and Push.
     fn send_commit(&mut self, command: Command) {
-        if self.wait_for_operation() || self.queue_repository(command).is_err() {
+        if self.queue_repository(command).is_err() {
             return;
         }
         self.app.chrome.clear_notice();
@@ -265,15 +262,6 @@ impl Reducer<'_> {
         } else {
             self.start_operation_state(OperationPhase::Running(OperationKind::Commit));
         }
-    }
-
-    fn wait_for_operation(&mut self) -> bool {
-        if self.app.operations.running() {
-            self.app
-                .chrome
-                .notify("Wait for the current operation before changing the repository");
-        }
-        self.app.operations.running()
     }
 
     pub(in crate::app) fn start_operation(&mut self, operation: RemoteOperation) -> bool {

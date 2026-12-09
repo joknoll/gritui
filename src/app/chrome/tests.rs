@@ -11,6 +11,7 @@ use crate::app::{
         TestApp, buffer_rows, buffer_text, completed, input, key, press, reducer, send,
         unopened_settings,
     },
+    text::TextBuffer,
     ui::chrome::draw_pager,
 };
 use crate::fixture::{git, init_repo, stage_and_commit};
@@ -365,7 +366,7 @@ fn paste(text: &str) -> Message {
 fn draft(message: &str) -> CommitDraft {
     CommitDraft::Open(CommitEditor {
         kind: CommitKind::Normal,
-        message: message.into(),
+        message: TextBuffer::new(message.to_owned()),
     })
 }
 

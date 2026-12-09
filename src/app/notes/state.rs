@@ -48,7 +48,7 @@ impl NoteEditor {
     }
 
     pub(in crate::app) fn replace_text(&mut self, text: String) {
-        self.buffer.replace(text);
+        self.buffer = TextBuffer::new(text);
         self.error = None;
     }
 

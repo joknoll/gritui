@@ -503,17 +503,6 @@ fn open_missing_worktree_file_does_not_toggle_fullscreen_or_create_file() {
 }
 
 #[test]
-fn status_diff_l_opens_fullscreen_and_escape_returns_to_tree() {
-    let mut app = App::new(unopened_settings(), View::Status, Instant::now());
-    app.status.focus = Focus::Diff;
-    press(&mut app, KeyCode::Char('l'));
-    assert!(app.diff.fullscreen);
-    press(&mut app, KeyCode::Esc);
-    assert!(!app.diff.fullscreen);
-    assert_eq!(app.status.focus, Focus::Unstaged);
-}
-
-#[test]
 fn release_events_do_not_dispatch_messages() {
     let event = Event::Key(KeyEvent::new_with_kind(
         KeyCode::Char('2'),

@@ -8,8 +8,8 @@ use super::{
 pub(crate) struct WriteReceipt(u64);
 
 impl WriteReceipt {
-    pub(crate) fn next(self) -> Option<Self> {
-        self.0.checked_add(1).map(Self)
+    pub(crate) const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
     }
 }
 

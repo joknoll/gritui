@@ -156,7 +156,7 @@ pub(in crate::app) struct OperationsState {
 }
 
 impl OperationsState {
-    pub(super) fn next_write(&self) -> Option<WriteReceipt> {
+    pub(super) const fn next_write(&self) -> WriteReceipt {
         self.last_write.next()
     }
 
@@ -166,10 +166,9 @@ impl OperationsState {
     }
 
     pub(in crate::app) fn finish_write(&mut self, receipt: WriteReceipt) -> bool {
-        if self.queued_writes.front() != Some(&receipt) {
-            return false;
-        }
-        self.queued_writes.pop_front().is_some()
+        self.queued_writes
+            .pop_front_if(|front| *front == receipt)
+            .is_some()
     }
 
     pub(in crate::app) fn has_queued_writes(&self) -> bool {
