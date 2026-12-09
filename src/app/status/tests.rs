@@ -1,15 +1,15 @@
 use crate::app::{
     App, Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View,
     tests::{
-        added_line, completed, header_line, loaded_status_diff, modified, one_hunk, press, send,
-        status_reply, unopened_settings,
+        added_line, completed, header_line, input, loaded_status_diff, modified, one_hunk, press,
+        send, status_reply, unopened_settings,
     },
 };
 use crate::repository::{
     Command, Completion, DiffKey, DiffLine, EditAction, FileDiff, FileEdit, Mutation, StatusDiff,
     StatusDiffRequest, StatusItemType,
 };
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
 fn unstaged(path: &str) -> DiffKey {
@@ -155,6 +155,35 @@ fn refresh_keeps_the_diff_position_of_the_same_file() {
     let effects = press(&mut app, KeyCode::Char('j'));
     send(&mut app, file_reply(requested_diff(&effects), lines(4)));
     assert_eq!((app.diff.selected, app.diff.horizontal), (0, 0));
+}
+
+#[test]
+fn control_keys_scroll_the_diff_but_never_run_list_commands() {
+    let control = |character| {
+        input(KeyEvent::new(
+            KeyCode::Char(character),
+            KeyModifiers::CONTROL,
+        ))
+    };
+    let (mut app, initial) = status_with(["a.txt", "b.txt"]);
+    send(&mut app, file_reply(requested_diff(&initial), lines(30)));
+
+    for character in ['a', 'f', 'p', 'r', 'c', 'w'] {
+        assert!(send(&mut app, control(character)).is_empty());
+        assert!(!app.modal_open());
+        assert_eq!(app.status.focus, super::Focus::Unstaged);
+    }
+    assert!(!app.operations.running());
+
+    press(&mut app, KeyCode::Char('l'));
+    send(&mut app, control('f'));
+    assert_eq!(app.diff.selected, 20);
+    send(&mut app, control('b'));
+    assert_eq!(app.diff.selected, 0);
+    send(&mut app, control('d'));
+    assert_eq!(app.diff.selected, 10);
+    send(&mut app, control('u'));
+    assert_eq!(app.diff.selected, 0);
 }
 
 #[test]
