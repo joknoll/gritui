@@ -19,7 +19,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn hunk_header_line<'a>(
     content: &'a str,
@@ -33,8 +32,8 @@ fn hunk_header_line<'a>(
         palette.surface
     });
     let gutter = "           ";
-    let mut spans = vec![Span::styled(gutter, base)];
-    let content = content.trim_end_matches(['\r', '\n']);
+    let mut tokens = Vec::new();
+    let mut end = 0_usize;
     for token in content.split_inclusive(' ') {
         let style = if token.starts_with('-') {
             base.fg(palette.deleted)
@@ -50,10 +49,20 @@ fn hunk_header_line<'a>(
         } else {
             base.fg(palette.muted)
         };
-        spans.push(Span::styled(token, style));
+        end = end.saturating_add(token.len());
+        tokens.push((end, style));
     }
-    if let Some(room) = width.checked_sub(gutter.len())
-        && let Some(padding) = room.checked_sub(content.width())
+    let room = width.saturating_sub(gutter.len());
+    let visible = widgets::code_spans(content, 0, room, |byte| {
+        tokens
+            .iter()
+            .find(|(end, _)| byte < *end)
+            .map_or(base, |&(_, style)| style)
+    });
+    let used = visible.iter().map(Span::width).sum::<usize>();
+    let mut spans = vec![Span::styled(gutter, base)];
+    spans.extend(visible);
+    if let Some(padding) = room.checked_sub(used)
         && padding > 0
     {
         spans.push(Span::styled(" ".repeat(padding), base));
@@ -110,26 +119,15 @@ pub(in crate::app) fn diff_line<'a>(
         return Line::from(spans);
     };
 
-    let content = line.content.as_ref();
-    let mut cuts = vec![0, content.len()];
-    cuts.extend(syntax.iter().flat_map(|span| [span.start, span.end]));
-    cuts.extend(emphasis.iter().copied().flat_map(<[usize; 2]>::from));
-    cuts.retain(|offset| *offset <= content.len() && content.is_char_boundary(*offset));
-    cuts.sort_unstable();
-    cuts.dedup();
-    let content_spans = cuts.array_windows().filter_map(|&[start, end]| {
-        let fragment = content.get(start..end)?;
+    let style = |byte: usize| {
         let mut style = syntax
             .iter()
-            .find(|span| span.start <= start && end <= span.end)
+            .find(|span| span.start <= byte && byte < span.end)
             .map_or_else(
                 || Style::default().bg(background),
                 |span| syntax_style(span.style, background, palette),
             );
-        if emphasis
-            .iter()
-            .any(|&(from, to)| from <= start && end <= to)
-        {
+        if emphasis.iter().any(|&(from, to)| from <= byte && byte < to) {
             style = style
                 .bg(match line.line_type {
                     DiffLineType::Add => palette.added_word,
@@ -138,9 +136,9 @@ pub(in crate::app) fn diff_line<'a>(
                 })
                 .add_modifier(Modifier::BOLD);
         }
-        Some(Span::styled(fragment, style))
-    });
-    let visible = clip_spans(content_spans, horizontal, code_width);
+        style
+    };
+    let visible = widgets::code_spans(&line.content, horizontal, code_width, style);
     let used = visible.iter().map(Span::width).sum::<usize>();
     spans.extend(visible);
     if let Some(padding) = code_width.checked_sub(used)
@@ -152,49 +150,6 @@ pub(in crate::app) fn diff_line<'a>(
         ));
     }
     Line::from(spans)
-}
-
-fn clip_spans<'a>(
-    spans: impl IntoIterator<Item = Span<'a>>,
-    mut skip: usize,
-    mut remaining: usize,
-) -> Vec<Span<'a>> {
-    let mut result = Vec::new();
-    if remaining == 0 {
-        return result;
-    }
-    for span in spans {
-        let mut text = String::new();
-        for character in span.content.chars() {
-            let columns = UnicodeWidthChar::width(character).unwrap_or(0);
-            if let Some(after) = skip.checked_sub(columns) {
-                skip = after;
-                continue;
-            }
-            // Wide character intersecting left edge leaves one styled blank cell.
-            let (character, columns) = if skip > 0 {
-                skip = 0;
-                (' ', 1)
-            } else {
-                (character, columns)
-            };
-            let Some(after) = remaining.checked_sub(columns) else {
-                break;
-            };
-            text.push(character);
-            remaining = after;
-            if remaining == 0 {
-                break;
-            }
-        }
-        if !text.is_empty() {
-            result.push(Span::styled(text, span.style));
-        }
-        if remaining == 0 {
-            break;
-        }
-    }
-    result
 }
 
 pub(in crate::app) fn syntax_style(
@@ -387,6 +342,77 @@ mod tests {
                 .as_slice(),
             std::slice::from_ref(gutter)
         );
+    }
+
+    /// Line drawn into one-row buffer exactly `width` cells wide.
+    fn drawn(line: Line<'_>, width: u16) -> ratatui::buffer::Buffer {
+        let area = Rect::new(0, 0, width, 1);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(Paragraph::new(line), area, &mut buffer);
+        buffer
+    }
+
+    #[test]
+    fn diff_lines_expand_tabs_and_drop_control_characters() {
+        let palette = Palette::for_test();
+        let tabbed = row(DiffLineType::Add, "\tif\u{1b}[2Jx\r\n");
+        let spaced = row(DiffLineType::Add, "    if[2Jx\r\n");
+        let syntax = [StyledSpan {
+            start: 1,
+            end: 3,
+            style: SyntaxStyle {
+                italic: true,
+                ..SyntaxStyle::default()
+            },
+        }];
+        for horizontal in 0..6 {
+            let text = |line: &DiffLine, syntax| {
+                let line = diff_line(line, syntax, &[(7, 8)], 21, horizontal, false, &palette);
+                assert_eq!(line.width(), 21, "{line:?}");
+                crate::app::tests::buffer_text(&drawn(line, 21))
+            };
+            assert_eq!(text(&tabbed, &syntax), text(&spaced, &[]), "{horizontal}");
+        }
+        let line = diff_line(&tabbed, &syntax, &[(7, 8)], 21, 0, false, &palette);
+        let style_of = |content: &str| {
+            line.spans
+                .iter()
+                .find(|span| span.content == content)
+                .unwrap_or_else(|| panic!("no {content:?} span in {line:?}"))
+                .style
+        };
+        assert!(style_of("if").add_modifier.contains(Modifier::ITALIC));
+        assert_eq!(style_of("x").bg, Some(palette.added_word));
+        assert!(
+            line.spans
+                .iter()
+                .all(|span| !span.content.contains(['\u{1b}', '\r']))
+        );
+    }
+
+    #[test]
+    fn crlf_diff_lines_fill_their_width() {
+        let palette = Palette::for_test();
+        let diff = row(DiffLineType::Add, "ab\r\n");
+        let line = diff_line(&diff, &[], &[], 15, 0, false, &palette);
+        assert_eq!(line.width(), 15, "{line:?}");
+        let buffer = drawn(line, 15);
+        assert_eq!(crate::app::tests::buffer_text(&buffer), "           ab  ");
+        let last = buffer.cell((14, 0)).expect("cell is inside the line");
+        assert_eq!(last.bg, palette.added_fill);
+    }
+
+    #[test]
+    fn hunk_headers_expand_tabs_and_drop_control_characters() {
+        let palette = Palette::for_test();
+        let line = hunk_header_line("@@ -1 +1 @@\tfn\u{7} main\r\n", 30, false, &palette);
+        assert_eq!(line.width(), 30, "{line:?}");
+        assert_eq!(
+            crate::app::tests::buffer_text(&drawn(line, 30)),
+            "           @@ -1 +1 @@ fn main"
+        );
+        let narrow = hunk_header_line("@@ -1 +1 @@\tfn main", 16, false, &palette);
+        assert_eq!(narrow.width(), 16, "{narrow:?}");
     }
 
     #[test]
