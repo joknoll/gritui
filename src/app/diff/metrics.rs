@@ -69,3 +69,61 @@ fn changed_word_ranges(old: &str, new: &str) -> Option<(WordRanges, WordRanges)>
         Some((deleted, added))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::{DiffLine, Hunk};
+
+    fn row(line_type: DiffLineType, content: &str) -> DiffLine {
+        DiffLine {
+            line_type,
+            content: content.into(),
+            ..DiffLine::default()
+        }
+    }
+
+    #[test]
+    fn emphasis_pairs_adjacent_runs_within_each_hunk() {
+        use DiffLineType::{Add, Delete, Header, None};
+
+        let diff = FileDiff {
+            hunks: vec![
+                Hunk {
+                    header_hash: 0,
+                    lines: vec![
+                        row(Header, "hunk"),
+                        row(Delete, "café = old\r\n"),
+                        row(Delete, "café = extra"),
+                        row(Add, "café = 新\r\n"),
+                        row(None, "context"),
+                        row(Delete, "café = last"),
+                    ],
+                },
+                Hunk {
+                    header_hash: 1,
+                    lines: vec![
+                        row(Add, "café = first"),
+                        row(Delete, "one two"),
+                        row(Add, "新 規"),
+                    ],
+                },
+            ],
+            ..FileDiff::default()
+        };
+        assert_eq!(
+            prepare_emphasis(&diff),
+            [
+                vec![],
+                vec![(8, 11)],
+                vec![],
+                vec![(8, 11)],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![]
+            ]
+        );
+    }
+}

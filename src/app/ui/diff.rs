@@ -1,7 +1,5 @@
 use super::notes::{self, DiffProjection, card::note_lines};
 use crate::app::diff::DiffPreview;
-#[cfg(test)]
-use crate::app::diff::prepare_emphasis;
 use crate::app::{
     App, View,
     history::HistoryFocus,
@@ -346,7 +344,6 @@ fn change_counts(diff: &FileDiff, palette: &Palette) -> Vec<Span<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::Hunk;
 
     fn row(line_type: DiffLineType, content: &str) -> DiffLine {
         DiffLine {
@@ -354,50 +351,6 @@ mod tests {
             content: content.into(),
             ..DiffLine::default()
         }
-    }
-
-    #[test]
-    fn emphasis_pairs_adjacent_runs_within_each_hunk() {
-        use DiffLineType::{Add, Delete, Header, None};
-
-        let diff = FileDiff {
-            hunks: vec![
-                Hunk {
-                    header_hash: 0,
-                    lines: vec![
-                        row(Header, "hunk"),
-                        row(Delete, "café = old\r\n"),
-                        row(Delete, "café = extra"),
-                        row(Add, "café = 新\r\n"),
-                        row(None, "context"),
-                        row(Delete, "café = last"),
-                    ],
-                },
-                Hunk {
-                    header_hash: 1,
-                    lines: vec![
-                        row(Add, "café = first"),
-                        row(Delete, "one two"),
-                        row(Add, "新 規"),
-                    ],
-                },
-            ],
-            ..FileDiff::default()
-        };
-        assert_eq!(
-            prepare_emphasis(&diff),
-            [
-                vec![],
-                vec![(8, 11)],
-                vec![],
-                vec![(8, 11)],
-                vec![],
-                vec![],
-                vec![],
-                vec![],
-                vec![]
-            ]
-        );
     }
 
     #[test]
