@@ -43,14 +43,10 @@ impl Reducer<'_> {
     fn apply_status_key(&mut self, action: StatusKey) -> bool {
         let diff_focus = self.app.status.focus == Focus::Diff;
         match action {
-            StatusKey::SwitchList => {
-                self.app.status.focus = match self.app.status.focus {
-                    Focus::Unstaged => Focus::Staged,
-                    Focus::Staged | Focus::Diff => Focus::Unstaged,
-                };
-                self.request_selected_diff();
-                true
-            }
+            StatusKey::SwitchList => self.focus_list(match self.app.status.focus {
+                Focus::Unstaged => Focus::Staged,
+                Focus::Staged | Focus::Diff => Focus::Unstaged,
+            }),
             StatusKey::Move(Nav::Left) if !diff_focus => self.move_tree(MoveSelection::Left),
             StatusKey::Move(Nav::Right) if !diff_focus => {
                 self.move_tree_right() || self.enter_diff(self.app.status.focus == Focus::Staged)
@@ -115,7 +111,7 @@ impl Reducer<'_> {
             StatusKey::Push => self.start_operation(RemoteOperation::Push),
             StatusKey::OpenFile => self.open_selected_file(),
             StatusKey::Back if diff_focus => {
-                self.app.diff.fullscreen = false;
+                self.app.diff.leave_fullscreen();
                 self.app.status.focus = if self.app.diff.staged {
                     Focus::Staged
                 } else {
@@ -150,6 +146,7 @@ impl Reducer<'_> {
     }
 
     fn focus_list(&mut self, focus: Focus) -> bool {
+        self.app.diff.leave_fullscreen();
         self.app.status.focus = focus;
         self.request_selected_diff();
         true

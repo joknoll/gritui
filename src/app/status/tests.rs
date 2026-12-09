@@ -1,8 +1,8 @@
 use crate::app::{
     App, Effect, Message, RefreshScope, RenderMetrics, RepositoryMessage, View,
     tests::{
-        added_line, completed, header_line, input, loaded_status_diff, modified, one_hunk, press,
-        send, status_reply, unopened_settings,
+        added_line, completed, header_line, input, key, loaded_status_diff, modified, one_hunk,
+        press, send, status_reply, unopened_settings,
     },
 };
 use crate::repository::{
@@ -184,6 +184,34 @@ fn control_keys_scroll_the_diff_but_never_run_list_commands() {
     assert_eq!(app.diff.selected, 10);
     send(&mut app, control('u'));
     assert_eq!(app.diff.selected, 0);
+}
+
+#[test]
+fn leaving_the_diff_leaves_fullscreen() {
+    use super::Focus;
+
+    let (mut app, initial) = status_with(["a.txt", "b.txt"]);
+    send(
+        &mut app,
+        file_reply(requested_diff(&initial), FileDiff::default()),
+    );
+    let leave = [
+        (key(KeyCode::Char('w')), Focus::Unstaged),
+        (key(KeyCode::Tab), Focus::Unstaged),
+        (key(KeyCode::Esc), Focus::Unstaged),
+        (
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            Focus::Staged,
+        ),
+    ];
+    for (leave, focus) in leave {
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Char('l'));
+        assert!(app.diff.fullscreen);
+        send(&mut app, input(leave));
+        assert_eq!(app.status.focus, focus);
+        assert!(!app.diff.fullscreen);
+    }
 }
 
 #[test]

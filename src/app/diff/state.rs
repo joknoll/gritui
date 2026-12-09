@@ -127,6 +127,11 @@ impl DiffState {
         self.visual_anchor = self.visual_anchor.filter(|&anchor| anchor < lines);
     }
 
+    /// Fullscreen shows only diff, so focus leaving it must end fullscreen.
+    pub(in crate::app) const fn leave_fullscreen(&mut self) {
+        self.fullscreen = false;
+    }
+
     pub(in crate::app) const fn pending_status(&self) -> Option<&StatusDiffRequest> {
         match &self.preview {
             DiffPreview::LoadingStatus { request, .. } => Some(request),
