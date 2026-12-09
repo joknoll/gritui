@@ -32,10 +32,6 @@ impl TextBuffer {
         self.text
     }
 
-    pub(in crate::app) fn replace(&mut self, text: String) {
-        *self = Self::new(text);
-    }
-
     pub(in crate::app) fn insert(&mut self, text: &str) {
         self.text.insert_str(self.cursor, text);
         self.cursor += text.len();
@@ -142,18 +138,6 @@ impl TextBuffer {
             (previous.len() - line.len(), line)
         };
         Some(start + column_offset(line, column))
-    }
-}
-
-impl From<String> for TextBuffer {
-    fn from(text: String) -> Self {
-        Self::new(text)
-    }
-}
-
-impl From<&str> for TextBuffer {
-    fn from(text: &str) -> Self {
-        Self::new(text.to_owned())
     }
 }
 
