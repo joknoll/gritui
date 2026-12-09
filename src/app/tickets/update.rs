@@ -251,7 +251,9 @@ impl Reducer<'_> {
             .app
             .tickets
             .pending
-            .take_if(|pending| pending.receipt == receipt);
+            .iter()
+            .position(|pending| pending.receipt == receipt)
+            .map(|index| self.app.tickets.pending.remove(index));
         let TicketWritten { id, snapshot } = match result {
             Ok(written) => written,
             Err(error) => {
@@ -404,9 +406,6 @@ impl Reducer<'_> {
             Load::Ready if !board.writable() => board.source().map(str::to_owned),
             Load::Idle | Load::Loading | Load::Ready | Load::Error(_) => return false,
         };
-        if !self.ticket_write_idle() {
-            return true;
-        }
         let warning = snapshot.map_or_else(String::new, |source| {
             format!(
                 " The board then shows the new local store, which starts empty, until a sync \
@@ -431,21 +430,10 @@ impl Reducer<'_> {
         self.send_ticket_write(TicketWrite::Init, Some("TicGit initialized"), false);
     }
 
-    /// Whether `ti` may change this board now; if not, tells the user why.
+    /// Whether `ti` may change this board; if not, tells the user why.
     pub(in crate::app::tickets) fn can_write_tickets(&mut self) -> bool {
         if !self.app.tickets.writable() {
             self.app.chrome.notify(READ_ONLY);
-            return false;
-        }
-        self.ticket_write_idle()
-    }
-
-    /// No ticket write is waiting for `ti`; if one is, tells the user to wait.
-    fn ticket_write_idle(&mut self) -> bool {
-        if self.app.tickets.pending.is_some() {
-            self.app
-                .chrome
-                .notify("Wait for the ticket change to finish");
             return false;
         }
         true
@@ -470,19 +458,14 @@ impl Reducer<'_> {
         then_edit: bool,
     ) -> bool {
         let init = write == TicketWrite::Init;
-        let ready = if init {
-            self.ticket_write_idle()
-        } else {
-            self.can_write_tickets()
-        };
-        if !ready {
+        if !init && !self.can_write_tickets() {
             return false;
         }
         let Some(receipt) = self.request_write(|receipt| Command::TicketWrite { receipt, write })
         else {
             return false;
         };
-        self.app.tickets.pending = Some(PendingWrite {
+        self.app.tickets.pending.push(PendingWrite {
             receipt,
             done,
             then_edit,

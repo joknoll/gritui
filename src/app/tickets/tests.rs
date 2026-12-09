@@ -42,32 +42,26 @@ fn l_promotes_a_backlog_ticket_and_the_board_follows_it_to_todo() {
             change: TicketChange::Lifecycle(TicketState::Assigned),
         }
     );
-    // One change at a time: a second move would start from the stale lane.
-    assert!(send(&mut app, input(shifted('L'))).is_empty());
-    assert_eq!(
-        app.chrome.message(),
-        Some("Wait for the ticket change to finish")
-    );
+    // The worker runs changes in order; the next one starts from the board as shown.
+    let (second, again) = sent_write(send(&mut app, input(shifted('L'))));
+    assert_eq!(again, write);
     press(&mut app, Char('q'));
-    assert!(!app.quit, "quitting waits for the accepted write");
+    assert!(!app.quit, "quitting waits for the accepted writes");
 
-    send(
-        &mut app,
-        written(
-            receipt,
-            PLAN,
-            Ok(snapshot(
-                true,
-                &[
-                    (PLAN, TicketState::Assigned),
-                    (BUILD, TicketState::Assigned),
-                ],
-            )),
-        ),
-    );
+    let promoted = || {
+        Ok(snapshot(
+            true,
+            &[
+                (PLAN, TicketState::Assigned),
+                (BUILD, TicketState::Assigned),
+            ],
+        ))
+    };
+    send(&mut app, written(receipt, PLAN, promoted()));
+    send(&mut app, written(second, PLAN, promoted()));
     assert_eq!(app.tickets.lane(), Lane::Column(Column::Todo));
     assert_eq!(selected(&app), Some(PLAN));
-    assert!(app.tickets.pending.is_none());
+    assert!(app.tickets.pending.is_empty());
     assert!(!app.operations.writing());
 }
 
@@ -309,7 +303,7 @@ fn a_failed_move_keeps_the_selection_and_shows_the_error() {
     assert_eq!(app.tickets.lane(), Lane::Column(Column::Todo));
     assert_eq!(selected(&app), Some(SHIP));
     assert_eq!(app.chrome.message(), Some("ti failed (database is locked)"));
-    assert!(app.tickets.pending.is_none());
+    assert!(app.tickets.pending.is_empty());
 }
 
 #[test]

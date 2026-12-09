@@ -115,7 +115,8 @@ pub(in crate::app) struct Board {
     pub(in crate::app) load: Load,
     pub(in crate::app) row: usize,
     pub(in crate::app) detail_scroll: Option<usize>,
-    pub(in crate::app) pending: Option<PendingWrite>,
+    /// Accepted changes in the order the worker runs them.
+    pub(in crate::app) pending: Vec<PendingWrite>,
     /// A load is on its way from the repository worker.
     pub(in crate::app::tickets) loading: bool,
     /// The store changed after the load on its way was read, or while no load could be sent.
