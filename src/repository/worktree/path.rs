@@ -40,9 +40,14 @@ pub(super) fn is_below(path: &[u8], dir: &[u8]) -> bool {
         .is_some_and(|tail| tail.starts_with(b"/"))
 }
 
-/// Whether file or symlink is at `path`; directory is error,
-/// so Status leaf never becomes recursive edit.
-pub(super) fn present(root: &Path, path: &[u8], config: &ConfigSet) -> RepositoryResult<bool> {
+/// Whether file or symlink is at `path`, or directory when `gitlink`; other directory
+/// is error, so Status leaf never becomes recursive edit.
+pub(super) fn present(
+    root: &Path,
+    path: &[u8],
+    config: &ConfigSet,
+    gitlink: bool,
+) -> RepositoryResult<bool> {
     let validate = || RepositoryError::Operation("checking selected worktree leaf");
     #[cfg(not(unix))]
     std::str::from_utf8(path).context(validate())?;
@@ -55,10 +60,19 @@ pub(super) fn present(root: &Path, path: &[u8], config: &ConfigSet) -> Repositor
     .context(validate())?;
     match worktree_metadata(root, path).context(validate())? {
         None => Ok(false),
-        Some(meta) if meta.is_file() || meta.is_symlink() => Ok(true),
+        Some(meta) if meta.is_file() || meta.is_symlink() || (gitlink && meta.is_dir()) => Ok(true),
         Some(_) => Err(Report::<RepositoryError>::new(validate())
             .attach("selected path is not a file or symlink")),
     }
+}
+
+/// Whether any merge stage of `path` is submodule commit.
+pub(super) fn is_gitlink(index: &Index, path: &[u8]) -> bool {
+    (0..=3).any(|stage| {
+        index
+            .get(path, stage)
+            .is_some_and(|entry| entry.mode == FileMode::GITLINK)
+    })
 }
 
 /// Let Grit stage and apply its filters, then take only explicitly selected entries.

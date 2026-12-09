@@ -1,6 +1,8 @@
 use super::worker_fixture::{Fixture, changed_line, edit, mutate};
-use crate::fixture::{git, git_command, stage_and_commit};
-use crate::repository::{DiscardApproval, EditAction, PartialSelection, status_diff_snapshot};
+use crate::fixture::{git, git_command, init_repo, stage_and_commit};
+use crate::repository::{
+    DiscardApproval, EditAction, Mutation, PartialSelection, PathScope, status_diff_snapshot,
+};
 use std::fs;
 
 #[test]
@@ -61,6 +63,72 @@ fn stage_resolves_a_conflict_by_deletion() {
 
     mutate(root, edit("file.txt", EditAction::Stage)).expect("stage resolution");
     assert_eq!(git(root, &["status", "--porcelain"]), "D  file.txt\n");
+}
+
+// Like `git add sub` and `git add -A`, staging submodule records its checked-out commit.
+#[test]
+fn stage_records_a_moved_submodule_commit() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    let library = tempfile::tempdir().expect("temporary submodule");
+    let lib = library.path();
+    init_repo(lib);
+    for content in ["one\n", "two\n"] {
+        fs::write(lib.join("lib.txt"), content).expect("write submodule file");
+        stage_and_commit(lib, "lib.txt", content);
+    }
+    let lib_url = lib.to_str().expect("UTF-8 submodule path");
+    git(
+        root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            lib_url,
+            "sub",
+        ],
+    );
+    git(root, &["commit", "-q", "-m", "add submodule"]);
+    git(&root.join("sub"), &["checkout", "-q", "HEAD~1"]);
+    let moved = git(&root.join("sub"), &["rev-parse", "HEAD"]);
+    let staged = || git(root, &["rev-parse", ":sub"]);
+
+    mutate(root, edit("sub", EditAction::Stage)).expect("stage submodule");
+    assert_eq!(staged(), moved);
+    git(root, &["reset", "-q"]);
+    mutate(root, Mutation::StageBulk(PathScope::All)).expect("stage all");
+    assert_eq!(staged(), moved);
+}
+
+// Like `git add emb` and `git add -A`, untracked repository is staged as its commit.
+#[test]
+fn stage_adds_an_embedded_repository() {
+    let fixture = Fixture::new();
+    let root = &fixture.path;
+    let emb = root.join("dir/emb");
+    fs::create_dir_all(&emb).expect("create embedded repository");
+    init_repo(&emb);
+    fs::write(emb.join("e"), "e\n").expect("write embedded file");
+    stage_and_commit(&emb, "e", "embedded");
+    fs::write(root.join("dir/f"), "f\n").expect("write sibling file");
+    let head = git(&emb, &["rev-parse", "HEAD"]);
+    let staged = || git(root, &["rev-parse", ":dir/emb"]);
+
+    mutate(root, edit("dir/emb", EditAction::Stage)).expect("stage embedded repository");
+    assert_eq!(staged(), head);
+    git(root, &["reset", "-q"]);
+    mutate(root, Mutation::StageBulk(PathScope::All)).expect("stage all");
+    assert_eq!(staged(), head);
+    git(root, &["reset", "-q"]);
+    git(
+        root,
+        &["config", "--local", "status.showUntrackedFiles", "normal"],
+    );
+    mutate(root, edit("dir", EditAction::Stage)).expect("stage collapsed directory");
+    assert_eq!(fixture.staged_paths(), "dir/emb\ndir/f\n");
+    assert_eq!(staged(), head);
 }
 
 #[test]
