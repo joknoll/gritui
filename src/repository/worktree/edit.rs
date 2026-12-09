@@ -41,9 +41,9 @@ pub(crate) struct FileEdit {
 
 /// What exact edit does to its path; each partial edit carries check its diff was shown with.
 pub(crate) enum EditAction {
-    /// Stage worktree file; collapsed untracked directory stages its files instead.
+    /// Stage what is on disk, like `git add`: missing file stages its removal, and
+    /// collapsed untracked directory stages its files.
     Stage,
-    StageDeletion,
     StagePart {
         selection: PartialSelection,
         snapshot: Option<StageSnapshot>,
@@ -70,11 +70,7 @@ impl EditAction {
         match self {
             Self::Discard { opening_generation } => Some(*opening_generation),
             Self::DiscardPart { approval, .. } => Some(approval.generation),
-            Self::Stage
-            | Self::StageDeletion
-            | Self::StagePart { .. }
-            | Self::Unstage
-            | Self::UnstagePart { .. } => None,
+            Self::Stage | Self::StagePart { .. } | Self::Unstage | Self::UnstagePart { .. } => None,
         }
     }
 }
@@ -224,9 +220,7 @@ impl FileEditTargets {
         let expected = match action {
             EditAction::Unstage => self.staged.get(stored_path).map(|_| None),
             EditAction::UnstagePart { .. } => self.staged.get(stored_path).map(Some),
-            EditAction::Stage => eligible(!deleted),
-            EditAction::StageDeletion => eligible(deleted),
-            EditAction::StagePart { .. } => eligible(true),
+            EditAction::Stage | EditAction::StagePart { .. } => eligible(true),
             EditAction::Discard { .. } => eligible(discard),
             EditAction::DiscardPart { .. } => eligible(discard && !deleted),
         }
@@ -327,7 +321,7 @@ impl FileEditTargets {
                 index.add_or_replace(replacement);
                 None
             }
-            // Like `git add`, missing tracked path stages its removal, conflict stages included.
+            // Missing path's removal includes its conflict stages.
             EditAction::Stage => {
                 let worktree = repo
                     .work_tree()
@@ -336,36 +330,15 @@ impl FileEditTargets {
                     || path::is_gitlink(&index, &path);
                 if path::present(worktree, &path, &config, gitlink)? {
                     path::stage(&repo, &mut index, &[&path])?;
+                } else if current
+                    .is_some_and(|entry| entry.skip_worktree() || entry.assume_unchanged())
+                {
+                    // Git refuses skip-worktree paths and leaves assume-unchanged ones.
+                    return Err(selection_changed()
+                        .attach("the index now excludes this path from worktree checks"));
                 } else if !index.remove(&path) {
                     return Err(selection_changed().attach("selected worktree file is missing"));
                 }
-                None
-            }
-            EditAction::StageDeletion => {
-                let Some(entry) = current else {
-                    return Err(selection_changed().attach("the selected deletion is not tracked"));
-                };
-                if entry.skip_worktree() || entry.assume_unchanged() {
-                    return Err(selection_changed()
-                        .attach("the index now excludes this path from worktree checks"));
-                }
-                #[cfg(not(unix))]
-                std::str::from_utf8(&path).context(RepositoryError::Operation(
-                    "cannot probe a non-UTF-8 worktree path",
-                ))?;
-                #[cfg(windows)]
-                if path.contains(&b'\\') || path.contains(&b':') {
-                    return Err(fail("the index path does not name one exact Windows path"));
-                }
-                let root = repo
-                    .work_tree()
-                    .ok_or_else(|| fail("stage requires a worktree"))?;
-                if path::present(root, &path, &config, false)? {
-                    return Err(
-                        selection_changed().attach("the worktree path is no longer deleted")
-                    );
-                }
-                index.remove(&path);
                 None
             }
         };

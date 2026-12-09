@@ -33,15 +33,26 @@ fn file_stage_unstage_and_discard() {
     );
 }
 
+// Like `git add`, staging deleted row stages whatever is on disk by then.
 #[test]
-fn stage_deletion_stages_a_missing_file() {
+fn stage_stages_a_deletion_or_the_restored_file() {
     let fixture = Fixture::new();
+    let staged = || git(&fixture.path, &["diff", "--cached", "--name-status"]);
     fs::remove_file(fixture.path.join("file.txt")).expect("delete file");
-    mutate(&fixture.path, edit("file.txt", EditAction::StageDeletion)).expect("stage deletion");
-    assert_eq!(
-        git(&fixture.path, &["diff", "--cached", "--name-status"]),
-        "D\tfile.txt\n"
-    );
+    let (_, targets) = status(&fixture.target, 0).expect("load Status");
+    fixture.write("restored\n");
+    worker::mutate(
+        &fixture.target,
+        edit("file.txt", EditAction::Stage),
+        Some((0, &targets)),
+    )
+    .expect("stage restored file");
+    assert_eq!(staged(), "M\tfile.txt\n");
+
+    git(&fixture.path, &["reset", "-q"]);
+    fs::remove_file(fixture.path.join("file.txt")).expect("delete file again");
+    mutate(&fixture.path, edit("file.txt", EditAction::Stage)).expect("stage deletion");
+    assert_eq!(staged(), "D\tfile.txt\n");
 }
 
 // Like `git add`, staging conflict resolved by deletion removes all its stages.
