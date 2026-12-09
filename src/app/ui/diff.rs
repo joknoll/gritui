@@ -266,17 +266,12 @@ impl App {
 
 /// `+added −deleted` for diff pane title.
 fn change_counts(diff: &FileDiff, palette: &Palette) -> Vec<Span<'static>> {
-    let (mut added, mut deleted) = (0_usize, 0_usize);
-    for line in diff.diff_lines() {
-        let count = match line.line_type {
-            DiffLineType::Add => &mut added,
-            DiffLineType::Delete => &mut deleted,
-            DiffLineType::None | DiffLineType::Header => continue,
-        };
-        *count = count
-            .checked_add(1)
-            .expect("the count fits in the number of lines");
-    }
+    let count = |kind| {
+        diff.diff_lines()
+            .filter(|line| line.line_type == kind)
+            .count()
+    };
+    let (added, deleted) = (count(DiffLineType::Add), count(DiffLineType::Delete));
     let mut spans = Vec::new();
     if added > 0 {
         spans.push(Span::styled(
