@@ -53,7 +53,7 @@ pub(super) fn short_commit_id(id: &str) -> &str {
 }
 
 /// Fold the first paragraph for branch and Files display, preserving leading and internal spaces.
-// TODO(grit): Remove once the pinned library exposes its pretty subject formatter publicly.
+// TODO(grit): Remove once Grit exposes its pretty subject formatter publicly.
 pub(crate) fn commit_subject_pretty(message: &str) -> String {
     let mut parts = Vec::new();
     for line in message.trim_start_matches('\n').lines() {
@@ -203,8 +203,8 @@ pub(in crate::repository) fn search(
     let repo = target
         .open()
         .context(RepositoryError::Operation(OPERATION))?;
-    // The legacy search starts from named refs only, in ref iteration order. In particular,
-    // an otherwise unreachable detached HEAD may be displayed but is not searched.
+    // Search starts from named refs only, so a detached HEAD no ref reaches is shown but not
+    // searched.
     let (tips, decorations) = history_refs(&repo)?;
     let walk = walk(&repo, &tips).context(RepositoryError::Operation(OPERATION))?;
     let needle = query.to_lowercase();
@@ -270,8 +270,8 @@ fn history_refs(repo: &Repository) -> RepositoryResult<(Vec<ObjectId>, Decoratio
         })
         .collect::<Vec<_>>();
     if repo.ref_store().format() == RefStorageFormat::Files {
-        // Grit's listing is name-ordered. The legacy files iterator yielded loose refs
-        // before non-shadowed packed refs and applied core.ignoreCase only to loose order.
+        // Grit lists refs by name. Order loose refs first instead, case-folded under
+        // core.ignoreCase, then packed refs.
         let ignore_case = repo
             .config()
             .get_bool("core.ignoreCase")
@@ -330,8 +330,8 @@ fn trim_end(mut bytes: &[u8], trim: impl Fn(u8) -> bool) -> &[u8] {
     bytes
 }
 
-// Display and search used the raw UTF-8 first paragraph rather than recoding the object.
-// Collapse only whitespace that crosses a line boundary.
+// The raw UTF-8 first paragraph, not recoded from the commit's encoding. Only whitespace
+// around line breaks collapses.
 fn subject(message: &[u8]) -> Option<String> {
     let space = |b: u8| b.is_ascii_whitespace() || b == b'\x0b';
     let mut lines = message.split(|&b| b == b'\n');

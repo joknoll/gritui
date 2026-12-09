@@ -126,8 +126,8 @@ enum ResolvedEdit<'a> {
 impl ResolvedEdit<'_> {
     fn matches_index(&self, current: &SelectedIndex) -> bool {
         match self {
-            // Like `git restore --staged`, unstaging a whole file restores HEAD over whatever
-            // the index holds now. A selection only applies to the entry its diff was shown for.
+            // Like `git restore --staged`, a whole-file unstage restores HEAD over whatever the
+            // index holds now. A hunk or line applies only to the entry its diff was shown for.
             Self::Unstage { expected, part } => {
                 matches!(current, SelectedIndex::Merged(entry) if part.is_none() || entry == *expected)
             }
@@ -244,8 +244,8 @@ impl FileEditTargets {
             let raw = storage_bytes(path);
             let conflict_entries =
                 [1, 2, 3].map(|stage| model.index.get(&raw, stage).map(FileState::from));
-            // At this point the status row does not describe a mode for the conflict resolution.
-            // A directory is not staged recursively, even for a file/directory conflict.
+            // Status gives no mode for the resolution, and a file/directory conflict never
+            // stages a directory recursively.
             (
                 path.clone(),
                 Some(WorktreeTarget {
@@ -576,7 +576,7 @@ impl FileEditTargets {
 fn distinct<T>(rows: impl IntoIterator<Item = (String, Option<T>)>) -> HashMap<String, T> {
     let mut distinct = HashMap::new();
     for (path, target) in rows {
-        // A duplicate label can never pick one of the competing targets.
+        // A path listed twice is ambiguous, so neither of its targets is editable.
         distinct
             .entry(path)
             .and_modify(|entry| *entry = None)

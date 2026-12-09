@@ -8,8 +8,8 @@ use crossbeam_channel::Sender;
 
 use super::Completion;
 
-/// Streamed progress may be dropped under backpressure. The worker sends the
-/// returned operation result separately as a final completion.
+/// Drops progress under backpressure; the worker sends the operation's result as its own
+/// final completion.
 fn report_progress(completions: &Sender<Completion>, line: impl Display) {
     drop(completions.try_send(Completion::OperationOutput(
         format!("{line}\n").into_bytes(),

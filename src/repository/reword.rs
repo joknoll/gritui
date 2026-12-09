@@ -98,8 +98,8 @@ impl PendingReword {
             .unwrap_or(false);
         let history = repo.history();
         if sign {
-            // The pinned engine signs while planning, not during apply. Keep preview
-            // unsigned and accept a signed replacement only for the same approved edit.
+            // Grit signs while planning, not while applying. The preview stays unsigned, so
+            // accept the signed plan only if it rewrites the same commits.
             self.options.sign = true;
             let signing_repo = signing_repository(session, &repo, &config)?;
             let signed = signing_repo
@@ -115,7 +115,7 @@ impl PendingReword {
             self.plan = signed;
             self.check_targets(&repo).attach_with(|| id.clone())?;
         }
-        // The existing `git history reword` operation did not run these hooks.
+        // `git history reword` runs none of these hooks either.
         let apply = ApplyOptions::new(self.options.committer, format!("reword: updating {id}"))
             .with_hooks(PostOperationHooks::Skip);
         history

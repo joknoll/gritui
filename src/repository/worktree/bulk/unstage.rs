@@ -63,8 +63,8 @@ impl BulkUnstageTargets {
 }
 
 impl BulkUnstageTargets {
-    /// Unstages the scope's staged paths from this Status snapshot; the caller checks
-    /// that the snapshot is still the current one.
+    /// Unstages the scope's staged paths from this Status snapshot; the caller checks that the
+    /// snapshot is still current.
     pub(in crate::repository::worktree) fn unstage(
         &self,
         session: &SessionTarget,
@@ -130,13 +130,12 @@ impl BulkUnstageTargets {
                     "a selected path is covered by a sparse index directory",
                 ));
             }
-            // Like `git restore --staged`, restore HEAD over whatever the index holds now.
             if !exact {
                 return Err(selection_changed().attach("a selected path was not exact in Status"));
             }
             let entry = current.get(path).copied();
             check_path(path, FileMode::REGULAR, protect)?;
-            // Like `git restore --staged`, restore from HEAD as it is now.
+            // Like `git restore --staged`, restore HEAD as it is now over whatever the index holds.
             if let Some(mut replacement) = head_leaf(&repo, path)? {
                 check_path(path, replacement.mode, protect)?;
                 if collides_with_retained_path(path, &retained) {
@@ -175,7 +174,7 @@ pub(super) fn check_sparse_index_enabled(
     config: &ConfigSet,
     refusal: &'static str,
 ) -> RepositoryResult<()> {
-    // Match the publisher's sparse flags: otherwise it can clear the existing sdir extension.
+    // Without both flags, writing the index can drop its sparse-directory (sdir) extension.
     for key in ["core.sparseCheckout", "index.sparse"] {
         if config
             .get(key)

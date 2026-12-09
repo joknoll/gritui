@@ -214,7 +214,7 @@ pub(super) fn load_from_index_map<T>(
     };
     let entries = entries
         .into_iter()
-        // The legacy pane has no patch for a dirty submodule at the same commit.
+        // A submodule that is only dirty at the same commit has no patch to show.
         .filter(|entry| {
             entry.old_mode != FileMode::GITLINK
                 || entry.new_mode != FileMode::GITLINK
@@ -441,8 +441,8 @@ fn load_untracked(abs: &Path, metadata: &Metadata) -> RepositoryResult<FileDiff>
 }
 
 fn fill_missing_hunk_context(hunks: &mut [StructuredHunk], old: &[u8]) -> RepositoryResult<()> {
-    // The legacy header labels a hunk with the nearest preceding unindented
-    // identifier line (80 bytes max), without expanding the hunk's context.
+    // Like Git's default hunk header: the nearest earlier line starting with a letter, `_`
+    // or `$`, cut to 80 bytes. The hunk's context is not expanded.
     let mut lines = old.split_inclusive(|&byte| byte == b'\n');
     let mut consumed = 0;
     let mut label = None;

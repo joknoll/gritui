@@ -96,7 +96,6 @@ fn status_text(result: &PushRefResult) -> Cow<'_, str> {
     if *status == PushRefStatus::RejectFetchFirst {
         return "fetch first".into();
     }
-    // For other statuses, keep the remote's explanation when available.
     if let Some(message) = &result.message {
         return Cow::Borrowed(message);
     }

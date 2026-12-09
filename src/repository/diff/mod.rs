@@ -49,7 +49,7 @@ pub(crate) struct Hunk {
     pub(crate) lines: Vec<DiffLine>,
 }
 
-/// Keep field order and types aligned with the existing display snapshot hash.
+/// Field order and types are part of the diff snapshot hash.
 #[derive(Default, Clone, Hash)]
 pub(crate) struct FileDiff {
     pub(crate) hunks: Vec<Hunk>,
@@ -65,7 +65,6 @@ impl FileDiff {
         self.hunks.iter().flat_map(|hunk| &hunk.lines)
     }
 
-    /// Every line in display order with the index of its hunk.
     pub(crate) fn lines_with_hunk(&self) -> impl Iterator<Item = (&DiffLine, usize)> {
         self.hunks
             .iter()
@@ -78,7 +77,7 @@ impl FileDiff {
 pub(in crate::repository) fn split_type_change(
     mut entry: DiffEntry,
 ) -> impl Iterator<Item = DiffEntry> {
-    // The last delta also supplies the displayed sizes, like the old single-path reader.
+    // The displayed sizes come from the last delta, here the addition.
     if entry.status != DiffStatus::TypeChanged {
         return [Some(entry), None].into_iter().flatten();
     }
@@ -170,8 +169,8 @@ fn display_hunk(hunk: &StructuredHunk) -> RepositoryResult<Hunk> {
             position,
         });
         if line.no_newline_at_eof {
-            // The legacy display labels the newline change, not the preceding
-            // content change. Keep its position so review anchors are unchanged.
+            // Type the marker by the newline change, not the content change before it. It
+            // shares that row's position, so review anchors don't move.
             let line_type = match line.kind {
                 StructuredLineKind::Context => DiffLineType::None,
                 StructuredLineKind::Add => DiffLineType::Delete,

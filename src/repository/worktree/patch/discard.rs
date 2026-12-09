@@ -79,7 +79,8 @@ impl WorktreePatch {
     }
 }
 
-/// Reverse the selected coordinates of the exact displayed diff under the caller's index lock.
+/// Reverse the selection in the worktree file, refusing if the diff no longer matches the
+/// approved preview. The caller holds the index lock.
 pub(in crate::repository::worktree) fn reverse(
     repo: &Repository,
     index: &Index,
@@ -206,7 +207,7 @@ fn reverse_bytes(
                 if a.clean != b.clean {
                     return Err(fail(UNMAPPED_ROWS));
                 }
-                // The clean context matches, but the live bytes may have different EOL.
+                // Keep the live row: its line ending may differ from the clean one.
                 out.push(b);
             }
             StructuredLineKind::Del => {
