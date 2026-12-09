@@ -223,51 +223,123 @@ impl RowLinks {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Graph, GraphCommit};
+pub(in crate::app) mod tests {
+    use super::{Graph, GraphCell, GraphCommit, GraphRow};
+
+    fn parents(commits: &[(&str, &[&str])]) -> Vec<Vec<String>> {
+        commits
+            .iter()
+            .map(|(_, parents)| parents.iter().map(|&id| id.to_owned()).collect())
+            .collect()
+    }
+
+    /// Lay out `(id, parents)` commits, newest first, in one page.
+    pub(in crate::app) fn graph(commits: &[(&str, &[&str])]) -> Vec<GraphRow> {
+        let parents = parents(commits);
+        Graph::default().append(
+            commits
+                .iter()
+                .zip(&parents)
+                .map(|((id, _), parents)| GraphCommit { id, parents }),
+        )
+    }
+
+    fn lanes(rows: &[GraphRow]) -> Vec<usize> {
+        rows.iter().map(|row| row.lane).collect()
+    }
+
+    fn text(rows: &[GraphRow]) -> Vec<String> {
+        rows.iter().map(GraphRow::text).collect()
+    }
+
+    #[test]
+    fn history_pages_preserve_lanes_at_every_boundary() {
+        let merge: &[(&str, &[&str])] = &[
+            ("m", &["a", "b"]),
+            ("a", &["r"]),
+            ("b", &["r"]),
+            ("r", &[]),
+            ("disconnected", &[]),
+        ];
+        let crossing: &[(&str, &[&str])] = &[
+            ("merge", &["a", "b"]),
+            ("other", &["c"]),
+            ("a", &["c"]),
+            ("b", &[]),
+            ("c", &[]),
+        ];
+        for spec in [merge, crossing] {
+            let parents = parents(spec);
+            let commits = spec
+                .iter()
+                .zip(&parents)
+                .map(|((id, _), parents)| GraphCommit { id, parents })
+                .collect::<Vec<_>>();
+            let expected = graph(spec);
+            for boundary in 0..=commits.len() {
+                let mut graph = Graph::default();
+                let (before, after) = commits.split_at_checked(boundary).expect("page boundary");
+                let mut rows = graph.append(before.iter().copied());
+                rows.extend(graph.append(after.iter().copied()));
+                assert_eq!(rows, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn linear_history_stays_in_one_lane() {
+        let rows = graph(&[("c", &["b"]), ("b", &["a"]), ("a", &[])]);
+        assert_eq!(lanes(&rows), [0, 0, 0]);
+        assert!(rows.iter().all(|row| row.text().starts_with('●')));
+        assert_eq!(lanes(&graph(&[("a", &[]), ("x", &[])])), [0, 0]);
+    }
+
+    #[test]
+    fn branch_and_merge_use_stable_adjacent_lanes() {
+        let rows = graph(&[("m", &["a", "b"]), ("a", &["r"]), ("b", &["r"]), ("r", &[])]);
+        assert_eq!(lanes(&rows), [0, 0, 1, 0]);
+        assert!(rows.first().expect("merge row").text().starts_with("◆─╮"));
+    }
+
+    #[test]
+    fn connections_preserve_crossed_active_lanes() {
+        let rows = graph(&[
+            ("merge", &["a", "b"]),
+            ("other", &["c"]),
+            ("a", &["c"]),
+            ("b", &["root"]),
+            ("c", &["root"]),
+            ("root", &[]),
+        ]);
+        let crossing = rows.get(2).expect("crossing row");
+        assert_eq!(crossing.text(), "●─┼─╮");
+        assert_eq!(
+            crossing.cells.get(2),
+            Some(&GraphCell::Vertical { crossed: true })
+        );
+        assert_eq!(rows.get(3).map(|row| row.lane), Some(1));
+    }
 
     #[test]
     fn repeated_parent_does_not_draw_an_edge_to_the_source_lane() {
-        let parents = ["parent".into(), "parent".into()];
-        let rows = Graph::default().append([
-            GraphCommit {
-                id: "merge",
-                parents: &parents,
-            },
-            GraphCommit {
-                id: "parent",
-                parents: &[],
-            },
-        ]);
-        assert_eq!(rows.iter().map(|row| row.lane).collect::<Vec<_>>(), [0, 0]);
-        assert_eq!(
-            rows.iter().map(super::GraphRow::text).collect::<Vec<_>>(),
-            ["◆", "●"]
-        );
+        let rows = graph(&[("merge", &["parent", "parent"]), ("parent", &[])]);
+        assert_eq!(lanes(&rows), [0, 0]);
+        assert_eq!(text(&rows), ["◆", "●"]);
     }
 
     #[test]
     fn octopus_projects_first_two_parents_and_preserves_crossed_corners() {
-        let parents = [
-            vec!["left".into(), "middle".into()],
-            vec!["right".into()],
-            vec!["middle".into(), "right".into(), "ignored".into()],
-            vec![],
-            vec![],
-            vec![],
-        ];
-        let rows = Graph::default().append(
-            ["seed", "other", "left", "ignored", "middle", "right"]
-                .into_iter()
-                .zip(&parents)
-                .map(|(id, parents)| GraphCommit { id, parents }),
-        );
+        let rows = graph(&[
+            ("seed", &["left", "middle"]),
+            ("other", &["right"]),
+            ("left", &["middle", "right", "ignored"]),
+            ("ignored", &[]),
+            ("middle", &[]),
+            ("right", &[]),
+        ]);
+        assert_eq!(lanes(&rows), [0, 2, 0, 0, 1, 2]);
         assert_eq!(
-            rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
-            [0, 2, 0, 0, 1, 2]
-        );
-        assert_eq!(
-            rows.iter().map(super::GraphRow::text).collect::<Vec<_>>(),
+            text(&rows),
             ["◆─╮", "│ │ ●", "◆─┬─╮", "● │ │", "  ● │", "    ●"]
         );
     }

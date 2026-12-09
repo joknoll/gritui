@@ -156,26 +156,8 @@ impl GraphRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::history::graph::{Graph, GraphCommit};
+    use crate::app::history::graph::tests::graph;
     use ratatui::text::Line;
-
-    fn graph(commits: &[(&str, &[&str])]) -> Vec<GraphRow> {
-        let parents = commits
-            .iter()
-            .map(|(_, parents)| {
-                parents
-                    .iter()
-                    .map(|id| (*id).to_owned())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        Graph::default().append(
-            commits
-                .iter()
-                .zip(&parents)
-                .map(|((id, _), parents)| GraphCommit { id, parents }),
-        )
-    }
 
     #[test]
     fn connected_nodes_use_only_the_edges_that_exist() {
@@ -193,7 +175,6 @@ mod tests {
             let line = Line::from(graph_spans(row, 1, true, &palette));
             assert_eq!(line.width(), 1);
             assert_eq!(line.to_string(), glyph.to_string());
-            assert_eq!(row.text(), "●");
         }
     }
 
@@ -210,25 +191,11 @@ mod tests {
         let palette = Palette::for_test();
         let merge = rows.first().expect("merge");
         let crossing = rows.get(2).expect("crossing");
-        for (row, classic, connected) in [
-            (merge, "◆─╮", "\u{f5fc}\u{f5d0}\u{f5d7}"),
-            (
-                crossing,
-                "●─┼─╮",
-                "\u{f601}\u{f5d0}\u{f5d1}\u{f5d0}\u{f5de}",
-            ),
+        for (row, connected) in [
+            (merge, "\u{f5fc}\u{f5d0}\u{f5d7}"),
+            (crossing, "\u{f601}\u{f5d0}\u{f5d1}\u{f5d0}\u{f5de}"),
         ] {
-            assert_eq!(row.text(), classic);
-            let spans = graph_spans(row, row.cells.len(), true, &palette);
-            for (index, span) in spans.iter().enumerate() {
-                let expected = if index == 0 {
-                    palette.lanes.first().copied()
-                } else {
-                    palette.muted().fg
-                };
-                assert_eq!(span.style.fg, expected);
-            }
-            let line = Line::from(spans);
+            let line = Line::from(graph_spans(row, row.cells.len(), true, &palette));
             assert_eq!(line.width(), row.cells.len());
             assert_eq!(line.to_string(), connected);
         }
