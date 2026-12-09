@@ -24,7 +24,6 @@ impl TextBuffer {
         &self.text
     }
 
-    /// The text before and after the cursor.
     pub(in crate::app) fn cursor_parts(&self) -> (&str, &str) {
         self.text.split_at(self.cursor)
     }
@@ -42,7 +41,7 @@ impl TextBuffer {
         self.cursor += text.len();
     }
 
-    /// Moves the cursor to byte `cursor` if it is a character boundary.
+    /// Moves only to a character boundary; reports whether it moved.
     pub(in crate::app) fn move_to(&mut self, cursor: usize) -> bool {
         if !self.text.is_char_boundary(cursor) {
             return false;
@@ -89,7 +88,6 @@ impl TextBuffer {
         false
     }
 
-    /// Deletes from `start` to the cursor.
     fn delete_back(&mut self, start: Option<usize>) -> bool {
         let Some(start) = start.filter(|&start| start < self.cursor) else {
             return false;
@@ -176,8 +174,8 @@ impl TextInput {
         self.0.cursor_parts()
     }
 
-    /// Applies `edit` and reports whether the text changed. Line breaks and vertical moves
-    /// have no meaning in one line and are ignored.
+    /// Applies `edit` and reports whether the text changed; line breaks and vertical moves are
+    /// ignored.
     pub(in crate::app) fn edit(&mut self, edit: TextEdit) -> bool {
         match edit {
             TextEdit::Insert(ch) if ch.is_control() => false,

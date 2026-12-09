@@ -14,7 +14,7 @@ const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) use crate::repository::RefreshScope;
 
-/// The dependent reads a completed write needs after its Status refresh is admitted.
+/// The reads a completed write needs once its Status refresh is admitted.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::app) enum WriteRefresh {
     Status,
@@ -22,7 +22,7 @@ pub(in crate::app) enum WriteRefresh {
     HistoryAndBranches,
 }
 
-/// Both sources can be satisfied by the same Status refresh, but have different follow-ups.
+/// External changes and writes share one Status refresh but need different follow-ups.
 struct PendingRefresh {
     external: RefreshScope,
     write: Option<WriteRefresh>,

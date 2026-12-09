@@ -104,7 +104,6 @@ impl HistoryState {
     }
 }
 
-/// What a History prompt's text is for.
 #[derive(Clone)]
 pub(in crate::app) enum HistoryPrompt {
     Search,
@@ -122,7 +121,7 @@ pub(in crate::app) enum HistoryAction {
 }
 
 impl HistoryAction {
-    /// The History action menu, in display order.
+    /// The action menu, in display order.
     pub(in crate::app) const ALL: [Self; 4] = [
         Self::Reword,
         Self::Revert,

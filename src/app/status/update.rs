@@ -18,9 +18,7 @@ use crate::repository::{
 };
 use crossterm::event::KeyEvent;
 
-/// Rows moved by PageUp/PageDown in the Status lists and diff.
 const PAGE_ROWS: isize = 10;
-/// Columns the diff scrolls sideways per `h`/`l`.
 const DIFF_SCROLL_COLUMNS: u16 = 4;
 /// Percentage points `<`/`>` move the Status pane divider.
 const PANE_STEP: u16 = 2;
@@ -343,7 +341,6 @@ impl Reducer<'_> {
         changed
     }
 
-    /// Moves the focused list or diff to its first or last row.
     fn move_to_edge(&mut self, end: bool) -> bool {
         let movement = if end {
             MoveSelection::End
@@ -432,7 +429,7 @@ impl Reducer<'_> {
         true
     }
 
-    /// Asks before discarding the selected working-tree change; this never reverts a commit.
+    /// Asks before discarding the selected working-tree change; never reverts a commit.
     pub(in crate::app::status) fn confirm_discard(&mut self) -> bool {
         if self.status_edits_wait() {
             return false;

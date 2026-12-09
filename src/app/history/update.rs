@@ -18,7 +18,6 @@ use crate::repository::{
 };
 use crossterm::event::KeyEvent;
 
-/// Commits moved by PageUp/PageDown in the History list.
 const PAGE_ROWS: usize = 10;
 
 impl Reducer<'_> {
@@ -187,7 +186,8 @@ impl Reducer<'_> {
         true
     }
 
-    /// Matches the current generation and query, including an earlier A after A → B → A.
+    /// Accepts any reply for the current generation and query, so after A → B → A an earlier A
+    /// reply still applies.
     pub(in crate::app) fn complete_history_search(
         &mut self,
         generation: u64,

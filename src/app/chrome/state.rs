@@ -37,7 +37,7 @@ impl View {
     }
 }
 
-/// Window-level state shared by every view: the status line, the help overlay and key chords.
+/// Window-level state shared by every view.
 #[derive(Default)]
 pub(in crate::app) struct ChromeState {
     pub(super) notice: Option<Notice>,

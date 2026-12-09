@@ -13,7 +13,8 @@ pub(in crate::app) enum OperationPhase {
     PreparingCommit,
     Running(OperationKind),
     Reverting,
-    /// Preparation and revert report through the editor, log, or a message.
+    /// Commit preparation or a revert ended; it reports through the editor, the log or a
+    /// notice, not the activity line.
     LogOnlyCommit,
     Finished {
         kind: OperationKind,
@@ -60,7 +61,7 @@ pub(in crate::app) struct CommitEditor {
     pub(in crate::app) message: TextBuffer,
 }
 
-/// A draft can stay open under another foreground layer or be explicitly hidden.
+/// A draft stays open under an overlay and can also be hidden explicitly.
 #[derive(Default)]
 pub(in crate::app) enum CommitDraft {
     #[default]
@@ -141,7 +142,7 @@ impl ConfirmAction {
 }
 /// Repository mutations: the commit editor, remote output and revert progress.
 ///
-/// Mutations and rewords are FIFO. A long-running write owns its separate operation phase.
+/// Mutations and rewords run in FIFO order; a long-running write has its own operation phase.
 #[derive(Default)]
 pub(in crate::app) struct OperationsState {
     queued_writes: VecDeque<WriteReceipt>,

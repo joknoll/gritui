@@ -252,7 +252,7 @@ impl Reducer<'_> {
         Some(receipt)
     }
 
-    /// Sends a `Command::Commit`; the commit shows in the operation drawer like Fetch and Push.
+    /// Shows the commit in the operation drawer like Fetch and Push.
     fn send_commit(&mut self, command: Command) {
         if self.wait_for_operation() || self.queue_repository(command).is_err() {
             return;

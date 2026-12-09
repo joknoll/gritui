@@ -11,16 +11,14 @@ pub(in crate::app) struct Picker {
     selected: usize,
 }
 
-/// A known value to offer.
 pub(in crate::app) struct Candidate {
-    /// What choosing it sets; `None` clears the field.
+    /// `None` clears the field.
     pub(in crate::app) value: Option<String>,
     pub(in crate::app) label: String,
     /// Shown muted after the label, such as the email behind a name.
     pub(in crate::app) detail: String,
 }
 
-/// A row of the filtered list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Row {
     Candidate(usize),
@@ -28,10 +26,9 @@ pub(in crate::app) enum Row {
     Typed,
 }
 
-/// What submitting the picker chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Pick<'a> {
-    /// A candidate's value; `None` clears the field.
+    /// `None` clears the field.
     Value(Option<&'a str>),
     /// The trimmed query.
     Typed(&'a str),
@@ -103,7 +100,6 @@ impl Picker {
         self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1));
     }
 
-    /// The selected row's value, or `None` when nothing matches.
     pub(in crate::app) fn pick(&self) -> Option<Pick<'_>> {
         match *self.rows.get(self.selected)? {
             Row::Candidate(index) => {

@@ -53,7 +53,7 @@ pub(in crate::app) struct State {
     last_accepted_history_revision: u64,
 }
 
-/// The exact tree path and its storage key for diff commands and persisted review targets.
+/// The exact tree path, and the storage key that diff commands and review targets use.
 struct SelectedPath {
     raw: Vec<u8>,
     stored: String,

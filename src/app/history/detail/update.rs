@@ -20,7 +20,6 @@ use crossterm::event::KeyEvent;
 
 use crate::repository::path::{storage_bytes, storage_string};
 
-/// Diff rows moved by PageUp/PageDown in the History diff.
 const PAGE_ROWS: isize = 10;
 
 impl Reducer<'_> {
